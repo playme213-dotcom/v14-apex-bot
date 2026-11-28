@@ -372,22 +372,22 @@ class V14MultiSlotPortfolioEngine:
         )
         dash_logger.info("--------------------------------------------------------------------------")
 
-        # Total Aggregate Position Metrics across all slots
-        total_open_qty = sum(s.size for s in active_slots)
+        # Broker Master Position & Risk Umbrella
+        total_open_qty = round(sum(s.size for s in active_slots), 2)
+        dash_logger.info("------------------- [BROKER MASTER POSITION & SL MONITOR] ------------------")
         if total_open_qty > 0:
             avg_entry = sum(s.entry_price * s.size for s in active_slots) / total_open_qty
             total_unrealized_usd = (avg_entry - self.current_price) * total_open_qty
             tot_pnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
-            dash_logger.info("------------------------ [ACTIVE POSITION MONITOR] -----------------------")
-            master_sl_label = f"${self.master_stop_price:.2f} (ID: {self.master_stop_order_id})" if self.master_stop_order_id else "None"
+            master_sl_label = f"${self.master_stop_price:.2f} (Gate ID: {self.master_stop_order_id})" if self.master_stop_order_id else f"${self.master_stop_price:.2f} (Pending)"
             dash_logger.info(
-                f"  📊 AGGREGATE SHORT: {total_open_qty:.2f} SOL | Avg Entry: ${avg_entry:.2f} | "
-                f"Unrealized PnL: {tot_pnl_pct:+.2f}% (${total_unrealized_usd:+.2f}) | "
-                f"Mark Price: ${self.current_price:.2f} | Master SL: {master_sl_label}"
+                f"  🛡️ BROKER TOTAL POSITION: {total_open_qty:.2f} SOL (${total_open_qty*self.current_price:,.2f}) | "
+                f"Avg Entry: ${avg_entry:.2f} | Mark: ${self.current_price:.2f} | "
+                f"PnL: {tot_pnl_pct:+.2f}% (${total_unrealized_usd:+.2f}) | "
+                f"MASTER SL: {master_sl_label}"
             )
         else:
-            dash_logger.info("------------------------ [ACTIVE POSITION MONITOR] -----------------------")
-            dash_logger.info("  📊 NO ACTIVE OPEN POSITIONS (All capital in cash margin)")
+            dash_logger.info("  🛡️ BROKER TOTAL POSITION: 0.00 SOL | MASTER SL: STANDBY (100% Cash Margin Liquid)")
 
         dash_logger.info("-------------------------- [ACTIVE POSITIONS CHECKLIST] -------------------------")
         if len(active_slots) > 0:
@@ -764,7 +764,20 @@ class V14MultiSlotPortfolioEngine:
             self.slots["APEX_CONF"].proximity_pct = round(min(self.slots["PROP_VWAS"].proximity_pct, self.slots["GLOBAL_CVD"].proximity_pct), 1)
 
         # --- ROUTE TO SLOTS BY AUDITED PRIORITY & CONCURRENT BATCH SIZING ---
-        if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
+        if not self.macro_pass:
+            return
+
+        # Microstructure Pullback Gate: requires price to be in upper 0.8% of recent 60m range (high liquidity bounce)
+        min_pullback_high = lookback_high * 0.992 if not pd.isna(lookback_high) else 0.0
+        cur_1m_high = df_1m["high"].iloc[-1]
+        
+        # Diagnostic notification if signals are in STRIKE zone but awaiting 1m pullback touch
+        strike_signals = [k for k, s in self.slots.items() if not s.in_position and 0.0 <= s.proximity_pct <= 90.0]
+        if strike_signals and cur_1m_high < min_pullback_high:
+            dash_logger.info(f"⏳ [PULLBACK GATE] Signals in Strike Zone ({', '.join(strike_signals)}) awaiting 1m bounce: High ${cur_1m_high:.2f} < ${min_pullback_high:.2f} (Need +${min_pullback_high - cur_1m_high:.2f})")
+            return
+
+        if pd.isna(lookback_high) or cur_1m_high < min_pullback_high:
             return
 
         # Check for Scale-In triggers on active Stage 1 positions first:
