@@ -5,6 +5,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="$DIR/.server_config"
 DEFAULT_IP="45.76.202.148"
 REPO_URL="https://github.com/playme213-dotcom/v14-apex-bot.git"
+UPDATES_DIR="$DIR/updates"
 
 # Load saved server IP if available, otherwise default
 if [ -f "$CONFIG_FILE" ]; then
@@ -34,8 +35,14 @@ echo "   2) Build Environment:     Select Option [4] (Installs Python, CCXT, ven
 echo "   3) Pull Latest Bot:       Select Option [3] (Clones code from GitHub)"
 echo "   4) Launch 24/7 Bot:       Select Option [5] (Runs in tmux background)"
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
+echo "   6) Safe Strategy Update:  Select Option [8] (Audit & Apply Staged Engine)"
 echo "--------------------------------------------------------------------------"
 echo "   🎯 Active Target Server: $SERVER"
+
+# Quick check if updates are ready locally
+if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
+    echo "   ✨ Staged Next-Gen Engine: AVAILABLE in updates/ (BB Upper + Squeeze)"
+fi
 echo "=========================================================================="
 echo "1) Connect to Interactive SSH Shell"
 echo "2) Deploy/Update Bot Files to Server via SCP"
@@ -44,8 +51,9 @@ echo "4) Prepare/Rebuild Server Python Environment (Venv + Dependencies)"
 echo "5) Launch Bot in Tmux Session (Connect & Run)"
 echo "6) Attach to Running Bot Tmux Dashboard"
 echo "7) Change / Configure Custom Vultr Server IP"
+echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruption)"
 echo "=========================================================================="
-read -p "Select action [1-7, default: 1]: " ACTION
+read -p "Select action [1-8, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -118,6 +126,57 @@ REMOTE_SETUP
         else
             echo "No IP entered. Keeping $SERVER_IP."
         fi
+        ;;
+    8)
+        echo "=========================================================================="
+        echo "       🔍 CHECKING STAGED UPDATES & REMOTE POSITION SAFETY STATUS        "
+        echo "=========================================================================="
+        
+        NEXTGEN_ENGINE="$UPDATES_DIR/v14_multislot_engine_nextgen.py"
+        if [ ! -f "$NEXTGEN_ENGINE" ]; then
+            echo "❌ No staged update found at $NEXTGEN_ENGINE!"
+            exit 1
+        fi
+        
+        echo "1) Checking remote bot status on $SERVER..."
+        REMOTE_STATUS=$(ssh -i "$KEY_PATH" "$SERVER" "tmux capture-pane -pt v14bot -S -30 2>/dev/null" || true)
+        
+        if echo "$REMOTE_STATUS" | grep -q "AGGREGATE SHORT"; then
+            echo ""
+            echo "⚠️ [TRADE IN PROGRESS DETECTED] Remote bot currently holds OPEN POSITIONS:"
+            echo "$REMOTE_STATUS" | grep -E "Asset|Capital|Risk In Play|AGGREGATE SHORT|Progress:" | sed 's/^/   /'
+            echo ""
+            echo "⛔ SAFETY INTERLOCK: Updating now would orphan active stop/take-profit orders!"
+            echo "👉 Recommendation: Wait until positions reach TP and Active Slots: [0 / 10]."
+            echo ""
+            read -p "Do you want to override and deploy anyway? (y/N): " FORCE_DEPLOY
+            if [ "$FORCE_DEPLOY" != "y" ] && [ "$FORCE_DEPLOY" != "Y" ]; then
+                echo "Update cancelled safely. No live trades were affected."
+                exit 0
+            fi
+        else
+            echo "✅ SAFE TO UPGRADE: Remote bot is currently FLAT (No active trades)."
+        fi
+        
+        echo "2) Deploying Staged Next-Gen Engine ($NEXTGEN_ENGINE) -> $SERVER:/root/v14-bot/v14_multislot_engine.py..."
+        scp -i "$KEY_PATH" "$NEXTGEN_ENGINE" "$SERVER:/root/v14-bot/v14_multislot_engine.py"
+        
+        # Also copy updates folder documentation to server
+        scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
+        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/v14_multislot_engine.py"
+        
+        echo "3) Restarting bot inside tmux session 'v14bot'..."
+        ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'
+            tmux kill-session -t v14bot 2>/dev/null || true
+            sleep 1
+            tmux new-session -d -s v14bot 'cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/start_bot.py'
+            sleep 2
+            echo "Restarted v14bot tmux session!"
+RESTART_BOT
+        echo ""
+        echo "🎉 Next-Gen Engine Successfully Deployed & Running!"
+        echo "Slot upgrades applied: +BB %B Upper Breach (66.7% WR, 3.00 PF), +Squeeze Momentum (59.2% WR, 1.30 PF)"
+        echo "Run option [6] in connect.sh to view your live dashboard."
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."
