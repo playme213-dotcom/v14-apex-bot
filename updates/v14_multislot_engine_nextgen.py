@@ -899,6 +899,7 @@ class V14MultiSlotPortfolioEngine:
 
         while True:
             try:
+                now = time.time()
                 # 1. Real-time Ticker via WebSocket
                 ticker = await self.exchange.watch_ticker(self.market)
                 self.current_price = float(ticker["last"])
@@ -915,7 +916,6 @@ class V14MultiSlotPortfolioEngine:
                 await self.render_terminal_dashboard()
 
                 # 4. Multi-Timeframe bar checks (every 5 seconds)
-                now = time.time()
                 if now - last_mtf_time >= 5.0:
                     last_mtf_time = now
                     d1m = await self.exchange.fetch_ohlcv(self.market, "1m", limit=75)
