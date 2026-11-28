@@ -87,6 +87,7 @@ class StrategySlot:
         self.be_active = False
         self.vol_locked = False
         self.last_exit_time = 0.0
+        self.order_id = None       # Gate.io Exchange Order/Position ID
         self.stop_order_id = None
         self.tp2_order_id = None
         self.proximity_pct = 0.0   # e.g. -15% away, or +100% (Triggered)
@@ -105,6 +106,7 @@ class StrategySlot:
         self.be_active = False
         self.vol_locked = False
         self.last_exit_time = time.time()
+        self.order_id = None       # Gate.io Exchange Order/Position ID
         self.stop_order_id = None
         self.tp2_order_id = None
         self.proximity_pct = 0.0   # e.g. -15% away, or +100% (Triggered)
@@ -399,8 +401,9 @@ class V14MultiSlotPortfolioEngine:
                     tp1_dist = s.entry_price - s.tp1_price
                     curr_progress_pct = (unrealized / (tp1_dist + 1e-9)) * 100.0
                     
+                    id_str = f"ID: {s.order_id}" if s.order_id else "ID: Pending"
                     dash_logger.info(
-                        f"  🟢 [{key}] {s.name:<22} | Size: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
+                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Size: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
                         f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | {sl_check} | {tp_check} | Age: {elapsed:.1f}m"
                     )
         else:
@@ -810,9 +813,12 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"   Targets: TP1 (+{slot.tp1_r}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************\n")
 
+        entry_order_id = f"paper-{int(now)}"
         if not self.dry_run:
             try:
-                await self.exchange.create_order(self.market, "market", "sell", target_qty, params={"reduceOnly": False})
+                order_res = await self.exchange.create_order(self.market, "market", "sell", target_qty, params={"reduceOnly": False})
+                entry_order_id = str(order_res.get("id", ""))
+                dash_logger.info(f"📝 [{slot_key}] Gate.io Market Order Executed! Position Order ID: {entry_order_id}")
             except Exception as e:
                 logger.error(f"Live entry failed: {e}")
                 return
@@ -823,6 +829,7 @@ class V14MultiSlotPortfolioEngine:
         slot.sl_dist = sl_dist
         slot.tp1_price = round(current_price - (slot.tp1_r * sl_dist), 2)
         slot.tp2_price = round(current_price - (slot.tp2_r * sl_dist), 2)
+        slot.order_id = entry_order_id
         slot.size = target_qty
         slot.entry_time = now
         slot.tp1_hit = False
