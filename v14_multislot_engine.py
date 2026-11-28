@@ -866,12 +866,15 @@ class V14MultiSlotPortfolioEngine:
             new_candidates.sort(key=lambda k: self.slots[k].weight, reverse=True)
             chosen_slot = new_candidates[0]
             
-            active_count = len([s for s in self.slots.values() if s.in_position])
-            # Fair partial budget allocation: divides capital across planned concurrent slots
-            assigned_budget_pct = round(1.0 / max(1, active_count + 1), 3)
+            # Slot Dedicated Equity Share:
+            # Each investor is assigned its own dedicated portion of the total equity (e.g. 10% to 15%)
+            # to guarantee that other concurrent signals always have their reserved capital available!
+            slot_config = self.slots[chosen_slot]
+            # Max 20% equity per investor slot allows up to 5 concurrent investors to trade simultaneously
+            investor_equity_share = round(min(0.20, max(0.10, slot_config.risk_pct * 3.0)), 2)
             
-            dash_logger.info(f"🎯 [STAGGERED DISPATCH] {len(new_candidates)} signals in Strike Zone. Selected highest-tier: [{chosen_slot}] (Weight: {self.slots[chosen_slot].weight}).")
-            await self.allocate_and_enter(chosen_slot, current_price, anchor_high, assigned_budget_pct=assigned_budget_pct)
+            dash_logger.info(f"🎯 [STAGGERED DISPATCH] {len(new_candidates)} signals in Strike Zone. Selected highest-tier: [{chosen_slot}] (Weight: {slot_config.weight}, Dedicated Share: {investor_equity_share*100:.0f}%).")
+            await self.allocate_and_enter(chosen_slot, current_price, anchor_high, assigned_budget_pct=investor_equity_share)
         elif new_candidates and entry_cooldown_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(new_candidates)} signals ready ({', '.join(new_candidates[:3])}), pacing entry (10s window: {10.0 - (now - last_any_entry):.1f}s left).")
 
@@ -884,9 +887,8 @@ class V14MultiSlotPortfolioEngine:
             return
 
         now = time.time()
-        active_slots = [s for s in self.slots.values() if s.in_position]
-        num_slots = len(active_slots)
-        assigned_budget_pct = max(0.10, 1.0 / num_slots)
+        # Investor Dedicated Scale-In: Clamped strictly to investor share
+        assigned_budget_pct = round(min(0.20, max(0.10, slot.risk_pct * 3.0)), 2)
         allocated_margin = self.account_equity * assigned_budget_pct
         
         # Calculate full position size at dedicated slot leverage
@@ -948,19 +950,14 @@ class V14MultiSlotPortfolioEngine:
 
         active_slots = [s for s in self.slots.values() if s.in_position]
         
-        # PRE-CALCULATED FAIR PARTIAL BUDGET SIZING:
-        # If assigned_budget_pct is supplied by batch router, use it directly.
-        # Otherwise compute based on active count.
+        # STRICT INVESTOR BUDGET PARTITIONING:
+        # Each investor gets strictly its own dedicated share (default 15% of equity).
+        # It is strictly prohibited from consuming 100% of capital, leaving cash for all other 9 investors!
         if assigned_budget_pct is None:
-            if len(active_slots) == 0:
-                assigned_budget_pct = 1.00  # 100% active budget utilization
-                dash_logger.info(f"🔥 [{slot_key}] SOLO SIGNAL TRIGGERED: Allocating 100% of Active Trading Budget!")
-            else:
-                num_slots = len(active_slots) + 1
-                assigned_budget_pct = max(0.10, 1.0 / num_slots)
-                dash_logger.info(f"⚡ [BUDGET SHARING] New Signal {slot_key} entering: allocated {assigned_budget_pct*100:.0f}% of budget alongside {len(active_slots)} active trade(s).")
+            assigned_budget_pct = round(min(0.20, max(0.10, slot.risk_pct * 3.0)), 2)
+            dash_logger.info(f"⚡ [INVESTOR ALLOCATION] Signal {slot_key} assigned dedicated {assigned_budget_pct*100:.0f}% share of equity.")
         else:
-            dash_logger.info(f"⚡ [BATCH BUDGET ALLOCATION] Signal {slot_key} assigned {assigned_budget_pct*100:.1f}% partial share of portfolio.")
+            dash_logger.info(f"⚡ [INVESTOR ALLOCATION] Signal {slot_key} assigned dedicated {assigned_budget_pct*100:.1f}% share of equity.")
 
         # Dynamic Stop Loss Anchor: Minimum 1.2x 1H ATR ($0.60+) breathing room to prevent instant fill slippage stop outs
         min_breathing_room = max(0.60, 1.2 * self.macro_atr_1h)
