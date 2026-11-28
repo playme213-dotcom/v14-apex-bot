@@ -207,24 +207,24 @@ class V14MultiSlotPortfolioEngine:
         await self.cleanup_all_exchange_triggers()
         await self.sync_existing_positions_on_startup()
 
-    async def cleanup_all_exchange_triggers(self):
-        """Cancel any lingering or orphan conditional trigger orders on Gate.io from past runs."""
+    async def cleanup_all_exchange_triggers(self, keep_order_id: str = None):
+        """Cancel all unauthorized, stale, or orphan conditional trigger orders on Gate.io.
+        Ensures NO stray orders can ever interfere with active or closing trades."""
         if self.dry_run:
             return
         try:
-            # Query and cancel all active price_orders for SOL_USDT
             open_triggers = await self.exchange.fetch_open_orders(self.market, params={"trigger": True})
             for o in open_triggers:
-                oid = o.get("id")
-                if oid:
+                oid = str(o.get("id", ""))
+                # If keep_order_id is specified (the active Broker Emergency Stop), preserve it; cancel everything else
+                if oid and (keep_order_id is None or oid != str(keep_order_id)):
                     try:
                         await self.exchange.cancel_order(oid, self.market, params={"trigger": True})
-                        dash_logger.info(f"🧹 [STARTUP TRIGGER CLEANUP] Cancelled orphan conditional order on Gate.io (ID: {oid})")
+                        dash_logger.info(f"🧹 [EXCHANGE ORDER SWEEPER] Cancelled stale/orphan trigger order on Gate.io (ID: {oid})")
                     except Exception:
                         pass
-            dash_logger.info("✅ [STARTUP TRIGGER CLEANUP] Exchange conditional order book is clean.")
         except Exception as e:
-            logger.warning(f"Could not fetch/clean trigger orders on startup: {e}")
+            logger.warning(f"Error sweeping exchange trigger orders: {e}")
 
     async def sync_existing_positions_on_startup(self):
         """Scan Gate.io on startup for already-open positions and adopt them into the slot manager."""
@@ -483,16 +483,12 @@ class V14MultiSlotPortfolioEngine:
                 (+2.0x 1H ATR). Protects 100% of your capital 24/7 even if the bot or internet goes offline!"""
         active_slots = [s for s in self.slots.values() if s.in_position and s.size > 0]
         
-        # When all positions close: Clean up exchange emergency stop
+        # When all positions close: Run complete sweep to ensure 100% clean slate on Gate.io
         if not active_slots:
-            if self.master_stop_order_id and not self.dry_run:
-                try:
-                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
-                    dash_logger.info(f"🧹 [EMERGENCY SHIELD CLEANUP] Flat position. Cancelled Gate.io stop order (ID: {self.master_stop_order_id})")
-                except Exception:
-                    pass
+            await self.cleanup_all_exchange_triggers()
             self.master_stop_order_id = None
             self.master_stop_price = 0.0
+            dash_logger.info("🧹 [BROKER LEDGER] All slots flat. Exchange order book swept clean.")
             return
 
         total_open_qty = round(sum(s.size for s in active_slots), 2)
@@ -507,13 +503,9 @@ class V14MultiSlotPortfolioEngine:
         emergency_shield_sl = round(self.current_price + max(1.00, 2.0 * self.macro_atr_1h), 2)
         
         if not self.dry_run:
-            # Cancel old emergency stop before arming updated size/price
-            if self.master_stop_order_id:
-                try:
-                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
-                except Exception:
-                    pass
-                self.master_stop_order_id = None
+            # Full Sweep: Purge ALL trigger orders before arming the new single authorized emergency shield
+            await self.cleanup_all_exchange_triggers()
+            self.master_stop_order_id = None
 
             # Brief delay to guarantee entry order is fully matched in Gate.io book
             await asyncio.sleep(2.0)
