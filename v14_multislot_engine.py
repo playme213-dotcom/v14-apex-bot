@@ -30,7 +30,7 @@ API_SECRET = os.getenv("GATE_API_SECRET", "")
 DRY_RUN = os.getenv("DRY_RUN", "true").lower() in ("true", "1", "yes")
 MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
-BASE_LEVERAGE = int(os.getenv("LEVERAGE", "3"))
+BASE_LEVERAGE = int(os.getenv("LEVERAGE", "5"))
 
 # Risk Budget Settings
 MAX_PORTFOLIO_RISK_PCT = 0.14  # Max 14% total capital at risk across all slots
@@ -193,8 +193,8 @@ class V14MultiSlotPortfolioEngine:
         
         # Explicitly configure 5x ISOLATED leverage on Gate.io
         try:
-            await self.exchange.set_leverage(5, self.market, params={"marginMode": "isolated"})
-            dash_logger.info("🛡️ [EXCHANGE MARGIN CONFIG] Successfully configured 5x ISOLATED leverage on Gate.io!")
+            await self.exchange.set_leverage(self.base_leverage, self.market, params={"marginMode": "isolated"})
+            dash_logger.info(f"🛡️ [EXCHANGE MARGIN CONFIG] Successfully configured {self.base_leverage}x ISOLATED leverage on Gate.io!")
         except Exception as e:
             dash_logger.warning(f"⚠️ [EXCHANGE MARGIN CONFIG] Could not set 5x isolated on exchange: {e}")
         await self.update_account_balance()

@@ -30,7 +30,7 @@ API_SECRET = os.getenv("GATE_API_SECRET", "")
 DRY_RUN = os.getenv("DRY_RUN", "true").lower() in ("true", "1", "yes")
 MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
-BASE_LEVERAGE = int(os.getenv("LEVERAGE", "3"))
+BASE_LEVERAGE = int(os.getenv("LEVERAGE", "5"))
 
 # Risk Budget Settings
 MAX_PORTFOLIO_RISK_PCT = 0.14  # Max 14% total capital at risk across all slots
