@@ -117,3 +117,38 @@ You can control the entire deployment, environment, and trading session locally 
   - Extend the 10-slot multi-slot engine to scan both `SOL/USDT` and `BTC/USDT` or `ETH/USDT` concurrently while sharing the master risk budget.
 - [ ] **Phase 4: SQLite Trade Journaling & Web UI:**
   - Automatically log all executed fills, slippage, and hold durations to a local SQLite database with a lightweight local web dashboard.
+
+---
+
+## 7. Vultr Cheapest Deployment Guide ($3.50 – $6.00 / month)
+
+To run this bot 24/7 with 99.99% uptime for the absolute lowest cost, follow these exact settings when launching an instance on [Vultr](https://www.vultr.com):
+
+### Recommended Server Specs:
+| Option | Setting | Details / Reason |
+| :--- | :--- | :--- |
+| **Server Type** | **Cloud Compute - Shared CPU** | High performance shared vCPU is more than enough for CCXT WebSocket streaming. |
+| **CPU Plan** | **Regular Cloud Compute ($3.50 - $6.00/mo)** | Select the 1 vCPU, 1 GB RAM, 25-32 GB NVMe SSD tier. |
+| **Location** | **Tokyo, Singapore, or Frankfurt** | Choose Tokyo/Singapore for lowest network latency to Gate.io trading servers. |
+| **Operating System** | **Ubuntu 24.04 LTS (x64)** | Clean, modern Linux kernel compatible with all libraries. |
+| **Additional Features** | **IPv4 Only (Default)** | Disable Auto Backups to save $1.20/mo (since your code & tests are already saved to GitHub). |
+
+### 3-Step Setup on a Brand-New Vultr Server:
+
+1. **Copy your SSH Public Key to the Server:**
+   ```bash
+   ssh-copy-id -i ~/Desktop/vultr/id_rsa_key root@<YOUR_NEW_VULTR_IP>
+   ```
+
+2. **Run One-Click Environment Setup:**
+   Run `connect.sh` on your desktop:
+   ```bash
+   ~/Desktop/vultr/connect.sh
+   ```
+   - Select **Option 3** (Prepare/Rebuild Server Python Environment).
+   - Select **Option 2** (Deploy Bot Files).
+
+3. **Launch & Detach (24/7 Autonomous Running):**
+   - Select **Option 4** (Launch Bot in Tmux Session).
+   - Enter your Gate.io API keys when prompted.
+   - Press `Ctrl + B`, release, then press `D` to detach.
