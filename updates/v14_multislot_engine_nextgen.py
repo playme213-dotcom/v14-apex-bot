@@ -47,7 +47,7 @@ SETTLE = os.getenv("SETTLE", "usdt")
 BASE_LEVERAGE = int(os.getenv("LEVERAGE", "5"))
 
 # Risk Budget Settings
-MAX_PORTFOLIO_RISK_PCT = 0.14  # Max 14% total capital at risk across all slots
+MAX_PORTFOLIO_RISK_PCT = 0.25  # Max 25% total capital at risk across all slots (supports concurrent probe + full slots)
 BASE_RISK_PER_SLOT = 0.035      # 3.5% default risk per slot
 
 # Logging setup
@@ -986,6 +986,14 @@ class V14MultiSlotPortfolioEngine:
         entry_cooldown_active = (now - last_any_entry) < 10.0
 
         new_candidates = [k for k in candidates if not self.slots[k].in_position]
+        active_slots_in_play = [s for s in self.slots.values() if s.in_position]
+        current_risk_in_play = sum(s.risk_pct for s in active_slots_in_play)
+        
+        # Check if portfolio risk ceiling is reached (except when 10th slot activates to sweep remaining margin)
+        if new_candidates and current_risk_in_play >= MAX_PORTFOLIO_RISK_PCT and len(active_slots_in_play) < 9:
+            dash_logger.info(f"⏸️ [PORTFOLIO RISK CEILING] Current Risk in play ({current_risk_in_play*100:.1f}%) reaches max ({MAX_PORTFOLIO_RISK_PCT*100:.1f}%). Pacing candidates ({', '.join(new_candidates[:3])}).")
+            new_candidates = []
+
         if new_candidates and not entry_cooldown_active:
             # Sort by weight (highest priority first: APEX_CONF: 70, ELDER_RAY: 60, etc.)
             new_candidates.sort(key=lambda k: self.slots[k].weight, reverse=True)
