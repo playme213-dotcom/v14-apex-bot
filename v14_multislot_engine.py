@@ -584,24 +584,42 @@ class V14MultiSlotPortfolioEngine:
         # Ledger Protection Check: Verify against total active ledger
         active_investors = [s for s in self.slots.values() if s.in_position and s.key != slot.key]
         protected_shares_sum = round(sum(s.size for s in active_investors), 2)
-        
-        realized_usd = (slot.entry_price - self.current_price) * investor_share
+        is_last_investor = (len(active_investors) == 0)
+
+        # FINAL INVESTOR RECONCILIATION:
+        # If this is the last investor standing, query the live exchange position directly
+        # to wipe out any 0.01 fractional rounding dust so no micro-residue is left open!
+        exec_qty = investor_share
+        if is_last_investor and not self.dry_run:
+            try:
+                live_positions = await self.exchange.fetch_positions([self.market])
+                for p in live_positions:
+                    if p.get("symbol") == self.market:
+                        live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
+                        if live_contracts > 0:
+                            exec_qty = round(live_contracts, 2)
+                            break
+            except Exception:
+                pass
+
+        realized_usd = (slot.entry_price - self.current_price) * exec_qty
         realized_pct = ((slot.entry_price - self.current_price) / slot.entry_price) * slot.max_lev * 100.0
         self.total_realized_pnl += realized_usd
         self.total_closed_trades += 1
         if realized_usd > 0:
             self.total_win_trades += 1
 
+        last_tag = " (FINAL INVESTOR - FLUSHING COMPLETE POSITION)" if is_last_investor else f" | Protected Peer Shares: {protected_shares_sum:.2f} SOL"
         dash_logger.info(
-            f"💵 [BROKER LEDGER] Investor [{slot.key}] Exiting ({reason}) | "
-            f"Liquidating Dedicated Share: {investor_share:.2f} SOL | Protected Peer Shares: {protected_shares_sum:.2f} SOL | "
+            f"💵 [BROKER LEDGER] Investor [{slot.key}] Exiting ({reason}){last_tag} | "
+            f"Liquidating Share: {exec_qty:.2f} SOL | "
             f"Realized PnL: {realized_pct:+.2f}% (${realized_usd:+.2f}) | Cumulative: ${self.total_realized_pnl:+.2f}"
         )
 
         if not self.dry_run:
             try:
-                # Strictly exit ONLY this investor's share
-                await self.exchange.create_order(self.market, "market", "buy", investor_share, params={"reduceOnly": True})
+                # Strictly exit this investor's share (or exact live position if last investor)
+                await self.exchange.create_order(self.market, "market", "buy", exec_qty, params={"reduceOnly": True})
             except Exception as e:
                 logger.error(f"Broker error liquidating investor share [{slot.key}]: {e}")
         
