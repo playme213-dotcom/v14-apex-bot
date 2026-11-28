@@ -1012,9 +1012,17 @@ class V14MultiSlotPortfolioEngine:
             return
 
         now = time.time()
-        # Investor Dedicated Scale-In: Clamped strictly to investor share
-        assigned_budget_pct = round(min(0.20, max(0.10, slot.risk_pct * 3.0)), 2)
-        allocated_margin = self.account_equity * assigned_budget_pct
+        # Investor Dedicated Scale-In: Clamped strictly to investor share (or 95% remaining if 10th slot)
+        peer_active = [s for s in self.slots.values() if s.in_position and s.key != slot_key]
+        if len(peer_active) == 9:
+            remaining_margin = max(0.0, self.free_margin)
+            if remaining_margin <= 0 or remaining_margin >= self.account_equity:
+                used_margin = sum((s.size * s.entry_price) / s.max_lev for s in peer_active)
+                remaining_margin = max(1.0, self.account_equity - used_margin)
+            allocated_margin = round(remaining_margin * 0.95, 2)
+        else:
+            assigned_budget_pct = round(min(0.20, max(0.10, slot.risk_pct * 3.0)), 2)
+            allocated_margin = self.account_equity * assigned_budget_pct
         
         # Calculate full position size at dedicated slot leverage
         max_safe_notional = allocated_margin * slot.max_lev * 0.90
@@ -1074,15 +1082,34 @@ class V14MultiSlotPortfolioEngine:
             return
 
         active_slots = [s for s in self.slots.values() if s.in_position]
+        active_count = len(active_slots)
         
-        # STRICT INVESTOR BUDGET PARTITIONING:
-        # Each investor gets strictly its own dedicated share (default 15% of equity).
-        # It is strictly prohibited from consuming 100% of capital, leaving cash for all other 9 investors!
-        if assigned_budget_pct is None:
-            assigned_budget_pct = round(min(0.20, max(0.10, slot.risk_pct * 3.0)), 2)
-            dash_logger.info(f"⚡ [INVESTOR ALLOCATION] Signal {slot_key} assigned dedicated {assigned_budget_pct*100:.0f}% share of equity.")
+        # 10th SLOT SPECIAL MARGIN RULE:
+        # If 9 slots are currently in position and the 10th slot triggers, calculate and allocate
+        # 95% of the remaining available free margin to prevent fixed margin calculation errors!
+        is_10th_slot = (active_count == 9)
+        
+        if is_10th_slot:
+            # Query latest live balance to get accurate free margin if on live exchange
+            remaining_margin = max(0.0, self.free_margin)
+            # Fallback estimation if free_margin is not reported
+            if remaining_margin <= 0 or remaining_margin >= self.account_equity:
+                used_margin = sum((s.size * s.entry_price) / s.max_lev for s in active_slots)
+                remaining_margin = max(1.0, self.account_equity - used_margin)
+            
+            allocated_margin = round(remaining_margin * 0.95, 2)
+            assigned_budget_pct = round(allocated_margin / (self.account_equity + 1e-9), 3)
+            dash_logger.info("**************************************************************************")
+            dash_logger.info(f"⚡ [10TH SLOT 95% MARGIN SWEEP] 9 slots currently trading! Allocating 95% of remaining margin (${allocated_margin:.2f} of ${remaining_margin:.2f} free) to final slot [{slot_key}] to prevent fixed margin order errors!")
+            dash_logger.info("**************************************************************************")
         else:
-            dash_logger.info(f"⚡ [INVESTOR ALLOCATION] Signal {slot_key} assigned dedicated {assigned_budget_pct*100:.1f}% share of equity.")
+            # STRICT INVESTOR BUDGET PARTITIONING (Slots 1 to 9):
+            # Each investor gets strictly its own dedicated share (default 10% to 18% of equity).
+            if assigned_budget_pct is None:
+                assigned_budget_pct = round(min(0.20, max(0.10, slot.risk_pct * 3.0)), 2)
+                dash_logger.info(f"⚡ [INVESTOR ALLOCATION] Signal {slot_key} assigned dedicated {assigned_budget_pct*100:.0f}% share of equity.")
+            else:
+                dash_logger.info(f"⚡ [INVESTOR ALLOCATION] Signal {slot_key} assigned dedicated {assigned_budget_pct*100:.1f}% share of equity.")
 
         # Dynamic Stop Loss Anchor: Minimum 1.2x 1H ATR ($0.60+) breathing room to prevent instant fill slippage stop outs
         min_breathing_room = max(0.60, 1.2 * self.macro_atr_1h)
@@ -1104,8 +1131,9 @@ class V14MultiSlotPortfolioEngine:
             stage_name = f"Stage 2 ({slot.max_lev}x Full Conviction)"
 
         # EXACT NOTIONAL & RISK SIZING (5x Isolated Math):
-        # 1. Allocated margin from portfolio equity
-        allocated_margin = self.account_equity * assigned_budget_pct
+        # 1. Allocated margin from portfolio equity (or 95% remaining margin for 10th slot)
+        if not is_10th_slot:
+            allocated_margin = self.account_equity * assigned_budget_pct
         # 2. Maximum safe notional at effective leverage (clamped to 90% to guarantee isolated margin buffer)
         max_safe_notional = allocated_margin * effective_lev * 0.90
         # 3. Dollar risk at Stop Loss (e.g. slot.risk_pct on allocated margin)
