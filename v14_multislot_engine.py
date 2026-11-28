@@ -175,6 +175,9 @@ class V14MultiSlotPortfolioEngine:
         self.total_closed_trades = 0
         self.total_win_trades = 0
         self.last_dash_time = 0.0
+        # Master Position Protection (Exchange-Side Safety Umbrella)
+        self.master_stop_order_id = None
+        self.master_stop_price = 0.0
         # Engine build / file modification timestamp
         try:
             self.file_path = os.path.abspath(__file__)
@@ -239,7 +242,7 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info("**************************************************************************\n")
                 
                 # Place backup protective orders on Gate for this existing position
-                await self.place_exchange_protective_orders(primary_slot)
+                await self.rearm_exchange_master_stop_loss()
             else:
                 dash_logger.info("ℹ️ [STARTUP SYNC] No existing open positions found on Gate.io. Clean start.")
         except Exception as e:
@@ -376,10 +379,11 @@ class V14MultiSlotPortfolioEngine:
             total_unrealized_usd = (avg_entry - self.current_price) * total_open_qty
             tot_pnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
             dash_logger.info("------------------------ [ACTIVE POSITION MONITOR] -----------------------")
+            master_sl_label = f"${self.master_stop_price:.2f} (ID: {self.master_stop_order_id})" if self.master_stop_order_id else "None"
             dash_logger.info(
                 f"  📊 AGGREGATE SHORT: {total_open_qty:.2f} SOL | Avg Entry: ${avg_entry:.2f} | "
                 f"Unrealized PnL: {tot_pnl_pct:+.2f}% (${total_unrealized_usd:+.2f}) | "
-                f"Mark Price: ${self.current_price:.2f}"
+                f"Mark Price: ${self.current_price:.2f} | Master SL: {master_sl_label}"
             )
         else:
             dash_logger.info("------------------------ [ACTIVE POSITION MONITOR] -----------------------")
@@ -395,19 +399,14 @@ class V14MultiSlotPortfolioEngine:
                     elapsed = (now - s.entry_time) / 60.0
                     pos_notional = s.size * self.current_price
                     
-                    # Safety Checklist: verifies whether conditional SL & TP orders are registered on exchange
-                    sl_check = f"✅ SL ARMED (${s.sl_price:.2f})" if s.stop_order_id else "❌ NO SL ORDER"
-                    tp_check = f"✅ TP ARMED (${s.tp2_price:.2f})" if s.tp2_order_id else "❌ NO TP ORDER"
-                    
-                    tp1_label = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
-                    tp1_dist = s.entry_price - s.tp1_price
-                    curr_progress_pct = (unrealized / (tp1_dist + 1e-9)) * 100.0
-                    
+                    # Investor Share & TP/SL Target Display
+                    master_check = f"🛡️ Master SL: ${self.master_stop_price:.2f}" if self.master_stop_order_id else "⏳ Arming SL"
+                    tp1_status = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
                     id_str = f"ID: {s.order_id}" if s.order_id else "ID: Pending"
                     stage_str = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev}x FULL"
                     dash_logger.info(
-                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Stage: {stage_str} | Size: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
-                        f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | {sl_check} | {tp_check} | Age: {elapsed:.1f}m"
+                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Stage: {stage_str} | Share: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
+                        f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | SL: ${s.sl_price:.2f} | TP1: {tp1_status} | TP2: ${s.tp2_price:.2f} | Age: {elapsed:.1f}m"
                     )
         else:
             dash_logger.info("  🛡️ NO ACTIVE POSITIONS (All 10 slots standby, cash margin 100% liquid)")
@@ -435,28 +434,90 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info("==========================================================================")
 
     async def reconcile_active_order_status(self):
-        """ID-based order tracking: Polls Gate.io to verify if conditional orders fired on exchange."""
+        """ID-based order tracking: Polls Gate.io to verify if conditional Master SL fired on exchange."""
+        if self.dry_run or not self.master_stop_order_id:
+            return
+        try:
+            o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                'settle': self.settle,
+                'order_id': str(self.master_stop_order_id)
+            })
+            order_status = o.get('status')
+            if order_status in ('finished', 'triggered'):
+                dash_logger.info(f"🚨 [MASTER SL TRIGGERED] Exchange Master Stop Loss Order {self.master_stop_order_id} TRIGGERED on Gate.io! Liquidating all slots.")
+                self.master_stop_order_id = None
+                for key, s in self.slots.items():
+                    if s.in_position:
+                        s.reset()
+        except Exception:
+            pass
+
+    async def rearm_exchange_master_stop_loss(self):
+        """Arms/updates the single Master Conditional Stop Loss order on Gate.io covering total merged position."""
         if self.dry_run:
             return
-        for key, s in self.slots.items():
-            if not s.in_position or not s.stop_order_id:
-                continue
+
+        active_slots = [s for s in self.slots.values() if s.in_position and s.size > 0]
+        if not active_slots:
+            if self.master_stop_order_id:
+                try:
+                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
+                    dash_logger.info(f"🧹 [MASTER SL CLEANUP] All slots flat. Master Stop Cancelled (ID: {self.master_stop_order_id})")
+                except Exception:
+                    pass
+                self.master_stop_order_id = None
+                self.master_stop_price = 0.0
+            return
+
+        total_open_qty = round(sum(s.size for s in active_slots), 2)
+        # Conservative Master Stop: highest SL among active slots ensures premature wipeout doesn't occur,
+        # while individual investor slots manage their exact tighter SLs via zero-latency tick router
+        highest_sl = round(max(s.sl_price for s in active_slots), 2)
+
+        # Cancel previous master SL if price or size changed
+        if self.master_stop_order_id:
             try:
-                # Query trigger order state by ID
-                o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
-                    'settle': self.settle,
-                    'order_id': str(s.stop_order_id)
-                })
-                order_status = o.get('status')
-                if order_status in ('finished', 'triggered'):
-                    dash_logger.info(f"⚡ [ID RECONCILIATION] SL Order {s.stop_order_id} TRIGGERED on Gate.io! Closing slot [{key}].")
-                    await self.close_slot(s)
+                await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
             except Exception:
                 pass
+            self.master_stop_order_id = None
+
+        await asyncio.sleep(0.5)
+
+        try:
+            sl_params = {
+                "stopLossPrice": highest_sl,
+                "close": True,
+                "price_type": 0  # 0: deal price
+            }
+            sl_res = await self.exchange.create_order(
+                self.market, "market", "buy", total_open_qty, params=sl_params
+            )
+            self.master_stop_order_id = sl_res.get("id")
+            self.master_stop_price = highest_sl
+            dash_logger.info(f"🛡️ [EXCHANGE MASTER SL ARMED] Total Merged Position: {total_open_qty} SOL | Master SL: ${highest_sl:.2f} (ID: {self.master_stop_order_id})")
+        except Exception as e:
+            logger.warning(f"Failed placing exchange master conditional SL: {e}")
 
     async def manage_slot_exits(self, tick_price: float):
-        """Zero-latency tick monitor for active slots with ID-based trigger tracking."""
-        for key, s in self.slots.items():
+        """Zero-latency tick monitor: Each signal acts as an independent investor in the merged trade.
+        When an individual signal hits its TP1, TP2, BE, or SL, it removes ONLY its own allocated share."""
+        active_slots = [s for s in self.slots.values() if s.in_position]
+        if not active_slots:
+            return
+
+        # 1. Check Master Stop Loss Ceiling across total position
+        if self.master_stop_price > 0 and tick_price >= self.master_stop_price:
+            dash_logger.info(f"🛑 [MASTER STOP LOSS TRIGGERED] Tick ${tick_price:.2f} breached Master SL ${self.master_stop_price:.2f}!")
+            for key, s in list(self.slots.items()):
+                if s.in_position:
+                    await self.close_slot(s, reason="MASTER_SL")
+            await self.rearm_exchange_master_stop_loss()
+            return
+
+        # 2. Check Each Investor Signal's Independent Exits
+        need_master_rearm = False
+        for key, s in list(self.slots.items()):
             if not s.in_position:
                 continue
 
@@ -464,107 +525,58 @@ class V14MultiSlotPortfolioEngine:
             cur_time = time.time()
             elapsed_mins = (cur_time - s.entry_time) / 60.0
 
-            # Breakeven Ratchet
+            # Breakeven Ratchet for this specific investor share
             if not s.be_active and tick_price <= (s.entry_price - (s.be_r * s.sl_dist)):
                 s.sl_price = min(s.sl_price, s.entry_price)
                 s.be_active = True
-                dash_logger.info(f"🎯 [{key}] BE RATCHET ACTIVATED! Price ${tick_price:.2f} reached {s.be_r}R threshold. SL locked at ${s.sl_price:.2f}")
+                dash_logger.info(f"🎯 [{key}] INVESTOR BE RATCHET: Share {s.size:.2f} SOL locked at ${s.sl_price:.2f} (Reached +{s.be_r}R)")
+                need_master_rearm = True
 
-            # Stop Loss
+            # Individual Investor Stop Loss (Removes ONLY its own size)
             if tick_price >= s.sl_price:
-                dash_logger.info(f"🛑 [{key}] STOP LOSS HIT! Exit at ${tick_price:.2f} (SL: ${s.sl_price:.2f})")
-                await self.close_slot(s)
+                dash_logger.info(f"🛑 [{key}] INVESTOR STOP LOSS HIT: Price ${tick_price:.2f} >= SL ${s.sl_price:.2f}. Liquidating share of {s.size:.2f} SOL.")
+                await self.close_slot(s, reason="SL")
+                need_master_rearm = True
                 continue
 
-            # TP1 Scale Out (25% scale out on multi-slot)
+            # Individual Investor TP1 Partial Scale Out (25% of this investor's share)
             if not s.tp1_hit and tick_price <= s.tp1_price:
                 scale_qty = round(s.size * 0.25, 2)
-                partial_realized_usd = (s.entry_price - tick_price) * scale_qty
-                self.total_realized_pnl += partial_realized_usd
-                dash_logger.info(f"💰 [{key}] TP1 HIT! Scaling out 25% ({scale_qty} SOL) at ${tick_price:.2f} | Partial PnL: +${partial_realized_usd:.2f}")
-                if scale_qty > 0 and not self.dry_run:
-                    try:
-                        await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
-                    except Exception as e:
-                        logger.error(f"TP1 order error: {e}")
-                s.size -= scale_qty
-                s.tp1_hit = True
-                s.be_active = True
-                s.sl_price = s.entry_price - 0.50 * s.sl_dist
+                if scale_qty > 0:
+                    partial_realized_usd = (s.entry_price - tick_price) * scale_qty
+                    self.total_realized_pnl += partial_realized_usd
+                    dash_logger.info(f"💰 [{key}] INVESTOR TP1 HIT! Scaling out 25% of share ({scale_qty} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
+                    if not self.dry_run:
+                        try:
+                            await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
+                        except Exception as e:
+                            logger.error(f"[{key}] TP1 order error: {e}")
+                    s.size = round(s.size - scale_qty, 2)
+                    s.tp1_hit = True
+                    s.be_active = True
+                    s.sl_price = round(s.entry_price - 0.50 * s.sl_dist, 2)
+                    need_master_rearm = True
 
-            # TP2 Full Target
+            # Individual Investor TP2 Full Target Runner (Removes remainder of this investor's share)
             elif tick_price <= s.tp2_price:
-                dash_logger.info(f"🏆 [{key}] TP2 RUNNER HIT! Full target reached at ${tick_price:.2f} <= ${s.tp2_price:.2f}")
-                await self.close_slot(s)
+                dash_logger.info(f"🏆 [{key}] INVESTOR TP2 RUNNER HIT! Full target reached at ${tick_price:.2f} <= ${s.tp2_price:.2f}. Liquidating remaining share.")
+                await self.close_slot(s, reason="TP2")
+                need_master_rearm = True
                 continue
 
-            # Stagnation Time Stop (4 hours)
+            # Stagnation Time Stop (4 hours without TP1)
             elif elapsed_mins >= 240.0 and not s.tp1_hit:
-                dash_logger.info(f"⏰ [{key}] TIME STOP! 240 mins elapsed without TP1. Closing.")
-                await self.close_slot(s)
+                dash_logger.info(f"⏰ [{key}] INVESTOR TIME STOP: 240 mins elapsed without TP1. Closing investor share.")
+                await self.close_slot(s, reason="TIME_STOP")
+                need_master_rearm = True
                 continue
 
-    async def place_exchange_protective_orders(self, slot: StrategySlot):
-        """Places exchange-side native conditional trigger orders (when price touches threshold -> market exit)."""
-        if self.dry_run:
-            return
-        # Brief pause to ensure entry position has settled on Gate.io exchange book
-        await asyncio.sleep(1.0)
-        
-        # 1. Exchange-Side Conditional Stop Loss: When mark price >= sl_price -> Market Buy to close short
-        try:
-            sl_params = {
-                "stopLossPrice": slot.sl_price,
-                "close": True,
-                "price_type": 0  # 0: latest deal price (triggers instantly on price touch)
-            }
-            sl_res = await self.exchange.create_order(
-                self.market, "market", "buy", slot.size, params=sl_params
-            )
-            slot.stop_order_id = sl_res.get("id")
-            dash_logger.info(f"🛡️ [{slot.key}] Conditional Market SL armed on Gate.io: Exit if price touches >= ${slot.sl_price:.2f} (ID: {slot.stop_order_id})")
-        except Exception as e:
-            logger.warning(f"Failed placing exchange conditional SL for {slot.key}: {e}")
+        if need_master_rearm:
+            await self.rearm_exchange_master_stop_loss()
 
-        # 2. Exchange-Side Conditional Take Profit: When mark price <= tp2_price -> Market Buy to close short
-        try:
-            tp_params = {
-                "takeProfitPrice": slot.tp2_price,
-                "close": True,
-                "price_type": 0  # 0: latest deal price
-            }
-            tp_res = await self.exchange.create_order(
-                self.market, "market", "buy", slot.size, params=tp_params
-            )
-            slot.tp2_order_id = tp_res.get("id")
-            dash_logger.info(f"🎯 [{slot.key}] Conditional Market TP armed on Gate.io: Exit if price touches <= ${slot.tp2_price:.2f} (ID: {slot.tp2_order_id})")
-        except Exception as e:
-            logger.warning(f"Failed placing exchange conditional TP for {slot.key}: {e}")
-
-    async def cancel_exchange_protective_orders(self, slot: StrategySlot):
-        """Clean up exchange-side conditional orders upon trade exit using ID-based trigger cancellation."""
-        if self.dry_run:
-            return
-        if slot.stop_order_id:
-            try:
-                await self.exchange.cancel_order(slot.stop_order_id, self.market, params={"trigger": True})
-                dash_logger.info(f"🧹 [{slot.key}] Exchange Stop Loss Order cancelled (ID: {slot.stop_order_id})")
-                slot.stop_order_id = None
-            except Exception as e:
-                pass
-        if slot.tp2_order_id:
-            try:
-                await self.exchange.cancel_order(slot.tp2_order_id, self.market, params={"trigger": True})
-                dash_logger.info(f"🧹 [{slot.key}] Exchange Take Profit Order cancelled (ID: {slot.tp2_order_id})")
-                slot.tp2_order_id = None
-            except Exception as e:
-                pass
-
-    async def close_slot(self, slot: StrategySlot):
-        """Execute market close for a specific slot and record realized PnL."""
-        await self.cancel_exchange_protective_orders(slot)
+    async def close_slot(self, slot: StrategySlot, reason: str = "MANUAL"):
+        """Liquidates ONLY this signal's dedicated investor share from the merged position."""
         if slot.size > 0:
-            # Calculate realized PnL on close
             realized_usd = (slot.entry_price - self.current_price) * slot.size
             realized_pct = ((slot.entry_price - self.current_price) / slot.entry_price) * slot.max_lev * 100.0
             self.total_realized_pnl += realized_usd
@@ -572,13 +584,13 @@ class V14MultiSlotPortfolioEngine:
             if realized_usd > 0:
                 self.total_win_trades += 1
 
-            dash_logger.info(f"💵 [{slot.key}] CLOSED: Realized PnL: {realized_pct:+.2f}% (${realized_usd:+.2f}) | Total Realized: ${self.total_realized_pnl:+.2f}")
+            dash_logger.info(f"💵 [{slot.key}] INVESTOR SHARE CLOSED ({reason}): Size: {slot.size:.2f} SOL | Realized: {realized_pct:+.2f}% (${realized_usd:+.2f}) | Cumulative PnL: ${self.total_realized_pnl:+.2f}")
 
             if not self.dry_run:
                 try:
                     await self.exchange.create_order(self.market, "market", "buy", slot.size, params={"reduceOnly": True})
                 except Exception as e:
-                    logger.error(f"Error closing slot {slot.key}: {e}")
+                    logger.error(f"Error liquidating investor share for {slot.key}: {e}")
         slot.reset()
 
     async def evaluate_and_route_signals(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame, df_15m: pd.DataFrame):
@@ -830,9 +842,8 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_price = round(slot.entry_price - (slot.tp1_r * slot.sl_dist), 2)
         slot.tp2_price = round(slot.entry_price - (slot.tp2_r * slot.sl_dist), 2)
         
-        # Re-arm exchange-side protective orders with new total quantity
-        await self.cancel_exchange_protective_orders(slot)
-        await self.place_exchange_protective_orders(slot)
+        # Re-arm exchange-side Master Stop Loss with updated total merged position size
+        await self.rearm_exchange_master_stop_loss()
 
     async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float, assigned_budget_pct: float = None):
         slot = self.slots[slot_key]
@@ -934,7 +945,7 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_time = now
         slot.tp1_hit = False
         slot.be_active = False
-        await self.place_exchange_protective_orders(slot)
+        await self.rearm_exchange_master_stop_loss()
 
     async def run(self):
         await self.init()
