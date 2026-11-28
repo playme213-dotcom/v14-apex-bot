@@ -179,6 +179,13 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"   Slots: {len(self.slots)} Concurrent Independent Engines | Max Budget Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
         dash_logger.info("==========================================================================")
         await self.exchange.load_markets()
+        
+        # Explicitly configure 5x ISOLATED leverage on Gate.io
+        try:
+            await self.exchange.set_leverage(5, self.market, params={'marginMode': 'isolated'})
+            dash_logger.info('🛡️ [EXCHANGE MARGIN CONFIG] Successfully configured 5x ISOLATED leverage on Gate.io!')
+        except Exception as e:
+            dash_logger.warning(f'⚠️ [EXCHANGE MARGIN CONFIG] Could not set 5x isolated on exchange: {e}')
         await self.update_account_balance()
         await self.update_macro_gates()
         await self.sync_existing_positions_on_startup()
