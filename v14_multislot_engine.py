@@ -167,6 +167,9 @@ class V14MultiSlotPortfolioEngine:
         self.macro_pass = False
         self.macro_atr_1h = 0.50
         self.macro_hold_reasons = []
+        self.total_realized_pnl = 0.0  # Cumulative Realized PnL ($)
+        self.total_closed_trades = 0
+        self.total_win_trades = 0
         self.last_dash_time = 0.0
 
     async def init(self):
@@ -324,9 +327,25 @@ class V14MultiSlotPortfolioEngine:
             f"Asset: {self.market} | Price: ${self.current_price:.2f} | 1H ATR: ${self.macro_atr_1h:.2f}"
         )
         dash_logger.info(f"Macro Gate Status: {macro_status_str}")
+        # Total Unrealized PnL (UPNL)
+        total_open_qty = sum(s.size for s in active_slots)
+        if total_open_qty > 0:
+            avg_entry = sum(s.entry_price * s.size for s in active_slots) / total_open_qty
+            total_upnl_usd = (avg_entry - self.current_price) * total_open_qty
+            total_upnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
+        else:
+            total_upnl_usd = 0.0
+            total_upnl_pct = 0.0
+
+        wr_pct = (self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f} | Risk In Play: {total_risk_in_play*100:.1f}% / {MAX_PORTFOLIO_RISK_PCT*100:.1f}% Max | "
-            f"Active Slots: [{len(active_slots)} / {len(self.slots)}]"
+            f"Capital: ${self.account_equity:,.2f} | "
+            f"Realized PnL: ${self.total_realized_pnl:+.2f} | "
+            f"UPnL: ${total_upnl_usd:+.2f} ({total_upnl_pct:+.2f}%) | "
+            f"Win Rate: {wr_pct:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"
+        )
+        dash_logger.info(
+            f"Risk In Play: {total_risk_in_play*100:.1f}% / {MAX_PORTFOLIO_RISK_PCT*100:.1f}% Max | Active Slots: [{len(active_slots)} / {len(self.slots)}]"
         )
         dash_logger.info("--------------------------------------------------------------------------")
 
@@ -406,7 +425,9 @@ class V14MultiSlotPortfolioEngine:
             # TP1 Scale Out (25% scale out on multi-slot)
             if not s.tp1_hit and tick_price <= s.tp1_price:
                 scale_qty = round(s.size * 0.25, 2)
-                dash_logger.info(f"💰 [{key}] TP1 HIT! Scaling out 25% ({scale_qty} SOL) at ${tick_price:.2f}")
+                partial_realized_usd = (s.entry_price - tick_price) * scale_qty
+                self.total_realized_pnl += partial_realized_usd
+                dash_logger.info(f"💰 [{key}] TP1 HIT! Scaling out 25% ({scale_qty} SOL) at ${tick_price:.2f} | Partial PnL: +${partial_realized_usd:.2f}")
                 if scale_qty > 0 and not self.dry_run:
                     try:
                         await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
@@ -480,13 +501,24 @@ class V14MultiSlotPortfolioEngine:
                 pass
 
     async def close_slot(self, slot: StrategySlot):
-        """Execute market close for a specific slot."""
+        """Execute market close for a specific slot and record realized PnL."""
         await self.cancel_exchange_protective_orders(slot)
-        if slot.size > 0 and not self.dry_run:
-            try:
-                await self.exchange.create_order(self.market, "market", "buy", slot.size, params={"reduceOnly": True})
-            except Exception as e:
-                logger.error(f"Error closing slot {slot.key}: {e}")
+        if slot.size > 0:
+            # Calculate realized PnL on close
+            realized_usd = (slot.entry_price - self.current_price) * slot.size
+            realized_pct = ((slot.entry_price - self.current_price) / slot.entry_price) * slot.max_lev * 100.0
+            self.total_realized_pnl += realized_usd
+            self.total_closed_trades += 1
+            if realized_usd > 0:
+                self.total_win_trades += 1
+
+            dash_logger.info(f"💵 [{slot.key}] CLOSED: Realized PnL: {realized_pct:+.2f}% (${realized_usd:+.2f}) | Total Realized: ${self.total_realized_pnl:+.2f}")
+
+            if not self.dry_run:
+                try:
+                    await self.exchange.create_order(self.market, "market", "buy", slot.size, params={"reduceOnly": True})
+                except Exception as e:
+                    logger.error(f"Error closing slot {slot.key}: {e}")
         slot.reset()
 
     async def evaluate_and_route_signals(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame, df_15m: pd.DataFrame):
