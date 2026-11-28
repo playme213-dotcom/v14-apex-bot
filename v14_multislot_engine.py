@@ -472,13 +472,11 @@ class V14MultiSlotPortfolioEngine:
 
     async def evaluate_and_route_signals(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame, df_15m: pd.DataFrame):
         """Multi-Timeframe 12-Strategy Signal Detection & Budget Routing."""
-        if not self.macro_pass or len(df_1m) < 65:
+        if len(df_1m) < 65:
             return
 
         current_price = df_1m["close"].iloc[-1]
         lookback_high = df_1m["high"].iloc[-61:-1].max()
-        if pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
-            return
 
         # Check budget ceiling before computing entries
         active_slots = [s for s in self.slots.values() if s.in_position]
@@ -621,6 +619,8 @@ class V14MultiSlotPortfolioEngine:
             self.slots["APEX_CONF"].proximity_pct = 100.0 if (sig_vwas and sig_cvd) else round((self.slots["PROP_VWAS"].proximity_pct + self.slots["GLOBAL_CVD"].proximity_pct) / 2.0, 1)
 
         # --- ROUTE TO SLOTS BY PRIORITY ---
+        if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
+            return
         # 1. APEX_CONF (Dual Confluence: VWAS + CVD)
         if not self.slots["APEX_CONF"].in_position and sig_vwas and sig_cvd:
             await self.allocate_and_enter("APEX_CONF", current_price, lookback_high)
