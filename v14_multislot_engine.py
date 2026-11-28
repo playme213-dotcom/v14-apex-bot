@@ -753,7 +753,14 @@ class V14MultiSlotPortfolioEngine:
     async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float):
         slot = self.slots[slot_key]
         now = time.time()
-        if now - slot.last_exit_time < 300:  # 5m cooldown
+        
+        # 🛡️ STRICT SINGLE-SIGNAL RE-TRIGGER INTERLOCK:
+        # 1. Never re-trigger if slot is ALREADY ACTIVE (prevents double entry on same signal)
+        if slot.in_position:
+            return
+            
+        # 2. Strict 15-minute post-exit cooldown before this specific signal can fire again
+        if now - slot.last_exit_time < 900:  # 15m post-exit safety lockout
             return
 
         active_slots = [s for s in self.slots.values() if s.in_position]
