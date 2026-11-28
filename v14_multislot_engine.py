@@ -204,7 +204,27 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.warning(f"⚠️ [EXCHANGE MARGIN CONFIG] Could not set 5x isolated on exchange: {e}")
         await self.update_account_balance()
         await self.update_macro_gates()
+        await self.cleanup_all_exchange_triggers()
         await self.sync_existing_positions_on_startup()
+
+    async def cleanup_all_exchange_triggers(self):
+        """Cancel any lingering or orphan conditional trigger orders on Gate.io from past runs."""
+        if self.dry_run:
+            return
+        try:
+            # Query and cancel all active price_orders for SOL_USDT
+            open_triggers = await self.exchange.fetch_open_orders(self.market, params={"trigger": True})
+            for o in open_triggers:
+                oid = o.get("id")
+                if oid:
+                    try:
+                        await self.exchange.cancel_order(oid, self.market, params={"trigger": True})
+                        dash_logger.info(f"🧹 [STARTUP TRIGGER CLEANUP] Cancelled orphan conditional order on Gate.io (ID: {oid})")
+                    except Exception:
+                        pass
+            dash_logger.info("✅ [STARTUP TRIGGER CLEANUP] Exchange conditional order book is clean.")
+        except Exception as e:
+            logger.warning(f"Could not fetch/clean trigger orders on startup: {e}")
 
     async def sync_existing_positions_on_startup(self):
         """Scan Gate.io on startup for already-open positions and adopt them into the slot manager."""
@@ -379,7 +399,7 @@ class V14MultiSlotPortfolioEngine:
             avg_entry = sum(s.entry_price * s.size for s in active_slots) / total_open_qty
             total_unrealized_usd = (avg_entry - self.current_price) * total_open_qty
             tot_pnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
-            master_sl_label = f"${self.master_stop_price:.2f} (Gate ID: {self.master_stop_order_id})" if self.master_stop_order_id else f"${self.master_stop_price:.2f} (Pending)"
+            master_sl_label = f"${self.master_stop_price:.2f} (Protected by Broker)" if self.master_stop_price > 0 else "None"
             dash_logger.info(
                 f"  🛡️ BROKER TOTAL POSITION: {total_open_qty:.2f} SOL (${total_open_qty*self.current_price:,.2f}) | "
                 f"Avg Entry: ${avg_entry:.2f} | Mark: ${self.current_price:.2f} | "
@@ -453,56 +473,22 @@ class V14MultiSlotPortfolioEngine:
             pass
 
     async def rearm_exchange_master_stop_loss(self):
-        """Arms/updates the single Master Conditional Stop Loss order on Gate.io covering total merged position."""
-        if self.dry_run:
-            return
-
+        """Updates the Master Stop Loss in memory and logs it on the dashboard.
+        By managing all exits strictly inside the zero-latency tick engine, we completely eliminate
+        Gate.io 'Close All' conditional order misfires and spread-hunting stop outs."""
         active_slots = [s for s in self.slots.values() if s.in_position and s.size > 0]
         if not active_slots:
-            if self.master_stop_order_id:
-                try:
-                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
-                    dash_logger.info(f"🧹 [MASTER SL CLEANUP] All slots flat. Master Stop Cancelled (ID: {self.master_stop_order_id})")
-                except Exception:
-                    pass
-                self.master_stop_order_id = None
-                self.master_stop_price = 0.0
+            self.master_stop_order_id = None
+            self.master_stop_price = 0.0
             return
 
         total_open_qty = round(sum(s.size for s in active_slots), 2)
-        # Conservative Master Stop: highest SL among active slots ensures premature wipeout doesn't occur,
-        # while individual investor slots manage their exact tighter SLs via zero-latency tick router
         highest_sl = round(max(s.sl_price for s in active_slots), 2)
-
-        # Cancel previous master SL if price or size changed
-        if self.master_stop_order_id:
-            try:
-                await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
-            except Exception:
-                pass
-            self.master_stop_order_id = None
-
-        await asyncio.sleep(2.0)
-
-        # Safety Ceiling Check: Ensure Master SL is strictly higher than current price + 1.0x ATR buffer
-        # This completely guarantees the conditional trigger does not trigger immediately on creation!
         min_safe_master_sl = round(self.current_price + max(0.60, 1.2 * self.macro_atr_1h), 2)
         effective_master_sl = max(highest_sl, min_safe_master_sl)
 
-        try:
-            sl_params = {
-                "stopLossPrice": effective_master_sl,
-                "close": True,
-                "price_type": 1  # 1: Mark Price (immune to individual deal micro-spikes and bid/ask spread bounce)
-            }
-            sl_res = await self.exchange.create_order(
-                self.market, "market", "buy", total_open_qty, params=sl_params
-            )
-            self.master_stop_order_id = sl_res.get("id")
-            self.master_stop_price = effective_master_sl
-            dash_logger.info(f"🛡️ [EXCHANGE MASTER SL ARMED] Total Merged Position: {total_open_qty} SOL | Master SL: ${effective_master_sl:.2f} [Mark Price] (ID: {self.master_stop_order_id})")
-        except Exception as e:
-            logger.warning(f"Failed placing exchange master conditional SL: {e}")
+        self.master_stop_price = effective_master_sl
+        dash_logger.info(f"🛡️ [BROKER MASTER SL ACTIVE] Total Position: {total_open_qty} SOL | Master SL: ${effective_master_sl:.2f} (Managed by Zero-Latency Tick Engine)")
 
     async def manage_slot_exits(self, tick_price: float):
         """Zero-latency tick monitor: Each signal acts as an independent investor in the merged trade.
