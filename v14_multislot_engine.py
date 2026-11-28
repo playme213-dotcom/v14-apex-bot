@@ -364,11 +364,17 @@ class V14MultiSlotPortfolioEngine:
                     f"TP1: {tp1_label} | TP2: ${s.tp2_price:.2f} | Age: {elapsed:.1f}m"
                 )
             else:
-                # Display proximity to trigger (e.g. -12.4% away, or FIRING)
-                if s.proximity_pct >= 100.0:
-                    prox_str = f"🔥 READY (+100%)"
+                # Uncapped Spectrum Display:
+                # < 0%: Developing (-100% to -1%)
+                # 0% to +100%: In Sniper Trigger Zone (Active Entry Window)
+                # > +100%: Over-extended / Stale (e.g. +145% - Too late, dump already passed)
+                if s.proximity_pct > 120.0:
+                    prox_str = f"⚠️ EXHAUST ({s.proximity_pct:+.0f}%)"
+                elif s.proximity_pct >= 0.0:
+                    prox_str = f"🔥 STRIKE ({s.proximity_pct:+.0f}%)"
                 else:
-                    prox_str = f"⏳ {s.proximity_pct:+.1f}% to Trigger"
+                    prox_str = f"⏳ {s.proximity_pct:+.1f}% to Zone"
+
                 dash_logger.info(
                     f"  ⚪ [{key}] {s.name:<24} | {prox_str:<21} | Budget: {s.risk_pct*100:.1f}% @ {s.max_lev}x | "
                     f"Target: +{s.tp1_r}R/+{s.tp2_r}R"
@@ -584,54 +590,54 @@ class V14MultiSlotPortfolioEngine:
         upper_wick = cur["high"] - max(cur["open"], cur["close"])
         sig_vol = bool(cur_v_rat >= 1.60 and (upper_wick >= body * 1.1) and (cur["close"] < cur["open"]))
 
-        # --- CALCULATE REALTIME PROXIMITY % FOR EACH STRATEGY ---
-        # 1. Elder Ray: bear power delta
+        # --- CALCULATE CONTINUOUS UNCAPPED SPECTRUM (-100% -> 0% -> +100% -> +200%) ---
+        # 1. Elder Ray: continuous acceleration below threshold
         if len(df_15m) >= 25:
             d_bear = bear_p.iloc[-1] - bear_p.iloc[-2]
-            self.slots["ELDER_RAY"].proximity_pct = 100.0 if d_bear < 0 else round(-min(100.0, (d_bear / (abs(bear_p.iloc[-2]) + 1e-6)) * 100.0), 1)
+            scale = abs(bear_p.iloc[-2]) + 1e-6
+            self.slots["ELDER_RAY"].proximity_pct = round((-d_bear / scale) * 100.0, 1)
 
-        # 2. Ultra Vol: volume ratio toward 1.6x
-        v_prog = (cur_v_rat / 1.60) * 100.0
-        self.slots["ULTRA_VOL"].proximity_pct = 100.0 if sig_vol else round(v_prog - 100.0, 1)
+        # 2. Ultra Vol: volume ratio (0% at 1.0x, +100% at 1.6x, > +100% if climactic)
+        v_prog = ((cur_v_rat - 1.0) / 0.60) * 100.0
+        self.slots["ULTRA_VOL"].proximity_pct = round(v_prog, 1)
 
-        # 3. Cycle DPO: DPO roll
+        # 3. Cycle DPO: DPO oscillation around zero line
         if len(df_5m) >= 45:
             dpo_val = dpo_5m.iloc[-1] if len(dpo_5m) >= 1 else 0.0
-            self.slots["CYCLE_DPO"].proximity_pct = 100.0 if sig_dpo else round(-min(100.0, abs(dpo_val) * 50.0), 1)
+            self.slots["CYCLE_DPO"].proximity_pct = round(-dpo_val * 60.0, 1)
 
-        # 4. MFI: distance from 45.0 threshold
+        # 4. MFI: 0% at 50, +100% at 45, > +100% if deeply oversold (< 40)
         if len(df_15m) >= 25:
             mfi_curr = mfi.iloc[-1] if not pd.isna(mfi.iloc[-1]) else 50.0
-            self.slots["MFI_FLOW"].proximity_pct = 100.0 if mfi_curr < 45.0 else round(-((mfi_curr - 45.0) / 45.0) * 100.0, 1)
+            self.slots["MFI_FLOW"].proximity_pct = round(((50.0 - mfi_curr) / 5.0) * 100.0, 1)
 
-        # 5. Momentum PPO: PPO crossing below 0
+        # 5. Momentum PPO: continuous momentum below zero
         if len(df_5m) >= 45:
             ppo_curr = ppo.iloc[-1] if not pd.isna(ppo.iloc[-1]) else 0.0
-            self.slots["MOM_PPO"].proximity_pct = 100.0 if ppo_curr <= 0 else round(-min(100.0, ppo_curr * 100.0), 1)
+            self.slots["MOM_PPO"].proximity_pct = round(-ppo_curr * 150.0, 1)
 
-        # 6. Trend KST: KST crossing below 0
+        # 6. Trend KST: continuous momentum below zero
         if len(df_5m) >= 45:
             kst_curr = kst.iloc[-1] if not pd.isna(kst.iloc[-1]) else 0.0
-            self.slots["TREND_KST"].proximity_pct = 100.0 if kst_curr <= 0 else round(-min(100.0, kst_curr * 100.0), 1)
+            self.slots["TREND_KST"].proximity_pct = round(-kst_curr * 100.0, 1)
 
-        # 7. Global CVD: Delta acceleration
+        # 7. Global CVD: Acceleration delta
         if len(df_15m) >= 25:
-            self.slots["GLOBAL_CVD"].proximity_pct = 100.0 if sig_cvd else round(-min(100.0, abs(accel) * 10.0), 1)
+            self.slots["GLOBAL_CVD"].proximity_pct = round(-accel * 50.0, 1)
 
-        # 8. Prop VWAS
+        # 8. Prop VWAS: Spread vs 20MA
         if len(df_15m) >= 25:
-            self.slots["PROP_VWAS"].proximity_pct = 100.0 if sig_vwas else -18.5
+            vwas_diff = ((vwas_20ma.iloc[-1] - spread.iloc[-1]) / (vwas_20ma.iloc[-1] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-1]) else -20.0
+            self.slots["PROP_VWAS"].proximity_pct = round(vwas_diff, 1)
 
-        # 9. Vortex Flush
+        # 9. Vortex Flush: VI- minus VI+ ratio
         if len(df_5m) >= 45:
-            v_ratio = (vi_minus.iloc[-1] / (vi_plus.iloc[-1] * 1.15 + 1e-9)) * 100.0
-            self.slots["VORTEX_FLUSH"].proximity_pct = 100.0 if sig_vortex else round(v_ratio - 100.0, 1)
+            v_ratio = ((vi_minus.iloc[-1] - vi_plus.iloc[-1] * 1.15) / (vi_plus.iloc[-1] + 1e-9)) * 100.0
+            self.slots["VORTEX_FLUSH"].proximity_pct = round(v_ratio, 1)
 
-        # 10. Apex Confluence (requires both VWAS and CVD)
+        # 10. Apex Confluence: min of VWAS and CVD
         if len(df_15m) >= 25:
-            vwas_p = 100.0 if sig_vwas else self.slots["PROP_VWAS"].proximity_pct
-            cvd_p = 100.0 if sig_cvd else self.slots["GLOBAL_CVD"].proximity_pct
-            self.slots["APEX_CONF"].proximity_pct = 100.0 if (sig_vwas and sig_cvd) else round(min(vwas_p, cvd_p), 1)
+            self.slots["APEX_CONF"].proximity_pct = round(min(self.slots["PROP_VWAS"].proximity_pct, self.slots["GLOBAL_CVD"].proximity_pct), 1)
 
         # --- ROUTE TO SLOTS BY PRIORITY ---
         if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
