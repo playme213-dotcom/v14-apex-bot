@@ -25,10 +25,18 @@ fi
 
 SERVER="root@$SERVER_IP"
 
-echo "================================================================="
-echo "   VULTR TRADING SERVER MANAGEMENT                              "
-echo "   Active Target IP: $SERVER_IP                                 "
-echo "================================================================="
+echo "=========================================================================="
+echo "      🚀 V14 APEX MULTI-SLOT CCXT TRADING SUITE - ONE-CLICK MANAGER       "
+echo "=========================================================================="
+echo " 📖 QUICK-START GUIDE FOR NEW SERVERS:"
+echo "   1) Enter new server IP:   Select Option [7] to save your Vultr IP"
+echo "   2) Build Environment:     Select Option [4] (Installs Python, CCXT, venv)"
+echo "   3) Pull Latest Bot:       Select Option [3] (Clones code from GitHub)"
+echo "   4) Launch 24/7 Bot:       Select Option [5] (Runs in tmux background)"
+echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
+echo "--------------------------------------------------------------------------"
+echo "   🎯 Active Target Server: $SERVER"
+echo "=========================================================================="
 echo "1) Connect to Interactive SSH Shell"
 echo "2) Deploy/Update Bot Files to Server via SCP"
 echo "3) Clone/Pull Latest Code directly from GitHub on Server"
@@ -36,7 +44,7 @@ echo "4) Prepare/Rebuild Server Python Environment (Venv + Dependencies)"
 echo "5) Launch Bot in Tmux Session (Connect & Run)"
 echo "6) Attach to Running Bot Tmux Dashboard"
 echo "7) Change / Configure Custom Vultr Server IP"
-echo "================================================================="
+echo "=========================================================================="
 read -p "Select action [1-7, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
