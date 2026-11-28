@@ -777,23 +777,10 @@ class V14MultiSlotPortfolioEngine:
             assigned_budget_pct = 1.00  # 100% active budget utilization
             dash_logger.info(f"🔥 [{slot_key}] SOLO SIGNAL TRIGGERED: Allocating 100% of Active Trading Budget!")
         else:
-            # Free budget from active slots via partial exit trimming
+            # Multi-slot budget allocation without destructive intra-trade market trimming
             num_slots = len(active_slots) + 1
-            assigned_budget_pct = 1.0 / num_slots
-            dash_logger.info(f"⚡ [BUDGET REBALANCE] New Signal {slot_key} detected while {len(active_slots)} trade(s) active!")
-            
-            for existing_s in active_slots:
-                # Trim 35% of existing position to unlock margin for the new opportunity
-                trim_ratio = 0.35
-                trim_size = round(existing_s.size * trim_ratio, 2)
-                if trim_size > 0.05:
-                    dash_logger.info(f"  ✂️ Trimming {trim_size} SOL ({trim_ratio*100:.0f}%) from [{existing_s.key}] to free capital for [{slot_key}]")
-                    if not self.dry_run:
-                        try:
-                            await self.exchange.create_order(self.market, "market", "buy", trim_size, params={"reduceOnly": True})
-                        except Exception as e:
-                            logger.error(f"Error trimming position {existing_s.key}: {e}")
-                    existing_s.size = round(existing_s.size - trim_size, 2)
+            assigned_budget_pct = max(0.10, 1.0 / num_slots)
+            dash_logger.info(f"⚡ [BUDGET SHARING] New Signal {slot_key} entering: allocated {assigned_budget_pct*100:.0f}% of budget alongside {len(active_slots)} active trade(s).")
 
         sl_price = round(lookback_high + 0.25 * self.macro_atr_1h, 2)
         sl_dist = sl_price - current_price
