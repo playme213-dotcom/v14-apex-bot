@@ -482,7 +482,7 @@ class V14MultiSlotPortfolioEngine:
                 pass
             self.master_stop_order_id = None
 
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(2.0)
 
         try:
             sl_params = {
@@ -506,8 +506,10 @@ class V14MultiSlotPortfolioEngine:
         if not active_slots:
             return
 
-        # 1. Check Master Stop Loss Ceiling across total position
-        if self.master_stop_price > 0 and tick_price >= self.master_stop_price:
+        # 1. Check Master Stop Loss Ceiling across total position (only after 15s grace period from latest entry)
+        latest_entry_time = max(s.entry_time for s in active_slots)
+        cur_time = time.time()
+        if (cur_time - latest_entry_time >= 15.0) and (self.master_stop_price > 0 and tick_price >= self.master_stop_price):
             dash_logger.info(f"🛑 [MASTER STOP LOSS TRIGGERED] Tick ${tick_price:.2f} breached Master SL ${self.master_stop_price:.2f}!")
             for key, s in list(self.slots.items()):
                 if s.in_position:
@@ -521,9 +523,14 @@ class V14MultiSlotPortfolioEngine:
             if not s.in_position:
                 continue
 
-            unrealized = s.entry_price - tick_price
             cur_time = time.time()
-            elapsed_mins = (cur_time - s.entry_time) / 60.0
+            elapsed_secs = cur_time - s.entry_time
+            elapsed_mins = elapsed_secs / 60.0
+            unrealized = s.entry_price - tick_price
+
+            # Grace Period (15 seconds): Prevents instant execution fill jitter or spread noise from triggering SL immediately
+            if elapsed_secs < 15.0:
+                continue
 
             # Breakeven Ratchet for this specific investor share
             if not s.be_active and tick_price <= (s.entry_price - (s.be_r * s.sl_dist)):
@@ -899,9 +906,10 @@ class V14MultiSlotPortfolioEngine:
         else:
             dash_logger.info(f"⚡ [BATCH BUDGET ALLOCATION] Signal {slot_key} assigned {assigned_budget_pct*100:.1f}% partial share of portfolio.")
 
-        # Dynamic Stop Loss Anchor: clamp SL distance between 0.20 and 1.50 * 1H ATR to ensure tight protection
-        raw_sl_dist = lookback_high - current_price + (0.25 * self.macro_atr_1h)
-        safe_sl_dist = round(max(0.25, min(raw_sl_dist, 1.25 * self.macro_atr_1h)), 2)
+        # Dynamic Stop Loss Anchor: Minimum 1.0x 1H ATR ($0.50) breathing room to prevent instant fill slippage stop outs
+        min_breathing_room = max(0.45, 1.0 * self.macro_atr_1h)
+        raw_sl_dist = max(min_breathing_room, lookback_high - current_price + (0.25 * self.macro_atr_1h))
+        safe_sl_dist = round(min(raw_sl_dist, 2.5 * self.macro_atr_1h), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
         sl_dist = safe_sl_dist
 
