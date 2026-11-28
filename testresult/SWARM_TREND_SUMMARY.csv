@@ -1,0 +1,9 @@
+Strategy,Trades,Win Rate (%),Profit Factor,Net PnL ($),Return (%),Max DD (%)
+Trend_Momentum_Confluence_Ensemble,257,46.69,0.876,-2646.45,-26.46,-34.07
+ADX_DMI_Breakout,495,45.45,0.857,-4394.36,-43.94,-50.65
+SuperTrend_10_3,400,45.75,0.842,-4318.43,-43.18,-58.09
+Parabolic_SAR,596,42.11,0.834,-5160.51,-51.61,-54.62
+SOL_Macro_Trend_Specialist_Short,241,45.64,0.813,-3580.56,-35.81,-42.59
+PPO_Momentum,562,40.21,0.794,-6027.66,-60.28,-61.02
+MACD_Momentum,562,40.21,0.793,-6038.32,-60.38,-61.13
+EMA_Cross_9_21,659,41.27,0.774,-6707.24,-67.07,-68.01

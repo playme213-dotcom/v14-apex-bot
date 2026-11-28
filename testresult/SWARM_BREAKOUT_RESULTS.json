@@ -1,0 +1,231 @@
+{
+  "individual_strategies": {
+    "Squeeze Momentum": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 8383.81,
+      "return_pct": 83.84,
+      "ending_equity": 18383.81,
+      "pf": 1.301,
+      "max_dd": -15.49,
+      "calmar": 5.411
+    },
+    "Volume Surge Spike": {
+      "trades": 316,
+      "wins": 163,
+      "losses": 153,
+      "win_rate": 51.58,
+      "net_pnl": 3082.11,
+      "return_pct": 30.82,
+      "ending_equity": 13082.11,
+      "pf": 0.763,
+      "max_dd": -32.8,
+      "calmar": 0.94
+    },
+    "Keltner Channels Breakdown": {
+      "trades": 302,
+      "wins": 157,
+      "losses": 145,
+      "win_rate": 51.99,
+      "net_pnl": 944.24,
+      "return_pct": 9.44,
+      "ending_equity": 10944.24,
+      "pf": 0.69,
+      "max_dd": -35.51,
+      "calmar": 0.266
+    },
+    "Donchian Channels Breakdown": {
+      "trades": 331,
+      "wins": 173,
+      "losses": 158,
+      "win_rate": 52.27,
+      "net_pnl": 1064.65,
+      "return_pct": 10.65,
+      "ending_equity": 11064.65,
+      "pf": 0.651,
+      "max_dd": -35.15,
+      "calmar": 0.303
+    },
+    "ATR Expansions": {
+      "trades": 21,
+      "wins": 10,
+      "losses": 11,
+      "win_rate": 47.62,
+      "net_pnl": -756.89,
+      "return_pct": -7.57,
+      "ending_equity": 9243.11,
+      "pf": 0.52,
+      "max_dd": -13.55,
+      "calmar": -0.559
+    }
+  },
+  "ensembles_and_confluences": {
+    "Ensemble_Union_All5": {
+      "trades": 361,
+      "wins": 183,
+      "losses": 178,
+      "win_rate": 50.69,
+      "net_pnl": 11652.35,
+      "return_pct": 116.52,
+      "ending_equity": 21652.35,
+      "pf": 0.751,
+      "max_dd": -32.77,
+      "calmar": 3.556
+    },
+    "Confluence_Volume_and_Breakout": {
+      "trades": 163,
+      "wins": 81,
+      "losses": 82,
+      "win_rate": 49.69,
+      "net_pnl": -242.89,
+      "return_pct": -2.43,
+      "ending_equity": 9757.11,
+      "pf": 0.768,
+      "max_dd": -28.07,
+      "calmar": -0.087
+    }
+  },
+  "champion_strategy": "Squeeze Momentum",
+  "champion_metrics_3x": {
+    "trades": 103,
+    "wins": 61,
+    "losses": 42,
+    "win_rate": 59.22,
+    "net_pnl": 8383.81,
+    "return_pct": 83.84,
+    "ending_equity": 18383.81,
+    "pf": 1.301,
+    "max_dd": -15.49,
+    "calmar": 5.411
+  },
+  "champion_leverage_sweep": {
+    "1.0x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 2370.47,
+      "return_pct": 23.7,
+      "ending_equity": 12370.47,
+      "pf": 1.232,
+      "max_dd": -5.29,
+      "calmar": 4.484
+    },
+    "1.5x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 3707.77,
+      "return_pct": 37.08,
+      "ending_equity": 13707.77,
+      "pf": 1.249,
+      "max_dd": -7.89,
+      "calmar": 4.701
+    },
+    "2.0x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 5152.79,
+      "return_pct": 51.53,
+      "ending_equity": 15152.79,
+      "pf": 1.266,
+      "max_dd": -10.46,
+      "calmar": 4.928
+    },
+    "2.5x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 6710.04,
+      "return_pct": 67.1,
+      "ending_equity": 16710.04,
+      "pf": 1.283,
+      "max_dd": -12.99,
+      "calmar": 5.165
+    },
+    "3.0x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 8383.81,
+      "return_pct": 83.84,
+      "ending_equity": 18383.81,
+      "pf": 1.301,
+      "max_dd": -15.49,
+      "calmar": 5.411
+    },
+    "3.5x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 10178.06,
+      "return_pct": 101.78,
+      "ending_equity": 20178.06,
+      "pf": 1.318,
+      "max_dd": -17.96,
+      "calmar": 5.666
+    },
+    "4.0x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 12096.41,
+      "return_pct": 120.96,
+      "ending_equity": 22096.41,
+      "pf": 1.335,
+      "max_dd": -20.39,
+      "calmar": 5.932
+    },
+    "5.0x": {
+      "trades": 103,
+      "wins": 61,
+      "losses": 42,
+      "win_rate": 59.22,
+      "net_pnl": 16100.4,
+      "return_pct": 161.0,
+      "ending_equity": 26100.4,
+      "pf": 1.357,
+      "max_dd": -25.14,
+      "calmar": 6.404
+    }
+  },
+  "summary_metrics": {
+    "Squeeze_Momentum": {
+      "win_rate": 59.22,
+      "profit_factor": 1.301,
+      "net_pnl": 8383.81,
+      "max_drawdown": -15.49,
+      "trades": 103
+    },
+    "Volume_Surge_Spike": {
+      "win_rate": 51.58,
+      "profit_factor": 0.763,
+      "net_pnl": 3082.11,
+      "max_drawdown": -32.8,
+      "trades": 316
+    },
+    "Ensemble_Union_All5": {
+      "win_rate": 50.69,
+      "profit_factor": 0.751,
+      "net_pnl": 11652.35,
+      "max_drawdown": -32.77,
+      "trades": 361
+    }
+  },
+  "metadata": {
+    "dataset": "/home/local-ai/Desktop/vultr/testresult/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "start_date": "2025-11-25 00:00:00+00:00",
+    "end_date": "2026-11-24 00:00:00+00:00",
+    "execution_timestamp": "2026-11-28 11:24:47 UTC"
+  }
+}
