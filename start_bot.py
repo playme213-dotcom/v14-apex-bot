@@ -119,7 +119,17 @@ class BotSupervisor:
         2. Git remote repository having new commits or updated VERSION
         Returns (has_update: bool, source_description: str)
         """
-        # 1. Check local staged updates
+        # 1. Check if start_bot.py has an update staged in updates/
+        staged_start_bot = os.path.join(UPDATES_DIR, "start_bot.py")
+        if os.path.exists(staged_start_bot):
+            try:
+                with open(__file__, "r") as f1, open(staged_start_bot, "r") as f2:
+                    if f1.read() != f2.read():
+                        return True, "Local Staged Supervisor (updates/start_bot.py)"
+            except Exception as e:
+                log_daemon(f"Error checking staged start_bot: {e}")
+
+        # 2. Check local staged engine updates
         if os.path.exists(NEXTGEN_PATH):
             try:
                 with open(ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
@@ -184,6 +194,16 @@ class BotSupervisor:
             except Exception as e:
                 log_daemon(f"Error copying nextgen engine: {e}")
 
+        # Check if local staged start_bot was provided
+        staged_start_bot = os.path.join(UPDATES_DIR, "start_bot.py")
+        if os.path.exists(staged_start_bot):
+            try:
+                with open(staged_start_bot, "r") as src, open(__file__, "w") as dst:
+                    dst.write(src.read())
+                log_daemon("Updated start_bot.py with staged supervisor code!")
+            except Exception as e:
+                log_daemon(f"Error copying staged start_bot: {e}")
+
         self.current_version = get_current_version()
         log_daemon(f"Update applied successfully! Current Version is now: {self.current_version}")
 
@@ -231,10 +251,18 @@ class BotSupervisor:
                         # 2. Apply updates from source
                         self.apply_update(pending_update)
                         pending_update = None
-                        # 3. Relaunch engine seamlessly with stored credentials
-                        time.sleep(2)
-                        self.start_engine_process()
-                        log_daemon("✨ Hot-reload complete! Bot is now running the upgraded engine.")
+                        # 3. Check if start_bot.py itself was upgraded during the update
+                        log_daemon("Checking if supervisor itself was updated...")
+                        # If start_bot.py was modified, re-exec self with existing environment variables
+                        try:
+                            # Re-execute Python process image cleanly preserving environment (API keys & dry-run)
+                            log_daemon("🔄 Restarting supervisor daemon to load new start_bot code...")
+                            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--daemon-reloaded"])
+                        except Exception as e:
+                            log_daemon(f"Direct execv failed ({e}), starting engine directly...")
+                            time.sleep(2)
+                            self.start_engine_process()
+                            log_daemon("✨ Hot-reload complete! Bot is now running the upgraded engine.")
 
             except KeyboardInterrupt:
                 log_daemon("Supervisor received shutdown signal (Ctrl+C). Terminating engine...")
@@ -247,6 +275,20 @@ class BotSupervisor:
 
 
 def main():
+    # If self-reloaded after an update, bypass prompt and resume seamlessly using environment credentials
+    if "--daemon-reloaded" in sys.argv:
+        dry_run = os.getenv("DRY_RUN", "true").lower() in ("true", "1", "yes")
+        api_key = os.getenv("GATE_API_KEY", "")
+        api_secret = os.getenv("GATE_API_SECRET", "")
+        print("=" * 70)
+        print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE & AUTO-UPDATER")
+        print(f"       ✨ SUPERVISOR RELOADED CLEANLY | Active Version: {get_current_version()}")
+        print(f"       Mode: {'DRY RUN' if dry_run else 'LIVE PRODUCTION'} | Credentials: Retained in Memory")
+        print("=" * 70)
+        supervisor = BotSupervisor(dry_run=dry_run, api_key=api_key, api_secret=api_secret)
+        supervisor.run()
+        return
+
     print("=" * 70)
     print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE & AUTO-UPDATER")
     print(f"                     Active Version: {get_current_version()}")
