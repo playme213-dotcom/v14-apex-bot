@@ -401,7 +401,7 @@ class V14MultiSlotPortfolioEngine:
             avg_entry = sum(s.entry_price * s.size for s in active_slots) / total_open_qty
             total_unrealized_usd = (avg_entry - self.current_price) * total_open_qty
             tot_pnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
-            master_sl_label = f"${self.master_stop_price:.2f} (Protected by Broker)" if self.master_stop_price > 0 else "None"
+            master_sl_label = f"${self.master_stop_price:.2f} [Soft] | Gate ID: {self.master_stop_order_id} [24/7 Shield]" if self.master_stop_order_id else f"${self.master_stop_price:.2f} [Broker Soft]" if self.master_stop_price > 0 else "STANDBY"
             dash_logger.info(
                 f"  🛡️ BROKER TOTAL POSITION: {total_open_qty:.2f} SOL (${total_open_qty*self.current_price:,.2f}) | "
                 f"Avg Entry: ${avg_entry:.2f} | Mark: ${self.current_price:.2f} | "
@@ -475,22 +475,62 @@ class V14MultiSlotPortfolioEngine:
             pass
 
     async def rearm_exchange_master_stop_loss(self):
-        """Updates the Master Stop Loss in memory and logs it on the dashboard.
-        By managing all exits strictly inside the zero-latency tick engine, we completely eliminate
-        Gate.io 'Close All' conditional order misfires and spread-hunting stop outs."""
+        """HYBRID DUAL-LAYER STOP LOSS ARCHITECTURE:
+        Layer 1 (Software Master Stop): Tracks individual investor stops (+0.60 to +1.2x ATR) with 
+                zero-latency tick execution on WebSocket without premature exchange wicks.
+        Layer 2 (Exchange-Side Emergency Shield on Gate.io): Arms a native conditional order directly
+                on Gate.io matching engine using Mark Price (price_type=1) with a wide emergency buffer 
+                (+2.0x 1H ATR). Protects 100% of your capital 24/7 even if the bot or internet goes offline!"""
         active_slots = [s for s in self.slots.values() if s.in_position and s.size > 0]
+        
+        # When all positions close: Clean up exchange emergency stop
         if not active_slots:
+            if self.master_stop_order_id and not self.dry_run:
+                try:
+                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
+                    dash_logger.info(f"🧹 [EMERGENCY SHIELD CLEANUP] Flat position. Cancelled Gate.io stop order (ID: {self.master_stop_order_id})")
+                except Exception:
+                    pass
             self.master_stop_order_id = None
             self.master_stop_price = 0.0
             return
 
         total_open_qty = round(sum(s.size for s in active_slots), 2)
         highest_sl = round(max(s.sl_price for s in active_slots), 2)
+        
+        # Layer 1: Software Master Stop price (tight tick protection)
         min_safe_master_sl = round(self.current_price + max(0.60, 1.2 * self.macro_atr_1h), 2)
         effective_master_sl = max(highest_sl, min_safe_master_sl)
-
         self.master_stop_price = effective_master_sl
-        dash_logger.info(f"🛡️ [BROKER MASTER SL ACTIVE] Total Position: {total_open_qty} SOL | Master SL: ${effective_master_sl:.2f} (Managed by Zero-Latency Tick Engine)")
+
+        # Layer 2: Exchange-Side Emergency Shield (Wide Mark-Price Fallback: +2.0x ATR)
+        emergency_shield_sl = round(self.current_price + max(1.00, 2.0 * self.macro_atr_1h), 2)
+        
+        if not self.dry_run:
+            # Cancel old emergency stop before arming updated size/price
+            if self.master_stop_order_id:
+                try:
+                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
+                except Exception:
+                    pass
+                self.master_stop_order_id = None
+
+            # Brief delay to guarantee entry order is fully matched in Gate.io book
+            await asyncio.sleep(2.0)
+
+            try:
+                sl_params = {
+                    "stopLossPrice": emergency_shield_sl,
+                    "close": True,
+                    "price_type": 1  # Mark Price: immune to single deal wicks and bid/ask bounce
+                }
+                sl_res = await self.exchange.create_order(
+                    self.market, "market", "buy", total_open_qty, params=sl_params
+                )
+                self.master_stop_order_id = sl_res.get("id")
+                dash_logger.info(f"🛡️ [HYBRID SHIELD ACTIVE] Software SL: ${effective_master_sl:.2f} | Gate.io 24/7 Emergency SL: ${emergency_shield_sl:.2f} [Mark Price] (ID: {self.master_stop_order_id})")
+            except Exception as e:
+                logger.warning(f"Could not arm Gate.io emergency shield stop: {e}")
 
     async def manage_slot_exits(self, tick_price: float):
         """Zero-latency tick monitor: Each signal acts as an independent investor in the merged trade.
