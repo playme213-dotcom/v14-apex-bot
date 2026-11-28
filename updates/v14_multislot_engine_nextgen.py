@@ -806,18 +806,30 @@ class V14MultiSlotPortfolioEngine:
         if (not self.slots["VORTEX_FLUSH"].in_position or self.slots["VORTEX_FLUSH"].scale_stage == 1) and sig_vortex:
             candidates.append("VORTEX_FLUSH")
 
-        # 2. Pre-calculate safe partial budget allocation across all triggering candidates
-        new_entries = [k for k in candidates if not self.slots[k].in_position]
-        active_count = len([s for s in self.slots.values() if s.in_position])
-        total_slots_planned = max(1, active_count + len(new_entries))
-        # Fair partial slice: guarantees sum of margin never exceeds portfolio equity
-        shared_budget_pct = round(1.0 / total_slots_planned, 3)
+        # 2. STAGGERED SINGLE-INVESTOR ENTRY DISPATCH:
+        # Instead of firing all triggering signals simultaneously into the order book,
+        # pick ONLY the single highest-priority / highest-weight signal to enter this cycle.
+        # Other signals wait for subsequent cycles or price levels. This guarantees zero execution collision.
+        
+        # Check if an entry just fired recently (minimum 30-second spacing between any new investor entries)
+        now = time.time()
+        last_any_entry = max([s.entry_time for s in self.slots.values() if s.in_position] or [0.0])
+        entry_cooldown_active = (now - last_any_entry) < 30.0
 
-        for slot_key in candidates:
-            if not self.slots[slot_key].in_position:
-                await self.allocate_and_enter(slot_key, current_price, anchor_high, assigned_budget_pct=shared_budget_pct)
-            elif self.slots[slot_key].scale_stage == 1 and self.slots[slot_key].proximity_pct >= 50.0:
-                await self.scale_in_slot(slot_key, current_price, anchor_high)
+        new_candidates = [k for k in candidates if not self.slots[k].in_position]
+        if new_candidates and not entry_cooldown_active:
+            # Sort by weight (highest priority first: APEX_CONF: 70, ELDER_RAY: 60, etc.)
+            new_candidates.sort(key=lambda k: self.slots[k].weight, reverse=True)
+            chosen_slot = new_candidates[0]
+            
+            active_count = len([s for s in self.slots.values() if s.in_position])
+            # Fair partial budget allocation: divides capital across planned concurrent slots
+            assigned_budget_pct = round(1.0 / max(1, active_count + 1), 3)
+            
+            dash_logger.info(f"🎯 [STAGGERED DISPATCH] {len(new_candidates)} signals in Strike Zone. Selected highest-tier: [{chosen_slot}] (Weight: {self.slots[chosen_slot].weight}).")
+            await self.allocate_and_enter(chosen_slot, current_price, anchor_high, assigned_budget_pct=assigned_budget_pct)
+        elif new_candidates and entry_cooldown_active:
+            dash_logger.info(f"⏳ [ENTRY PACING] {len(new_candidates)} signals ready ({', '.join(new_candidates[:3])}), pacing entry (30s cooldown active: {30.0 - (now - last_any_entry):.1f}s left).")
 
     async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
         """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
