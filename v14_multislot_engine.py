@@ -484,18 +484,23 @@ class V14MultiSlotPortfolioEngine:
 
         await asyncio.sleep(2.0)
 
+        # Safety Ceiling Check: Ensure Master SL is strictly higher than current price + 1.0x ATR buffer
+        # This completely guarantees the conditional trigger does not trigger immediately on creation!
+        min_safe_master_sl = round(self.current_price + max(0.60, 1.2 * self.macro_atr_1h), 2)
+        effective_master_sl = max(highest_sl, min_safe_master_sl)
+
         try:
             sl_params = {
-                "stopLossPrice": highest_sl,
+                "stopLossPrice": effective_master_sl,
                 "close": True,
-                "price_type": 0  # 0: deal price
+                "price_type": 1  # 1: Mark Price (immune to individual deal micro-spikes and bid/ask spread bounce)
             }
             sl_res = await self.exchange.create_order(
                 self.market, "market", "buy", total_open_qty, params=sl_params
             )
             self.master_stop_order_id = sl_res.get("id")
-            self.master_stop_price = highest_sl
-            dash_logger.info(f"🛡️ [EXCHANGE MASTER SL ARMED] Total Merged Position: {total_open_qty} SOL | Master SL: ${highest_sl:.2f} (ID: {self.master_stop_order_id})")
+            self.master_stop_price = effective_master_sl
+            dash_logger.info(f"🛡️ [EXCHANGE MASTER SL ARMED] Total Merged Position: {total_open_qty} SOL | Master SL: ${effective_master_sl:.2f} [Mark Price] (ID: {self.master_stop_order_id})")
         except Exception as e:
             logger.warning(f"Failed placing exchange master conditional SL: {e}")
 
@@ -509,7 +514,7 @@ class V14MultiSlotPortfolioEngine:
         # 1. Check Master Stop Loss Ceiling across total position (only after 15s grace period from latest entry)
         latest_entry_time = max(s.entry_time for s in active_slots)
         cur_time = time.time()
-        if (cur_time - latest_entry_time >= 15.0) and (self.master_stop_price > 0 and tick_price >= self.master_stop_price):
+        if (cur_time - latest_entry_time >= 30.0) and (self.master_stop_price > 0 and tick_price >= self.master_stop_price):
             dash_logger.info(f"🛑 [MASTER STOP LOSS TRIGGERED] Tick ${tick_price:.2f} breached Master SL ${self.master_stop_price:.2f}!")
             for key, s in list(self.slots.items()):
                 if s.in_position:
@@ -529,7 +534,7 @@ class V14MultiSlotPortfolioEngine:
             unrealized = s.entry_price - tick_price
 
             # Grace Period (15 seconds): Prevents instant execution fill jitter or spread noise from triggering SL immediately
-            if elapsed_secs < 15.0:
+            if elapsed_secs < 30.0:
                 continue
 
             # Breakeven Ratchet for this specific investor share
@@ -919,10 +924,10 @@ class V14MultiSlotPortfolioEngine:
         else:
             dash_logger.info(f"⚡ [BATCH BUDGET ALLOCATION] Signal {slot_key} assigned {assigned_budget_pct*100:.1f}% partial share of portfolio.")
 
-        # Dynamic Stop Loss Anchor: Minimum 1.0x 1H ATR ($0.50) breathing room to prevent instant fill slippage stop outs
-        min_breathing_room = max(0.45, 1.0 * self.macro_atr_1h)
+        # Dynamic Stop Loss Anchor: Minimum 1.2x 1H ATR ($0.60+) breathing room to prevent instant fill slippage stop outs
+        min_breathing_room = max(0.60, 1.2 * self.macro_atr_1h)
         raw_sl_dist = max(min_breathing_room, lookback_high - current_price + (0.25 * self.macro_atr_1h))
-        safe_sl_dist = round(min(raw_sl_dist, 2.5 * self.macro_atr_1h), 2)
+        safe_sl_dist = round(min(raw_sl_dist, 3.0 * self.macro_atr_1h), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
         sl_dist = safe_sl_dist
 
