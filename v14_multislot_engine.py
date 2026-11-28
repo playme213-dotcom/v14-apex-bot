@@ -25,12 +25,16 @@ import time
 import math
 import asyncio
 import logging
+import json
 from typing import Dict, Any, List, Optional, Tuple
 import pandas as pd
 import numpy as np
 import ccxt.pro as ccxtpro
 import ccxt
 from dotenv import load_dotenv
+
+ENGINE_VERSION = "v14.2.0"
+STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
 load_dotenv("/root/v14-bot/.env")
@@ -47,7 +51,7 @@ MAX_PORTFOLIO_RISK_PCT = 0.14  # Max 14% total capital at risk across all slots
 BASE_RISK_PER_SLOT = 0.035      # 3.5% default risk per slot
 
 # Logging setup
-LOG_DIR = "/root/v14-bot/logs"
+LOG_DIR = os.getenv("LOG_DIR", "/root/v14-bot/logs")
 os.makedirs(LOG_DIR, exist_ok=True)
 ENGINE_LOG = os.path.join(LOG_DIR, "v14_engine.log")
 DASHBOARD_LOG = os.path.join(LOG_DIR, "multislot_dashboard.log")
@@ -60,18 +64,17 @@ f_handler.setFormatter(formatter)
 d_handler = logging.FileHandler(DASHBOARD_LOG)
 d_handler.setFormatter(formatter)
 
-s_handler = logging.StreamHandler(sys.stdout)
-s_handler.setFormatter(formatter)
-
-logger = logging.getLogger("Engine")
+logger = logging.getLogger("v14_engine")
 logger.setLevel(logging.INFO)
 logger.addHandler(f_handler)
 
-dash_logger = logging.getLogger("Dashboard")
+dash_logger = logging.getLogger("v14_dashboard")
 dash_logger.setLevel(logging.INFO)
 dash_logger.addHandler(d_handler)
-dash_logger.addHandler(s_handler)
 
+s_handler = logging.StreamHandler(sys.stdout)
+s_handler.setFormatter(logging.Formatter("%(message)s"))
+dash_logger.addHandler(s_handler)
 
 class StrategySlot:
     def __init__(self, key: str, name: str, weight: int, tp1_r: float, tp2_r: float, be_r: float, risk_pct: float, max_lev: float, win_rate: float = 50.0, max_dd: float = 20.0):
@@ -83,9 +86,14 @@ class StrategySlot:
         self.be_r = be_r
         self.risk_pct = risk_pct
         self.max_lev = max_lev
-        self.win_rate = win_rate
-        self.max_dd = max_dd
+        self.win_rate = win_rate       # Historical 1-Year Benchmark WR (%)
+        self.max_dd = max_dd           # Historical 1-Year Benchmark Max DD (%)
         
+        # Live Session Trade Tracking
+        self.live_closed_trades = 0
+        self.live_win_trades = 0
+        self.live_realized_pnl = 0.0
+
         # Runtime State
         self.in_position = False
         self.entry_price = 0.0
@@ -106,6 +114,12 @@ class StrategySlot:
         self.proximity_pct = 0.0   # e.g. -15% away, or +100% (Triggered)
         self.proximity_desc = "Calibrating" 
 
+    @property
+    def live_win_rate(self) -> float:
+        if self.live_closed_trades > 0:
+            return (self.live_win_trades / self.live_closed_trades) * 100.0
+        return 0.0
+
     def reset(self):
         self.in_position = False
         self.entry_price = 0.0
@@ -124,8 +138,7 @@ class StrategySlot:
         self.stop_order_id = None
         self.tp2_order_id = None
         self.proximity_pct = 0.0   # e.g. -15% away, or +100% (Triggered)
-        self.proximity_desc = "Calibrating" 
-
+        self.proximity_desc = "Calibrating"
 
 class V14MultiSlotPortfolioEngine:
     def __init__(self):
@@ -198,6 +211,8 @@ class V14MultiSlotPortfolioEngine:
         self.total_closed_trades = 0
         self.total_win_trades = 0
         self.last_dash_time = 0.0
+        self.engine_version = ENGINE_VERSION
+        self.stats_file = STATS_FILE
         # Master Position Protection (Exchange-Side Safety Umbrella)
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
@@ -209,7 +224,71 @@ class V14MultiSlotPortfolioEngine:
             self.file_basename = os.path.basename(self.file_path)
         except Exception:
             self.file_date_str = "Unknown"
-            self.file_basename = "v14_engine.py" 
+            self.file_basename = "v14_engine.py"
+        
+        # Load persistent bot statistics from disk
+        self.load_statistics() 
+
+    def load_statistics(self):
+        """Loads cumulative bot and strategy statistics from persistent JSON storage."""
+        if not os.path.exists(self.stats_file):
+            return
+        try:
+            with open(self.stats_file, "r") as f:
+                data = json.load(f)
+            self.total_realized_pnl = float(data.get("total_realized_pnl", 0.0))
+            self.total_closed_trades = int(data.get("total_closed_trades", 0))
+            self.total_win_trades = int(data.get("total_win_trades", 0))
+            strat_stats = data.get("strategies", {})
+            for key, s in self.slots.items():
+                if key in strat_stats:
+                    s.live_closed_trades = int(strat_stats[key].get("closed_trades", 0))
+                    s.live_win_trades = int(strat_stats[key].get("win_trades", 0))
+                    s.live_realized_pnl = float(strat_stats[key].get("realized_pnl", 0.0))
+            dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL")
+        except Exception as e:
+            logger.warning(f"Could not load statistics from {self.stats_file}: {e}")
+
+    def save_statistics(self):
+        """Saves cumulative bot and per-strategy statistics to persistent JSON storage."""
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(self.stats_file)), exist_ok=True)
+            strat_dict = {}
+            for key, s in self.slots.items():
+                strat_dict[key] = {
+                    "name": s.name,
+                    "closed_trades": s.live_closed_trades,
+                    "win_trades": s.live_win_trades,
+                    "win_rate": round(s.live_win_rate, 2),
+                    "realized_pnl": round(s.live_realized_pnl, 4),
+                    "benchmark_1y_wr": s.win_rate,
+                    "benchmark_1y_max_dd": s.max_dd,
+                    "risk_pct": s.risk_pct,
+                    "leverage": s.max_lev,
+                }
+            active_slots_list = [k for k, s in self.slots.items() if s.in_position]
+            overall_wr = (self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0
+            data = {
+                "version": self.engine_version,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": time.time(),
+                "market": self.market,
+                "account_equity": round(self.account_equity, 2),
+                "total_realized_pnl": round(self.total_realized_pnl, 4),
+                "total_closed_trades": self.total_closed_trades,
+                "total_win_trades": self.total_win_trades,
+                "overall_win_rate": round(overall_wr, 2),
+                "active_slots_count": len(active_slots_list),
+                "active_slots": active_slots_list,
+                "strategies": strat_dict,
+            }
+            # Atomic file write using temporary file
+            temp_file = self.stats_file + ".tmp"
+            with open(temp_file, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(temp_file, self.stats_file)
+        except Exception as e:
+            logger.warning(f"Could not save statistics to {self.stats_file}: {e}")
 
     async def init(self):
         dash_logger.info("==========================================================================")
@@ -389,7 +468,7 @@ class V14MultiSlotPortfolioEngine:
             sys.stdout.write("\033[H\033[J")
             sys.stdout.flush()
 
-        dash_logger.info(f"{C_BOLD}{C_CYAN}=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Build Date: {self.file_date_str} ({self.file_basename}) ==={C_RESET}")
+        dash_logger.info(f"{C_BOLD}{C_CYAN}=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Version: {self.engine_version} | Build Date: {self.file_date_str} ==={C_RESET}")
         macro_status_str = f"{C_GREEN}🟢 OPEN (BEARISH CONFIRMED){C_RESET}" if self.macro_pass else f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
         dash_logger.info(
             f"Asset: {C_BOLD}{self.market}{C_RESET} | Price: {C_BOLD}${self.current_price:.2f}{C_RESET} | 1H ATR: ${self.macro_atr_1h:.2f}"
@@ -460,7 +539,7 @@ class V14MultiSlotPortfolioEngine:
                         f"  🟢 [{key}] {C_BOLD}{s.name:<22}{C_RESET} | {stage_str} | "
                         f"Share: {C_BOLD}{s.size:.2f} SOL (${pos_notional:,.1f}){C_RESET} | Margin: {C_YELLOW}${investor_margin:,.2f} ({margin_pct:.1f}%){C_RESET} | "
                         f"PnL: {item_pnl_col}{C_BOLD}{pnl_pct:+.2f}% ({r_mult:+.2f}R){C_RESET} | SL: {C_RED}${s.sl_price:.2f}{C_RESET} | TP1: {tp1_status} | TP2: {C_GREEN}${s.tp2_price:.2f}{C_RESET} | "
-                        f"Stat: {C_CYAN}WR {s.win_rate:.1f}%{C_RESET} (DD -{s.max_dd:.1f}%) | Age: {elapsed:.1f}m"
+                        f"Live: {C_GREEN}WR {s.live_win_rate:.1f}%{C_RESET} ({s.live_win_trades}/{s.live_closed_trades}) | 1Y: {C_CYAN}WR {s.win_rate:.1f}%{C_RESET} (DD -{s.max_dd:.1f}%) | Age: {elapsed:.1f}m"
                     )
         else:
             dash_logger.info(f"  🛡️ {C_GRAY}NO ACTIVE POSITIONS (All 10 slots standby, cash margin 100% liquid){C_RESET}")
@@ -477,282 +556,17 @@ class V14MultiSlotPortfolioEngine:
                 else:
                     prox_str = f"{C_GRAY}⏳ {s.proximity_pct:+.1f}% to Zone{C_RESET}"
 
+                live_wr_str = f"{C_GREEN}Live WR: {s.live_win_rate:.0f}% ({s.live_win_trades}/{s.live_closed_trades}){C_RESET}" if s.live_closed_trades > 0 else f"{C_GRAY}Live WR: 0.0% (0/0){C_RESET}"
                 wr_col = C_GREEN if s.win_rate >= 55.0 else C_CYAN
                 dash_logger.info(
                     f"  ⚪ [{key}] {s.name:<23} | {prox_str:<32} | "
-                    f"1Y: {wr_col}WR {s.win_rate:.1f}%{C_RESET} (DD -{s.max_dd:.1f}%) | "
+                    f"{live_wr_str} | 1Y: {wr_col}WR {s.win_rate:.1f}%{C_RESET} (DD -{s.max_dd:.1f}%) | "
                     f"Budget: {C_YELLOW}{s.risk_pct*100:.1f}% @ {s.max_lev}x{C_RESET} | Target: +{s.tp1_r}R/+{s.tp2_r}R"
                 )
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 MULTI-SLOT CONCURRENT PORTFOLIO ENGINE (CCXT REAL-TIME)            ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
         dash_logger.info(f"   Slots: {len(self.slots)} Concurrent Independent Engines | Max Budget Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
-        dash_logger.info("==========================================================================")
-        await self.exchange.load_markets()
-        
-        # Explicitly configure 5x ISOLATED leverage on Gate.io
-        try:
-            await self.exchange.set_leverage(self.base_leverage, self.market, params={"marginMode": "isolated"})
-            dash_logger.info(f"🛡️ [EXCHANGE MARGIN CONFIG] Successfully configured {self.base_leverage}x ISOLATED leverage on Gate.io!")
-        except Exception as e:
-            dash_logger.warning(f"⚠️ [EXCHANGE MARGIN CONFIG] Could not set 5x isolated on exchange: {e}")
-        await self.update_account_balance()
-        await self.update_macro_gates()
-        await self.cleanup_all_exchange_triggers()
-        await self.sync_existing_positions_on_startup()
-
-    async def cleanup_all_exchange_triggers(self, keep_order_id: str = None):
-        """Cancel all unauthorized, stale, or orphan conditional trigger orders on Gate.io.
-        Ensures NO stray orders can ever interfere with active or closing trades."""
-        if self.dry_run:
-            return
-        try:
-            open_triggers = await self.exchange.fetch_open_orders(self.market, params={"trigger": True})
-            for o in open_triggers:
-                oid = str(o.get("id", ""))
-                # If keep_order_id is specified (the active Broker Emergency Stop), preserve it; cancel everything else
-                if oid and (keep_order_id is None or oid != str(keep_order_id)):
-                    try:
-                        await self.exchange.cancel_order(oid, self.market, params={"trigger": True})
-                        dash_logger.info(f"🧹 [EXCHANGE ORDER SWEEPER] Cancelled stale/orphan trigger order on Gate.io (ID: {oid})")
-                    except Exception:
-                        pass
-        except Exception as e:
-            logger.warning(f"Error sweeping exchange trigger orders: {e}")
-
-    async def sync_existing_positions_on_startup(self):
-        """Scan Gate.io on startup for already-open positions and adopt them into the slot manager."""
-        if self.dry_run:
-            return
-        try:
-            positions = await self.exchange.fetch_positions([self.market])
-            active_pos = None
-            for p in positions:
-                contracts = float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0)
-                if abs(contracts) > 0 and p.get("symbol") == self.market:
-                    active_pos = p
-                    break
-
-            if active_pos:
-                contracts = abs(float(active_pos.get("contracts", 0.0) or active_pos.get("size", 0.0)))
-                entry_price = float(active_pos.get("entryPrice", 0.0))
-                side = active_pos.get("side", "short")
-                dash_logger.info("**************************************************************************")
-                dash_logger.info(f"⚡ [STARTUP SYNC] Detected pre-existing open {side.upper()} position on Gate.io!")
-                dash_logger.info(f"   Position Size: {contracts} SOL | Average Entry: ${entry_price:.2f}")
-                
-                # Adopt position into Primary Slot (ELDER_RAY)
-                primary_slot = self.slots["ELDER_RAY"]
-                primary_slot.in_position = True
-                primary_slot.entry_price = entry_price
-                primary_slot.size = contracts
-                primary_slot.entry_time = time.time()
-                # Ensure adopted position has full 1.2x 1H ATR ($0.60+) safe breathing room
-                safe_sl_dist = round(max(0.60, 1.2 * self.macro_atr_1h), 2)
-                primary_slot.sl_price = round(entry_price + safe_sl_dist, 2)
-                primary_slot.sl_dist = safe_sl_dist
-                primary_slot.tp1_price = round(entry_price - (primary_slot.tp1_r * primary_slot.sl_dist), 2)
-                primary_slot.tp2_price = round(entry_price - (primary_slot.tp2_r * primary_slot.sl_dist), 2)
-                
-                dash_logger.info(f"   Adopted by Slot: [ELDER_RAY] | Managed SL: ${primary_slot.sl_price:.2f} | TP1: ${primary_slot.tp1_price:.2f} | TP2: ${primary_slot.tp2_price:.2f}")
-                dash_logger.info("**************************************************************************\n")
-                
-                # Place backup protective orders on Gate for this existing position
-                await self.rearm_exchange_master_stop_loss()
-            else:
-                dash_logger.info("ℹ️ [STARTUP SYNC] No existing open positions found on Gate.io. Clean start.")
-        except Exception as e:
-            logger.warning(f"Error checking existing positions on startup: {e}")
-
-    async def update_account_balance(self):
-        """Fetch live account equity and margin."""
-        if self.dry_run:
-            return
-        try:
-            # Explicitly query Gate.io USDT futures settlement balance
-            bal = await self.exchange.fetch_balance(params={"settle": self.settle})
-            su = self.settle.upper()
-            total_equity = bal.get("total", {}).get(su)
-            free_margin = bal.get("free", {}).get(su)
-            if total_equity is None and su in bal:
-                total_equity = bal[su].get("total", 0.0)
-                free_margin = bal[su].get("free", 0.0)
-            self.account_equity = float(total_equity) if total_equity is not None else 0.0
-            self.free_margin = float(free_margin) if free_margin is not None else 0.0
-            dash_logger.info(f"[LIVE BALANCE SYNC] USDT Futures Equity: ${self.account_equity:,.2f} | Free: ${self.free_margin:,.2f}")
-        except Exception as e:
-            logger.warning(f"Failed to fetch live balance: {e}")
-
-    async def update_macro_gates(self):
-        """Fetch 1D, 4H, 1H Macro Gates in background."""
-        try:
-            d1 = await self.exchange.fetch_ohlcv(self.market, "1d", limit=35)
-            h4 = await self.exchange.fetch_ohlcv(self.market, "4h", limit=65)
-            h1 = await self.exchange.fetch_ohlcv(self.market, "1h", limit=65)
-
-            df_1d = pd.DataFrame(d1, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            df_4h = pd.DataFrame(h4, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            df_1h = pd.DataFrame(h1, columns=["timestamp", "open", "high", "low", "close", "volume"])
-
-            if len(df_1d) < 22 or len(df_4h) < 55 or len(df_1h) < 55:
-                return
-
-            # 1D EMA20 Slope and RVOL
-            ema20_1d = df_1d["close"].ewm(span=20, adjust=False).mean()
-            vol_ma20_1d = df_1d["volume"].rolling(20).mean()
-            rvol_1d = df_1d["volume"].iloc[-1] / (vol_ma20_1d.iloc[-1] + 1e-9)
-            d1_bear = (ema20_1d.iloc[-1] < ema20_1d.iloc[-2]) or (rvol_1d >= 1.20)
-
-            # 4H EMA Alignment & ADX
-            ema20_4h = df_4h["close"].ewm(span=20, adjust=False).mean()
-            ema50_4h = df_4h["close"].ewm(span=50, adjust=False).mean()
-            h4_bear = (ema20_4h.iloc[-1] <= ema50_4h.iloc[-1]) and (ema20_4h.iloc[-1] < ema20_4h.iloc[-2])
-
-            highs_4h = df_4h["high"].values
-            lows_4h = df_4h["low"].values
-            closes_4h = df_4h["close"].values
-            up = highs_4h[1:] - highs_4h[:-1]
-            dn = lows_4h[:-1] - lows_4h[1:]
-            p_dm = np.where((up > dn) & (up > 0), up, 0.0)
-            m_dm = np.where((dn > up) & (dn > 0), dn, 0.0)
-            tr = np.maximum(highs_4h[1:] - lows_4h[1:], np.maximum(abs(highs_4h[1:] - closes_4h[:-1]), abs(lows_4h[1:] - closes_4h[:-1])))
-            tr_smooth = pd.Series(tr).rolling(14).mean().values
-            p_di = 100.0 * (pd.Series(p_dm).rolling(14).mean().values / (tr_smooth + 1e-9))
-            m_di = 100.0 * (pd.Series(m_dm).rolling(14).mean().values / (tr_smooth + 1e-9))
-            dx = 100.0 * (abs(p_di - m_di) / (p_di + m_di + 1e-9))
-            adx_4h = pd.Series(dx).rolling(14).mean().iloc[-1]
-            adx_bear = pd.isna(adx_4h) or (adx_4h >= 17.5 and m_di[-1] > p_di[-1])
-
-            # 1H EMA20/50 & ATR
-            ema20_1h = df_1h["close"].ewm(span=20, adjust=False).mean()
-            ema50_1h = df_1h["close"].ewm(span=50, adjust=False).mean()
-            h1_bear = (df_1h["close"].iloc[-1] <= ema20_1h.iloc[-1]) and (ema20_1h.iloc[-1] <= ema50_1h.iloc[-1])
-            atr_1h = (df_1h["high"] - df_1h["low"]).rolling(14).mean().iloc[-1]
-
-            reasons = []
-            if not d1_bear:
-                reasons.append("1D EMA20/RVOL not bearish")
-            if not h4_bear:
-                reasons.append("4H EMA20 > EMA50 (Awaiting 4H Bear Cross)")
-            if not adx_bear:
-                reasons.append(f"4H ADX ({adx_4h:.1f}) DI+ > DI- (Weak Bear Trend)")
-            if not h1_bear:
-                reasons.append("1H Price > EMA20/50 (1H Pullback in progress)")
-
-            self.macro_hold_reasons = reasons
-            self.macro_pass = bool(len(reasons) == 0)
-            self.macro_atr_1h = float(atr_1h) if not pd.isna(atr_1h) else 0.50
-        except Exception as e:
-            logger.warning(f"Macro gate fetch error: {e}")
-
-    async def render_terminal_dashboard(self):
-        """Render multi-slot budget & position monitoring dashboard to terminal and log file."""
-        now = time.time()
-        if now - self.last_dash_time < 5.0:
-            return
-        self.last_dash_time = now
-
-        active_slots = [s for s in self.slots.values() if s.in_position]
-        total_risk_in_play = sum(s.risk_pct for s in active_slots)
-
-        # Clear screen on terminal to keep a clean, persistent live UI (while log files keep full history)
-        if sys.stdout.isatty() or os.getenv("TERM"):
-            sys.stdout.write("\033[H\033[J")
-            sys.stdout.flush()
-
-        dash_logger.info(f"=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Build Date: {self.file_date_str} ({self.file_basename}) ===")
-        macro_status_str = "🟢 OPEN (BEARISH CONFIRMED)" if self.macro_pass else f"⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}"
-        dash_logger.info(
-            f"Asset: {self.market} | Price: ${self.current_price:.2f} | 1H ATR: ${self.macro_atr_1h:.2f}"
-        )
-        dash_logger.info(f"Macro Gate Status: {macro_status_str}")
-        # Total Unrealized PnL (UPNL)
-        total_open_qty = sum(s.size for s in active_slots)
-        if total_open_qty > 0:
-            avg_entry = sum(s.entry_price * s.size for s in active_slots) / total_open_qty
-            total_upnl_usd = (avg_entry - self.current_price) * total_open_qty
-            total_upnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
-        else:
-            total_upnl_usd = 0.0
-            total_upnl_pct = 0.0
-
-        wr_pct = (self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0
-        dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f} | "
-            f"Realized PnL: ${self.total_realized_pnl:+.2f} | "
-            f"UPnL: ${total_upnl_usd:+.2f} ({total_upnl_pct:+.2f}%) | "
-            f"Win Rate: {wr_pct:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"
-        )
-        dash_logger.info(
-            f"Risk In Play: {total_risk_in_play*100:.1f}% / {MAX_PORTFOLIO_RISK_PCT*100:.1f}% Max | Active Slots: [{len(active_slots)} / {len(self.slots)}]"
-        )
-        dash_logger.info("--------------------------------------------------------------------------")
-
-        # Broker Master Position & Risk Umbrella
-        total_open_qty = round(sum(s.size for s in active_slots), 2)
-        dash_logger.info("------------------- [BROKER MASTER POSITION & SL MONITOR] ------------------")
-        if total_open_qty > 0:
-            avg_entry = sum(s.entry_price * s.size for s in active_slots) / total_open_qty
-            total_unrealized_usd = (avg_entry - self.current_price) * total_open_qty
-            tot_pnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
-            master_sl_label = f"${self.master_stop_price:.2f} [Soft] | Gate ID: {self.master_stop_order_id} [24/7 Shield]" if self.master_stop_order_id else f"${self.master_stop_price:.2f} [Broker Soft]" if self.master_stop_price > 0 else "STANDBY"
-            total_margin_used = sum((s.size * s.entry_price) / s.max_lev for s in active_slots)
-            total_margin_pct = (total_margin_used / (self.account_equity + 1e-9)) * 100.0
-            dash_logger.info(
-                f"  🛡️ BROKER TOTAL POSITION: {total_open_qty:.2f} SOL (${total_open_qty*self.current_price:,.2f}) | "
-                f"Margin Used: ${total_margin_used:,.2f} ({total_margin_pct:.1f}% Equity) | "
-                f"Avg Entry: ${avg_entry:.2f} | Mark: ${self.current_price:.2f} | "
-                f"PnL: {tot_pnl_pct:+.2f}% (${total_unrealized_usd:+.2f}) | "
-                f"MASTER SL: {master_sl_label}"
-            )
-        else:
-            dash_logger.info("  🛡️ BROKER TOTAL POSITION: 0.00 SOL | MASTER SL: STANDBY (100% Cash Margin Liquid)")
-
-        dash_logger.info("-------------------------- [ACTIVE POSITIONS CHECKLIST] -------------------------")
-        if len(active_slots) > 0:
-            for key, s in self.slots.items():
-                if s.in_position:
-                    unrealized = s.entry_price - self.current_price
-                    r_mult = unrealized / (s.sl_dist + 1e-9)
-                    pnl_pct = (unrealized / s.entry_price) * s.max_lev * 100.0
-                    elapsed = (now - s.entry_time) / 60.0
-                    pos_notional = s.size * self.current_price
-                    
-                    # Investor Share & TP/SL Target Display
-                    master_check = f"🛡️ Master SL: ${self.master_stop_price:.2f}" if self.master_stop_order_id else "⏳ Arming SL"
-                    tp1_status = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
-                    id_str = f"ID: {s.order_id}" if s.order_id else "ID: Pending"
-                    stage_str = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev}x FULL"
-                    investor_margin = (s.size * s.entry_price) / s.max_lev
-                    margin_pct = (investor_margin / (self.account_equity + 1e-9)) * 100.0
-                    dash_logger.info(
-                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Stage: {stage_str} | "
-                        f"Share: {s.size:.2f} SOL (${pos_notional:,.1f}) | Margin: ${investor_margin:,.2f} ({margin_pct:.1f}%) | "
-                        f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | SL: ${s.sl_price:.2f} | TP1: {tp1_status} | TP2: ${s.tp2_price:.2f} | Age: {elapsed:.1f}m"
-                    )
-        else:
-            dash_logger.info("  🛡️ NO ACTIVE POSITIONS (All 10 slots standby, cash margin 100% liquid)")
-
-        dash_logger.info("-------------------------- [SLOT PROXIMITY & SPECTRUM] -------------------------")
-        for key, s in self.slots.items():
-            if s.in_position:
-                pass  # Already detailed above in active checklist
-            else:
-                # Uncapped Spectrum Display:
-                # < 0%: Developing (-100% to -1%)
-                # 0% to +90%: Ultra-Safe Sniper Trigger Zone (Early to Mid Entry Window)
-                # > +90%: Over-extended / Stale Exhaustion (BLOCKED from entry to avoid chasing)
-                if s.proximity_pct > 90.0:
-                    prox_str = f"⚠️ EXHAUST ({s.proximity_pct:+.0f}%)"
-                elif s.proximity_pct >= 0.0:
-                    prox_str = f"🔥 STRIKE ({s.proximity_pct:+.0f}%)"
-                else:
-                    prox_str = f"⏳ {s.proximity_pct:+.1f}% to Zone"
-
-                dash_logger.info(
-                    f"  ⚪ [{key}] {s.name:<24} | {prox_str:<21} | Budget: {s.risk_pct*100:.1f}% @ {s.max_lev}x | "
-                    f"Target: +{s.tp1_r}R/+{s.tp2_r}R"
-                )
         dash_logger.info("==========================================================================")
 
     async def reconcile_active_order_status(self):
@@ -877,6 +691,8 @@ class V14MultiSlotPortfolioEngine:
                 if scale_qty > 0:
                     partial_realized_usd = (s.entry_price - tick_price) * scale_qty
                     self.total_realized_pnl += partial_realized_usd
+                    s.live_realized_pnl += partial_realized_usd
+                    self.save_statistics()
                     dash_logger.info(f"💰 [{key}] INVESTOR TP1 HIT! Scaling out 25% of share ({scale_qty} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                     if not self.dry_run:
                         try:
@@ -942,6 +758,15 @@ class V14MultiSlotPortfolioEngine:
         self.total_closed_trades += 1
         if realized_usd > 0:
             self.total_win_trades += 1
+
+        # Track per-strategy live trade metrics
+        slot.live_closed_trades += 1
+        slot.live_realized_pnl += realized_usd
+        if realized_usd > 0:
+            slot.live_win_trades += 1
+        
+        # Persist updated statistics to disk immediately
+        self.save_statistics()
 
         last_tag = " (FINAL INVESTOR - FLUSHING COMPLETE POSITION)" if is_last_investor else f" | Protected Peer Shares: {protected_shares_sum:.2f} SOL"
         dash_logger.info(
@@ -1367,11 +1192,12 @@ class V14MultiSlotPortfolioEngine:
 
                     await self.evaluate_and_route_signals(df_1m, df_5m, df_15m)
 
-                # 5. Background Macro Gate & Balance Update (every 300s)
+                # 5. Background Macro Gate, Balance & Stats Update (every 300s)
                 if now - last_macro_time >= 300.0:
                     last_macro_time = now
                     asyncio.create_task(self.update_macro_gates())
                     asyncio.create_task(self.update_account_balance())
+                    self.save_statistics()
 
             except Exception as e:
                 logger.error(f"[STREAM ERROR] {type(e).__name__}: {e}")
@@ -1383,4 +1209,5 @@ if __name__ == "__main__":
     try:
         asyncio.run(engine.run())
     except KeyboardInterrupt:
-        dash_logger.info("Engine stopped by user.")
+        dash_logger.info("Engine stopped by user. Saving final statistics...")
+        engine.save_statistics()

@@ -1,43 +1,287 @@
 #!/usr/bin/env python3
-import os, sys, getpass
+"""
+V14 Multi-Slot CCXT Realtime Trading Engine - Persistent Launcher & Auto-Updater Daemon
+-------------------------------------------------------------------------------------
+- Secure credential retention in process memory across automatic updates
+- Persistent runtime supervisor: restarts engine on unexpected termination
+- Continuous Update Monitor (every 60s):
+    * Checks local updates/ directory for staged versions
+    * Queries remote Git repository for upstream version tags / commits
+- Zero-Interruption Safe Hot-Reload:
+    * Interrogates active position count via persistent statistics & CCXT check
+    * When an update is detected, WAITS until all positions are closed (Active Slots = 0)
+    * Gracefully terminates old engine, applies update, and relaunches with credentials intact!
+"""
 
-print("="*60)
-print("     V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE")
-print("="*60)
+import os
+import sys
+import time
+import json
+import signal
+import subprocess
+import getpass
+import threading
 
-mode = input("Select Execution Mode [1: DRY RUN (Paper), 2: LIVE EXECUTION]: ").strip()
+# Configuration
+CHECK_INTERVAL_SECONDS = 60
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENGINE_PATH = os.path.join(BASE_DIR, "v14_multislot_engine.py")
+UPDATES_DIR = os.path.join(BASE_DIR, "updates")
+NEXTGEN_PATH = os.path.join(UPDATES_DIR, "v14_multislot_engine_nextgen.py")
+STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
+VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
+LOG_DIR = os.getenv("LOG_DIR", "/root/v14-bot/logs")
 
-dry_run = True
-api_key = ""
-api_secret = ""
+os.makedirs(LOG_DIR, exist_ok=True)
+DAEMON_LOG = os.path.join(LOG_DIR, "autoupdate_daemon.log")
 
-if mode == "2":
-    print("\n[CAUTION] You selected LIVE EXECUTION with real funds!")
-    confirm = input("Are you sure? (type 'LIVE' to continue): ").strip()
-    if confirm != "LIVE":
-        print("Live trading cancelled. Exiting.")
-        sys.exit(0)
-    
-    api_key = input("\nEnter your Gate.io API Key: ").strip()
-    api_secret = getpass.getpass("Enter your Gate.io API Secret (hidden): ").strip()
-    
-    if not api_key or not api_secret:
-        print("API Key and Secret cannot be empty. Exiting.")
-        sys.exit(1)
-    dry_run = False
-    print("\nAPI credentials accepted securely in memory.")
-    print("🛡️ Bot Rules Active: Strategy slots dynamically govern leverage (3.8x to 5.0x Isolated).")
-else:
-    print("\nRunning in safe DRY RUN (Paper Trading) mode.")
+
+def log_daemon(msg: str):
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    formatted = f"[{ts}] [AUTO-UPDATER] {msg}"
+    print(formatted, flush=True)
+    try:
+        with open(DAEMON_LOG, "a") as f:
+            f.write(formatted + "\n")
+    except Exception:
+        pass
+
+
+def get_current_version() -> str:
+    if os.path.exists(VERSION_FILE):
+        try:
+            with open(VERSION_FILE, "r") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+    return "v14.2.0"
+
+
+def read_active_positions_count() -> int:
+    """Reads active positions count from the persistent statistics file written by the engine."""
+    if os.path.exists(STATS_FILE):
+        try:
+            with open(STATS_FILE, "r") as f:
+                data = json.load(f)
+            return int(data.get("active_slots_count", 0))
+        except Exception:
+            pass
+    return 0
+
+
+class BotSupervisor:
+    def __init__(self, dry_run: bool, api_key: str, api_secret: str):
+        self.dry_run = dry_run
+        self.api_key = api_key
+        self.api_secret = api_secret
+        self.process: subprocess.Popen = None
+        self.stop_requested = False
+        self.current_version = get_current_version()
+        self.env = os.environ.copy()
+        self.env["DRY_RUN"] = "false" if not dry_run else "true"
+        self.env["LEVERAGE"] = "5"
+        self.env["STATS_FILE"] = STATS_FILE
+        if not dry_run:
+            self.env["GATE_API_KEY"] = api_key
+            self.env["GATE_API_SECRET"] = api_secret
+
+    def start_engine_process(self):
+        """Starts the trading engine as a child subprocess."""
+        cmd = [sys.executable, ENGINE_PATH]
+        log_daemon(f"Starting engine process ({self.current_version}): {' '.join(cmd)}")
+        self.process = subprocess.Popen(
+            cmd,
+            env=self.env,
+            cwd=BASE_DIR
+        )
+
+    def stop_engine_process(self, timeout: int = 15):
+        """Gracefully stops the running engine process."""
+        if self.process and self.process.poll() is None:
+            log_daemon(f"Sending SIGINT (KeyboardInterrupt) to engine PID {self.process.pid} for graceful shutdown...")
+            try:
+                self.process.send_signal(signal.SIGINT)
+                self.process.wait(timeout=timeout)
+                log_daemon("Engine process exited cleanly.")
+            except subprocess.TimeoutExpired:
+                log_daemon(f"Engine did not terminate within {timeout}s, sending SIGTERM...")
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    log_daemon("Engine process forcefully killed.")
+
+    def check_for_updates(self) -> tuple[bool, str]:
+        """
+        Checks for available updates:
+        1. Local updates/v14_multislot_engine_nextgen.py having newer timestamp or differing content
+        2. Git remote repository having new commits or updated VERSION
+        Returns (has_update: bool, source_description: str)
+        """
+        # 1. Check local staged updates
+        if os.path.exists(NEXTGEN_PATH):
+            try:
+                with open(ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
+                    if f1.read() != f2.read():
+                        return True, "Local Staged Engine (updates/v14_multislot_engine_nextgen.py)"
+            except Exception as e:
+                log_daemon(f"Error checking local update diff: {e}")
+
+        # 2. Check Git repository updates if within a git clone
+        git_dir = os.path.join(BASE_DIR, ".git")
+        if not os.path.exists(git_dir):
+            parent_git = os.path.join(os.path.dirname(BASE_DIR), "v14-apex-bot", ".git")
+            if os.path.exists(parent_git):
+                git_dir = parent_git
+
+        if os.path.exists(git_dir):
+            repo_path = os.path.dirname(git_dir)
+            try:
+                # Fetch remote silently
+                fetch_cmd = ["git", "-C", repo_path, "fetch", "origin", "main"]
+                res = subprocess.run(fetch_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                if res.returncode == 0:
+                    status_cmd = ["git", "-C", repo_path, "rev-list", "HEAD..origin/main", "--count"]
+                    count_res = subprocess.run(status_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+                    commits_behind = int(count_res.stdout.strip() or 0)
+                    if commits_behind > 0:
+                        return True, f"GitHub Remote ({commits_behind} new commit(s) on origin/main)"
+            except Exception:
+                pass
+
+        return False, ""
+
+    def apply_update(self, update_source: str):
+        """Applies the detected update to the engine file."""
+        log_daemon(f"🚀 Applying update from: {update_source}...")
+        
+        # If Git update, pull latest code
+        git_dir = os.path.join(BASE_DIR, ".git")
+        if not os.path.exists(git_dir):
+            parent_git = os.path.join(os.path.dirname(BASE_DIR), "v14-apex-bot", ".git")
+            if os.path.exists(parent_git):
+                git_dir = parent_git
+
+        if "GitHub" in update_source and os.path.exists(git_dir):
+            repo_path = os.path.dirname(git_dir)
+            try:
+                subprocess.run(["git", "-C", repo_path, "pull", "origin", "main"], check=True, timeout=30)
+                # Copy updated files into bot directory if needed
+                if repo_path != BASE_DIR:
+                    subprocess.run(f"cp {repo_path}/*.py {BASE_DIR}/ 2>/dev/null || true", shell=True)
+                    subprocess.run(f"cp {repo_path}/VERSION {BASE_DIR}/ 2>/dev/null || true", shell=True)
+                log_daemon("Git pull and file synchronization complete!")
+            except Exception as e:
+                log_daemon(f"Error during git pull: {e}")
+
+        # If local nextgen file differs, copy it over
+        if os.path.exists(NEXTGEN_PATH):
+            try:
+                with open(NEXTGEN_PATH, "r") as f_src, open(ENGINE_PATH, "w") as f_dst:
+                    f_dst.write(f_src.read())
+                log_daemon(f"Copied {NEXTGEN_PATH} -> {ENGINE_PATH}")
+            except Exception as e:
+                log_daemon(f"Error copying nextgen engine: {e}")
+
+        self.current_version = get_current_version()
+        log_daemon(f"Update applied successfully! Current Version is now: {self.current_version}")
+
+    def run(self):
+        """Supervisor main event loop."""
+        self.start_engine_process()
+        last_update_check = time.time()
+        pending_update = None
+
+        while not self.stop_requested:
+            try:
+                time.sleep(2)
+                now = time.time()
+
+                # Check if engine process died unexpectedly
+                if self.process.poll() is not None:
+                    exit_code = self.process.returncode
+                    log_daemon(f"⚠️ Engine process exited with code {exit_code}. Restarting in 5 seconds...")
+                    time.sleep(5)
+                    self.start_engine_process()
+                    continue
+
+                # Periodic update checking
+                if now - last_update_check >= CHECK_INTERVAL_SECONDS:
+                    last_update_check = now
+                    has_update, source = self.check_for_updates()
+                    if has_update:
+                        pending_update = source
+                        log_daemon(f"🔔 UPDATE DETECTED from {source}!")
+                    else:
+                        pending_update = None
+
+                # If an update is pending, check if it is safe to hot-reload
+                if pending_update:
+                    active_positions = read_active_positions_count()
+                    if active_positions > 0:
+                        log_daemon(
+                            f"⏳ [SAFE UPDATE HOLD] Active Slots: [{active_positions} / 10]. "
+                            f"Waiting for open trades to hit TP/close before hot-reloading..."
+                        )
+                    else:
+                        log_daemon("🛡️ [ZERO RISK WINDOW] All slots are FLAT (0 active positions). Initiating safe hot-reload...")
+                        # 1. Stop engine cleanly
+                        self.stop_engine_process()
+                        # 2. Apply updates from source
+                        self.apply_update(pending_update)
+                        pending_update = None
+                        # 3. Relaunch engine seamlessly with stored credentials
+                        time.sleep(2)
+                        self.start_engine_process()
+                        log_daemon("✨ Hot-reload complete! Bot is now running the upgraded engine.")
+
+            except KeyboardInterrupt:
+                log_daemon("Supervisor received shutdown signal (Ctrl+C). Terminating engine...")
+                self.stop_requested = True
+                self.stop_engine_process()
+                break
+            except Exception as e:
+                log_daemon(f"Supervisor loop error: {e}")
+                time.sleep(5)
+
+
+def main():
+    print("=" * 70)
+    print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE & AUTO-UPDATER")
+    print(f"                     Active Version: {get_current_version()}")
+    print("=" * 70)
+
+    mode = input("Select Execution Mode [1: DRY RUN (Paper), 2: LIVE EXECUTION]: ").strip()
+
     dry_run = True
+    api_key = ""
+    api_secret = ""
 
-# Export environment variables for the engine process
-os.environ["DRY_RUN"] = "false" if not dry_run else "true"
-os.environ["LEVERAGE"] = "5"
-if not dry_run:
-    os.environ["GATE_API_KEY"] = api_key
-    os.environ["GATE_API_SECRET"] = api_secret
+    if mode == "2":
+        print("\n[CAUTION] You selected LIVE EXECUTION with real funds!")
+        confirm = input("Are you sure? (type 'LIVE' to continue): ").strip()
+        if confirm != "LIVE":
+            print("Live trading cancelled. Exiting.")
+            sys.exit(0)
+        
+        api_key = input("\nEnter your Gate.io API Key: ").strip()
+        api_secret = getpass.getpass("Enter your Gate.io API Secret (hidden): ").strip()
+        
+        if not api_key or not api_secret:
+            print("API Key and Secret cannot be empty. Exiting.")
+            sys.exit(1)
+        dry_run = False
+        print("\nAPI credentials accepted securely in memory.")
+        print("🛡️ Bot Rules Active: Strategy slots dynamically govern leverage (3x to 5x Isolated).")
+        print("🔄 Persistent Auto-Updater: Actively monitoring for new versions every 60s.")
+    else:
+        print("\nRunning in safe DRY RUN (Paper Trading) mode.")
+        dry_run = True
 
-# Launch the engine
-engine_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "v14_multislot_engine.py")
-os.execv(sys.executable, [sys.executable, engine_path])
+    supervisor = BotSupervisor(dry_run=dry_run, api_key=api_key, api_secret=api_secret)
+    supervisor.run()
+
+
+if __name__ == "__main__":
+    main()

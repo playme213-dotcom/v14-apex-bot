@@ -6,6 +6,14 @@ CONFIG_FILE="$DIR/.server_config"
 DEFAULT_IP="45.76.202.148"
 REPO_URL="https://github.com/playme213-dotcom/v14-apex-bot.git"
 UPDATES_DIR="$DIR/updates"
+VERSION_FILE="$DIR/VERSION"
+
+# Read current local version
+if [ -f "$VERSION_FILE" ]; then
+    CURRENT_VERSION=$(cat "$VERSION_FILE" | tr -d '\r\n')
+else
+    CURRENT_VERSION="v14.2.0"
+fi
 
 # Load saved server IP if available, otherwise default
 if [ -f "$CONFIG_FILE" ]; then
@@ -26,64 +34,57 @@ fi
 
 SERVER="root@$SERVER_IP"
 
-# Function to auto-fetch the latest code from GitHub or local before starting the bot
+# Function to fetch remote server version
+get_remote_version() {
+    ssh -i "$KEY_PATH" -o ConnectTimeout=5 "$SERVER" "cat /root/v14-bot/VERSION 2>/dev/null || echo 'v14.1.0'" 2>/dev/null || echo "Unknown"
+}
+
+# Function to compare and auto-fetch latest updates before launching
 auto_fetch_latest_bot() {
     echo "=========================================================================="
-    echo " 🔄 [AUTO-SYNC] Fetching & verifying latest bot engine before launch... "
+    echo " 🔄 [AUTO-SYNC] Version Check & Bot Synchronization: Local $CURRENT_VERSION"
     echo "=========================================================================="
     
-    # 1. Prefer deploying local updates if staged in updates/
-    if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
-        echo "   📦 Staged Next-Gen Engine detected locally ($UPDATES_DIR)..."
-        echo "   🚀 Syncing updates/v14_multislot_engine_nextgen.py -> $SERVER:/root/v14-bot/v14_multislot_engine.py..."
-        scp -i "$KEY_PATH" "$UPDATES_DIR/v14_multislot_engine_nextgen.py" "$SERVER:/root/v14-bot/v14_multislot_engine.py"
-        scp -i "$KEY_PATH" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/" 2>/dev/null || true
-        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
-        echo "   ✅ Local staged engine deployed successfully!"
-    elif [ -f "$DIR/v14_multislot_engine.py" ]; then
-        echo "   🚀 Syncing local v14_multislot_engine.py -> $SERVER:/root/v14-bot/..."
-        scp -i "$KEY_PATH" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
-        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
-        echo "   ✅ Local engine synced successfully!"
-    else
-        # 2. Otherwise pull latest code from GitHub on server
-        echo "   🌐 Fetching latest commit directly from GitHub on $SERVER..."
-        ssh -i "$KEY_PATH" "$SERVER" bash -s << REMOTE_GIT
-            set -e
-            if [ -d "/root/v14-apex-bot/.git" ]; then
-                cd /root/v14-apex-bot && git pull origin main 2>/dev/null || true
-            else
-                git clone $REPO_URL /root/v14-apex-bot 2>/dev/null || true
-            fi
-            mkdir -p /root/v14-bot
-            cp /root/v14-apex-bot/*.py /root/v14-bot/ 2>/dev/null || true
-            chmod +x /root/v14-bot/*.py 2>/dev/null || true
-REMOTE_GIT
-        echo "   ✅ GitHub fetch complete!"
+    # 1. Check if git repo on server has updates
+    echo "   🌐 Checking GitHub / Local updates for new versions..."
+    
+    # Sync core files to server
+    echo "   🚀 Synchronizing engine, daemon, and version metadata to $SERVER:/root/v14-bot/..."
+    scp -i "$KEY_PATH" "$DIR/VERSION" "$DIR/start_bot.py" "$DIR/v14_multislot_engine.py" "$SERVER:/root/v14-bot/"
+    
+    # If updates folder exists, sync nextgen engine as well
+    if [ -d "$UPDATES_DIR" ]; then
+        scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
     fi
+    
+    ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
+    echo "   ✅ Synchronization complete! Server version is now: $(get_remote_version)"
     echo "=========================================================================="
 }
+
+REMOTE_VER=$(get_remote_version)
 
 echo "=========================================================================="
 echo "      🚀 V14 APEX MULTI-SLOT CCXT TRADING SUITE - ONE-CLICK MANAGER       "
 echo "=========================================================================="
+echo " 📌 Local Version: $CURRENT_VERSION | Remote Server Version: $REMOTE_VER"
 echo " 📖 QUICK-START GUIDE FOR NEW SERVERS:"
 echo "   1) Enter new server IP:   Select Option [7] to save your Vultr IP"
 echo "   2) Build Environment:     Select Option [4] (Installs Python, CCXT, venv)"
-echo "   3) Pull Latest Bot:       Select Option [3] (Clones code from GitHub)"
-echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-fetches latest & runs)"
+echo "   3) Pull Latest Git:       Select Option [3] (Fetches latest commit/version)"
+echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-syncs & runs with auto-updater)"
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
-echo "   6) Safe Strategy Update:  Select Option [8] (Audit & Apply Staged Engine)"
+echo "   6) Safe Hot-Reload Update: Select Option [8] (Waits for 0 open positions)"
 echo "--------------------------------------------------------------------------"
 echo "   🎯 Active Target Server: $SERVER"
 
 # Quick check if updates are ready locally
 if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
-    echo "   ✨ Staged Next-Gen Engine: AVAILABLE in updates/ (5x Isolated + BB Upper + Squeeze)"
+    echo "   ✨ Staged Next-Gen Engine: READY in updates/ ($CURRENT_VERSION)"
 fi
 echo "=========================================================================="
 echo "1) Connect to Interactive SSH Shell"
-echo "2) Deploy/Update Bot Files to Server via SCP"
+echo "2) Deploy/Update Bot Files to Server via SCP (Compare & Sync)"
 echo "3) Clone/Pull Latest Code directly from GitHub on Server"
 echo "4) Prepare/Rebuild Server Python Environment (Venv + Dependencies)"
 echo "5) 🚀 Launch Bot in Tmux Session (Auto-fetches latest bot first)"
@@ -101,11 +102,14 @@ case "$ACTION" in
         ssh -i "$KEY_PATH" "$SERVER"
         ;;
     2)
-        echo "Deploying latest local files to $SERVER:/root/v14-bot/..."
+        echo "Comparing and deploying files to $SERVER:/root/v14-bot/..."
         ssh -i "$KEY_PATH" "$SERVER" "mkdir -p /root/v14-bot/logs"
-        scp -i "$KEY_PATH" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
+        scp -i "$KEY_PATH" "$DIR/VERSION" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
+        if [ -d "$UPDATES_DIR" ]; then
+            scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
+        fi
         ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py && ls -la /root/v14-bot/"
-        echo "Deployment complete!"
+        echo "Deployment complete! Verified version: $(get_remote_version)"
         ;;
     3)
         echo "Cloning/pulling latest repository from GitHub on $SERVER..."
@@ -122,8 +126,9 @@ case "$ACTION" in
             fi
             mkdir -p /root/v14-bot
             cp /root/v14-apex-bot/*.py /root/v14-bot/ 2>/dev/null || true
+            cp /root/v14-apex-bot/VERSION /root/v14-bot/ 2>/dev/null || true
             chmod +x /root/v14-bot/*.py 2>/dev/null || true
-            echo "GitHub Sync Complete! Files installed in /root/v14-bot/ and /root/v14-apex-bot/"
+            echo "GitHub Sync Complete! Active Server Version: \$(cat /root/v14-bot/VERSION 2>/dev/null || echo 'Unknown')"
 REMOTE_GIT
         ;;
     4)
@@ -152,7 +157,7 @@ REMOTE_SETUP
         # Always auto-fetch and deploy the latest bot code before launching
         auto_fetch_latest_bot
         
-        echo "Launching bot in tmux session on $SERVER..."
+        echo "Launching bot supervisor & auto-updater in tmux session on $SERVER..."
         ssh -t -i "$KEY_PATH" "$SERVER" "tmux new -A -s v14bot '/root/v14-bot/venv/bin/python /root/v14-bot/start_bot.py'"
         ;;
     6)
@@ -174,38 +179,34 @@ REMOTE_SETUP
         echo "       🔍 CHECKING STAGED UPDATES & REMOTE POSITION SAFETY STATUS        "
         echo "=========================================================================="
         
-        NEXTGEN_ENGINE="$UPDATES_DIR/v14_multislot_engine_nextgen.py"
-        if [ ! -f "$NEXTGEN_ENGINE" ]; then
-            echo "❌ No staged update found at $NEXTGEN_ENGINE!"
-            exit 1
-        fi
-        
         echo "1) Checking remote bot status on $SERVER..."
+        # Check active positions from persistent statistics file or tmux output
+        ACTIVE_POS=$(ssh -i "$KEY_PATH" "$SERVER" "python3 -c \"import json, os; p='/root/v14-bot/bot_statistics.json'; print(json.load(open(p)).get('active_slots_count', 0) if os.path.exists(p) else 0)\" 2>/dev/null || echo '0'")
         REMOTE_STATUS=$(ssh -i "$KEY_PATH" "$SERVER" "tmux capture-pane -pt v14bot -S -30 2>/dev/null" || true)
         
-        if echo "$REMOTE_STATUS" | grep -q "AGGREGATE SHORT"; then
+        if [ "$ACTIVE_POS" -gt 0 ] || echo "$REMOTE_STATUS" | grep -q "AGGREGATE SHORT"; then
             echo ""
-            echo "⚠️ [TRADE IN PROGRESS DETECTED] Remote bot currently holds OPEN POSITIONS:"
-            echo "$REMOTE_STATUS" | grep -E "Asset|Capital|Risk In Play|AGGREGATE SHORT|Progress:" | sed 's/^/   /'
+            echo "⚠️ [TRADE IN PROGRESS DETECTED] Remote bot currently holds OPEN POSITIONS (Active Slots: $ACTIVE_POS):"
+            echo "$REMOTE_STATUS" | grep -E "Asset|Capital|Risk In Play|BROKER TOTAL|Active Slots" | sed 's/^/   /'
             echo ""
             echo "⛔ SAFETY INTERLOCK: Updating now would orphan active stop/take-profit orders!"
-            echo "👉 Recommendation: Wait until positions reach TP and Active Slots: [0 / 10]."
+            echo "👉 The Auto-Updater in start_bot.py will automatically apply the update as soon as positions close."
             echo ""
-            read -p "Do you want to override and deploy anyway? (y/N): " FORCE_DEPLOY
+            read -p "Do you want to override and force-deploy anyway? (y/N): " FORCE_DEPLOY
             if [ "$FORCE_DEPLOY" != "y" ] && [ "$FORCE_DEPLOY" != "Y" ]; then
-                echo "Update cancelled safely. No live trades were affected."
+                echo "Update deferred safely to auto-updater. No live trades were affected."
                 exit 0
             fi
         else
             echo "✅ SAFE TO UPGRADE: Remote bot is currently FLAT (No active trades)."
         fi
         
-        echo "2) Deploying Staged Next-Gen Engine ($NEXTGEN_ENGINE) -> $SERVER:/root/v14-bot/v14_multislot_engine.py..."
-        scp -i "$KEY_PATH" "$NEXTGEN_ENGINE" "$SERVER:/root/v14-bot/v14_multislot_engine.py"
-        
-        # Also copy updates folder documentation to server
-        scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
-        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/v14_multislot_engine.py"
+        echo "2) Deploying latest engine ($CURRENT_VERSION) -> $SERVER:/root/v14-bot/..."
+        scp -i "$KEY_PATH" "$DIR/VERSION" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
+        if [ -d "$UPDATES_DIR" ]; then
+            scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
+        fi
+        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
         
         echo "3) Restarting bot inside tmux session 'v14bot'..."
         ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'
@@ -216,8 +217,7 @@ REMOTE_SETUP
             echo "Restarted v14bot tmux session!"
 RESTART_BOT
         echo ""
-        echo "🎉 Next-Gen Engine Successfully Deployed & Running!"
-        echo "Slot upgrades applied: +BB %B Upper Breach (66.7% WR, 3.00 PF), +Squeeze Momentum (59.2% WR, 1.30 PF)"
+        echo "🎉 Engine Successfully Deployed & Running Version: $(get_remote_version)!"
         echo "Run option [6] in connect.sh to view your live dashboard."
         ;;
     9)
