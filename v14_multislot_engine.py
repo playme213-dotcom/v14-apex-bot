@@ -166,6 +166,7 @@ class V14MultiSlotPortfolioEngine:
         self.free_margin = 10000.0
         self.macro_pass = False
         self.macro_atr_1h = 0.50
+        self.macro_hold_reasons = []
         self.last_dash_time = 0.0
 
     async def init(self):
@@ -286,7 +287,18 @@ class V14MultiSlotPortfolioEngine:
             h1_bear = (df_1h["close"].iloc[-1] <= ema20_1h.iloc[-1]) and (ema20_1h.iloc[-1] <= ema50_1h.iloc[-1])
             atr_1h = (df_1h["high"] - df_1h["low"]).rolling(14).mean().iloc[-1]
 
-            self.macro_pass = bool(d1_bear and h4_bear and adx_bear and h1_bear)
+            reasons = []
+            if not d1_bear:
+                reasons.append("1D EMA20/RVOL not bearish")
+            if not h4_bear:
+                reasons.append("4H EMA20 > EMA50 (Awaiting 4H Bear Cross)")
+            if not adx_bear:
+                reasons.append(f"4H ADX ({adx_4h:.1f}) DI+ > DI- (Weak Bear Trend)")
+            if not h1_bear:
+                reasons.append("1H Price > EMA20/50 (1H Pullback in progress)")
+
+            self.macro_hold_reasons = reasons
+            self.macro_pass = bool(len(reasons) == 0)
             self.macro_atr_1h = float(atr_1h) if not pd.isna(atr_1h) else 0.50
         except Exception as e:
             logger.warning(f"Macro gate fetch error: {e}")
@@ -307,10 +319,11 @@ class V14MultiSlotPortfolioEngine:
             sys.stdout.flush()
 
         dash_logger.info(f"=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} ===")
+        macro_status_str = "🟢 OPEN (BEARISH CONFIRMED)" if self.macro_pass else f"⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}"
         dash_logger.info(
-            f"Asset: {self.market} | Price: ${self.current_price:.2f} | "
-            f"Macro: {'OPEN (BEARISH)' if self.macro_pass else 'FILTERED (Standby)'} | 1H ATR: ${self.macro_atr_1h:.2f}"
+            f"Asset: {self.market} | Price: ${self.current_price:.2f} | 1H ATR: ${self.macro_atr_1h:.2f}"
         )
+        dash_logger.info(f"Macro Gate Status: {macro_status_str}")
         dash_logger.info(
             f"Capital: ${self.account_equity:,.2f} | Risk In Play: {total_risk_in_play*100:.1f}% / {MAX_PORTFOLIO_RISK_PCT*100:.1f}% Max | "
             f"Active Slots: [{len(active_slots)} / {len(self.slots)}]"
