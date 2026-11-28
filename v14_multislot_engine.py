@@ -595,11 +595,12 @@ class V14MultiSlotPortfolioEngine:
         if len(df_15m) >= 25:
             d_bear = bear_p.iloc[-1] - bear_p.iloc[-2]
             scale = abs(bear_p.iloc[-2]) + 1e-6
-            self.slots["ELDER_RAY"].proximity_pct = round((-d_bear / scale) * 100.0, 1)
+            raw_elder_prog = (-d_bear / scale) * 100.0
+            self.slots["ELDER_RAY"].proximity_pct = round(np.clip(raw_elder_prog, -100.0, 200.0), 1)
 
         # 2. Ultra Vol: volume ratio (0% at 1.0x, +100% at 1.6x, > +100% if climactic)
         v_prog = ((cur_v_rat - 1.0) / 0.60) * 100.0
-        self.slots["ULTRA_VOL"].proximity_pct = round(v_prog, 1)
+        self.slots["ULTRA_VOL"].proximity_pct = round(np.clip(v_prog, -100.0, 200.0), 1)
 
         # 3. Cycle DPO: DPO oscillation around zero line
         if len(df_5m) >= 45:
@@ -609,7 +610,8 @@ class V14MultiSlotPortfolioEngine:
         # 4. MFI: 0% at 50, +100% at 45, > +100% if deeply oversold (< 40)
         if len(df_15m) >= 25:
             mfi_curr = mfi.iloc[-1] if not pd.isna(mfi.iloc[-1]) else 50.0
-            self.slots["MFI_FLOW"].proximity_pct = round(((50.0 - mfi_curr) / 5.0) * 100.0, 1)
+            raw_mfi_prog = ((50.0 - mfi_curr) / 5.0) * 100.0
+            self.slots["MFI_FLOW"].proximity_pct = round(np.clip(raw_mfi_prog, -100.0, 200.0), 1)
 
         # 5. Momentum PPO: continuous momentum below zero
         if len(df_5m) >= 45:
@@ -621,14 +623,16 @@ class V14MultiSlotPortfolioEngine:
             kst_curr = kst.iloc[-1] if not pd.isna(kst.iloc[-1]) else 0.0
             self.slots["TREND_KST"].proximity_pct = round(-kst_curr * 100.0, 1)
 
-        # 7. Global CVD: Acceleration delta
+        # 7. Global CVD: Normalized Acceleration Delta (scaled nicely between -100% and +200%)
         if len(df_15m) >= 25:
-            self.slots["GLOBAL_CVD"].proximity_pct = round(-accel * 50.0, 1)
+            mean_vol_15 = np.mean(vols_15[-10:]) + 1e-9
+            norm_accel = accel / mean_vol_15
+            self.slots["GLOBAL_CVD"].proximity_pct = round(-np.clip(norm_accel * 100.0, -100.0, 200.0), 1)
 
         # 8. Prop VWAS: Spread vs 20MA
         if len(df_15m) >= 25:
             vwas_diff = ((vwas_20ma.iloc[-1] - spread.iloc[-1]) / (vwas_20ma.iloc[-1] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-1]) else -20.0
-            self.slots["PROP_VWAS"].proximity_pct = round(vwas_diff, 1)
+            self.slots["PROP_VWAS"].proximity_pct = round(np.clip(vwas_diff, -100.0, 200.0), 1)
 
         # 9. Vortex Flush: VI- minus VI+ ratio
         if len(df_5m) >= 45:
