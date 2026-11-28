@@ -515,7 +515,7 @@ class V14MultiSlotPortfolioEngine:
         try:
             sl_params = {
                 "stopLossPrice": slot.sl_price,
-                "reduceOnly": True,
+                "close": True,
                 "price_type": 0  # 0: latest deal price (triggers instantly on price touch)
             }
             sl_res = await self.exchange.create_order(
@@ -530,7 +530,7 @@ class V14MultiSlotPortfolioEngine:
         try:
             tp_params = {
                 "takeProfitPrice": slot.tp2_price,
-                "reduceOnly": True,
+                "close": True,
                 "price_type": 0  # 0: latest deal price
             }
             tp_res = await self.exchange.create_order(
