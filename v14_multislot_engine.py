@@ -616,7 +616,9 @@ class V14MultiSlotPortfolioEngine:
 
         # 10. Apex Confluence (requires both VWAS and CVD)
         if len(df_15m) >= 25:
-            self.slots["APEX_CONF"].proximity_pct = 100.0 if (sig_vwas and sig_cvd) else round((self.slots["PROP_VWAS"].proximity_pct + self.slots["GLOBAL_CVD"].proximity_pct) / 2.0, 1)
+            vwas_p = 100.0 if sig_vwas else self.slots["PROP_VWAS"].proximity_pct
+            cvd_p = 100.0 if sig_cvd else self.slots["GLOBAL_CVD"].proximity_pct
+            self.slots["APEX_CONF"].proximity_pct = 100.0 if (sig_vwas and sig_cvd) else round(min(vwas_p, cvd_p), 1)
 
         # --- ROUTE TO SLOTS BY PRIORITY ---
         if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
