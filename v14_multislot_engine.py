@@ -402,8 +402,11 @@ class V14MultiSlotPortfolioEngine:
             total_unrealized_usd = (avg_entry - self.current_price) * total_open_qty
             tot_pnl_pct = ((avg_entry - self.current_price) / avg_entry) * 100.0
             master_sl_label = f"${self.master_stop_price:.2f} [Soft] | Gate ID: {self.master_stop_order_id} [24/7 Shield]" if self.master_stop_order_id else f"${self.master_stop_price:.2f} [Broker Soft]" if self.master_stop_price > 0 else "STANDBY"
+            total_margin_used = sum((s.size * s.entry_price) / s.max_lev for s in active_slots)
+            total_margin_pct = (total_margin_used / (self.account_equity + 1e-9)) * 100.0
             dash_logger.info(
                 f"  🛡️ BROKER TOTAL POSITION: {total_open_qty:.2f} SOL (${total_open_qty*self.current_price:,.2f}) | "
+                f"Margin Used: ${total_margin_used:,.2f} ({total_margin_pct:.1f}% Equity) | "
                 f"Avg Entry: ${avg_entry:.2f} | Mark: ${self.current_price:.2f} | "
                 f"PnL: {tot_pnl_pct:+.2f}% (${total_unrealized_usd:+.2f}) | "
                 f"MASTER SL: {master_sl_label}"
@@ -426,8 +429,11 @@ class V14MultiSlotPortfolioEngine:
                     tp1_status = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
                     id_str = f"ID: {s.order_id}" if s.order_id else "ID: Pending"
                     stage_str = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev}x FULL"
+                    investor_margin = (s.size * s.entry_price) / s.max_lev
+                    margin_pct = (investor_margin / (self.account_equity + 1e-9)) * 100.0
                     dash_logger.info(
-                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Stage: {stage_str} | Share: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
+                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Stage: {stage_str} | "
+                        f"Share: {s.size:.2f} SOL (${pos_notional:,.1f}) | Margin: ${investor_margin:,.2f} ({margin_pct:.1f}%) | "
                         f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | SL: ${s.sl_price:.2f} | TP1: {tp1_status} | TP2: ${s.tp2_price:.2f} | Age: {elapsed:.1f}m"
                     )
         else:
