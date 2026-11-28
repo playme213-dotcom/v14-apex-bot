@@ -171,6 +171,15 @@ class V14MultiSlotPortfolioEngine:
         self.total_closed_trades = 0
         self.total_win_trades = 0
         self.last_dash_time = 0.0
+        # Engine build / file modification timestamp
+        try:
+            self.file_path = os.path.abspath(__file__)
+            mtime = os.path.getmtime(self.file_path)
+            self.file_date_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime))
+            self.file_basename = os.path.basename(self.file_path)
+        except Exception:
+            self.file_date_str = "Unknown"
+            self.file_basename = "v14_engine.py" 
 
     async def init(self):
         dash_logger.info("==========================================================================")
@@ -328,7 +337,7 @@ class V14MultiSlotPortfolioEngine:
             sys.stdout.write("\033[H\033[J")
             sys.stdout.flush()
 
-        dash_logger.info(f"=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} ===")
+        dash_logger.info(f"=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Build Date: {self.file_date_str} ({self.file_basename}) ===")
         macro_status_str = "🟢 OPEN (BEARISH CONFIRMED)" if self.macro_pass else f"⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}"
         dash_logger.info(
             f"Asset: {self.market} | Price: ${self.current_price:.2f} | 1H ATR: ${self.macro_atr_1h:.2f}"
