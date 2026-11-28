@@ -416,9 +416,9 @@ class V14MultiSlotPortfolioEngine:
             else:
                 # Uncapped Spectrum Display:
                 # < 0%: Developing (-100% to -1%)
-                # 0% to +100%: In Sniper Trigger Zone (Active Entry Window)
-                # > +100%: Over-extended / Stale (e.g. +145% - Too late, dump already passed)
-                if s.proximity_pct > 120.0:
+                # 0% to +90%: Ultra-Safe Sniper Trigger Zone (Early to Mid Entry Window)
+                # > +90%: Over-extended / Stale Exhaustion (BLOCKED from entry to avoid chasing)
+                if s.proximity_pct > 90.0:
                     prox_str = f"⚠️ EXHAUST ({s.proximity_pct:+.0f}%)"
                 elif s.proximity_pct >= 0.0:
                     prox_str = f"🔥 STRIKE ({s.proximity_pct:+.0f}%)"
@@ -782,6 +782,11 @@ class V14MultiSlotPortfolioEngine:
         # 🛡️ STRICT SINGLE-SIGNAL RE-TRIGGER INTERLOCK:
         # 1. Never re-trigger if slot is ALREADY ACTIVE (prevents double entry on same signal)
         if slot.in_position:
+            return
+
+        # 2. Strict exhaustion gate: block entries if signal is over-extended (> +90%)
+        if slot.proximity_pct > 90.0:
+            dash_logger.info(f"🛑 [{slot_key}] Entry Blocked: Signal exhausted (+{slot.proximity_pct:.0f}% > 90% limit). Waiting for fresh cycle.")
             return
             
         # 2. Strict 15-minute post-exit cooldown before this specific signal can fire again
