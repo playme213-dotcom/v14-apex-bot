@@ -431,8 +431,28 @@ class V14MultiSlotPortfolioEngine:
                 )
         dash_logger.info("==========================================================================")
 
+    async def reconcile_active_order_status(self):
+        """ID-based order tracking: Polls Gate.io to verify if conditional orders fired on exchange."""
+        if self.dry_run:
+            return
+        for key, s in self.slots.items():
+            if not s.in_position or not s.stop_order_id:
+                continue
+            try:
+                # Query trigger order state by ID
+                o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                    'settle': self.settle,
+                    'order_id': str(s.stop_order_id)
+                })
+                order_status = o.get('status')
+                if order_status in ('finished', 'triggered'):
+                    dash_logger.info(f"⚡ [ID RECONCILIATION] SL Order {s.stop_order_id} TRIGGERED on Gate.io! Closing slot [{key}].")
+                    await self.close_slot(s)
+            except Exception:
+                pass
+
     async def manage_slot_exits(self, tick_price: float):
-        """Zero-latency tick monitor for active slots."""
+        """Zero-latency tick monitor for active slots with ID-based trigger tracking."""
         for key, s in self.slots.items():
             if not s.in_position:
                 continue
@@ -519,18 +539,20 @@ class V14MultiSlotPortfolioEngine:
             logger.warning(f"Failed placing exchange conditional TP for {slot.key}: {e}")
 
     async def cancel_exchange_protective_orders(self, slot: StrategySlot):
-        """Clean up exchange-side conditional orders upon trade exit."""
+        """Clean up exchange-side conditional orders upon trade exit using ID-based trigger cancellation."""
         if self.dry_run:
             return
         if slot.stop_order_id:
             try:
-                await self.exchange.cancel_order(slot.stop_order_id, self.market)
+                await self.exchange.cancel_order(slot.stop_order_id, self.market, params={"trigger": True})
+                dash_logger.info(f"🧹 [{slot.key}] Exchange Stop Loss Order cancelled (ID: {slot.stop_order_id})")
                 slot.stop_order_id = None
             except Exception as e:
                 pass
         if slot.tp2_order_id:
             try:
-                await self.exchange.cancel_order(slot.tp2_order_id, self.market)
+                await self.exchange.cancel_order(slot.tp2_order_id, self.market, params={"trigger": True})
+                dash_logger.info(f"🧹 [{slot.key}] Exchange Take Profit Order cancelled (ID: {slot.tp2_order_id})")
                 slot.tp2_order_id = None
             except Exception as e:
                 pass
@@ -883,6 +905,11 @@ class V14MultiSlotPortfolioEngine:
 
                 # 2. Instant tick evaluation for all active slot exits & ratchets
                 await self.manage_slot_exits(self.current_price)
+
+                # 2b. ID-based exchange order tracking reconciliation (every 10s)
+                if now - getattr(self, '_last_reconcile_time', 0.0) >= 10.0:
+                    self._last_reconcile_time = now
+                    asyncio.create_task(self.reconcile_active_order_status())
 
                 # 3. Live Dashboard display on terminal
                 await self.render_terminal_dashboard()
