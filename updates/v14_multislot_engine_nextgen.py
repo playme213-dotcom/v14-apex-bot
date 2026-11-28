@@ -811,10 +811,11 @@ class V14MultiSlotPortfolioEngine:
         # pick ONLY the single highest-priority / highest-weight signal to enter this cycle.
         # Other signals wait for subsequent cycles or price levels. This guarantees zero execution collision.
         
-        # Check if an entry just fired recently (minimum 30-second spacing between any new investor entries)
+        # Responsive 10-Second Pacing Window:
+        # Ensures orders settle on Gate.io (typically ~1.5s) without missing quick 1m/5m impulse moves.
         now = time.time()
         last_any_entry = max([s.entry_time for s in self.slots.values() if s.in_position] or [0.0])
-        entry_cooldown_active = (now - last_any_entry) < 30.0
+        entry_cooldown_active = (now - last_any_entry) < 10.0
 
         new_candidates = [k for k in candidates if not self.slots[k].in_position]
         if new_candidates and not entry_cooldown_active:
@@ -829,7 +830,7 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"🎯 [STAGGERED DISPATCH] {len(new_candidates)} signals in Strike Zone. Selected highest-tier: [{chosen_slot}] (Weight: {self.slots[chosen_slot].weight}).")
             await self.allocate_and_enter(chosen_slot, current_price, anchor_high, assigned_budget_pct=assigned_budget_pct)
         elif new_candidates and entry_cooldown_active:
-            dash_logger.info(f"⏳ [ENTRY PACING] {len(new_candidates)} signals ready ({', '.join(new_candidates[:3])}), pacing entry (30s cooldown active: {30.0 - (now - last_any_entry):.1f}s left).")
+            dash_logger.info(f"⏳ [ENTRY PACING] {len(new_candidates)} signals ready ({', '.join(new_candidates[:3])}), pacing entry (10s window: {10.0 - (now - last_any_entry):.1f}s left).")
 
     async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
         """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
