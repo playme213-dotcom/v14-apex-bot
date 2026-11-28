@@ -90,8 +90,9 @@ echo "5) 🚀 Launch Bot in Tmux Session (Auto-fetches latest bot first)"
 echo "6) Attach to Running Bot Tmux Dashboard"
 echo "7) Change / Configure Custom Vultr Server IP"
 echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruption)"
+echo "9) 🧪 Run 1-Sample Test Trade ($1 Verification) on Server"
 echo "=========================================================================="
-read -p "Select action [1-8, default: 1]: " ACTION
+read -p "Select action [1-9, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -218,6 +219,12 @@ RESTART_BOT
         echo "🎉 Next-Gen Engine Successfully Deployed & Running!"
         echo "Slot upgrades applied: +BB %B Upper Breach (66.7% WR, 3.00 PF), +Squeeze Momentum (59.2% WR, 1.30 PF)"
         echo "Run option [6] in connect.sh to view your live dashboard."
+        ;;
+    9)
+        echo "🚀 Copying test_1usd_trade.py to $SERVER..."
+        scp -i "$KEY_PATH" "$DIR/test_1usd_trade.py" "$SERVER:/root/v14-bot/test_1usd_trade.py"
+        echo "🧪 Running 1-sample test trade on server..."
+        ssh -t -i "$KEY_PATH" "$SERVER" "cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/test_1usd_trade.py"
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."
