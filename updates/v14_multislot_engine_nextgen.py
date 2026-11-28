@@ -132,34 +132,34 @@ class V14MultiSlotPortfolioEngine:
         # 10 Elite Audited Strategy Slots (Full V21 Dynamic Concurrency Suite)
         self.slots: Dict[str, StrategySlot] = {
             "APEX_CONF": StrategySlot(
-                "APEX_CONF", "Apex Power Confluence", weight=70, tp1_r=2.2, tp2_r=11.0, be_r=1.2, risk_pct=0.050, max_lev=5.0
+                "APEX_CONF", "Apex Power Confluence", weight=70, tp1_r=2.2, tp2_r=11.0, be_r=1.2, risk_pct=0.050, max_lev=5
             ),
             "ELDER_RAY": StrategySlot(
-                "ELDER_RAY", "Elder Ray Bear Thrust", weight=60, tp1_r=2.0, tp2_r=3.8, be_r=1.0, risk_pct=0.045, max_lev=5.0
+                "ELDER_RAY", "Elder Ray Bear Thrust", weight=60, tp1_r=2.0, tp2_r=3.8, be_r=1.0, risk_pct=0.045, max_lev=5
             ),
             "GLOBAL_CVD": StrategySlot(
-                "GLOBAL_CVD", "Global Calmar CVD Delta", weight=58, tp1_r=2.0, tp2_r=4.0, be_r=1.0, risk_pct=0.045, max_lev=4.8
+                "GLOBAL_CVD", "Global Calmar CVD Delta", weight=58, tp1_r=2.0, tp2_r=4.0, be_r=1.0, risk_pct=0.045, max_lev=5
             ),
             "PROP_VWAS": StrategySlot(
-                "PROP_VWAS", "Prop Shield VWAS Session", weight=56, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.040, max_lev=4.5
+                "PROP_VWAS", "Prop Shield VWAS Session", weight=56, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.040, max_lev=4
             ),
             "ULTRA_VOL": StrategySlot(
-                "ULTRA_VOL", "Ultra Volatility Spike", weight=55, tp1_r=2.2, tp2_r=3.5, be_r=1.0, risk_pct=0.040, max_lev=4.8
+                "ULTRA_VOL", "Ultra Volatility Spike", weight=55, tp1_r=2.2, tp2_r=3.5, be_r=1.0, risk_pct=0.040, max_lev=4
             ),
             "CYCLE_DPO": StrategySlot(
-                "CYCLE_DPO", "Cycle DPO Runner", weight=50, tp1_r=1.9, tp2_r=3.2, be_r=0.9, risk_pct=0.035, max_lev=4.0
+                "CYCLE_DPO", "Cycle DPO Runner", weight=50, tp1_r=1.9, tp2_r=3.2, be_r=0.9, risk_pct=0.035, max_lev=4
             ),
             "BB_UPPER": StrategySlot(
-                "BB_UPPER", "BB %B Upper Breach Sniper", weight=65, tp1_r=2.2, tp2_r=4.5, be_r=1.0, risk_pct=0.050, max_lev=5.0
+                "BB_UPPER", "BB %B Upper Breach Sniper", weight=65, tp1_r=2.2, tp2_r=4.5, be_r=1.0, risk_pct=0.050, max_lev=5
             ),
             "SQUEEZE_MOM": StrategySlot(
-                "SQUEEZE_MOM", "Squeeze Momentum Breakout", weight=62, tp1_r=2.2, tp2_r=4.5, be_r=1.0, risk_pct=0.045, max_lev=5.0
+                "SQUEEZE_MOM", "Squeeze Momentum Breakout", weight=62, tp1_r=2.2, tp2_r=4.5, be_r=1.0, risk_pct=0.045, max_lev=5
             ),
             "TREND_KST": StrategySlot(
-                "TREND_KST", "Trend KST Surge", weight=46, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=3.8
+                "TREND_KST", "Trend KST Surge", weight=46, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=3
             ),
             "MFI_FLOW": StrategySlot(
-                "MFI_FLOW", "MFI Money Flow Exhaustion", weight=45, tp1_r=1.8, tp2_r=2.8, be_r=0.8, risk_pct=0.030, max_lev=3.8
+                "MFI_FLOW", "MFI Money Flow Exhaustion", weight=45, tp1_r=1.8, tp2_r=2.8, be_r=0.8, risk_pct=0.030, max_lev=3
             )
         }
 
