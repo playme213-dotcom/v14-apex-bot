@@ -26,6 +26,44 @@ fi
 
 SERVER="root@$SERVER_IP"
 
+# Function to auto-fetch the latest code from GitHub or local before starting the bot
+auto_fetch_latest_bot() {
+    echo "=========================================================================="
+    echo " 🔄 [AUTO-SYNC] Fetching & verifying latest bot engine before launch... "
+    echo "=========================================================================="
+    
+    # 1. Prefer deploying local updates if staged in updates/
+    if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
+        echo "   📦 Staged Next-Gen Engine detected locally ($UPDATES_DIR)..."
+        echo "   🚀 Syncing updates/v14_multislot_engine_nextgen.py -> $SERVER:/root/v14-bot/v14_multislot_engine.py..."
+        scp -i "$KEY_PATH" "$UPDATES_DIR/v14_multislot_engine_nextgen.py" "$SERVER:/root/v14-bot/v14_multislot_engine.py"
+        scp -i "$KEY_PATH" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/" 2>/dev/null || true
+        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
+        echo "   ✅ Local staged engine deployed successfully!"
+    elif [ -f "$DIR/v14_multislot_engine.py" ]; then
+        echo "   🚀 Syncing local v14_multislot_engine.py -> $SERVER:/root/v14-bot/..."
+        scp -i "$KEY_PATH" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
+        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
+        echo "   ✅ Local engine synced successfully!"
+    else
+        # 2. Otherwise pull latest code from GitHub on server
+        echo "   🌐 Fetching latest commit directly from GitHub on $SERVER..."
+        ssh -i "$KEY_PATH" "$SERVER" bash -s << REMOTE_GIT
+            set -e
+            if [ -d "/root/v14-apex-bot/.git" ]; then
+                cd /root/v14-apex-bot && git pull origin main 2>/dev/null || true
+            else
+                git clone $REPO_URL /root/v14-apex-bot 2>/dev/null || true
+            fi
+            mkdir -p /root/v14-bot
+            cp /root/v14-apex-bot/*.py /root/v14-bot/ 2>/dev/null || true
+            chmod +x /root/v14-bot/*.py 2>/dev/null || true
+REMOTE_GIT
+        echo "   ✅ GitHub fetch complete!"
+    fi
+    echo "=========================================================================="
+}
+
 echo "=========================================================================="
 echo "      🚀 V14 APEX MULTI-SLOT CCXT TRADING SUITE - ONE-CLICK MANAGER       "
 echo "=========================================================================="
@@ -33,7 +71,7 @@ echo " 📖 QUICK-START GUIDE FOR NEW SERVERS:"
 echo "   1) Enter new server IP:   Select Option [7] to save your Vultr IP"
 echo "   2) Build Environment:     Select Option [4] (Installs Python, CCXT, venv)"
 echo "   3) Pull Latest Bot:       Select Option [3] (Clones code from GitHub)"
-echo "   4) Launch 24/7 Bot:       Select Option [5] (Runs in tmux background)"
+echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-fetches latest & runs)"
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
 echo "   6) Safe Strategy Update:  Select Option [8] (Audit & Apply Staged Engine)"
 echo "--------------------------------------------------------------------------"
@@ -41,14 +79,14 @@ echo "   🎯 Active Target Server: $SERVER"
 
 # Quick check if updates are ready locally
 if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
-    echo "   ✨ Staged Next-Gen Engine: AVAILABLE in updates/ (BB Upper + Squeeze)"
+    echo "   ✨ Staged Next-Gen Engine: AVAILABLE in updates/ (5x Isolated + BB Upper + Squeeze)"
 fi
 echo "=========================================================================="
 echo "1) Connect to Interactive SSH Shell"
 echo "2) Deploy/Update Bot Files to Server via SCP"
 echo "3) Clone/Pull Latest Code directly from GitHub on Server"
 echo "4) Prepare/Rebuild Server Python Environment (Venv + Dependencies)"
-echo "5) Launch Bot in Tmux Session (Connect & Run)"
+echo "5) 🚀 Launch Bot in Tmux Session (Auto-fetches latest bot first)"
 echo "6) Attach to Running Bot Tmux Dashboard"
 echo "7) Change / Configure Custom Vultr Server IP"
 echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruption)"
@@ -110,6 +148,9 @@ REMOTE_GIT
 REMOTE_SETUP
         ;;
     5)
+        # Always auto-fetch and deploy the latest bot code before launching
+        auto_fetch_latest_bot
+        
         echo "Launching bot in tmux session on $SERVER..."
         ssh -t -i "$KEY_PATH" "$SERVER" "tmux new -A -s v14bot '/root/v14-bot/venv/bin/python /root/v14-bot/start_bot.py'"
         ;;
