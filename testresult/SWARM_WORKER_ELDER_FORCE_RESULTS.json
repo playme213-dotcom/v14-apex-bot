@@ -1,0 +1,111 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:18:07.715053",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. PR-109 Champion: 15m HMA 14 Slope <= 0 (No EFI Filter)",
+      "description": "Current Sprint 22 Champion model across 524,161 1m bars",
+      "trades": 87,
+      "wins": 45,
+      "losses": 42,
+      "win_rate": 51.72,
+      "net_pnl_3x": 35665.18,
+      "return_pct_3x": 356.65,
+      "profit_factor_3x": 1.498,
+      "max_dd_3x": -43.92,
+      "net_pnl_1x": 8326.69,
+      "return_pct_1x": 83.27,
+      "profit_factor_1x": 1.723,
+      "max_dd_1x": -16.55,
+      "cfg": {
+        "use_hma14": true,
+        "efi_mode": null
+      }
+    },
+    {
+      "name": "2. Directive Model: HMA 14 Slope <= 0 + 15m EFI 13 < 0",
+      "description": "Require 15m Elder Force Index 13 < 0 confirming negative volume-price force",
+      "trades": 76,
+      "wins": 39,
+      "losses": 37,
+      "win_rate": 51.32,
+      "net_pnl_3x": 27257.33,
+      "return_pct_3x": 272.57,
+      "profit_factor_3x": 1.473,
+      "max_dd_3x": -39.93,
+      "net_pnl_1x": 7010.25,
+      "return_pct_1x": 70.1,
+      "profit_factor_1x": 1.695,
+      "max_dd_1x": -14.66,
+      "cfg": {
+        "use_hma14": true,
+        "efi_mode": "efi13_lt_0"
+      }
+    },
+    {
+      "name": "3. Dual Impulse: HMA 14 Slope <= 0 + EFI 13 < 0 AND EFI Slope < 0",
+      "description": "Require EFI 13 < 0 and EFI 13 accelerating downwards",
+      "trades": 47,
+      "wins": 24,
+      "losses": 23,
+      "win_rate": 51.06,
+      "net_pnl_3x": 4201.41,
+      "return_pct_3x": 42.01,
+      "profit_factor_3x": 1.207,
+      "max_dd_3x": -34.58,
+      "net_pnl_1x": 1804.99,
+      "return_pct_1x": 18.05,
+      "profit_factor_1x": 1.343,
+      "max_dd_1x": -12.51,
+      "cfg": {
+        "use_hma14": true,
+        "efi_mode": "efi13_lt_0_and_slope_lt_0"
+      }
+    },
+    {
+      "name": "4. Fast Force Impulse: HMA 14 Slope <= 0 + Fast EFI 5 < 0",
+      "description": "Require 5-period fast Elder Force Index < 0",
+      "trades": 78,
+      "wins": 38,
+      "losses": 40,
+      "win_rate": 48.72,
+      "net_pnl_3x": 18335.58,
+      "return_pct_3x": 183.36,
+      "profit_factor_3x": 1.438,
+      "max_dd_3x": -36.03,
+      "net_pnl_1x": 5494.96,
+      "return_pct_1x": 54.95,
+      "profit_factor_1x": 1.575,
+      "max_dd_1x": -13.09,
+      "cfg": {
+        "use_hma14": true,
+        "efi_mode": "efi5_lt_0"
+      }
+    },
+    {
+      "name": "5. Standalone 15m EFI 13 < 0 (Without HMA 14 Gate)",
+      "description": "Test 15m EFI 13 < 0 standalone against baseline",
+      "trades": 102,
+      "wins": 51,
+      "losses": 51,
+      "win_rate": 50.0,
+      "net_pnl_3x": 8324.46,
+      "return_pct_3x": 83.24,
+      "profit_factor_3x": 1.2,
+      "max_dd_3x": -44.27,
+      "net_pnl_1x": 3551.53,
+      "return_pct_1x": 35.52,
+      "profit_factor_1x": 1.298,
+      "max_dd_1x": -16.36,
+      "cfg": {
+        "use_hma14": false,
+        "efi_mode": "efi13_lt_0"
+      }
+    }
+  ]
+}

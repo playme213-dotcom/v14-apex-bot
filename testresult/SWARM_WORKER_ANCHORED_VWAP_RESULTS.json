@@ -1,0 +1,52 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "mode": "baseline"
+  },
+  {
+    "trades": 27,
+    "win_rate": 77.78,
+    "net_pnl": 31718.71,
+    "return_pct": 317.19,
+    "pf": 4.305,
+    "max_dd": -10.5,
+    "label": "Anchored VWAP from Daily High (Price <= AVWAP)",
+    "mode": "anchored_only"
+  },
+  {
+    "trades": 26,
+    "win_rate": 76.92,
+    "net_pnl": 25349.29,
+    "return_pct": 253.49,
+    "pf": 3.641,
+    "max_dd": -10.5,
+    "label": "Dual 24h VWAP + Anchored Daily High VWAP",
+    "mode": "dual_24h_anchored"
+  },
+  {
+    "trades": 7,
+    "win_rate": 71.43,
+    "net_pnl": 6417.18,
+    "return_pct": 64.17,
+    "pf": 6.341,
+    "max_dd": -10.5,
+    "label": "Anchored VWAP Distance > 0.5% (Cascade Expansion)",
+    "mode": "anchored_distance_05"
+  },
+  {
+    "trades": 21,
+    "win_rate": 80.95,
+    "net_pnl": 16822.99,
+    "return_pct": 168.23,
+    "pf": 5.928,
+    "max_dd": -14.81,
+    "label": "Sniper Anchored Confluence (AVWAP + 15m Slope <= 0.0%)",
+    "mode": "sniper_anchored_confluence"
+  }
+]

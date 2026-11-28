@@ -1,0 +1,110 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "NO_VOL_FILTER_BASE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_CHAIKIN_LE_40_DIRECTIVE": {
+    "trades_count": 215,
+    "winning_trades": 147,
+    "losing_trades": 68,
+    "win_rate": 68.37,
+    "profit_factor": 1.669,
+    "net_pnl": 21629.48,
+    "ending_capital": 31629.48,
+    "return_pct": 216.29,
+    "max_drawdown": -24.95,
+    "calmar_ratio": 8.67
+  },
+  "DAILY_CHAIKIN_GT_40_DISALLOWED": {
+    "trades_count": 37,
+    "winning_trades": 28,
+    "losing_trades": 9,
+    "win_rate": 75.68,
+    "profit_factor": 2.035,
+    "net_pnl": 3678.28,
+    "ending_capital": 13678.28,
+    "return_pct": 36.78,
+    "max_drawdown": -16.17,
+    "calmar_ratio": 2.27
+  },
+  "DAILY_CHAIKIN_LE_20": {
+    "trades_count": 190,
+    "winning_trades": 126,
+    "losing_trades": 64,
+    "win_rate": 66.32,
+    "profit_factor": 1.41,
+    "net_pnl": 10220.93,
+    "ending_capital": 20220.93,
+    "return_pct": 102.21,
+    "max_drawdown": -26.26,
+    "calmar_ratio": 3.89
+  },
+  "DAILY_CHAIKIN_LE_0_CONTRACTION": {
+    "trades_count": 135,
+    "winning_trades": 88,
+    "losing_trades": 47,
+    "win_rate": 65.19,
+    "profit_factor": 1.349,
+    "net_pnl": 7010.67,
+    "ending_capital": 17010.67,
+    "return_pct": 70.11,
+    "max_drawdown": -29.42,
+    "calmar_ratio": 2.38
+  },
+  "DAILY_CHAIKIN_GT_0_EXPANSION": {
+    "trades_count": 118,
+    "winning_trades": 87,
+    "losing_trades": 31,
+    "win_rate": 73.73,
+    "profit_factor": 2.026,
+    "net_pnl": 14543.11,
+    "ending_capital": 24543.11,
+    "return_pct": 145.43,
+    "max_drawdown": -16.17,
+    "calmar_ratio": 8.99
+  },
+  "CONFLUENCE_CHAIKIN_LE_40_AND_HV_LT_80": {
+    "trades_count": 196,
+    "winning_trades": 139,
+    "losing_trades": 57,
+    "win_rate": 70.92,
+    "profit_factor": 1.821,
+    "net_pnl": 28407.77,
+    "ending_capital": 38407.77,
+    "return_pct": 284.08,
+    "max_drawdown": -24.95,
+    "calmar_ratio": 11.38
+  },
+  "CONFLUENCE_CHAIKIN_LE_20_AND_HV_LT_80": {
+    "trades_count": 171,
+    "winning_trades": 118,
+    "losing_trades": 53,
+    "win_rate": 69.01,
+    "profit_factor": 1.566,
+    "net_pnl": 14554.34,
+    "ending_capital": 24554.34,
+    "return_pct": 145.54,
+    "max_drawdown": -26.26,
+    "calmar_ratio": 5.54
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "H4_CHAMPION_NO_VOL_FILTER": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "4H_RV_SLOPE_NEGATIVE_ONLY": {
+    "trades_count": 154,
+    "winning_trades": 108,
+    "losing_trades": 46,
+    "win_rate": 70.13,
+    "profit_factor": 1.919,
+    "net_pnl": 16782.45,
+    "ending_capital": 26782.45,
+    "return_pct": 167.82,
+    "max_drawdown": -24.98,
+    "calmar_ratio": 6.72
+  },
+  "4H_RV_SLOPE_POSITIVE_ONLY": {
+    "trades_count": 127,
+    "winning_trades": 78,
+    "losing_trades": 49,
+    "win_rate": 61.42,
+    "profit_factor": 1.1,
+    "net_pnl": 1939.02,
+    "ending_capital": 11939.02,
+    "return_pct": 19.39,
+    "max_drawdown": -36.11,
+    "calmar_ratio": 0.54
+  },
+  "4H_RV_3B_SLOPE_NEGATIVE": {
+    "trades_count": 146,
+    "winning_trades": 98,
+    "losing_trades": 48,
+    "win_rate": 67.12,
+    "profit_factor": 1.536,
+    "net_pnl": 10578.45,
+    "ending_capital": 20578.45,
+    "return_pct": 105.78,
+    "max_drawdown": -28.5,
+    "calmar_ratio": 3.71
+  },
+  "4H_RV_3B_SLOPE_POSITIVE": {
+    "trades_count": 122,
+    "winning_trades": 82,
+    "losing_trades": 40,
+    "win_rate": 67.21,
+    "profit_factor": 1.431,
+    "net_pnl": 7975.62,
+    "ending_capital": 17975.62,
+    "return_pct": 79.76,
+    "max_drawdown": -16.17,
+    "calmar_ratio": 4.93
+  },
+  "CONFLUENCE_4H_RV_NEG_AND_CLOSE_HV_LT_80": {
+    "trades_count": 141,
+    "winning_trades": 101,
+    "losing_trades": 40,
+    "win_rate": 71.63,
+    "profit_factor": 2.064,
+    "net_pnl": 18594.12,
+    "ending_capital": 28594.12,
+    "return_pct": 185.94,
+    "max_drawdown": -21.83,
+    "calmar_ratio": 8.52
+  },
+  "CONFLUENCE_4H_RV_POS_AND_CLOSE_HV_LT_80": {
+    "trades_count": 112,
+    "winning_trades": 74,
+    "losing_trades": 38,
+    "win_rate": 66.07,
+    "profit_factor": 1.275,
+    "net_pnl": 5312.17,
+    "ending_capital": 15312.17,
+    "return_pct": 53.12,
+    "max_drawdown": -36.11,
+    "calmar_ratio": 1.47
+  }
+}

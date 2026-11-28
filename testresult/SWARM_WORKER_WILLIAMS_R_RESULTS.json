@@ -1,0 +1,76 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:31:46.503186",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "base_leverage": 3.0,
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0",
+      "description": "Current Apex Champion: CMF <= 0.05 + Dual VW-MACD + 5m Stoch + 4H Slope <= -0.03",
+      "trades": 173,
+      "wins": 89,
+      "losses": 84,
+      "win_rate": 51.45,
+      "net_pnl": 30791.93,
+      "return_pct": 307.92,
+      "profit_factor": 1.293,
+      "max_drawdown_pct": -57.89,
+      "cfg": {
+        "wr_mode": null,
+        "use_dual_vw_macd": true
+      }
+    },
+    {
+      "name": "2. 15m Williams %R (14) Overbought Filter (%R >= -20)",
+      "description": "Only enter short when 15m Williams %R is strictly overbought (>= -20)",
+      "trades": 60,
+      "wins": 28,
+      "losses": 32,
+      "win_rate": 46.67,
+      "net_pnl": 8520.34,
+      "return_pct": 85.2,
+      "profit_factor": 1.357,
+      "max_drawdown_pct": -22.57,
+      "cfg": {
+        "wr_mode": "wr14_overbought",
+        "use_dual_vw_macd": true
+      }
+    },
+    {
+      "name": "3. 15m Williams %R (14) Pullback Zone (-50 <= %R <= -15)",
+      "description": "Require 15m Williams %R in the healthy pullback exhaustion zone (-50 to -15)",
+      "trades": 120,
+      "wins": 63,
+      "losses": 57,
+      "win_rate": 52.5,
+      "net_pnl": 12392.56,
+      "return_pct": 123.93,
+      "profit_factor": 1.216,
+      "max_drawdown_pct": -45.81,
+      "cfg": {
+        "wr_mode": "wr14_pullback_zone",
+        "use_dual_vw_macd": true
+      }
+    },
+    {
+      "name": "4. 15m Williams %R (21) Overbought Filter (%R >= -20)",
+      "description": "Slower 21-period Williams %R overbought exhaustion filter (>= -20)",
+      "trades": 39,
+      "wins": 18,
+      "losses": 21,
+      "win_rate": 46.15,
+      "net_pnl": 4243.28,
+      "return_pct": 42.43,
+      "profit_factor": 1.403,
+      "max_drawdown_pct": -20.58,
+      "cfg": {
+        "wr_mode": "wr21_overbought",
+        "use_dual_vw_macd": true
+      }
+    }
+  ]
+}

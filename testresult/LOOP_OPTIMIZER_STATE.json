@@ -1,0 +1,31 @@
+{
+  "start_time": 1795832770.0506992,
+  "end_time": 1795832785.051323,
+  "remaining_secs": 0,
+  "remaining_time_str": "0h 0m 0s",
+  "iteration": 10,
+  "total_tests": 7297,
+  "dataset": "1-Year Continuous (524,161 1m bars)",
+  "last_updated": "2026-11-28T02:26:27.139840+00:00",
+  "best_strategy": {
+    "rank": 1,
+    "test_id": 599,
+    "iteration": 3,
+    "cycle": "Cycle 3: Cross-Leverage Sizing & Stress Testing",
+    "trades": 175,
+    "win_rate": 44.57,
+    "net_pnl": 60998.84,
+    "return_pct": 609.99,
+    "profit_factor": 2.202,
+    "max_drawdown_pct": -12.58,
+    "params": {
+      "leverage": 5.0,
+      "risk_per_trade": 0.05,
+      "h4_slope_threshold": -0.02,
+      "lookback_bars": 60,
+      "vol_ladder_atr": false,
+      "tp2_r": 3.5
+    },
+    "timestamp": "2026-11-24T01:35:21.487276+00:00"
+  }
+}

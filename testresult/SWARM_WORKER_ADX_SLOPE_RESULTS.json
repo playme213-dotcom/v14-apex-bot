@@ -1,0 +1,62 @@
+{
+  "PR043_CHAMPION_STATIC_ADX20": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.77,
+    "net_pnl": 37491.67,
+    "ending_capital": 47491.67,
+    "return_pct": 374.92,
+    "max_drawdown": -23.66,
+    "calmar_ratio": 15.85
+  },
+  "ADX_RISING_SLOPE_GT_0": {
+    "trades_count": 168,
+    "winning_trades": 112,
+    "losing_trades": 56,
+    "win_rate": 66.67,
+    "profit_factor": 1.268,
+    "net_pnl": 6239.55,
+    "ending_capital": 16239.55,
+    "return_pct": 62.4,
+    "max_drawdown": -34.45,
+    "calmar_ratio": 1.81
+  },
+  "ADX_SLOPE_GE_NEG_02": {
+    "trades_count": 180,
+    "winning_trades": 118,
+    "losing_trades": 62,
+    "win_rate": 65.56,
+    "profit_factor": 1.241,
+    "net_pnl": 6122.19,
+    "ending_capital": 16122.19,
+    "return_pct": 61.22,
+    "max_drawdown": -34.45,
+    "calmar_ratio": 1.78
+  },
+  "ADX_ACCEL_SLOPE_GE_05": {
+    "trades_count": 144,
+    "winning_trades": 99,
+    "losing_trades": 45,
+    "win_rate": 68.75,
+    "profit_factor": 1.35,
+    "net_pnl": 5189.27,
+    "ending_capital": 15189.27,
+    "return_pct": 51.89,
+    "max_drawdown": -34.45,
+    "calmar_ratio": 1.51
+  },
+  "ADX_RISING_ONLY_NO_LEVEL_MIN": {
+    "trades_count": 178,
+    "winning_trades": 118,
+    "losing_trades": 60,
+    "win_rate": 66.29,
+    "profit_factor": 1.264,
+    "net_pnl": 6491.04,
+    "ending_capital": 16491.04,
+    "return_pct": 64.91,
+    "max_drawdown": -34.55,
+    "calmar_ratio": 1.88
+  }
+}

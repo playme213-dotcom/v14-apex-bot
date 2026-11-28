@@ -1,0 +1,59 @@
+[
+  {
+    "worker": "Worker-3 (Hybrid Growth & Prop Router)",
+    "routing_mode": "HYBRID_GROWTH_ROUTER",
+    "trades": 43,
+    "strategy_breakdown": {
+      "LINEAR_PROP_SAFE": 24,
+      "EXPONENTIAL_GROWTH": 19
+    },
+    "win_rate": 58.14,
+    "wins": 25,
+    "losses": 18,
+    "net_pnl": 7324.07,
+    "return_pct": 73.24,
+    "pf": 1.778,
+    "max_dd": -31.09,
+    "calmar": 2.356,
+    "ending_equity": 17324.07
+  },
+  {
+    "worker": "Worker-1 (Full Confidence Strategy Router)",
+    "routing_mode": "CONFIDENCE_STRATEGY_ROUTER",
+    "trades": 48,
+    "strategy_breakdown": {
+      "CYCLE_MOMENTUM_RUNNER": 1,
+      "PROP_SHIELD_VWAS": 23,
+      "APEX_POWER_CONFLUENCE": 15,
+      "GLOBAL_CALMAR_CVD": 9
+    },
+    "win_rate": 58.33,
+    "wins": 28,
+    "losses": 20,
+    "net_pnl": 1894.49,
+    "return_pct": 18.94,
+    "pf": 1.603,
+    "max_dd": -10.05,
+    "calmar": 1.885,
+    "ending_equity": 11894.49
+  },
+  {
+    "worker": "Worker-2 (Priority Cascade Router)",
+    "routing_mode": "PRIORITY_CASCADE_ROUTER",
+    "trades": 48,
+    "strategy_breakdown": {
+      "DPO_COMPOUNDING": 1,
+      "PROP_SHIELD_VWAS": 38,
+      "GLOBAL_CALMAR_CVD": 9
+    },
+    "win_rate": 58.33,
+    "wins": 28,
+    "losses": 20,
+    "net_pnl": 1803.59,
+    "return_pct": 18.04,
+    "pf": 1.548,
+    "max_dd": -10.53,
+    "calmar": 1.713,
+    "ending_equity": 11803.59
+  }
+]

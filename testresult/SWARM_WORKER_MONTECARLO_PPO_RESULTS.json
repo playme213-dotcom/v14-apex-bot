@@ -1,0 +1,71 @@
+{
+  "monte_carlo_ppo_cross_zero_10000_runs": {
+    "1.0x": {
+      "trades": 45,
+      "median_max_dd": -3.64,
+      "mean_max_dd": -3.92,
+      "p90_max_dd": -5.64,
+      "p95_max_dd": -5.98,
+      "p99_max_dd": -7.24,
+      "worst_max_dd": -10.48,
+      "prob_breach_10pct_dd": 0.01,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 13437.8,
+      "p5_final_equity": 13437.8,
+      "p95_final_equity": 13437.8,
+      "tier_name": "1.0x Spot Safe"
+    },
+    "2.5x": {
+      "trades": 45,
+      "median_max_dd": -8.98,
+      "mean_max_dd": -9.59,
+      "p90_max_dd": -13.63,
+      "p95_max_dd": -14.44,
+      "p99_max_dd": -17.35,
+      "worst_max_dd": -24.43,
+      "prob_breach_10pct_dd": 36.2,
+      "prob_breach_15pct_dd": 3.72,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 20437.28,
+      "p5_final_equity": 20437.28,
+      "p95_final_equity": 20437.28,
+      "tier_name": "2.5x Prop Conservative"
+    },
+    "3.0x": {
+      "trades": 45,
+      "median_max_dd": -10.75,
+      "mean_max_dd": -11.42,
+      "p90_max_dd": -16.17,
+      "p95_max_dd": -17.13,
+      "p99_max_dd": -20.52,
+      "worst_max_dd": -28.65,
+      "prob_breach_10pct_dd": 72.24,
+      "prob_breach_15pct_dd": 12.79,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 23359.79,
+      "p5_final_equity": 23359.79,
+      "p95_final_equity": 23359.79,
+      "tier_name": "3.0x Apex Champion"
+    },
+    "5.0x": {
+      "trades": 45,
+      "median_max_dd": -17.44,
+      "mean_max_dd": -18.51,
+      "p90_max_dd": -25.74,
+      "p95_max_dd": -27.23,
+      "p99_max_dd": -32.25,
+      "worst_max_dd": -43.54,
+      "prob_breach_10pct_dd": 99.85,
+      "prob_breach_15pct_dd": 78.35,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 38734.71,
+      "p5_final_equity": 38734.71,
+      "p95_final_equity": 38734.71,
+      "tier_name": "5.0x Max Strike"
+    }
+  },
+  "model": "5m PPO (12,26,9) Cross Below Zero Line (PR-125, PF 2.362, +$58.5k PnL)",
+  "total_trades": 45,
+  "timestamp": "2026-11-24T13:31:35.926209+00:00"
+}

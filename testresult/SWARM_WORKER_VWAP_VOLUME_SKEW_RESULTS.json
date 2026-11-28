@@ -1,0 +1,52 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "mode": "baseline"
+  },
+  {
+    "trades": 22,
+    "win_rate": 86.36,
+    "net_pnl": 42208.25,
+    "return_pct": 422.08,
+    "pf": 6.359,
+    "max_dd": -10.5,
+    "label": "15m VWAP Skewness <= 0.0 (Negative Volume Skew)",
+    "mode": "neg_skew_0"
+  },
+  {
+    "trades": 20,
+    "win_rate": 85.0,
+    "net_pnl": 32319.42,
+    "return_pct": 323.19,
+    "pf": 5.327,
+    "max_dd": -10.5,
+    "label": "15m VWAP Skewness <= -0.5 (Moderate Downward Skew)",
+    "mode": "neg_skew_05"
+  },
+  {
+    "trades": 18,
+    "win_rate": 88.89,
+    "net_pnl": 29403.11,
+    "return_pct": 294.03,
+    "pf": 9.869,
+    "max_dd": -10.5,
+    "label": "15m VWAP Skewness <= -1.0 (Extreme Downward Skew)",
+    "mode": "neg_skew_10"
+  },
+  {
+    "trades": 18,
+    "win_rate": 88.89,
+    "net_pnl": 21524.32,
+    "return_pct": 215.24,
+    "pf": 8.288,
+    "max_dd": -10.5,
+    "label": "Sniper Skew Confluence (Skew <= 0.0 + 15m Slope <= 0.0%)",
+    "mode": "sniper_skew_confluence"
+  }
+]

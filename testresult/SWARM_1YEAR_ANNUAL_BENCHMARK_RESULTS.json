@@ -1,0 +1,47 @@
+[
+  {
+    "mode": "Mode A: Institutional Purity (2.5x Prop Safe)",
+    "trades": 266,
+    "win_rate": 48.87,
+    "net_pnl": 4848.05,
+    "return_pct": 48.48,
+    "profit_factor": 1.216,
+    "max_drawdown_pct": -24.14
+  },
+  {
+    "mode": "Mode A: Institutional Purity (3.0x Baseline)",
+    "trades": 266,
+    "win_rate": 48.87,
+    "net_pnl": 5870.3,
+    "return_pct": 58.7,
+    "profit_factor": 1.214,
+    "max_drawdown_pct": -28.01
+  },
+  {
+    "mode": "Mode B: Compounding King (3.0x Leverage)",
+    "trades": 323,
+    "win_rate": 51.08,
+    "net_pnl": 8351.11,
+    "return_pct": 83.51,
+    "profit_factor": 1.193,
+    "max_drawdown_pct": -23.66
+  },
+  {
+    "mode": "Mode B: Compounding King (5.0x Max Strike)",
+    "trades": 323,
+    "win_rate": 51.08,
+    "net_pnl": 11991.36,
+    "return_pct": 119.91,
+    "profit_factor": 1.146,
+    "max_drawdown_pct": -36.28
+  },
+  {
+    "mode": "Spot Capital Preservation (1.0x Safe)",
+    "trades": 266,
+    "win_rate": 48.87,
+    "net_pnl": 1954.98,
+    "return_pct": 19.55,
+    "profit_factor": 1.228,
+    "max_drawdown_pct": -11.08
+  }
+]

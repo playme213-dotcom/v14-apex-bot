@@ -1,0 +1,6 @@
+Leverage Tier,Max Leverage,Risk Per Trade,Trades,Win Rate,Ending Equity,Total Net Profit,Total Return,Profit Factor,Max Drawdown
+1.0x (Spot / Conservative),1.0x,1.5%,167,42.5%,"$13,721.88","+$3,721.88",+37.22%,1.89,-3.04%
+2.0x (Moderate Leverage),2.0x,2.5%,167,42.5%,"$18,481.91","+$8,481.91",+84.82%,1.81,-6.03%
+3.0x (Optimal Growth Tier),3.0x,3.5%,167,42.5%,"$24,439.43","+$14,439.43",+144.39%,1.74,-8.80%
+4.0x (Aggressive Leverage),4.0x,4.5%,167,42.5%,"$31,892.50","+$21,892.50",+218.92%,1.69,-11.48%
+5.0x (Maximum Leverage Cap),5.0x,5.0%,167,42.5%,"$39,531.50","+$29,531.50",+295.31%,1.63,-13.67%

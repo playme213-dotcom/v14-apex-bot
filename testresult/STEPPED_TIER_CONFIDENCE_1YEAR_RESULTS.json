@@ -1,0 +1,148 @@
+[
+  {
+    "name": "12-Strategy Stepped Router (All 12 Active)",
+    "trades": 81,
+    "trades_per_month": 6.8,
+    "win_rate": 62.96,
+    "net_pnl": 212.0,
+    "return_pct": 2.12,
+    "pf": 1.027,
+    "max_dd": -24.34,
+    "calmar": 0.087,
+    "overrides": 3,
+    "tier_executed": {
+      "Tier 1": 71,
+      "Tier 2": 8,
+      "Tier 3": 2,
+      "Tier 4": 0
+    },
+    "strat_executed": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Global Calmar CVD": 2,
+      "Ultra Volatility Spike": 7,
+      "Apex Power Confluence": 1
+    }
+  },
+  {
+    "name": "Tier 1 Champions Only (50pt: DPO + Elder Ray + MFI)",
+    "trades": 71,
+    "trades_per_month": 5.9,
+    "win_rate": 64.79,
+    "net_pnl": 1344.95,
+    "return_pct": 13.45,
+    "pf": 1.24,
+    "max_dd": -15.91,
+    "calmar": 0.845,
+    "overrides": 0,
+    "tier_executed": {
+      "Tier 1": 71,
+      "Tier 2": 0,
+      "Tier 3": 0,
+      "Tier 4": 0
+    },
+    "strat_executed": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29
+    }
+  },
+  {
+    "name": "Tier 1 + Tier 2 Elite Confluence (Top 1s & Top 2s)",
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 561.16,
+    "return_pct": 5.61,
+    "pf": 1.077,
+    "max_dd": -23.39,
+    "calmar": 0.24,
+    "overrides": 2,
+    "tier_executed": {
+      "Tier 1": 71,
+      "Tier 2": 8,
+      "Tier 3": 0,
+      "Tier 4": 0
+    },
+    "strat_executed": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Ultra Volatility Spike": 7,
+      "Apex Power Confluence": 1
+    }
+  },
+  {
+    "name": "Top 4 Win Rate Pure (DPO, MFI, Elder Ray, Vol Spike)",
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 172.86,
+    "return_pct": 1.73,
+    "pf": 1.025,
+    "max_dd": -22.66,
+    "calmar": 0.076,
+    "overrides": 2,
+    "tier_executed": {
+      "Tier 1": 71,
+      "Tier 2": 8,
+      "Tier 3": 0,
+      "Tier 4": 0
+    },
+    "strat_executed": {
+      "MFI Money Flow Exhaustion": 16,
+      "Cycle DPO Runner": 45,
+      "Ultra Volatility Spike": 8,
+      "Elder Ray Bear Thrust": 10
+    }
+  },
+  {
+    "name": "Top 4 Profit Ratio Pure (Elder Ray, Vol Spike, DPO, MFI)",
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 516.13,
+    "return_pct": 5.16,
+    "pf": 1.075,
+    "max_dd": -22.66,
+    "calmar": 0.228,
+    "overrides": 2,
+    "tier_executed": {
+      "Tier 1": 71,
+      "Tier 2": 8,
+      "Tier 3": 0,
+      "Tier 4": 0
+    },
+    "strat_executed": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Ultra Volatility Spike": 8
+    }
+  },
+  {
+    "name": "Top 4 Lowest DD Pure (MFI, Apex, Elder Ray, DPO)",
+    "trades": 74,
+    "trades_per_month": 6.2,
+    "win_rate": 64.86,
+    "net_pnl": 1596.59,
+    "return_pct": 15.97,
+    "pf": 1.256,
+    "max_dd": -18.77,
+    "calmar": 0.851,
+    "overrides": 0,
+    "tier_executed": {
+      "Tier 1": 71,
+      "Tier 2": 3,
+      "Tier 3": 0,
+      "Tier 4": 0
+    },
+    "strat_executed": {
+      "MFI Money Flow Exhaustion": 40,
+      "Elder Ray Bear Thrust": 17,
+      "Cycle DPO Runner": 14,
+      "Apex Power Confluence": 3
+    }
+  }
+]

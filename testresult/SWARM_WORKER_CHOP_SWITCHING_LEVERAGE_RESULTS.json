@@ -1,0 +1,90 @@
+[
+  {
+    "configuration": "1. 3.0x Baseline (Invariant 3.0x Leverage)",
+    "trades": 219,
+    "chop_derated_trades": 0,
+    "win_rate": 54.79,
+    "net_profit": 5910.48,
+    "return_pct": 59.1,
+    "profit_factor": 1.286,
+    "max_drawdown_pct": -20.66,
+    "calmar_ratio": 2.86
+  },
+  {
+    "configuration": "2. Chop Switch (Directive: Chop > 40 -> 1.0x, Chop <= 40 -> 3.0x)",
+    "trades": 219,
+    "chop_derated_trades": 195,
+    "win_rate": 54.79,
+    "net_profit": 3798.35,
+    "return_pct": 37.98,
+    "profit_factor": 1.444,
+    "max_drawdown_pct": -6.91,
+    "calmar_ratio": 5.49
+  },
+  {
+    "configuration": "3. Chop Switch: Chop > 45.0 -> 1.0x, Chop <= 45.0 -> 3.0x",
+    "trades": 219,
+    "chop_derated_trades": 158,
+    "win_rate": 54.79,
+    "net_profit": 6469.44,
+    "return_pct": 64.69,
+    "profit_factor": 1.616,
+    "max_drawdown_pct": -8.31,
+    "calmar_ratio": 7.78
+  },
+  {
+    "configuration": "4. Chop Switch: Chop > 50.0 -> 1.0x, Chop <= 50.0 -> 3.0x",
+    "trades": 219,
+    "chop_derated_trades": 87,
+    "win_rate": 54.79,
+    "net_profit": 5921.98,
+    "return_pct": 59.22,
+    "profit_factor": 1.378,
+    "max_drawdown_pct": -15.72,
+    "calmar_ratio": 3.77
+  },
+  {
+    "configuration": "5. Chop Switch: Chop > 40.0 -> 1.5x, Chop <= 40.0 -> 3.0x",
+    "trades": 219,
+    "chop_derated_trades": 195,
+    "win_rate": 54.79,
+    "net_profit": 4360.32,
+    "return_pct": 43.6,
+    "profit_factor": 1.377,
+    "max_drawdown_pct": -9.74,
+    "calmar_ratio": 4.47
+  },
+  {
+    "configuration": "6. Chop Switch: Chop > 40.0 -> 0.5x, Chop <= 40.0 -> 3.0x",
+    "trades": 219,
+    "chop_derated_trades": 195,
+    "win_rate": 54.79,
+    "net_profit": 3219.55,
+    "return_pct": 32.2,
+    "profit_factor": 1.582,
+    "max_drawdown_pct": -5.09,
+    "calmar_ratio": 6.32
+  },
+  {
+    "configuration": "7. 1.0x Spot Baseline (Invariant 1.0x Leverage)",
+    "trades": 219,
+    "chop_derated_trades": 0,
+    "win_rate": 54.79,
+    "net_profit": 1961.6,
+    "return_pct": 19.62,
+    "profit_factor": 1.319,
+    "max_drawdown_pct": -7.2,
+    "calmar_ratio": 2.73
+  },
+  {
+    "configuration": "8. 1.0x Spot Chop Switch: Chop > 40.0 -> 0.5x, Chop <= 40.0 -> 1.0x",
+    "trades": 219,
+    "chop_derated_trades": 195,
+    "win_rate": 54.79,
+    "net_profit": 1416.71,
+    "return_pct": 14.17,
+    "profit_factor": 1.408,
+    "max_drawdown_pct": -3.38,
+    "calmar_ratio": 4.19
+  }
+]

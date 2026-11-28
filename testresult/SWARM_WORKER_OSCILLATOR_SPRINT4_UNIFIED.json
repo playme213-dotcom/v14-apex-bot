@@ -1,0 +1,152 @@
+[
+  {
+    "setup": "Stoch 5m (9,3) Alone (Baseline)",
+    "1x": {
+      "trades": 173,
+      "win_rate": 72.83,
+      "net_pnl": 9511.5,
+      "pf": 1.912,
+      "max_dd": -7.33,
+      "final_equity": 19511.5,
+      "return_pct": 95.11
+    },
+    "3x": {
+      "trades": 173,
+      "win_rate": 72.83,
+      "net_pnl": 33392.05,
+      "pf": 1.842,
+      "max_dd": -16.73,
+      "final_equity": 43392.05,
+      "return_pct": 333.92
+    },
+    "5x": {
+      "trades": 173,
+      "win_rate": 72.83,
+      "net_pnl": 64061.55,
+      "pf": 1.806,
+      "max_dd": -23.51,
+      "final_equity": 74061.55,
+      "return_pct": 640.62
+    }
+  },
+  {
+    "setup": "Stoch + %b in [0.50, 0.95]",
+    "1x": {
+      "trades": 111,
+      "win_rate": 72.07,
+      "net_pnl": 8030.25,
+      "pf": 2.21,
+      "max_dd": -9.97,
+      "final_equity": 18030.25,
+      "return_pct": 80.3
+    },
+    "3x": {
+      "trades": 111,
+      "win_rate": 72.07,
+      "net_pnl": 26969.87,
+      "pf": 2.052,
+      "max_dd": -21.94,
+      "final_equity": 36969.87,
+      "return_pct": 269.7
+    },
+    "5x": {
+      "trades": 111,
+      "win_rate": 72.07,
+      "net_pnl": 50397.09,
+      "pf": 1.967,
+      "max_dd": -29.99,
+      "final_equity": 60397.09,
+      "return_pct": 503.97
+    }
+  },
+  {
+    "setup": "Stoch + Rolling 24h VWAP",
+    "1x": {
+      "trades": 151,
+      "win_rate": 71.52,
+      "net_pnl": 7694.87,
+      "pf": 1.827,
+      "max_dd": -7.4,
+      "final_equity": 17694.87,
+      "return_pct": 76.95
+    },
+    "3x": {
+      "trades": 151,
+      "win_rate": 71.52,
+      "net_pnl": 24889.08,
+      "pf": 1.731,
+      "max_dd": -16.88,
+      "final_equity": 34889.08,
+      "return_pct": 248.89
+    },
+    "5x": {
+      "trades": 151,
+      "win_rate": 71.52,
+      "net_pnl": 44788.16,
+      "pf": 1.675,
+      "max_dd": -23.66,
+      "final_equity": 54788.16,
+      "return_pct": 447.88
+    }
+  },
+  {
+    "setup": "Unified Triad: Stoch + %b [0.50, 0.95] + Rolling 24h VWAP",
+    "1x": {
+      "trades": 102,
+      "win_rate": 69.61,
+      "net_pnl": 5470.6,
+      "pf": 1.874,
+      "max_dd": -10.56,
+      "final_equity": 15470.6,
+      "return_pct": 54.71
+    },
+    "3x": {
+      "trades": 102,
+      "win_rate": 69.61,
+      "net_pnl": 16074.29,
+      "pf": 1.748,
+      "max_dd": -23.62,
+      "final_equity": 26074.29,
+      "return_pct": 160.74
+    },
+    "5x": {
+      "trades": 102,
+      "win_rate": 69.61,
+      "net_pnl": 26976.58,
+      "pf": 1.673,
+      "max_dd": -33.46,
+      "final_equity": 36976.58,
+      "return_pct": 269.77
+    }
+  },
+  {
+    "setup": "Unified Triad relaxed: Stoch + %b <= 0.95 + Rolling 24h VWAP",
+    "1x": {
+      "trades": 148,
+      "win_rate": 70.27,
+      "net_pnl": 7376.03,
+      "pf": 1.776,
+      "max_dd": -8.85,
+      "final_equity": 17376.03,
+      "return_pct": 73.76
+    },
+    "3x": {
+      "trades": 148,
+      "win_rate": 70.27,
+      "net_pnl": 23428.09,
+      "pf": 1.676,
+      "max_dd": -19.93,
+      "final_equity": 33428.09,
+      "return_pct": 234.28
+    },
+    "5x": {
+      "trades": 148,
+      "win_rate": 70.27,
+      "net_pnl": 41520.43,
+      "pf": 1.617,
+      "max_dd": -27.66,
+      "final_equity": 51520.43,
+      "return_pct": 415.2
+    }
+  }
+]

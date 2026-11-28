@@ -1,0 +1,86 @@
+{
+  "DAILY_RVOL_GE_0_0": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.77,
+    "net_pnl": 37491.67,
+    "ending_capital": 47491.67,
+    "return_pct": 374.92,
+    "max_drawdown": -23.66,
+    "calmar_ratio": 15.85
+  },
+  "DAILY_RVOL_GE_0_7": {
+    "trades_count": 186,
+    "winning_trades": 136,
+    "losing_trades": 50,
+    "win_rate": 73.12,
+    "profit_factor": 2.352,
+    "net_pnl": 46495.42,
+    "ending_capital": 56495.42,
+    "return_pct": 464.95,
+    "max_drawdown": -18.82,
+    "calmar_ratio": 24.7
+  },
+  "DAILY_RVOL_GE_0_85": {
+    "trades_count": 149,
+    "winning_trades": 110,
+    "losing_trades": 39,
+    "win_rate": 73.83,
+    "profit_factor": 2.375,
+    "net_pnl": 28914.71,
+    "ending_capital": 38914.71,
+    "return_pct": 289.15,
+    "max_drawdown": -19.1,
+    "calmar_ratio": 15.13
+  },
+  "DAILY_RVOL_GE_1_0": {
+    "trades_count": 109,
+    "winning_trades": 80,
+    "losing_trades": 29,
+    "win_rate": 73.39,
+    "profit_factor": 1.855,
+    "net_pnl": 13318.68,
+    "ending_capital": 23318.68,
+    "return_pct": 133.19,
+    "max_drawdown": -19.1,
+    "calmar_ratio": 6.97
+  },
+  "DAILY_RVOL_GE_1_15": {
+    "trades_count": 88,
+    "winning_trades": 65,
+    "losing_trades": 23,
+    "win_rate": 73.86,
+    "profit_factor": 1.953,
+    "net_pnl": 11461.18,
+    "ending_capital": 21461.18,
+    "return_pct": 114.61,
+    "max_drawdown": -16.17,
+    "calmar_ratio": 7.09
+  },
+  "DAILY_RVOL_GE_1_3": {
+    "trades_count": 67,
+    "winning_trades": 49,
+    "losing_trades": 18,
+    "win_rate": 73.13,
+    "profit_factor": 1.838,
+    "net_pnl": 6379.89,
+    "ending_capital": 16379.89,
+    "return_pct": 63.8,
+    "max_drawdown": -19.1,
+    "calmar_ratio": 3.34
+  },
+  "DAILY_RVOL_GE_1_5": {
+    "trades_count": 44,
+    "winning_trades": 33,
+    "losing_trades": 11,
+    "win_rate": 75.0,
+    "profit_factor": 2.638,
+    "net_pnl": 8230.96,
+    "ending_capital": 18230.96,
+    "return_pct": 82.31,
+    "max_drawdown": -19.1,
+    "calmar_ratio": 4.31
+  }
+}

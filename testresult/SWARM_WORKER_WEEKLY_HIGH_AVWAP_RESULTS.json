@@ -1,0 +1,52 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "mode": "baseline"
+  },
+  {
+    "trades": 34,
+    "win_rate": 79.41,
+    "net_pnl": 52185.35,
+    "return_pct": 521.85,
+    "pf": 4.066,
+    "max_dd": -19.9,
+    "label": "Anchored VWAP from Weekly High (Price <= WAVWAP)",
+    "mode": "weekly_avwap_only"
+  },
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 35278.95,
+    "return_pct": 352.79,
+    "pf": 3.347,
+    "max_dd": -19.9,
+    "label": "Dual 24h VWAP + Anchored Weekly High VWAP",
+    "mode": "dual_24h_weekly_avwap"
+  },
+  {
+    "trades": 22,
+    "win_rate": 86.36,
+    "net_pnl": 30155.17,
+    "return_pct": 301.55,
+    "pf": 5.315,
+    "max_dd": -10.5,
+    "label": "Weekly High AVWAP Distance > 1.0% (Deep Macro Basin)",
+    "mode": "weekly_avwap_dist_1"
+  },
+  {
+    "trades": 25,
+    "win_rate": 84.0,
+    "net_pnl": 31195.19,
+    "return_pct": 311.95,
+    "pf": 9.179,
+    "max_dd": -10.5,
+    "label": "Sniper Weekly High AVWAP (WAVWAP + 15m Slope <= 0.0%)",
+    "mode": "sniper_weekly_confluence"
+  }
+]

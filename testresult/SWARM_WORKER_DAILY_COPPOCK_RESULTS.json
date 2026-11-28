@@ -1,0 +1,98 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "NO_VOL_FILTER_BASE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_COPPOCK_LT_0": {
+    "trades_count": 182,
+    "winning_trades": 126,
+    "losing_trades": 56,
+    "win_rate": 69.23,
+    "profit_factor": 1.74,
+    "net_pnl": 19112.18,
+    "ending_capital": 29112.18,
+    "return_pct": 191.12,
+    "max_drawdown": -36.14,
+    "calmar_ratio": 5.29
+  },
+  "DAILY_COPPOCK_SLOPE_LE_0": {
+    "trades_count": 206,
+    "winning_trades": 143,
+    "losing_trades": 63,
+    "win_rate": 69.42,
+    "profit_factor": 1.565,
+    "net_pnl": 19984.17,
+    "ending_capital": 29984.17,
+    "return_pct": 199.84,
+    "max_drawdown": -30.52,
+    "calmar_ratio": 6.55
+  },
+  "DAILY_COPPOCK_LT_0_AND_SLOPE_LE_0": {
+    "trades_count": 139,
+    "winning_trades": 96,
+    "losing_trades": 43,
+    "win_rate": 69.06,
+    "profit_factor": 1.53,
+    "net_pnl": 9538.41,
+    "ending_capital": 19538.41,
+    "return_pct": 95.38,
+    "max_drawdown": -34.09,
+    "calmar_ratio": 2.8
+  },
+  "DAILY_COPPOCK_GE_0_DISALLOWED": {
+    "trades_count": 72,
+    "winning_trades": 51,
+    "losing_trades": 21,
+    "win_rate": 70.83,
+    "profit_factor": 1.521,
+    "net_pnl": 5641.23,
+    "ending_capital": 15641.23,
+    "return_pct": 56.41,
+    "max_drawdown": -30.52,
+    "calmar_ratio": 1.85
+  },
+  "CONFLUENCE_COPPOCK_LT_0_AND_HV_LT_80": {
+    "trades_count": 157,
+    "winning_trades": 115,
+    "losing_trades": 42,
+    "win_rate": 73.25,
+    "profit_factor": 2.036,
+    "net_pnl": 25822.08,
+    "ending_capital": 35822.08,
+    "return_pct": 258.22,
+    "max_drawdown": -21.42,
+    "calmar_ratio": 12.06
+  },
+  "CONFLUENCE_COPPOCK_SLOPE_LE_0_AND_HV_LT_80": {
+    "trades_count": 192,
+    "winning_trades": 138,
+    "losing_trades": 54,
+    "win_rate": 71.88,
+    "profit_factor": 1.684,
+    "net_pnl": 25748.28,
+    "ending_capital": 35748.28,
+    "return_pct": 257.48,
+    "max_drawdown": -30.52,
+    "calmar_ratio": 8.44
+  }
+}

@@ -1,0 +1,224 @@
+[
+  {
+    "worker": "Worker-1 (Combined Elite: Top 4 WR + PF + Low DD)",
+    "category": "Combined Top 4 Core",
+    "strat_count": 7,
+    "strategies_active": [
+      "Cycle DPO Runner",
+      "MFI Money Flow Exhaustion",
+      "Ultra Volatility Spike",
+      "Prop Shield VWAS",
+      "Apex Power Confluence",
+      "Vortex Trend Flusher",
+      "Global Calmar CVD"
+    ],
+    "trades": 887,
+    "trades_per_month": 73.9,
+    "win_rate": 52.99,
+    "wins": 470,
+    "losses": 405,
+    "net_pnl": -18250.25,
+    "return_pct": -182.5,
+    "pf": 0.773,
+    "max_dd": -220.77,
+    "calmar": -0.827,
+    "overrides": 463,
+    "strat_distribution": {
+      "Cycle DPO Runner": 662,
+      "MFI Money Flow Exhaustion": 94,
+      "Prop Shield VWAS": 17,
+      "Ultra Volatility Spike": 112,
+      "Apex Power Confluence": 2
+    }
+  },
+  {
+    "worker": "Worker-2 (Top 4 Win Rate Pure)",
+    "category": "Top 4 WR",
+    "strat_count": 4,
+    "strategies_active": [
+      "Cycle DPO Runner",
+      "MFI Money Flow Exhaustion",
+      "Ultra Volatility Spike",
+      "Global Calmar CVD"
+    ],
+    "trades": 783,
+    "trades_per_month": 65.2,
+    "win_rate": 52.36,
+    "wins": 410,
+    "losses": 363,
+    "net_pnl": -12922.67,
+    "return_pct": -129.23,
+    "pf": 0.824,
+    "max_dd": -190.53,
+    "calmar": -0.678,
+    "overrides": 360,
+    "strat_distribution": {
+      "Cycle DPO Runner": 589,
+      "MFI Money Flow Exhaustion": 90,
+      "Ultra Volatility Spike": 103,
+      "Global Calmar CVD": 1
+    }
+  },
+  {
+    "worker": "Worker-3 (Top 4 Profit Ratio Pure)",
+    "category": "Top 4 PF",
+    "strat_count": 4,
+    "strategies_active": [
+      "Ultra Volatility Spike",
+      "Cycle DPO Runner",
+      "MFI Money Flow Exhaustion",
+      "Prop Shield VWAS"
+    ],
+    "trades": 785,
+    "trades_per_month": 65.4,
+    "win_rate": 52.74,
+    "wins": 414,
+    "losses": 363,
+    "net_pnl": -15900.56,
+    "return_pct": -159.01,
+    "pf": 0.764,
+    "max_dd": -186.1,
+    "calmar": -0.854,
+    "overrides": 344,
+    "strat_distribution": {
+      "Cycle DPO Runner": 571,
+      "MFI Money Flow Exhaustion": 95,
+      "Prop Shield VWAS": 16,
+      "Ultra Volatility Spike": 103
+    }
+  },
+  {
+    "worker": "Worker-4 (Top 4 Lowest Drawdown Pure)",
+    "category": "Top 4 Less DD",
+    "strat_count": 4,
+    "strategies_active": [
+      "MFI Money Flow Exhaustion",
+      "Apex Power Confluence",
+      "Cycle DPO Runner",
+      "Vortex Trend Flusher"
+    ],
+    "trades": 699,
+    "trades_per_month": 58.2,
+    "win_rate": 50.93,
+    "wins": 356,
+    "losses": 339,
+    "net_pnl": -17282.41,
+    "return_pct": -172.82,
+    "pf": 0.672,
+    "max_dd": -186.86,
+    "calmar": -0.925,
+    "overrides": 250,
+    "strat_distribution": {
+      "Cycle DPO Runner": 513,
+      "MFI Money Flow Exhaustion": 168,
+      "Apex Power Confluence": 18
+    }
+  },
+  {
+    "worker": "Worker-5 (Outside Top 4 WR: VWAS, KST, APEX, Vortex)",
+    "category": "Outside Top 4 WR",
+    "strat_count": 4,
+    "strategies_active": [
+      "Prop Shield VWAS",
+      "Trend KST Surge",
+      "Apex Power Confluence",
+      "Vortex Trend Flusher"
+    ],
+    "trades": 774,
+    "trades_per_month": 64.5,
+    "win_rate": 53.1,
+    "wins": 411,
+    "losses": 358,
+    "net_pnl": -17242.18,
+    "return_pct": -172.42,
+    "pf": 0.573,
+    "max_dd": -182.89,
+    "calmar": -0.943,
+    "overrides": 315,
+    "strat_distribution": {
+      "Prop Shield VWAS": 738,
+      "Apex Power Confluence": 28,
+      "Vortex Trend Flusher": 8
+    }
+  },
+  {
+    "worker": "Worker-6 (Outside Top 4 PF: APEX, Vortex, CVD, CCI)",
+    "category": "Outside Top 4 PF",
+    "strat_count": 4,
+    "strategies_active": [
+      "Apex Power Confluence",
+      "Vortex Trend Flusher",
+      "Global Calmar CVD",
+      "Commodity Channel (CCI)"
+    ],
+    "trades": 642,
+    "trades_per_month": 53.5,
+    "win_rate": 49.69,
+    "wins": 319,
+    "losses": 316,
+    "net_pnl": -19413.15,
+    "return_pct": -194.13,
+    "pf": 0.673,
+    "max_dd": -215.72,
+    "calmar": -0.9,
+    "overrides": 219,
+    "strat_distribution": {
+      "Global Calmar CVD": 311,
+      "Vortex Trend Flusher": 31,
+      "Apex Power Confluence": 300
+    }
+  },
+  {
+    "worker": "Worker-7 (Outside Top 4 Less DD: VWAS, Vol Burst, CVD, CCI)",
+    "category": "Outside Top 4 Less DD",
+    "strat_count": 4,
+    "strategies_active": [
+      "Prop Shield VWAS",
+      "Ultra Volatility Spike",
+      "Global Calmar CVD",
+      "Commodity Channel (CCI)"
+    ],
+    "trades": 752,
+    "trades_per_month": 62.7,
+    "win_rate": 50.4,
+    "wins": 379,
+    "losses": 367,
+    "net_pnl": -18893.45,
+    "return_pct": -188.93,
+    "pf": 0.737,
+    "max_dd": -211.64,
+    "calmar": -0.893,
+    "overrides": 317,
+    "strat_distribution": {
+      "Prop Shield VWAS": 229,
+      "Ultra Volatility Spike": 512,
+      "Global Calmar CVD": 11
+    }
+  },
+  {
+    "worker": "Worker-8 (Tail Cohort: KST, WR, CCI, PPO)",
+    "category": "Tail Remainder",
+    "strat_count": 4,
+    "strategies_active": [
+      "Trend KST Surge",
+      "Williams %R Exhaustion",
+      "Commodity Channel (CCI)",
+      "Momentum PPO Pulse"
+    ],
+    "trades": 673,
+    "trades_per_month": 56.1,
+    "win_rate": 55.87,
+    "wins": 376,
+    "losses": 288,
+    "net_pnl": -11201.97,
+    "return_pct": -112.02,
+    "pf": 0.617,
+    "max_dd": -115.9,
+    "calmar": -0.966,
+    "overrides": 230,
+    "strat_distribution": {
+      "Trend KST Surge": 432,
+      "Williams %R Exhaustion": 241
+    }
+  }
+]

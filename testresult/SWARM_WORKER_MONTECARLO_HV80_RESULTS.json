@@ -1,0 +1,67 @@
+{
+  "monte_carlo_hv_lt_80_10000_runs": {
+    "1.0x": {
+      "trades": 173,
+      "median_max_dd": -8.67,
+      "mean_max_dd": -9.01,
+      "p90_max_dd": -12.08,
+      "p95_max_dd": -13.41,
+      "p99_max_dd": -16.37,
+      "worst_max_dd": -22.99,
+      "prob_breach_10pct_dd": 27.52,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 19065.71,
+      "p5_final_equity": 19065.71,
+      "p95_final_equity": 19065.71,
+      "tier_name": "1.0x Spot Safe"
+    },
+    "2.5x": {
+      "trades": 173,
+      "median_max_dd": -20.59,
+      "mean_max_dd": -21.27,
+      "p90_max_dd": -28.06,
+      "p95_max_dd": -30.71,
+      "p99_max_dd": -36.6,
+      "worst_max_dd": -48.35,
+      "prob_breach_10pct_dd": 99.99,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 45850.32,
+      "p5_final_equity": 45850.32,
+      "p95_final_equity": 45850.32,
+      "tier_name": "2.5x Prop Conservative"
+    },
+    "3.0x": {
+      "trades": 173,
+      "median_max_dd": -24.27,
+      "mean_max_dd": -25.04,
+      "p90_max_dd": -32.82,
+      "p95_max_dd": -35.82,
+      "p99_max_dd": -42.24,
+      "worst_max_dd": -54.89,
+      "prob_breach_10pct_dd": 100.0,
+      "prob_ruin_50pct": 0.13,
+      "median_final_equity": 60032.36,
+      "p5_final_equity": 60032.36,
+      "p95_final_equity": 60032.36,
+      "tier_name": "3.0x Apex Champion"
+    },
+    "5.0x": {
+      "trades": 173,
+      "median_max_dd": -37.66,
+      "mean_max_dd": -38.7,
+      "p90_max_dd": -49.48,
+      "p95_max_dd": -53.15,
+      "p99_max_dd": -61.18,
+      "worst_max_dd": -74.01,
+      "prob_breach_10pct_dd": 100.0,
+      "prob_ruin_50pct": 9.13,
+      "median_final_equity": 158297.08,
+      "p5_final_equity": 158297.08,
+      "p95_final_equity": 158297.08,
+      "tier_name": "5.0x Max Strike"
+    }
+  },
+  "model": "Daily Annualized HV(20) < 80%",
+  "total_trades": 173,
+  "timestamp": "2026-11-24T05:47:08.847944+00:00"
+}

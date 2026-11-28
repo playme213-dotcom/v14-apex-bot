@@ -1,0 +1,74 @@
+[
+  {
+    "perturbation": "Baseline Optimal (v6.1)",
+    "trades": 86,
+    "win_rate": 52.33,
+    "net_pnl": 2518.01,
+    "pf": 1.341,
+    "max_dd": -13.46
+  },
+  {
+    "perturbation": "+5% VWAP Tolerance (1.0015)",
+    "trades": 92,
+    "win_rate": 54.35,
+    "net_pnl": 2584.58,
+    "pf": 1.345,
+    "max_dd": -15.4
+  },
+  {
+    "perturbation": "-5% VWAP Tolerance (1.0005)",
+    "trades": 80,
+    "win_rate": 51.25,
+    "net_pnl": 2534.16,
+    "pf": 1.357,
+    "max_dd": -11.8
+  },
+  {
+    "perturbation": "+5% %b Upper Cap (0.998)",
+    "trades": 86,
+    "win_rate": 52.33,
+    "net_pnl": 2517.15,
+    "pf": 1.341,
+    "max_dd": -13.46
+  },
+  {
+    "perturbation": "-5% %b Upper Cap (0.902)",
+    "trades": 85,
+    "win_rate": 52.94,
+    "net_pnl": 2794.81,
+    "pf": 1.391,
+    "max_dd": -13.46
+  },
+  {
+    "perturbation": "+10% CMF Threshold (0.088)",
+    "trades": 86,
+    "win_rate": 52.33,
+    "net_pnl": 2518.92,
+    "pf": 1.341,
+    "max_dd": -13.46
+  },
+  {
+    "perturbation": "-10% CMF Threshold (0.072)",
+    "trades": 84,
+    "win_rate": 52.38,
+    "net_pnl": 2511.57,
+    "pf": 1.341,
+    "max_dd": -13.46
+  },
+  {
+    "perturbation": "+10% BandWidth Cap (1.43x)",
+    "trades": 93,
+    "win_rate": 50.54,
+    "net_pnl": 1546.18,
+    "pf": 1.193,
+    "max_dd": -13.66
+  },
+  {
+    "perturbation": "-10% BandWidth Cap (1.17x)",
+    "trades": 83,
+    "win_rate": 53.01,
+    "net_pnl": 2596.33,
+    "pf": 1.366,
+    "max_dd": -13.46
+  }
+]

@@ -1,0 +1,76 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:12:13.360092",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "base_leverage": 3.0,
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline MFI >= 65 Champion",
+      "description": "15m MFI >= 65 + 5m Stoch K<=D + RVOL >= 0.70x",
+      "trades": 34,
+      "wins": 22,
+      "losses": 12,
+      "win_rate": 64.71,
+      "net_pnl": 10633.25,
+      "return_pct": 106.33,
+      "profit_factor": 3.25,
+      "max_drawdown_pct": -11.85,
+      "cfg": {
+        "mfi_min": 65,
+        "cci_thresh": null
+      }
+    },
+    {
+      "name": "2. MFI >= 65 + 15m CCI (14) >= +100 Overbought",
+      "description": "Require 15m CCI >= +100 overbought threshold alongside MFI >= 65",
+      "trades": 20,
+      "wins": 10,
+      "losses": 10,
+      "win_rate": 50.0,
+      "net_pnl": 1250.48,
+      "return_pct": 12.5,
+      "profit_factor": 1.478,
+      "max_drawdown_pct": -10.5,
+      "cfg": {
+        "mfi_min": 65,
+        "cci_thresh": 100
+      }
+    },
+    {
+      "name": "3. MFI >= 65 + 15m CCI (14) >= +150 Extreme Overbought",
+      "description": "Require 15m CCI >= +150 extreme overbought threshold alongside MFI >= 65",
+      "trades": 4,
+      "wins": 1,
+      "losses": 3,
+      "win_rate": 25.0,
+      "net_pnl": -789.31,
+      "return_pct": -7.89,
+      "profit_factor": 0.258,
+      "max_drawdown_pct": -10.5,
+      "cfg": {
+        "mfi_min": 65,
+        "cci_thresh": 150
+      }
+    },
+    {
+      "name": "4. MFI >= 65 + 15m CCI (14) >= +175 Parabolic Climax",
+      "description": "Require 15m CCI >= +175 parabolic climax threshold",
+      "trades": 2,
+      "wins": 0,
+      "losses": 2,
+      "win_rate": 0.0,
+      "net_pnl": -1062.79,
+      "return_pct": -10.63,
+      "profit_factor": 0.0,
+      "max_drawdown_pct": -10.63,
+      "cfg": {
+        "mfi_min": 65,
+        "cci_thresh": 175
+      }
+    }
+  ]
+}

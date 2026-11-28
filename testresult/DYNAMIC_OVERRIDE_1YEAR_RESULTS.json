@@ -1,0 +1,161 @@
+[
+  {
+    "worker": "Worker-2 (Low Freq 60pt: Active Override ON)",
+    "trades": 39,
+    "trades_per_month": 3.2,
+    "win_rate": 58.97,
+    "wins": 23,
+    "losses": 16,
+    "net_pnl": 1795.14,
+    "return_pct": 17.95,
+    "pf": 1.45,
+    "max_dd": -8.53,
+    "calmar": 2.104,
+    "overrides": 2,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 38,
+      "GLOBAL_CALMAR_CVD": 1
+    }
+  },
+  {
+    "worker": "Worker-6 (Agile 25pt: Active Override ON)",
+    "trades": 81,
+    "trades_per_month": 6.8,
+    "win_rate": 60.49,
+    "wins": 49,
+    "losses": 32,
+    "net_pnl": 1698.88,
+    "return_pct": 16.99,
+    "pf": 1.268,
+    "max_dd": -13.39,
+    "calmar": 1.269,
+    "overrides": 13,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 38,
+      "GLOBAL_CALMAR_CVD": 17,
+      "PROP_SHIELD_VWAS": 19,
+      "CYCLE_DPO_RUNNER": 3,
+      "MOMENTUM_PPO": 4
+    }
+  },
+  {
+    "worker": "Worker-4 (Med Freq 35pt: Active Override ON)",
+    "trades": 69,
+    "trades_per_month": 5.8,
+    "win_rate": 60.87,
+    "wins": 42,
+    "losses": 27,
+    "net_pnl": 1552.16,
+    "return_pct": 15.52,
+    "pf": 1.261,
+    "max_dd": -12.91,
+    "calmar": 1.203,
+    "overrides": 11,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 38,
+      "GLOBAL_CALMAR_CVD": 11,
+      "PROP_SHIELD_VWAS": 19,
+      "CYCLE_DPO_RUNNER": 1
+    }
+  },
+  {
+    "worker": "Worker-8 (Solo Uncapped 15pt: Active Override ON, 30m CD)",
+    "trades": 88,
+    "trades_per_month": 7.3,
+    "win_rate": 61.36,
+    "wins": 54,
+    "losses": 34,
+    "net_pnl": 1642.34,
+    "return_pct": 16.42,
+    "pf": 1.254,
+    "max_dd": -14.03,
+    "calmar": 1.171,
+    "overrides": 16,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 38,
+      "GLOBAL_CALMAR_CVD": 17,
+      "PROP_SHIELD_VWAS": 19,
+      "MOMENTUM_PPO": 5,
+      "CYCLE_DPO_RUNNER": 9
+    }
+  },
+  {
+    "worker": "Worker-7 (Continuous Linear Lev: Active Override ON, 25pt)",
+    "trades": 81,
+    "trades_per_month": 6.8,
+    "win_rate": 60.49,
+    "wins": 49,
+    "losses": 32,
+    "net_pnl": 1621.47,
+    "return_pct": 16.21,
+    "pf": 1.264,
+    "max_dd": -14.32,
+    "calmar": 1.132,
+    "overrides": 13,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 38,
+      "GLOBAL_CALMAR_CVD": 17,
+      "PROP_SHIELD_VWAS": 19,
+      "CYCLE_DPO_RUNNER": 3,
+      "MOMENTUM_PPO": 4
+    }
+  },
+  {
+    "worker": "Worker-1 (Low Freq 60pt: Standard No-Override)",
+    "trades": 34,
+    "trades_per_month": 2.8,
+    "win_rate": 58.82,
+    "wins": 20,
+    "losses": 14,
+    "net_pnl": 365.77,
+    "return_pct": 3.66,
+    "pf": 1.11,
+    "max_dd": -9.45,
+    "calmar": 0.387,
+    "overrides": 0,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 33,
+      "GLOBAL_CALMAR_CVD": 1
+    }
+  },
+  {
+    "worker": "Worker-3 (Med Freq 35pt: Standard No-Override)",
+    "trades": 54,
+    "trades_per_month": 4.5,
+    "win_rate": 61.11,
+    "wins": 33,
+    "losses": 21,
+    "net_pnl": 537.97,
+    "return_pct": 5.38,
+    "pf": 1.119,
+    "max_dd": -15.08,
+    "calmar": 0.357,
+    "overrides": 0,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 28,
+      "GLOBAL_CALMAR_CVD": 11,
+      "PROP_SHIELD_VWAS": 15
+    }
+  },
+  {
+    "worker": "Worker-5 (Agile 25pt: Standard No-Override)",
+    "trades": 65,
+    "trades_per_month": 5.4,
+    "win_rate": 61.54,
+    "wins": 40,
+    "losses": 25,
+    "net_pnl": 514.08,
+    "return_pct": 5.14,
+    "pf": 1.104,
+    "max_dd": -15.71,
+    "calmar": 0.327,
+    "overrides": 0,
+    "strat_counts": {
+      "APEX_CONFLUENCE": 29,
+      "GLOBAL_CALMAR_CVD": 16,
+      "PROP_SHIELD_VWAS": 14,
+      "CYCLE_DPO_RUNNER": 2,
+      "MOMENTUM_PPO": 4
+    }
+  }
+]

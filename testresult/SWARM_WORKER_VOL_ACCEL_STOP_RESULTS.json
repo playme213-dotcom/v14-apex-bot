@@ -1,0 +1,395 @@
+{
+  "sprint22_results": [
+    {
+      "trades": 286,
+      "win_rate": 53.5,
+      "net_pnl": 15144.99,
+      "return_pct": 151.45,
+      "pf": 1.421,
+      "max_dd": -14.41,
+      "calmar": 10.51,
+      "reasons": {
+        "SL": 88,
+        "TIME_EXIT": 60,
+        "BE_STOP": 41,
+        "TP2_RUNNER": 27,
+        "DECAY_SL": 24,
+        "RATCHET_EARLY": 24,
+        "SWING_TRAIL": 22
+      },
+      "name": "Champion Baseline (60-Bar Swing Trail Post-TP1 without Accel Lock)",
+      "cfg": {
+        "use_vol_accel_lock": 0,
+        "accel_trigger_r": 0,
+        "accel_lock_r": 0,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 286,
+      "win_rate": 53.5,
+      "net_pnl": 13365.78,
+      "return_pct": 133.66,
+      "pf": 1.393,
+      "max_dd": -15.46,
+      "calmar": 8.64,
+      "reasons": {
+        "SL": 88,
+        "TIME_EXIT": 60,
+        "BE_STOP": 41,
+        "DECAY_SL": 24,
+        "RATCHET_EARLY": 24,
+        "TP2_RUNNER": 21,
+        "SWING_TRAIL": 15,
+        "VOL_ACCEL_STOP": 13
+      },
+      "name": "Vol Accel Stop Lock (+3.0R excursion -> lock +2.0R) [Target Directive]",
+      "cfg": {
+        "use_vol_accel_lock": 1,
+        "accel_trigger_r": 3.0,
+        "accel_lock_r": 2.0,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 287,
+      "win_rate": 53.31,
+      "net_pnl": 13576.81,
+      "return_pct": 135.77,
+      "pf": 1.396,
+      "max_dd": -15.46,
+      "calmar": 8.78,
+      "reasons": {
+        "SL": 88,
+        "TIME_EXIT": 59,
+        "BE_STOP": 41,
+        "DECAY_SL": 25,
+        "RATCHET_EARLY": 24,
+        "TP2_RUNNER": 23,
+        "VOL_ACCEL_STOP": 17,
+        "SWING_TRAIL": 10
+      },
+      "name": "Vol Accel Stop Lock (+2.75R excursion -> lock +1.75R) [Early Lock]",
+      "cfg": {
+        "use_vol_accel_lock": 1,
+        "accel_trigger_r": 2.75,
+        "accel_lock_r": 1.75,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 286,
+      "win_rate": 54.2,
+      "net_pnl": 16895.17,
+      "return_pct": 168.95,
+      "pf": 1.477,
+      "max_dd": -16.72,
+      "calmar": 10.11,
+      "reasons": {
+        "SL": 86,
+        "TIME_EXIT": 61,
+        "BE_STOP": 41,
+        "DECAY_SL": 24,
+        "RATCHET_EARLY": 24,
+        "VOL_ACCEL_STOP": 17,
+        "TP2_RUNNER": 17,
+        "SWING_TRAIL": 16
+      },
+      "name": "Vol Accel Stop Lock (+3.0R excursion -> lock +2.25R) [Aggressive Lock]",
+      "cfg": {
+        "use_vol_accel_lock": 1,
+        "accel_trigger_r": 3.0,
+        "accel_lock_r": 2.25,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 286,
+      "win_rate": 54.2,
+      "net_pnl": 18857.02,
+      "return_pct": 188.57,
+      "pf": 1.512,
+      "max_dd": -15.46,
+      "calmar": 12.2,
+      "reasons": {
+        "SL": 86,
+        "TIME_EXIT": 61,
+        "BE_STOP": 41,
+        "DECAY_SL": 24,
+        "RATCHET_EARLY": 24,
+        "TP2_RUNNER": 21,
+        "SWING_TRAIL": 18,
+        "VOL_ACCEL_STOP": 11
+      },
+      "name": "Vol Accel Stop Lock (+3.25R excursion -> lock +2.5R) [Late Lock]",
+      "cfg": {
+        "use_vol_accel_lock": 1,
+        "accel_trigger_r": 3.25,
+        "accel_lock_r": 2.5,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 286,
+      "win_rate": 53.5,
+      "net_pnl": 13083.54,
+      "return_pct": 130.84,
+      "pf": 1.394,
+      "max_dd": -15.46,
+      "calmar": 8.46,
+      "reasons": {
+        "SL": 88,
+        "TIME_EXIT": 60,
+        "BE_STOP": 41,
+        "DECAY_SL": 24,
+        "RATCHET_EARLY": 24,
+        "TP2_RUNNER": 23,
+        "VOL_ACCEL_STOP": 19,
+        "SWING_TRAIL": 7
+      },
+      "name": "Vol Accel Stop Lock (+2.5R excursion -> lock +1.5R) [Ultra-Early Lock]",
+      "cfg": {
+        "use_vol_accel_lock": 1,
+        "accel_trigger_r": 2.5,
+        "accel_lock_r": 1.5,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    }
+  ],
+  "accel_scaling": {
+    "1.0x": {
+      "tier": "1.0x Spot (Safe)",
+      "leverage": 1.0,
+      "risk_pct": 0.015,
+      "metrics": {
+        "trades": 286,
+        "win_rate": 53.5,
+        "net_pnl": 3790.49,
+        "return_pct": 37.9,
+        "pf": 1.415,
+        "max_dd": -6.12,
+        "calmar": 6.19,
+        "reasons": {
+          "SL": 88,
+          "TIME_EXIT": 60,
+          "BE_STOP": 41,
+          "DECAY_SL": 24,
+          "RATCHET_EARLY": 24,
+          "TP2_RUNNER": 21,
+          "SWING_TRAIL": 15,
+          "VOL_ACCEL_STOP": 13
+        }
+      }
+    },
+    "2.0x": {
+      "tier": "2.0x Conservative",
+      "leverage": 2.0,
+      "risk_pct": 0.025,
+      "metrics": {
+        "trades": 286,
+        "win_rate": 53.5,
+        "net_pnl": 8235.29,
+        "return_pct": 82.35,
+        "pf": 1.404,
+        "max_dd": -10.86,
+        "calmar": 7.58,
+        "reasons": {
+          "SL": 88,
+          "TIME_EXIT": 60,
+          "BE_STOP": 41,
+          "DECAY_SL": 24,
+          "RATCHET_EARLY": 24,
+          "TP2_RUNNER": 21,
+          "SWING_TRAIL": 15,
+          "VOL_ACCEL_STOP": 13
+        }
+      }
+    },
+    "2.5x": {
+      "tier": "2.5x Prop Conservative",
+      "leverage": 2.5,
+      "risk_pct": 0.03,
+      "metrics": {
+        "trades": 286,
+        "win_rate": 53.5,
+        "net_pnl": 10715.27,
+        "return_pct": 107.15,
+        "pf": 1.399,
+        "max_dd": -13.17,
+        "calmar": 8.13,
+        "reasons": {
+          "SL": 88,
+          "TIME_EXIT": 60,
+          "BE_STOP": 41,
+          "DECAY_SL": 24,
+          "RATCHET_EARLY": 24,
+          "TP2_RUNNER": 21,
+          "SWING_TRAIL": 15,
+          "VOL_ACCEL_STOP": 13
+        }
+      }
+    },
+    "3.0x": {
+      "tier": "3.0x Prop Sweet Spot",
+      "leverage": 3.0,
+      "risk_pct": 0.035,
+      "metrics": {
+        "trades": 286,
+        "win_rate": 53.5,
+        "net_pnl": 13365.78,
+        "return_pct": 133.66,
+        "pf": 1.393,
+        "max_dd": -15.46,
+        "calmar": 8.64,
+        "reasons": {
+          "SL": 88,
+          "TIME_EXIT": 60,
+          "BE_STOP": 41,
+          "DECAY_SL": 24,
+          "RATCHET_EARLY": 24,
+          "TP2_RUNNER": 21,
+          "SWING_TRAIL": 15,
+          "VOL_ACCEL_STOP": 13
+        }
+      }
+    },
+    "4.0x": {
+      "tier": "4.0x Aggressive",
+      "leverage": 4.0,
+      "risk_pct": 0.045,
+      "metrics": {
+        "trades": 286,
+        "win_rate": 53.5,
+        "net_pnl": 19228.01,
+        "return_pct": 192.28,
+        "pf": 1.382,
+        "max_dd": -19.97,
+        "calmar": 9.63,
+        "reasons": {
+          "SL": 88,
+          "TIME_EXIT": 60,
+          "BE_STOP": 41,
+          "DECAY_SL": 24,
+          "RATCHET_EARLY": 24,
+          "TP2_RUNNER": 21,
+          "SWING_TRAIL": 15,
+          "VOL_ACCEL_STOP": 13
+        }
+      }
+    },
+    "5.0x": {
+      "tier": "5.0x Max Strike",
+      "leverage": 5.0,
+      "risk_pct": 0.05,
+      "metrics": {
+        "trades": 286,
+        "win_rate": 53.5,
+        "net_pnl": 23956.07,
+        "return_pct": 239.56,
+        "pf": 1.365,
+        "max_dd": -23.83,
+        "calmar": 10.05,
+        "reasons": {
+          "SL": 88,
+          "TIME_EXIT": 60,
+          "BE_STOP": 41,
+          "DECAY_SL": 24,
+          "RATCHET_EARLY": 24,
+          "TP2_RUNNER": 21,
+          "SWING_TRAIL": 15,
+          "VOL_ACCEL_STOP": 13
+        }
+      }
+    }
+  }
+}

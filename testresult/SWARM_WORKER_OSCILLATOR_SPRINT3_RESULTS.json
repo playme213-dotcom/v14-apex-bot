@@ -1,0 +1,75 @@
+{
+  "sprint": "Sprint 3: 5m Stoch (9,3) coupled with 15m Bollinger Band Upper Exhaustion",
+  "experiments": [
+    {
+      "trades": 179,
+      "win_rate": 46.37,
+      "net_pnl": 9367.69,
+      "pf": 1.936,
+      "max_dd": -7.28,
+      "final_equity": 19367.69,
+      "return_pct": 93.68,
+      "test": "STOCH_5m_9_3_ALONE"
+    },
+    {
+      "trades": 89,
+      "win_rate": 43.82,
+      "net_pnl": 2692.86,
+      "pf": 1.54,
+      "max_dd": -14.61,
+      "final_equity": 12692.86,
+      "return_pct": 26.93,
+      "test": "COUPLED_Stoch9_3_and_15m_BB_Touch_1_5"
+    },
+    {
+      "trades": 69,
+      "win_rate": 43.48,
+      "net_pnl": 1594.44,
+      "pf": 1.396,
+      "max_dd": -15.46,
+      "final_equity": 11594.44,
+      "return_pct": 15.94,
+      "test": "COUPLED_Stoch9_3_and_15m_BB_Touch_2_0"
+    },
+    {
+      "trades": 50,
+      "win_rate": 34.0,
+      "net_pnl": 309.72,
+      "pf": 1.11,
+      "max_dd": -15.76,
+      "final_equity": 10309.72,
+      "return_pct": 3.1,
+      "test": "COUPLED_Stoch9_3_and_15m_BB_PctB_80"
+    },
+    {
+      "trades": 81,
+      "win_rate": 43.21,
+      "net_pnl": 2286.51,
+      "pf": 1.54,
+      "max_dd": -10.86,
+      "final_equity": 12286.51,
+      "return_pct": 22.87,
+      "test": "COUPLED_Stoch9_3_BB_Safe_Regime_and_Touch_1_5"
+    },
+    {
+      "trades": 59,
+      "win_rate": 45.76,
+      "net_pnl": 1478.81,
+      "pf": 1.459,
+      "max_dd": -12.71,
+      "final_equity": 11478.81,
+      "return_pct": 14.79,
+      "test": "COUPLED_Stoch9_3_BB_Safe_Regime_and_Touch_2_0"
+    },
+    {
+      "trades": 88,
+      "win_rate": 46.59,
+      "net_pnl": 3357.24,
+      "pf": 1.688,
+      "max_dd": -10.86,
+      "final_equity": 13357.24,
+      "return_pct": 33.57,
+      "test": "COUPLED_Stoch9_3_and_BB_Exhaustion_Zone"
+    }
+  ]
+}

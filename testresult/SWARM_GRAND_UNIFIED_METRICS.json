@@ -1,0 +1,38 @@
+{
+  "1x": {
+    "name": "1.0x Spot (Safe)",
+    "leverage": 1.0,
+    "risk_per_trade_pct": 0.015,
+    "trades": 175,
+    "win_rate": 44.57142857142857,
+    "net_pnl": 5772.5105914897595,
+    "return_pct": 57.72510591489759,
+    "ending_equity": 15772.51059148976,
+    "profit_factor": 2.2407298793777044,
+    "max_drawdown_pct": -2.7188453774990866
+  },
+  "3x": {
+    "name": "3.0x Prop Sweet Spot",
+    "leverage": 3.0,
+    "risk_per_trade_pct": 0.035,
+    "trades": 175,
+    "win_rate": 44.57142857142857,
+    "net_pnl": 26048.906598671936,
+    "return_pct": 260.48906598671937,
+    "ending_equity": 36048.906598671936,
+    "profit_factor": 2.2104821858501316,
+    "max_drawdown_pct": -8.131007140864924
+  },
+  "5x": {
+    "name": "5.0x Max Strike",
+    "leverage": 5.0,
+    "risk_per_trade_pct": 0.05,
+    "trades": 175,
+    "win_rate": 44.57142857142857,
+    "net_pnl": 60998.83981563788,
+    "return_pct": 609.9883981563788,
+    "ending_equity": 70998.83981563788,
+    "profit_factor": 2.2023915742583284,
+    "max_drawdown_pct": -12.583394107823187
+  }
+}

@@ -1,0 +1,192 @@
+{
+  "Fast Stoch (9,3) K <= D Benchmark": {
+    "1.0x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 5800.7,
+      "pf": 1.501,
+      "max_dd": -8.16,
+      "final_equity": 15800.7,
+      "return_pct": 58.01
+    },
+    "2.5x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 13643.36,
+      "pf": 1.463,
+      "max_dd": -15.78,
+      "final_equity": 23643.36,
+      "return_pct": 136.43
+    },
+    "3.0x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 16729.61,
+      "pf": 1.45,
+      "max_dd": -18.2,
+      "final_equity": 26729.61,
+      "return_pct": 167.3
+    },
+    "5.0x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 27339.88,
+      "pf": 1.411,
+      "max_dd": -25.14,
+      "final_equity": 37339.88,
+      "return_pct": 273.4
+    }
+  },
+  "Stoch RSI (14,14,3,3) K <= D Alone": {
+    "1.0x": {
+      "trades": 180,
+      "win_rate": 64.44,
+      "net_pnl": 6216.08,
+      "pf": 1.59,
+      "max_dd": -13.43,
+      "final_equity": 16216.08,
+      "return_pct": 62.16
+    },
+    "2.5x": {
+      "trades": 180,
+      "win_rate": 64.44,
+      "net_pnl": 14987.4,
+      "pf": 1.562,
+      "max_dd": -25.49,
+      "final_equity": 24987.4,
+      "return_pct": 149.87
+    },
+    "3.0x": {
+      "trades": 180,
+      "win_rate": 64.44,
+      "net_pnl": 18547.3,
+      "pf": 1.552,
+      "max_dd": -29.21,
+      "final_equity": 28547.3,
+      "return_pct": 185.47
+    },
+    "5.0x": {
+      "trades": 180,
+      "win_rate": 64.44,
+      "net_pnl": 31240.92,
+      "pf": 1.52,
+      "max_dd": -39.53,
+      "final_equity": 41240.92,
+      "return_pct": 312.41
+    }
+  },
+  "Stoch RSI K <= D & K >= 60 (Overbought Turning)": {
+    "1.0x": {
+      "trades": 124,
+      "win_rate": 66.94,
+      "net_pnl": 5373.79,
+      "pf": 1.89,
+      "max_dd": -9.64,
+      "final_equity": 15373.79,
+      "return_pct": 53.74
+    },
+    "2.5x": {
+      "trades": 124,
+      "win_rate": 66.94,
+      "net_pnl": 12767.53,
+      "pf": 1.911,
+      "max_dd": -18.52,
+      "final_equity": 22767.53,
+      "return_pct": 127.68
+    },
+    "3.0x": {
+      "trades": 124,
+      "win_rate": 66.94,
+      "net_pnl": 15745.28,
+      "pf": 1.916,
+      "max_dd": -21.31,
+      "final_equity": 25745.28,
+      "return_pct": 157.45
+    },
+    "5.0x": {
+      "trades": 124,
+      "win_rate": 66.94,
+      "net_pnl": 26378.37,
+      "pf": 1.93,
+      "max_dd": -29.24,
+      "final_equity": 36378.37,
+      "return_pct": 263.78
+    }
+  },
+  "Stoch RSI Cross Down from 80": {
+    "1.0x": {
+      "trades": 115,
+      "win_rate": 63.48,
+      "net_pnl": 2794.56,
+      "pf": 1.468,
+      "max_dd": -9.68,
+      "final_equity": 12794.56,
+      "return_pct": 27.95
+    },
+    "2.5x": {
+      "trades": 115,
+      "win_rate": 63.48,
+      "net_pnl": 5856.41,
+      "pf": 1.454,
+      "max_dd": -18.65,
+      "final_equity": 15856.41,
+      "return_pct": 58.56
+    },
+    "3.0x": {
+      "trades": 115,
+      "win_rate": 63.48,
+      "net_pnl": 6915.92,
+      "pf": 1.448,
+      "max_dd": -21.48,
+      "final_equity": 16915.92,
+      "return_pct": 69.16
+    },
+    "5.0x": {
+      "trades": 115,
+      "win_rate": 63.48,
+      "net_pnl": 10134.82,
+      "pf": 1.432,
+      "max_dd": -29.53,
+      "final_equity": 20134.82,
+      "return_pct": 101.35
+    }
+  },
+  "Dual Confluence: Fast Stoch (9,3) & Stoch RSI K <= D": {
+    "1.0x": {
+      "trades": 156,
+      "win_rate": 67.95,
+      "net_pnl": 6581.74,
+      "pf": 1.793,
+      "max_dd": -11.47,
+      "final_equity": 16581.74,
+      "return_pct": 65.82
+    },
+    "2.5x": {
+      "trades": 156,
+      "win_rate": 67.95,
+      "net_pnl": 16276.97,
+      "pf": 1.786,
+      "max_dd": -21.79,
+      "final_equity": 26276.97,
+      "return_pct": 162.77
+    },
+    "3.0x": {
+      "trades": 156,
+      "win_rate": 67.95,
+      "net_pnl": 20340.42,
+      "pf": 1.783,
+      "max_dd": -24.99,
+      "final_equity": 30340.42,
+      "return_pct": 203.4
+    },
+    "5.0x": {
+      "trades": 156,
+      "win_rate": 67.95,
+      "net_pnl": 35416.45,
+      "pf": 1.771,
+      "max_dd": -33.92,
+      "final_equity": 45416.45,
+      "return_pct": 354.16
+    }
+  }
+}

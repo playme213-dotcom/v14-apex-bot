@@ -1,0 +1,1249 @@
+{
+  "sprint3_results": [
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6362.83,
+      "return_pct": 63.63,
+      "pf": 2.308,
+      "max_dd": -2.57,
+      "calmar": 24.72,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.2": 93,
+        "0.4": 58,
+        "0.6": 26
+      },
+      "name": "Dynamic ATR(Maximum Asymmetry 20/40/60, Thresh=0.8/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 0.8,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.2,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.6,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6278.21,
+      "return_pct": 62.78,
+      "pf": 2.29,
+      "max_dd": -2.57,
+      "calmar": 24.39,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 96,
+        "0.2": 55,
+        "0.6": 26
+      },
+      "name": "Dynamic ATR(Maximum Asymmetry 20/40/60, Thresh=1.0/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.2,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.6,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6272.84,
+      "return_pct": 62.73,
+      "pf": 2.293,
+      "max_dd": -2.57,
+      "calmar": 24.37,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.25": 93,
+        "0.4": 58,
+        "0.55": 26
+      },
+      "name": "Dynamic ATR(Aggressive Runner 25/40/55, Thresh=0.8/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 0.8,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.25,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.55,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6250.23,
+      "return_pct": 62.5,
+      "pf": 2.288,
+      "max_dd": -2.57,
+      "calmar": 24.29,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.3": 177
+      },
+      "name": "Static TP1(30%) / TP2(70%)",
+      "cfg": {
+        "scaling_mode": "static",
+        "static_tp1_pct": 0.3,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6209.64,
+      "return_pct": 62.1,
+      "pf": 2.28,
+      "max_dd": -2.57,
+      "calmar": 24.13,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 96,
+        "0.25": 55,
+        "0.55": 26
+      },
+      "name": "Dynamic ATR(Aggressive Runner 25/40/55, Thresh=1.0/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.25,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.55,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6204.99,
+      "return_pct": 62.05,
+      "pf": 2.281,
+      "max_dd": -2.57,
+      "calmar": 24.11,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.3": 93,
+        "0.35": 58,
+        "0.5": 26
+      },
+      "name": "Dynamic ATR(Heavy Runner 30/35/50, Thresh=0.8/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 0.8,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.35,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6208.28,
+      "return_pct": 62.08,
+      "pf": 2.278,
+      "max_dd": -2.58,
+      "calmar": 24.03,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 78,
+        "0.2": 55,
+        "0.6": 44
+      },
+      "name": "Dynamic ATR(Maximum Asymmetry 20/40/60, Thresh=1.0/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.2,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.6,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6183.99,
+      "return_pct": 61.84,
+      "pf": 2.277,
+      "max_dd": -2.57,
+      "calmar": 24.03,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.35": 96,
+        "0.3": 55,
+        "0.5": 26
+      },
+      "name": "Dynamic ATR(Heavy Runner 30/35/50, Thresh=1.0/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.35,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6183.18,
+      "return_pct": 61.83,
+      "pf": 2.278,
+      "max_dd": -2.57,
+      "calmar": 24.03,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.3": 93,
+        "0.4": 58,
+        "0.5": 26
+      },
+      "name": "Dynamic ATR(Standard 30/40/50, Thresh=0.8/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 0.8,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6157.39,
+      "return_pct": 61.57,
+      "pf": 2.27,
+      "max_dd": -2.57,
+      "calmar": 23.92,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 78,
+        "0.25": 55,
+        "0.55": 44
+      },
+      "name": "Dynamic ATR(Aggressive Runner 25/40/55, Thresh=1.0/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.25,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.55,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6141.23,
+      "return_pct": 61.41,
+      "pf": 2.269,
+      "max_dd": -2.57,
+      "calmar": 23.86,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 96,
+        "0.3": 55,
+        "0.5": 26
+      },
+      "name": "Dynamic ATR(Standard 30/40/50, Thresh=1.0/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6116.34,
+      "return_pct": 61.16,
+      "pf": 2.267,
+      "max_dd": -2.57,
+      "calmar": 23.77,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.35": 80,
+        "0.5": 61,
+        "0.3": 36
+      },
+      "name": "Dynamic ATR(Heavy Runner 30/35/50, Thresh=1.2/0.7)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.7,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.35,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6131.85,
+      "return_pct": 61.32,
+      "pf": 2.267,
+      "max_dd": -2.58,
+      "calmar": 23.76,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.35": 78,
+        "0.3": 55,
+        "0.5": 44
+      },
+      "name": "Dynamic ATR(Heavy Runner 30/35/50, Thresh=1.0/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.35,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6110.17,
+      "return_pct": 61.1,
+      "pf": 2.265,
+      "max_dd": -2.57,
+      "calmar": 23.74,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 80,
+        "0.6": 61,
+        "0.2": 36
+      },
+      "name": "Dynamic ATR(Maximum Asymmetry 20/40/60, Thresh=1.2/0.7)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.7,
+        "tp1_pct_high_atr": 0.2,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.6,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6106.53,
+      "return_pct": 61.07,
+      "pf": 2.263,
+      "max_dd": -2.57,
+      "calmar": 23.73,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 78,
+        "0.3": 55,
+        "0.5": 44
+      },
+      "name": "Dynamic ATR(Standard 30/40/50, Thresh=1.0/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6088.06,
+      "return_pct": 60.88,
+      "pf": 2.262,
+      "max_dd": -2.57,
+      "calmar": 23.66,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.35": 93,
+        "0.4": 58,
+        "0.5": 26
+      },
+      "name": "Dynamic ATR(Balanced 35/40/50, Thresh=0.8/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 0.8,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.35,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6102.93,
+      "return_pct": 61.03,
+      "pf": 2.263,
+      "max_dd": -2.58,
+      "calmar": 23.65,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.35": 97,
+        "0.5": 44,
+        "0.3": 36
+      },
+      "name": "Dynamic ATR(Heavy Runner 30/35/50, Thresh=1.2/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.35,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6083.98,
+      "return_pct": 60.84,
+      "pf": 2.261,
+      "max_dd": -2.57,
+      "calmar": 23.64,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 80,
+        "0.55": 61,
+        "0.25": 36
+      },
+      "name": "Dynamic ATR(Aggressive Runner 25/40/55, Thresh=1.2/0.7)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.7,
+        "tp1_pct_high_atr": 0.25,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.55,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6070.66,
+      "return_pct": 60.71,
+      "pf": 2.257,
+      "max_dd": -2.57,
+      "calmar": 23.59,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 97,
+        "0.55": 44,
+        "0.25": 36
+      },
+      "name": "Dynamic ATR(Aggressive Runner 25/40/55, Thresh=1.2/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.25,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.55,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6092.42,
+      "return_pct": 60.92,
+      "pf": 2.26,
+      "max_dd": -2.58,
+      "calmar": 23.58,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 97,
+        "0.6": 44,
+        "0.2": 36
+      },
+      "name": "Dynamic ATR(Maximum Asymmetry 20/40/60, Thresh=1.2/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.2,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.6,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6067.17,
+      "return_pct": 60.67,
+      "pf": 2.258,
+      "max_dd": -2.57,
+      "calmar": 23.57,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 96,
+        "0.35": 55,
+        "0.5": 26
+      },
+      "name": "Dynamic ATR(Balanced 35/40/50, Thresh=1.0/0.5)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.5,
+        "tp1_pct_high_atr": 0.35,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6057.71,
+      "return_pct": 60.58,
+      "pf": 2.257,
+      "max_dd": -2.57,
+      "calmar": 23.54,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 80,
+        "0.5": 61,
+        "0.3": 36
+      },
+      "name": "Dynamic ATR(Standard 30/40/50, Thresh=1.2/0.7)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.7,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6048.82,
+      "return_pct": 60.49,
+      "pf": 2.254,
+      "max_dd": -2.57,
+      "calmar": 23.5,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 97,
+        "0.5": 44,
+        "0.3": 36
+      },
+      "name": "Dynamic ATR(Standard 30/40/50, Thresh=1.2/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.3,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6032.64,
+      "return_pct": 60.33,
+      "pf": 2.251,
+      "max_dd": -2.57,
+      "calmar": 23.44,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 78,
+        "0.35": 55,
+        "0.5": 44
+      },
+      "name": "Dynamic ATR(Balanced 35/40/50, Thresh=1.0/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.0,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.35,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6012.74,
+      "return_pct": 60.13,
+      "pf": 2.25,
+      "max_dd": -2.57,
+      "calmar": 23.36,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 80,
+        "0.5": 61,
+        "0.35": 36
+      },
+      "name": "Dynamic ATR(Balanced 35/40/50, Thresh=1.2/0.7)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.7,
+        "tp1_pct_high_atr": 0.35,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6004.89,
+      "return_pct": 60.05,
+      "pf": 2.248,
+      "max_dd": -2.57,
+      "calmar": 23.33,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 177
+      },
+      "name": "Static TP1(40%) / TP2(60%)",
+      "cfg": {
+        "scaling_mode": "static",
+        "static_tp1_pct": 0.4,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 6003.88,
+      "return_pct": 60.04,
+      "pf": 2.247,
+      "max_dd": -2.57,
+      "calmar": 23.33,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.4": 97,
+        "0.5": 44,
+        "0.35": 36
+      },
+      "name": "Dynamic ATR(Balanced 35/40/50, Thresh=1.2/0.6)",
+      "cfg": {
+        "scaling_mode": "dynamic_atr",
+        "atr_high_threshold": 1.2,
+        "atr_low_threshold": 0.6,
+        "tp1_pct_high_atr": 0.35,
+        "tp1_pct_mid_atr": 0.4,
+        "tp1_pct_low_atr": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    },
+    {
+      "trades": 177,
+      "win_rate": 61.02,
+      "net_pnl": 5762.51,
+      "return_pct": 57.63,
+      "pf": 2.208,
+      "max_dd": -2.57,
+      "calmar": 22.39,
+      "reasons": {
+        "SL": 52,
+        "TIME_EXIT": 51,
+        "BE_STOP": 36,
+        "TP2_RUNNER": 26,
+        "TRAIL_PROFIT": 12
+      },
+      "tp1_allocations": {
+        "0.5": 177
+      },
+      "name": "Static TP1(50%) / TP2(50%)",
+      "cfg": {
+        "scaling_mode": "static",
+        "static_tp1_pct": 0.5,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "trail_trigger_r": 2.5,
+        "trail_lock_r": 1.0,
+        "stag_minutes": 180,
+        "leverage": 1.0,
+        "risk_pct": 0.015
+      }
+    }
+  ],
+  "top_champion": {
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_pnl": 6362.83,
+    "return_pct": 63.63,
+    "pf": 2.308,
+    "max_dd": -2.57,
+    "calmar": 24.72,
+    "reasons": {
+      "SL": 52,
+      "TIME_EXIT": 51,
+      "BE_STOP": 36,
+      "TP2_RUNNER": 26,
+      "TRAIL_PROFIT": 12
+    },
+    "tp1_allocations": {
+      "0.2": 93,
+      "0.4": 58,
+      "0.6": 26
+    },
+    "name": "Dynamic ATR(Maximum Asymmetry 20/40/60, Thresh=0.8/0.5)",
+    "cfg": {
+      "scaling_mode": "dynamic_atr",
+      "atr_high_threshold": 0.8,
+      "atr_low_threshold": 0.5,
+      "tp1_pct_high_atr": 0.2,
+      "tp1_pct_mid_atr": 0.4,
+      "tp1_pct_low_atr": 0.6,
+      "be_val": 1.0,
+      "be_offset": 0.05,
+      "tp1_r": 2.0,
+      "tp2_r": 3.5,
+      "trail_trigger_r": 2.5,
+      "trail_lock_r": 1.0,
+      "stag_minutes": 180,
+      "leverage": 1.0,
+      "risk_pct": 0.015
+    }
+  },
+  "champion_scaling": {
+    "1x": {
+      "tier": "1.0x Spot (Safe)",
+      "leverage": 1.0,
+      "risk_pct": 0.015,
+      "metrics": {
+        "trades": 177,
+        "win_rate": 61.02,
+        "net_pnl": 6362.83,
+        "return_pct": 63.63,
+        "pf": 2.308,
+        "max_dd": -2.57,
+        "calmar": 24.72,
+        "reasons": {
+          "SL": 52,
+          "TIME_EXIT": 51,
+          "BE_STOP": 36,
+          "TP2_RUNNER": 26,
+          "TRAIL_PROFIT": 12
+        },
+        "tp1_allocations": {
+          "0.2": 93,
+          "0.4": 58,
+          "0.6": 26
+        }
+      }
+    },
+    "2x": {
+      "tier": "2.0x Conservative",
+      "leverage": 2.0,
+      "risk_pct": 0.025,
+      "metrics": {
+        "trades": 177,
+        "win_rate": 61.02,
+        "net_pnl": 16017.28,
+        "return_pct": 160.17,
+        "pf": 2.291,
+        "max_dd": -5.15,
+        "calmar": 31.11,
+        "reasons": {
+          "SL": 52,
+          "TIME_EXIT": 51,
+          "BE_STOP": 36,
+          "TP2_RUNNER": 26,
+          "TRAIL_PROFIT": 12
+        },
+        "tp1_allocations": {
+          "0.2": 93,
+          "0.4": 58,
+          "0.6": 26
+        }
+      }
+    },
+    "3x": {
+      "tier": "3.0x Prop Sweet Spot",
+      "leverage": 3.0,
+      "risk_pct": 0.035,
+      "metrics": {
+        "trades": 177,
+        "win_rate": 61.02,
+        "net_pnl": 29853.49,
+        "return_pct": 298.53,
+        "pf": 2.274,
+        "max_dd": -7.72,
+        "calmar": 38.66,
+        "reasons": {
+          "SL": 52,
+          "TIME_EXIT": 51,
+          "BE_STOP": 36,
+          "TP2_RUNNER": 26,
+          "TRAIL_PROFIT": 12
+        },
+        "tp1_allocations": {
+          "0.2": 93,
+          "0.4": 58,
+          "0.6": 26
+        }
+      }
+    },
+    "4x": {
+      "tier": "4.0x Aggressive",
+      "leverage": 4.0,
+      "risk_pct": 0.045,
+      "metrics": {
+        "trades": 177,
+        "win_rate": 61.02,
+        "net_pnl": 49479.16,
+        "return_pct": 494.79,
+        "pf": 2.266,
+        "max_dd": -10.23,
+        "calmar": 48.35,
+        "reasons": {
+          "SL": 52,
+          "TIME_EXIT": 51,
+          "BE_STOP": 36,
+          "TP2_RUNNER": 26,
+          "TRAIL_PROFIT": 12
+        },
+        "tp1_allocations": {
+          "0.2": 93,
+          "0.4": 58,
+          "0.6": 26
+        }
+      }
+    },
+    "5x": {
+      "tier": "5.0x Max Strike",
+      "leverage": 5.0,
+      "risk_pct": 0.05,
+      "metrics": {
+        "trades": 177,
+        "win_rate": 61.02,
+        "net_pnl": 71997.62,
+        "return_pct": 719.98,
+        "pf": 2.262,
+        "max_dd": -12.56,
+        "calmar": 57.3,
+        "reasons": {
+          "SL": 52,
+          "TIME_EXIT": 51,
+          "BE_STOP": 36,
+          "TP2_RUNNER": 26,
+          "TRAIL_PROFIT": 12
+        },
+        "tp1_allocations": {
+          "0.2": 93,
+          "0.4": 58,
+          "0.6": 26
+        }
+      }
+    }
+  }
+}

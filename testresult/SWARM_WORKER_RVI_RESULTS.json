@@ -1,0 +1,72 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:26:49.862833",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "base_leverage": 3.0,
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0",
+      "description": "Apex Master Baseline across 524,161 1m bars",
+      "trades": 134,
+      "wins": 70,
+      "losses": 64,
+      "win_rate": 52.24,
+      "net_pnl": 18462.88,
+      "return_pct": 184.63,
+      "profit_factor": 1.287,
+      "max_drawdown_pct": -48.05,
+      "cfg": {
+        "rvi_mode": null
+      }
+    },
+    {
+      "name": "2. 15m Relative Volatility Index Overbought (RVI >= 60)",
+      "description": "Require 15m RVI (14) >= 60 indicating standard deviation volatility expansion to upside",
+      "trades": 44,
+      "wins": 27,
+      "losses": 17,
+      "win_rate": 61.36,
+      "net_pnl": 5664.18,
+      "return_pct": 56.64,
+      "profit_factor": 1.348,
+      "max_drawdown_pct": -34.52,
+      "cfg": {
+        "rvi_mode": "rvi_overbought_60"
+      }
+    },
+    {
+      "name": "3. 15m Relative Volatility Index Extreme Overbought (RVI >= 65)",
+      "description": "Require 15m RVI (14) >= 65",
+      "trades": 23,
+      "wins": 13,
+      "losses": 10,
+      "win_rate": 56.52,
+      "net_pnl": 740.05,
+      "return_pct": 7.4,
+      "profit_factor": 1.149,
+      "max_drawdown_pct": -13.73,
+      "cfg": {
+        "rvi_mode": "rvi_overbought_65"
+      }
+    },
+    {
+      "name": "4. 15m Relative Volatility Index Pullback Zone (50 <= RVI <= 65)",
+      "description": "Require 15m RVI in healthy volatility pullback bracket (50 to 65)",
+      "trades": 90,
+      "wins": 41,
+      "losses": 49,
+      "win_rate": 45.56,
+      "net_pnl": -3686.36,
+      "return_pct": -36.86,
+      "profit_factor": 0.89,
+      "max_drawdown_pct": -72.43,
+      "cfg": {
+        "rvi_mode": "rvi_pullback_zone_50_65"
+      }
+    }
+  ]
+}

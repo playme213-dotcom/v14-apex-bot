@@ -1,0 +1,72 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:29:54.078360",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "base_leverage": 3.0,
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0",
+      "description": "Apex Master Baseline across 524,161 1m bars",
+      "trades": 173,
+      "wins": 89,
+      "losses": 84,
+      "win_rate": 51.45,
+      "net_pnl": 30791.93,
+      "return_pct": 307.92,
+      "profit_factor": 1.293,
+      "max_drawdown_pct": -57.89,
+      "cfg": {
+        "uo_mode": null
+      }
+    },
+    {
+      "name": "2. 15m Ultimate Oscillator Overbought (UO >= 65)",
+      "description": "Require 15m UO (7,14,28) >= 65 indicating extreme triple-timeframe exhaustion",
+      "trades": 11,
+      "wins": 6,
+      "losses": 5,
+      "win_rate": 54.55,
+      "net_pnl": 1637.53,
+      "return_pct": 16.38,
+      "profit_factor": 1.896,
+      "max_drawdown_pct": -6.94,
+      "cfg": {
+        "uo_mode": "uo_overbought_65"
+      }
+    },
+    {
+      "name": "3. 15m Ultimate Oscillator Moderate Overbought (UO >= 60)",
+      "description": "Require 15m UO (7,14,28) >= 60",
+      "trades": 31,
+      "wins": 14,
+      "losses": 17,
+      "win_rate": 45.16,
+      "net_pnl": -3053.77,
+      "return_pct": -30.54,
+      "profit_factor": 0.611,
+      "max_drawdown_pct": -32.39,
+      "cfg": {
+        "uo_mode": "uo_overbought_60"
+      }
+    },
+    {
+      "name": "4. 15m Ultimate Oscillator Pullback Zone (50 <= UO <= 65)",
+      "description": "Require 15m UO in healthy pullback momentum range (50 to 65)",
+      "trades": 121,
+      "wins": 61,
+      "losses": 60,
+      "win_rate": 50.41,
+      "net_pnl": 10796.37,
+      "return_pct": 107.96,
+      "profit_factor": 1.217,
+      "max_drawdown_pct": -31.73,
+      "cfg": {
+        "uo_mode": "uo_pullback_zone_50_65"
+      }
+    }
+  ]
+}

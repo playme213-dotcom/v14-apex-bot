@@ -1,0 +1,73 @@
+[
+  {
+    "name": "Top 4 Positive WR (Cycle DPO, MFI, Elder Ray, Vol Spike)",
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 172.86,
+    "return_pct": 1.73,
+    "pf": 1.025,
+    "max_dd": -22.66,
+    "calmar": 0.076,
+    "overrides": 2,
+    "strat_counts": {
+      "MFI Money Flow Exhaustion": 16,
+      "Cycle DPO Runner": 45,
+      "Ultra Volatility Spike": 8,
+      "Elder Ray Bear Thrust": 10
+    }
+  },
+  {
+    "name": "Top 4 Positive PR (Elder Ray, Vol Spike, Cycle DPO, MFI)",
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 516.13,
+    "return_pct": 5.16,
+    "pf": 1.075,
+    "max_dd": -22.66,
+    "calmar": 0.228,
+    "overrides": 2,
+    "strat_counts": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Ultra Volatility Spike": 8
+    }
+  },
+  {
+    "name": "Top 4 Positive Lowest DD (MFI, Elder Ray, Cycle DPO, VWAS)",
+    "trades": 71,
+    "trades_per_month": 5.9,
+    "win_rate": 64.79,
+    "net_pnl": 1752.49,
+    "return_pct": 17.52,
+    "pf": 1.288,
+    "max_dd": -18.71,
+    "calmar": 0.937,
+    "overrides": 0,
+    "strat_counts": {
+      "MFI Money Flow Exhaustion": 40,
+      "Elder Ray Bear Thrust": 17,
+      "Cycle DPO Runner": 14
+    }
+  },
+  {
+    "name": "All 5 Positive Return Strategies Combined",
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 634.28,
+    "return_pct": 6.34,
+    "pf": 1.089,
+    "max_dd": -23.39,
+    "calmar": 0.271,
+    "overrides": 2,
+    "strat_counts": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Ultra Volatility Spike": 8
+    }
+  }
+]

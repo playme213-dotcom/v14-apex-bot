@@ -1,0 +1,74 @@
+{
+  "1.0x": {
+    "tier_name": "1.0x Spot (Safe Preservation)",
+    "leverage": 1.0,
+    "risk_per_trade_pct": 1.5,
+    "trades": 219,
+    "win_rate": 54.79,
+    "net_profit": 1961.6,
+    "return_pct": 19.62,
+    "profit_factor": 1.319,
+    "max_drawdown_pct": -7.2,
+    "calmar_ratio": 2.73
+  },
+  "2.0x": {
+    "tier_name": "2.0x Conservative Growth",
+    "leverage": 2.0,
+    "risk_per_trade_pct": 2.5,
+    "trades": 219,
+    "win_rate": 54.79,
+    "net_profit": 3913.34,
+    "return_pct": 39.13,
+    "profit_factor": 1.301,
+    "max_drawdown_pct": -14.13,
+    "calmar_ratio": 2.77
+  },
+  "2.5x": {
+    "tier_name": "2.5x Prop Sweet Spot (Target <10% DD)",
+    "leverage": 2.5,
+    "risk_per_trade_pct": 3.0,
+    "trades": 219,
+    "win_rate": 54.79,
+    "net_profit": 4907.01,
+    "return_pct": 49.07,
+    "profit_factor": 1.293,
+    "max_drawdown_pct": -17.42,
+    "calmar_ratio": 2.82
+  },
+  "3.0x": {
+    "tier_name": "3.0x Apex Champion (Max Compounding)",
+    "leverage": 3.0,
+    "risk_per_trade_pct": 3.5000000000000004,
+    "trades": 219,
+    "win_rate": 54.79,
+    "net_profit": 5910.48,
+    "return_pct": 59.1,
+    "profit_factor": 1.286,
+    "max_drawdown_pct": -20.66,
+    "calmar_ratio": 2.86
+  },
+  "4.0x": {
+    "tier_name": "4.0x Aggressive Strike",
+    "leverage": 4.0,
+    "risk_per_trade_pct": 4.5,
+    "trades": 219,
+    "win_rate": 54.79,
+    "net_profit": 7929.31,
+    "return_pct": 79.29,
+    "profit_factor": 1.271,
+    "max_drawdown_pct": -27.02,
+    "calmar_ratio": 2.94
+  },
+  "5.0x": {
+    "tier_name": "5.0x Maximum Strike Cap",
+    "leverage": 5.0,
+    "risk_per_trade_pct": 5.0,
+    "trades": 219,
+    "win_rate": 54.79,
+    "net_profit": 9900.02,
+    "return_pct": 99.0,
+    "profit_factor": 1.258,
+    "max_drawdown_pct": -31.83,
+    "calmar_ratio": 3.11
+  }
+}

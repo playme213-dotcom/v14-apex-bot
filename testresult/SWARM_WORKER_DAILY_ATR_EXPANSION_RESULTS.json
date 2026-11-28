@@ -1,0 +1,122 @@
+{
+  "ATR_EXPANSION_RATIO_0_0": {
+    "trades_count": 265,
+    "winning_trades": 183,
+    "losing_trades": 82,
+    "win_rate": 69.06,
+    "profit_factor": 1.744,
+    "net_pnl": 39390.02,
+    "ending_capital": 49390.02,
+    "return_pct": 393.9,
+    "max_drawdown": -26.29,
+    "calmar_ratio": 14.98
+  },
+  "ATR_EXPANSION_RATIO_0_9": {
+    "trades_count": 181,
+    "winning_trades": 127,
+    "losing_trades": 54,
+    "win_rate": 70.17,
+    "profit_factor": 1.6,
+    "net_pnl": 15763.09,
+    "ending_capital": 25763.09,
+    "return_pct": 157.63,
+    "max_drawdown": -24.29,
+    "calmar_ratio": 6.49
+  },
+  "ATR_EXPANSION_RATIO_1_0": {
+    "trades_count": 110,
+    "winning_trades": 72,
+    "losing_trades": 38,
+    "win_rate": 65.45,
+    "profit_factor": 1.32,
+    "net_pnl": 4850.25,
+    "ending_capital": 14850.25,
+    "return_pct": 48.5,
+    "max_drawdown": -24.29,
+    "calmar_ratio": 2.0
+  },
+  "ATR_EXPANSION_RATIO_1_1": {
+    "trades_count": 56,
+    "winning_trades": 38,
+    "losing_trades": 18,
+    "win_rate": 67.86,
+    "profit_factor": 1.5,
+    "net_pnl": 3260.94,
+    "ending_capital": 13260.94,
+    "return_pct": 32.61,
+    "max_drawdown": -26.87,
+    "calmar_ratio": 1.21
+  },
+  "ATR_EXPANSION_RATIO_1_2": {
+    "trades_count": 31,
+    "winning_trades": 19,
+    "losing_trades": 12,
+    "win_rate": 61.29,
+    "profit_factor": 0.974,
+    "net_pnl": -115.0,
+    "ending_capital": 9885.0,
+    "return_pct": -1.15,
+    "max_drawdown": -16.33,
+    "calmar_ratio": -0.07
+  },
+  "ATR_EXPANSION_RATIO_1_25": {
+    "trades_count": 25,
+    "winning_trades": 14,
+    "losing_trades": 11,
+    "win_rate": 56.0,
+    "profit_factor": 0.976,
+    "net_pnl": -97.73,
+    "ending_capital": 9902.27,
+    "return_pct": -0.98,
+    "max_drawdown": -16.17,
+    "calmar_ratio": -0.06
+  },
+  "ATR_EXPANSION_RATIO_1_35": {
+    "trades_count": 13,
+    "winning_trades": 5,
+    "losing_trades": 8,
+    "win_rate": 38.46,
+    "profit_factor": 0.522,
+    "net_pnl": -1268.84,
+    "ending_capital": 8731.16,
+    "return_pct": -12.69,
+    "max_drawdown": -13.28,
+    "calmar_ratio": -0.96
+  },
+  "ATR_EXPANSION_RATIO_1_5": {
+    "trades_count": 2,
+    "winning_trades": 0,
+    "losing_trades": 2,
+    "win_rate": 0.0,
+    "profit_factor": 0.0,
+    "net_pnl": -687.75,
+    "ending_capital": 9312.25,
+    "return_pct": -6.88,
+    "max_drawdown": -3.5,
+    "calmar_ratio": -1.96
+  },
+  "ATR_CONTRACTION_RATIO_1_0": {
+    "trades_count": 157,
+    "winning_trades": 111,
+    "losing_trades": 46,
+    "win_rate": 70.7,
+    "profit_factor": 1.89,
+    "net_pnl": 20971.34,
+    "ending_capital": 30971.34,
+    "return_pct": 209.71,
+    "max_drawdown": -18.82,
+    "calmar_ratio": 11.14
+  },
+  "ATR_CONTRACTION_RATIO_1_25": {
+    "trades_count": 240,
+    "winning_trades": 169,
+    "losing_trades": 71,
+    "win_rate": 70.42,
+    "profit_factor": 1.807,
+    "net_pnl": 39877.47,
+    "ending_capital": 49877.47,
+    "return_pct": 398.77,
+    "max_drawdown": -20.15,
+    "calmar_ratio": 19.79
+  }
+}

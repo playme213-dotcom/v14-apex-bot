@@ -1,0 +1,106 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:31:21.439307",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0 (No Vortex Gate)",
+      "description": "Apex Master Baseline across 524,161 1m bars",
+      "trades": 134,
+      "wins": 70,
+      "losses": 64,
+      "win_rate": 52.24,
+      "net_pnl_3x": 18462.88,
+      "return_pct_3x": 184.63,
+      "profit_factor_3x": 1.287,
+      "max_dd_3x": -48.05,
+      "net_pnl_1x": 5838.44,
+      "return_pct_1x": 58.38,
+      "profit_factor_1x": 1.392,
+      "max_dd_1x": -18.66,
+      "cfg": {
+        "vortex_mode": null
+      }
+    },
+    {
+      "name": "2. Directive Model: 15m VI- > VI+ AND VI- > 1.05",
+      "description": "Require 15m VI- to exceed VI+ and VI- > 1.05 trend divergence",
+      "trades": 90,
+      "wins": 44,
+      "losses": 46,
+      "win_rate": 48.89,
+      "net_pnl_3x": 2193.69,
+      "return_pct_3x": 21.94,
+      "profit_factor_3x": 1.07,
+      "max_dd_3x": -63.76,
+      "net_pnl_1x": 1524.1,
+      "return_pct_1x": 15.24,
+      "profit_factor_1x": 1.157,
+      "max_dd_1x": -27.39,
+      "cfg": {
+        "vortex_mode": "vi_minus_gt_plus_and_1_05"
+      }
+    },
+    {
+      "name": "3. 15m Directional Dominance Only: VI- > VI+",
+      "description": "Require only directional dominance VI- > VI+ without absolute threshold",
+      "trades": 105,
+      "wins": 53,
+      "losses": 52,
+      "win_rate": 50.48,
+      "net_pnl_3x": 8074.66,
+      "return_pct_3x": 80.75,
+      "profit_factor_3x": 1.215,
+      "max_dd_3x": -50.45,
+      "net_pnl_1x": 3404.23,
+      "return_pct_1x": 34.04,
+      "profit_factor_1x": 1.302,
+      "max_dd_1x": -20.1,
+      "cfg": {
+        "vortex_mode": "vi_minus_gt_plus"
+      }
+    },
+    {
+      "name": "4. 15m Vortex Spread Divergence: (VI- - VI+) >= 0.15",
+      "description": "Require clear vortex spread separation of at least 0.15",
+      "trades": 80,
+      "wins": 38,
+      "losses": 42,
+      "win_rate": 47.5,
+      "net_pnl_3x": 2508.46,
+      "return_pct_3x": 25.08,
+      "profit_factor_3x": 1.091,
+      "max_dd_3x": -61.79,
+      "net_pnl_1x": 1602.95,
+      "return_pct_1x": 16.03,
+      "profit_factor_1x": 1.182,
+      "max_dd_1x": -25.96,
+      "cfg": {
+        "vortex_mode": "vi_spread_0_15"
+      }
+    },
+    {
+      "name": "5. 15m Stricter Momentum Divergence: VI- > VI+ AND VI- > 1.08",
+      "description": "Require VI- > VI+ and VI- > 1.08 strong acceleration impulse",
+      "trades": 74,
+      "wins": 32,
+      "losses": 42,
+      "win_rate": 43.24,
+      "net_pnl_3x": -1605.38,
+      "return_pct_3x": -16.05,
+      "profit_factor_3x": 0.936,
+      "max_dd_3x": -61.18,
+      "net_pnl_1x": 60.86,
+      "return_pct_1x": 0.61,
+      "profit_factor_1x": 1.008,
+      "max_dd_1x": -26.12,
+      "cfg": {
+        "vortex_mode": "vi_minus_gt_plus_and_1_08"
+      }
+    }
+  ]
+}

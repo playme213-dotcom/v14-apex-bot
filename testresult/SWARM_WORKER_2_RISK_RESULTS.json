@@ -1,0 +1,539 @@
+{
+  "breakeven_triggers": [
+    {
+      "be_threshold_r": 0.8,
+      "trades": 171,
+      "win_rate": 37.43,
+      "net_pnl": 3260.09,
+      "pf": 1.84,
+      "max_dd": -5.8,
+      "reasons": {
+        "SL": 52,
+        "BE_STOP": 48,
+        "TIME_EXIT": 38,
+        "TP2_RUNNER": 17,
+        "TRAIL_PROFIT": 16
+      }
+    },
+    {
+      "be_threshold_r": 0.9,
+      "trades": 167,
+      "win_rate": 41.32,
+      "net_pnl": 3834.95,
+      "pf": 1.96,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 54,
+        "BE_STOP": 40,
+        "TIME_EXIT": 36,
+        "TRAIL_PROFIT": 19,
+        "TP2_RUNNER": 18
+      }
+    },
+    {
+      "be_threshold_r": 1.0,
+      "trades": 167,
+      "win_rate": 42.51,
+      "net_pnl": 3721.88,
+      "pf": 1.89,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 19
+      }
+    },
+    {
+      "be_threshold_r": 1.2,
+      "trades": 164,
+      "win_rate": 45.12,
+      "net_pnl": 3312.86,
+      "pf": 1.75,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 61,
+        "TIME_EXIT": 41,
+        "BE_STOP": 24,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 19
+      }
+    }
+  ],
+  "take_profit_1": [
+    {
+      "tp1_r": 1.5,
+      "trades": 158,
+      "win_rate": 46.2,
+      "net_pnl": 3443.04,
+      "pf": 1.85,
+      "max_dd": -3.15,
+      "reasons": {
+        "SL": 55,
+        "BE_STOP": 35,
+        "TIME_EXIT": 29,
+        "TRAIL_PROFIT": 20,
+        "TP2_RUNNER": 19
+      }
+    },
+    {
+      "tp1_r": 1.8,
+      "trades": 167,
+      "win_rate": 42.51,
+      "net_pnl": 3721.88,
+      "pf": 1.89,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 19
+      }
+    },
+    {
+      "tp1_r": 2.0,
+      "trades": 170,
+      "win_rate": 41.18,
+      "net_pnl": 3962.3,
+      "pf": 1.91,
+      "max_dd": -2.97,
+      "reasons": {
+        "SL": 58,
+        "TIME_EXIT": 41,
+        "BE_STOP": 34,
+        "TRAIL_PROFIT": 19,
+        "TP2_RUNNER": 18
+      }
+    }
+  ],
+  "take_profit_2": [
+    {
+      "tp2_r": 3.5,
+      "trades": 171,
+      "win_rate": 42.69,
+      "net_pnl": 4035.7,
+      "pf": 1.91,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 59,
+        "TIME_EXIT": 39,
+        "BE_STOP": 34,
+        "TP2_RUNNER": 24,
+        "TRAIL_PROFIT": 15
+      }
+    },
+    {
+      "tp2_r": 4.0,
+      "trades": 167,
+      "win_rate": 42.51,
+      "net_pnl": 3721.88,
+      "pf": 1.89,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 19
+      }
+    },
+    {
+      "tp2_r": 4.5,
+      "trades": 166,
+      "win_rate": 41.57,
+      "net_pnl": 2778.69,
+      "pf": 1.67,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 58,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TRAIL_PROFIT": 21,
+        "TP2_RUNNER": 15
+      }
+    },
+    {
+      "tp2_r": 5.0,
+      "trades": 166,
+      "win_rate": 41.57,
+      "net_pnl": 2966.2,
+      "pf": 1.71,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 58,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TRAIL_PROFIT": 22,
+        "TP2_RUNNER": 14
+      }
+    }
+  ],
+  "trailing_triggers": [
+    {
+      "trail_trigger_r": 2.0,
+      "trades": 171,
+      "win_rate": 42.69,
+      "net_pnl": 3801.65,
+      "pf": 1.87,
+      "max_dd": -4.07,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 31,
+        "TRAIL_PROFIT": 29,
+        "TP2_RUNNER": 16
+      }
+    },
+    {
+      "trail_trigger_r": 2.2,
+      "trades": 169,
+      "win_rate": 42.6,
+      "net_pnl": 3803.28,
+      "pf": 1.9,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 33,
+        "TRAIL_PROFIT": 23,
+        "TP2_RUNNER": 18
+      }
+    },
+    {
+      "trail_trigger_r": 2.5,
+      "trades": 167,
+      "win_rate": 42.51,
+      "net_pnl": 3721.88,
+      "pf": 1.89,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 19
+      }
+    },
+    {
+      "trail_trigger_r": 2.8,
+      "trades": 165,
+      "win_rate": 42.42,
+      "net_pnl": 3517.15,
+      "pf": 1.86,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 56,
+        "TIME_EXIT": 38,
+        "BE_STOP": 35,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 17
+      }
+    }
+  ],
+  "stagnation_cuts": [
+    {
+      "max_duration_hours": 2.0,
+      "trades": 175,
+      "win_rate": 45.71,
+      "net_pnl": 3701.34,
+      "pf": 1.85,
+      "max_dd": -3.52,
+      "reasons": {
+        "TIME_EXIT": 61,
+        "SL": 51,
+        "BE_STOP": 27,
+        "TRAIL_PROFIT": 19,
+        "TP2_RUNNER": 17
+      }
+    },
+    {
+      "max_duration_hours": 2.5,
+      "trades": 170,
+      "win_rate": 43.53,
+      "net_pnl": 3880.65,
+      "pf": 1.88,
+      "max_dd": -3.61,
+      "reasons": {
+        "SL": 58,
+        "TIME_EXIT": 43,
+        "BE_STOP": 32,
+        "TRAIL_PROFIT": 20,
+        "TP2_RUNNER": 17
+      }
+    },
+    {
+      "max_duration_hours": 3.0,
+      "trades": 167,
+      "win_rate": 42.51,
+      "net_pnl": 3721.88,
+      "pf": 1.89,
+      "max_dd": -3.04,
+      "reasons": {
+        "SL": 57,
+        "TIME_EXIT": 38,
+        "BE_STOP": 34,
+        "TP2_RUNNER": 19,
+        "TRAIL_PROFIT": 19
+      }
+    },
+    {
+      "max_duration_hours": 4.0,
+      "trades": 162,
+      "win_rate": 38.27,
+      "net_pnl": 2610.32,
+      "pf": 1.59,
+      "max_dd": -3.29,
+      "reasons": {
+        "SL": 62,
+        "BE_STOP": 40,
+        "TIME_EXIT": 23,
+        "TRAIL_PROFIT": 19,
+        "TP2_RUNNER": 18
+      }
+    }
+  ],
+  "best_risk_ladder": {
+    "be": 1.0,
+    "tp1": 2.0,
+    "tp2": 3.5,
+    "trail": 2.5,
+    "stag": 3.0,
+    "trades": 173,
+    "win_rate": 42.2,
+    "net_pnl": 4362.59,
+    "pf": 1.95,
+    "max_dd": -2.97,
+    "score": 1099.33
+  },
+  "top_10_risk_ladders": [
+    {
+      "be": 1.0,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.5,
+      "stag": 3.0,
+      "trades": 173,
+      "win_rate": 42.2,
+      "net_pnl": 4362.59,
+      "pf": 1.95,
+      "max_dd": -2.97,
+      "score": 1099.33
+    },
+    {
+      "be": 1.2,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.5,
+      "stag": 3.0,
+      "trades": 170,
+      "win_rate": 44.71,
+      "net_pnl": 4327.33,
+      "pf": 1.92,
+      "max_dd": -2.97,
+      "score": 1090.44
+    },
+    {
+      "be": 1.2,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.2,
+      "stag": 3.0,
+      "trades": 171,
+      "win_rate": 44.44,
+      "net_pnl": 4325.9,
+      "pf": 1.91,
+      "max_dd": -2.97,
+      "score": 1090.08
+    },
+    {
+      "be": 1.0,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.8,
+      "stag": 3.0,
+      "trades": 169,
+      "win_rate": 42.6,
+      "net_pnl": 4180.6,
+      "pf": 1.96,
+      "max_dd": -2.97,
+      "score": 1053.47
+    },
+    {
+      "be": 1.0,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.2,
+      "stag": 3.0,
+      "trades": 174,
+      "win_rate": 41.95,
+      "net_pnl": 4177.5,
+      "pf": 1.92,
+      "max_dd": -2.97,
+      "score": 1052.69
+    },
+    {
+      "be": 1.2,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.8,
+      "stag": 3.0,
+      "trades": 165,
+      "win_rate": 45.45,
+      "net_pnl": 4197.1,
+      "pf": 1.94,
+      "max_dd": -3.03,
+      "score": 1041.35
+    },
+    {
+      "be": 1.0,
+      "tp1": 2.0,
+      "tp2": 4.0,
+      "trail": 2.2,
+      "stag": 3.0,
+      "trades": 172,
+      "win_rate": 41.28,
+      "net_pnl": 4053.34,
+      "pf": 1.92,
+      "max_dd": -2.97,
+      "score": 1021.4
+    },
+    {
+      "be": 0.9,
+      "tp1": 2.0,
+      "tp2": 3.5,
+      "trail": 2.8,
+      "stag": 3.0,
+      "trades": 169,
+      "win_rate": 40.83,
+      "net_pnl": 4007.59,
+      "pf": 1.96,
+      "max_dd": -2.97,
+      "score": 1009.87
+    },
+    {
+      "be": 1.0,
+      "tp1": 2.0,
+      "tp2": 4.0,
+      "trail": 2.0,
+      "stag": 2.5,
+      "trades": 175,
+      "win_rate": 44.57,
+      "net_pnl": 4404.99,
+      "pf": 1.94,
+      "max_dd": -3.4,
+      "score": 1001.14
+    },
+    {
+      "be": 1.0,
+      "tp1": 1.8,
+      "tp2": 3.5,
+      "trail": 2.5,
+      "stag": 3.0,
+      "trades": 171,
+      "win_rate": 42.69,
+      "net_pnl": 4035.7,
+      "pf": 1.91,
+      "max_dd": -3.04,
+      "score": 998.96
+    }
+  ],
+  "leverage_scaling": [
+    {
+      "tier": "1.0x (Spot / Conservative)",
+      "max_leverage": 1.0,
+      "risk_per_trade_pct": 1.5,
+      "trades": 173,
+      "win_rate": 42.2,
+      "net_pnl": 4362.59,
+      "return_pct": 43.63,
+      "end_equity": 14362.59,
+      "pf": 1.95,
+      "max_dd": -2.97,
+      "reasons": {
+        "SL": 60,
+        "TIME_EXIT": 42,
+        "BE_STOP": 33,
+        "TP2_RUNNER": 23,
+        "TRAIL_PROFIT": 15
+      }
+    },
+    {
+      "tier": "2.0x (Moderate Leverage)",
+      "max_leverage": 2.0,
+      "risk_per_trade_pct": 2.5,
+      "trades": 173,
+      "win_rate": 42.2,
+      "net_pnl": 10223.71,
+      "return_pct": 102.24,
+      "end_equity": 20223.71,
+      "pf": 1.87,
+      "max_dd": -5.9,
+      "reasons": {
+        "SL": 60,
+        "TIME_EXIT": 42,
+        "BE_STOP": 33,
+        "TP2_RUNNER": 23,
+        "TRAIL_PROFIT": 15
+      }
+    },
+    {
+      "tier": "3.0x (Optimal Growth Tier)",
+      "max_leverage": 3.0,
+      "risk_per_trade_pct": 3.5000000000000004,
+      "trades": 173,
+      "win_rate": 42.2,
+      "net_pnl": 17919.34,
+      "return_pct": 179.19,
+      "end_equity": 27919.34,
+      "pf": 1.8,
+      "max_dd": -8.6,
+      "reasons": {
+        "SL": 60,
+        "TIME_EXIT": 42,
+        "BE_STOP": 33,
+        "TP2_RUNNER": 23,
+        "TRAIL_PROFIT": 15
+      }
+    },
+    {
+      "tier": "4.0x (Aggressive Leverage)",
+      "max_leverage": 4.0,
+      "risk_per_trade_pct": 4.5,
+      "trades": 173,
+      "win_rate": 42.2,
+      "net_pnl": 27946.84,
+      "return_pct": 279.47,
+      "end_equity": 37946.84,
+      "pf": 1.74,
+      "max_dd": -11.23,
+      "reasons": {
+        "SL": 60,
+        "TIME_EXIT": 42,
+        "BE_STOP": 33,
+        "TP2_RUNNER": 23,
+        "TRAIL_PROFIT": 15
+      }
+    },
+    {
+      "tier": "5.0x (Maximum Leverage Cap)",
+      "max_leverage": 5.0,
+      "risk_per_trade_pct": 5.0,
+      "trades": 173,
+      "win_rate": 42.2,
+      "net_pnl": 38819.82,
+      "return_pct": 388.2,
+      "end_equity": 48819.82,
+      "pf": 1.69,
+      "max_dd": -13.37,
+      "reasons": {
+        "SL": 60,
+        "TIME_EXIT": 42,
+        "BE_STOP": 33,
+        "TP2_RUNNER": 23,
+        "TRAIL_PROFIT": 15
+      }
+    }
+  ]
+}

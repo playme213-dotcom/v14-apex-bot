@@ -1,0 +1,62 @@
+[
+  {
+    "name": "1. Baseline Mode B (3.0x Prop Safe)",
+    "description": "Current Apex Champion: 5m Stoch (9,3) K<=D + Rolling VWAP + 90m Cooldown",
+    "trades": 164,
+    "win_rate": 51.22,
+    "net_pnl": 6158.92,
+    "return_pct": 61.59,
+    "profit_factor": 1.256,
+    "max_drawdown_pct": -25.77
+  },
+  {
+    "name": "2. 15m CCI Overbought Gate (CCI >= +100)",
+    "description": "Only enter short when 15m CCI reached overbought territory (+100) before turning down",
+    "trades": 46,
+    "win_rate": 43.48,
+    "net_pnl": -726.54,
+    "return_pct": -7.27,
+    "profit_factor": 0.822,
+    "max_drawdown_pct": -28.33
+  },
+  {
+    "name": "3. 15m Chaikin Money Flow Filter (CMF <= 0.05)",
+    "description": "Reject shorts if big institutional capital is actively accumulating (CMF > 0.05)",
+    "trades": 126,
+    "win_rate": 60.32,
+    "net_pnl": 8619.8,
+    "return_pct": 86.2,
+    "profit_factor": 1.484,
+    "max_drawdown_pct": -19.68
+  },
+  {
+    "name": "4. 1H Keltner Channel Upper Rejection (Price >= KC Mid)",
+    "description": "Shorts must originate from the upper half of the 1H Keltner Channel (above KC EMA20)",
+    "trades": 11,
+    "win_rate": 45.45,
+    "net_pnl": -441.88,
+    "return_pct": -4.42,
+    "profit_factor": 0.569,
+    "max_drawdown_pct": -8.75
+  },
+  {
+    "name": "5. 5m Volume-Weighted MACD Histogram Exhaustion",
+    "description": "Require 5m VW-MACD histogram to be negative or decelerating (VW-MACD Hist <= 0.02)",
+    "trades": 125,
+    "win_rate": 54.4,
+    "net_pnl": 11150.04,
+    "return_pct": 111.5,
+    "profit_factor": 1.584,
+    "max_drawdown_pct": -20.45
+  },
+  {
+    "name": "6. MASTER APEX SPRINT 5 (CMF <= 0.05 + 1H KC Upper Half + 5m VW-MACD)",
+    "description": "Combined synergistic confluence of all successful indicators",
+    "trades": 2,
+    "win_rate": 50.0,
+    "net_pnl": -156.8,
+    "return_pct": -1.57,
+    "profit_factor": 0.07,
+    "max_drawdown_pct": -1.69
+  }
+]

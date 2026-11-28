@@ -1,0 +1,110 @@
+[
+  {
+    "id": "PR-00 (Baseline Master Plan)",
+    "proposer": "coordinator (Current Master Plan)",
+    "description": "Current Grand Unified Swarm Model",
+    "trades": 237,
+    "win_rate": 32.49,
+    "net_pnl": 3691.94,
+    "return_pct": 36.92,
+    "profit_factor": 1.127,
+    "max_drawdown_pct": -28.03,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-01 (Session VWAP Gate)",
+    "proposer": "vwap-specialist",
+    "description": "Pull Request: Require price <= VWAP * 1.001 (prevents shorting counter-trend pumps above VWAP)",
+    "trades": 161,
+    "win_rate": 37.27,
+    "net_pnl": 6442.58,
+    "return_pct": 64.43,
+    "profit_factor": 1.294,
+    "max_drawdown_pct": -27.82,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-02 (15m Bollinger Band Rejection Filter)",
+    "proposer": "vwap-specialist",
+    "description": "Pull Request: Only short when 15m Close <= 15m Upper BB (exhausted upper deviations)",
+    "trades": 223,
+    "win_rate": 32.74,
+    "net_pnl": 2934.07,
+    "return_pct": 29.34,
+    "profit_factor": 1.104,
+    "max_drawdown_pct": -32.7,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-03 (5m Stochastic Overbought Confluence)",
+    "proposer": "oscillator-specialist",
+    "description": "Pull Request: Require 5m Stochastic K >= 50 (must enter on local pullbacks, not chasing lows)",
+    "trades": 209,
+    "win_rate": 31.1,
+    "net_pnl": 3894.02,
+    "return_pct": 38.94,
+    "profit_factor": 1.164,
+    "max_drawdown_pct": -27.67,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-04 (5m MACD Momentum Gate)",
+    "proposer": "oscillator-specialist",
+    "description": "Pull Request: Reject shorts if 5m MACD Histogram > 0.05 (blocks explosive upside spikes)",
+    "trades": 217,
+    "win_rate": 32.72,
+    "net_pnl": 2353.1,
+    "return_pct": 23.53,
+    "profit_factor": 1.085,
+    "max_drawdown_pct": -39.14,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-05 (4H Supertrend Trend Filter)",
+    "proposer": "macro-specialist",
+    "description": "Pull Request: Require 4H Supertrend (10, 3.0) to be in Bearish Down-Trend",
+    "trades": 228,
+    "win_rate": 32.89,
+    "net_pnl": 4276.3,
+    "return_pct": 42.76,
+    "profit_factor": 1.15,
+    "max_drawdown_pct": -25.85,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-06 (Rapid 0.8R Breakeven & Extended 4.0R Runner)",
+    "proposer": "exit-specialist",
+    "description": "Pull Request: Shift BE from 1.0R -> 0.8R and TP2 from 3.5R -> 4.0R",
+    "trades": 243,
+    "win_rate": 27.57,
+    "net_pnl": 1802.37,
+    "return_pct": 18.02,
+    "profit_factor": 1.068,
+    "max_drawdown_pct": -36.73,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-07 (High-Conviction Dynamic Leverage 4x)",
+    "proposer": "leverage-specialist",
+    "description": "Pull Request: Scale leverage from 3x to 4x (4.0% risk) with strict 10% Prop DD limit",
+    "trades": 237,
+    "win_rate": 32.49,
+    "net_pnl": 3824.57,
+    "return_pct": 38.25,
+    "profit_factor": 1.096,
+    "max_drawdown_pct": -37.66,
+    "status": "REJECTED (Lag/Drawdown)"
+  },
+  {
+    "id": "PR-08 (MASTER INTEGRATION: Approved Elite PRs Combined)",
+    "proposer": "Master Agent Synthesis (PR-01 + PR-04 + PR-06 + 3.5x Leverage)",
+    "description": "Combined Elite Pull Requests into Upgraded Master Plan",
+    "trades": 154,
+    "win_rate": 34.42,
+    "net_pnl": 2687.91,
+    "return_pct": 26.88,
+    "profit_factor": 1.11,
+    "max_drawdown_pct": -41.95,
+    "status": "APPROVED & MERGED"
+  }
+]

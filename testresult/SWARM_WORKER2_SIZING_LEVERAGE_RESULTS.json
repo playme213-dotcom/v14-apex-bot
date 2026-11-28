@@ -1,0 +1,110 @@
+[
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 4991.39,
+    "return_pct": 49.91,
+    "ending_equity": 14991.39,
+    "pf": 3.086,
+    "max_dd": -4.9,
+    "calmar": 10.194,
+    "label": "1. Static 1x (No Lev, 2% Risk, No Scale-in)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 11752.63,
+    "return_pct": 117.53,
+    "ending_equity": 21752.63,
+    "pf": 3.236,
+    "max_dd": -9.51,
+    "calmar": 12.357,
+    "label": "2. Static 2x (Conservative, 2.5% Risk, No Scale-in)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 20784.34,
+    "return_pct": 207.84,
+    "ending_equity": 30784.34,
+    "pf": 3.399,
+    "max_dd": -13.77,
+    "calmar": 15.096,
+    "label": "3. Static 3x (Exchange Standard, 3.5% Risk, No Scale-in)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 21557.89,
+    "return_pct": 215.58,
+    "ending_equity": 31557.89,
+    "pf": 3.489,
+    "max_dd": -13.01,
+    "calmar": 16.569,
+    "label": "4. Dynamic Tiered 1x-3x (Risk 3.0%, No Scale-in)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 34502.78,
+    "return_pct": 345.03,
+    "ending_equity": 44502.78,
+    "pf": 3.696,
+    "max_dd": -16.41,
+    "calmar": 21.029,
+    "label": "5. Dynamic Tiered 2x-4x (Risk 3.5%, No Scale-in)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 50467.74,
+    "return_pct": 504.68,
+    "ending_equity": 60467.74,
+    "pf": 3.827,
+    "max_dd": -19.99,
+    "calmar": 25.247,
+    "label": "6. Dynamic Tiered 3x-5x (Risk 4.0%, No Scale-in)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 50467.74,
+    "return_pct": 504.68,
+    "ending_equity": 60467.74,
+    "pf": 3.827,
+    "max_dd": -19.99,
+    "calmar": 25.247,
+    "label": "7. Dynamic Tiered 3x-5x + Pyramiding (+50% size, Risk 4.0%)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 50699.13,
+    "return_pct": 506.99,
+    "ending_equity": 60699.13,
+    "pf": 3.778,
+    "max_dd": -20.69,
+    "calmar": 24.501,
+    "label": "8. Dynamic Tiered 3x-5x + Pyramiding (+100% size, Risk 4.5%)"
+  },
+  {
+    "trades": 72,
+    "scale_ins": 0,
+    "win_rate": 63.89,
+    "net_pnl": 50411.33,
+    "return_pct": 504.11,
+    "ending_equity": 60411.33,
+    "pf": 3.747,
+    "max_dd": -20.95,
+    "calmar": 24.066,
+    "label": "9. Grand Zenith Apex 500%+ (+135% size, Risk 4.6%, Lev 4.8-5x)"
+  }
+]

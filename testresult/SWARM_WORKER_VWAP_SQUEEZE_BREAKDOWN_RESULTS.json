@@ -1,0 +1,52 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "mode": "baseline"
+  },
+  {
+    "trades": 2,
+    "win_rate": 50.0,
+    "net_pnl": 562.66,
+    "return_pct": 5.63,
+    "pf": 1.536,
+    "max_dd": -10.5,
+    "label": "VWAP Squeeze + Break Below -1.0 StdDev",
+    "mode": "squeeze_and_break_1std"
+  },
+  {
+    "trades": 23,
+    "win_rate": 73.91,
+    "net_pnl": 15333.69,
+    "return_pct": 153.34,
+    "pf": 2.727,
+    "max_dd": -19.72,
+    "label": "Break Below -1.0 StdDev Only (Unconstrained Squeeze)",
+    "mode": "break_1std_only"
+  },
+  {
+    "trades": 1,
+    "win_rate": 100.0,
+    "net_pnl": 1801.85,
+    "return_pct": 18.02,
+    "pf": 1801851851851.848,
+    "max_dd": 0.0,
+    "label": "VWAP Squeeze + Break Below -1.5 StdDev (Deep Expansion)",
+    "mode": "squeeze_and_break_15std"
+  },
+  {
+    "trades": 2,
+    "win_rate": 50.0,
+    "net_pnl": 562.66,
+    "return_pct": 5.63,
+    "pf": 1.536,
+    "max_dd": -10.5,
+    "label": "Sniper Squeeze Confluence (Squeeze + -1.0 StdDev + Slope <= 0%)",
+    "mode": "sniper_squeeze_confluence"
+  }
+]

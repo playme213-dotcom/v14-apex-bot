@@ -1,0 +1,122 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "NO_VOL_FILTER_BASE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_ADX_GE_20_DIRECTIVE": {
+    "trades_count": 237,
+    "winning_trades": 165,
+    "losing_trades": 72,
+    "win_rate": 69.62,
+    "profit_factor": 1.726,
+    "net_pnl": 29320.55,
+    "ending_capital": 39320.55,
+    "return_pct": 293.21,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 13.03
+  },
+  "DAILY_ADX_LT_20_DISALLOWED": {
+    "trades_count": 14,
+    "winning_trades": 10,
+    "losing_trades": 4,
+    "win_rate": 71.43,
+    "profit_factor": 1.869,
+    "net_pnl": 1401.88,
+    "ending_capital": 11401.88,
+    "return_pct": 14.02,
+    "max_drawdown": -6.71,
+    "calmar_ratio": 2.09
+  },
+  "DAILY_ADX_GE_15": {
+    "trades_count": 246,
+    "winning_trades": 171,
+    "losing_trades": 75,
+    "win_rate": 69.51,
+    "profit_factor": 1.72,
+    "net_pnl": 30912.12,
+    "ending_capital": 40912.12,
+    "return_pct": 309.12,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 13.74
+  },
+  "DAILY_ADX_GE_25": {
+    "trades_count": 233,
+    "winning_trades": 163,
+    "losing_trades": 70,
+    "win_rate": 69.96,
+    "profit_factor": 1.763,
+    "net_pnl": 30118.33,
+    "ending_capital": 40118.33,
+    "return_pct": 301.18,
+    "max_drawdown": -21.89,
+    "calmar_ratio": 13.76
+  },
+  "DAILY_ADX_GE_30": {
+    "trades_count": 219,
+    "winning_trades": 152,
+    "losing_trades": 67,
+    "win_rate": 69.41,
+    "profit_factor": 1.701,
+    "net_pnl": 22542.18,
+    "ending_capital": 32542.18,
+    "return_pct": 225.42,
+    "max_drawdown": -25.99,
+    "calmar_ratio": 8.67
+  },
+  "DAILY_ADX_GE_20_AND_MDI_GT_PDI": {
+    "trades_count": 193,
+    "winning_trades": 132,
+    "losing_trades": 61,
+    "win_rate": 68.39,
+    "profit_factor": 1.604,
+    "net_pnl": 15642.18,
+    "ending_capital": 25642.18,
+    "return_pct": 156.42,
+    "max_drawdown": -36.03,
+    "calmar_ratio": 4.34
+  },
+  "CONFLUENCE_DAILY_ADX_GE_20_AND_HV_LT_80": {
+    "trades_count": 212,
+    "winning_trades": 154,
+    "losing_trades": 58,
+    "win_rate": 72.64,
+    "profit_factor": 1.896,
+    "net_pnl": 38383.33,
+    "ending_capital": 48383.33,
+    "return_pct": 383.83,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 17.06
+  },
+  "CONFLUENCE_DAILY_ADX_GE_25_AND_HV_LT_80": {
+    "trades_count": 208,
+    "winning_trades": 152,
+    "losing_trades": 56,
+    "win_rate": 73.08,
+    "profit_factor": 1.939,
+    "net_pnl": 39364.98,
+    "ending_capital": 49364.98,
+    "return_pct": 393.65,
+    "max_drawdown": -21.69,
+    "calmar_ratio": 18.15
+  }
+}

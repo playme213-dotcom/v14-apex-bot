@@ -1,0 +1,382 @@
+{
+  "sprint20_results": [
+    {
+      "trades": 309,
+      "win_rate": 53.07,
+      "net_pnl": 17359.62,
+      "return_pct": 173.6,
+      "pf": 1.543,
+      "max_dd": -26.46,
+      "calmar": 6.56,
+      "reasons": {
+        "SL": 95,
+        "TIME_EXIT": 69,
+        "RATCHET_EARLY": 40,
+        "BE_STOP": 35,
+        "TP2_RUNNER": 32,
+        "DECAY_SL": 22,
+        "TRAIL_PROFIT": 16
+      },
+      "name": "Benchmark Baseline (Static Lock +1.0R at +2.5R)",
+      "cfg": {
+        "trail_mode": "static_runner_lock",
+        "swing_lookback": 0,
+        "swing_buffer_r": 0,
+        "atr_mult": 0,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 317,
+      "win_rate": 53.63,
+      "net_pnl": 21944.85,
+      "return_pct": 219.45,
+      "pf": 1.587,
+      "max_dd": -25.16,
+      "calmar": 8.72,
+      "reasons": {
+        "SL": 97,
+        "TIME_EXIT": 71,
+        "BE_STOP": 37,
+        "RATCHET_EARLY": 33,
+        "TP2_RUNNER": 30,
+        "SWING_TRAIL": 27,
+        "DECAY_SL": 22
+      },
+      "name": "Sprint 13 Champion (60-bar Swing Trail Only)",
+      "cfg": {
+        "trail_mode": "asym_swing_trail",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "atr_mult": 0,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 317,
+      "win_rate": 53.63,
+      "net_pnl": 21944.85,
+      "return_pct": 219.45,
+      "pf": 1.587,
+      "max_dd": -25.16,
+      "calmar": 8.72,
+      "reasons": {
+        "SL": 97,
+        "TIME_EXIT": 71,
+        "BE_STOP": 37,
+        "RATCHET_EARLY": 33,
+        "TP2_RUNNER": 30,
+        "DECAY_SL": 22,
+        "ATR_TRAIL_POST_25R": 16,
+        "SWING_TRAIL": 11
+      },
+      "name": "5m ATR (1.5x) Trailing Post-+2.5R Excursion",
+      "cfg": {
+        "trail_mode": "atr_trail_post_25r",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "atr_mult": 1.5,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 317,
+      "win_rate": 53.63,
+      "net_pnl": 21944.85,
+      "return_pct": 219.45,
+      "pf": 1.587,
+      "max_dd": -25.16,
+      "calmar": 8.72,
+      "reasons": {
+        "SL": 97,
+        "TIME_EXIT": 71,
+        "BE_STOP": 37,
+        "RATCHET_EARLY": 33,
+        "TP2_RUNNER": 30,
+        "DECAY_SL": 22,
+        "ATR_TRAIL_POST_25R": 16,
+        "SWING_TRAIL": 11
+      },
+      "name": "5m ATR (2.0x) Trailing Post-+2.5R Excursion [Target Directive]",
+      "cfg": {
+        "trail_mode": "atr_trail_post_25r",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "atr_mult": 2.0,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 317,
+      "win_rate": 53.63,
+      "net_pnl": 21944.85,
+      "return_pct": 219.45,
+      "pf": 1.587,
+      "max_dd": -25.16,
+      "calmar": 8.72,
+      "reasons": {
+        "SL": 97,
+        "TIME_EXIT": 71,
+        "BE_STOP": 37,
+        "RATCHET_EARLY": 33,
+        "TP2_RUNNER": 30,
+        "DECAY_SL": 22,
+        "ATR_TRAIL_POST_25R": 16,
+        "SWING_TRAIL": 11
+      },
+      "name": "5m ATR (2.5x) Trailing Post-+2.5R Excursion",
+      "cfg": {
+        "trail_mode": "atr_trail_post_25r",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "atr_mult": 2.5,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    },
+    {
+      "trades": 317,
+      "win_rate": 53.63,
+      "net_pnl": 21944.85,
+      "return_pct": 219.45,
+      "pf": 1.587,
+      "max_dd": -25.16,
+      "calmar": 8.72,
+      "reasons": {
+        "SL": 97,
+        "TIME_EXIT": 71,
+        "BE_STOP": 37,
+        "RATCHET_EARLY": 33,
+        "TP2_RUNNER": 30,
+        "DECAY_SL": 22,
+        "ATR_TRAIL_POST_25R": 16,
+        "SWING_TRAIL": 11
+      },
+      "name": "5m ATR (3.0x) Trailing Post-+2.5R Excursion [Loose]",
+      "cfg": {
+        "trail_mode": "atr_trail_post_25r",
+        "swing_lookback": 60,
+        "swing_buffer_r": 0.15,
+        "atr_mult": 3.0,
+        "early_ratchet_trigger_r": 1.5,
+        "early_ratchet_lock_r": 0.75,
+        "time_decay_thresh_m": 120,
+        "time_decay_tight_r": 0.8,
+        "stag_minutes": 180,
+        "be_val": 1.0,
+        "be_offset": 0.05,
+        "tp1_r": 2.0,
+        "tp2_r": 3.5,
+        "use_dynamic_atr": 1,
+        "cooldown_mins": 90,
+        "leverage": 3.0,
+        "risk_pct": 0.035
+      }
+    }
+  ],
+  "atr_scaling": {
+    "1.0x": {
+      "tier": "1.0x Spot (Safe)",
+      "leverage": 1.0,
+      "risk_pct": 0.015,
+      "metrics": {
+        "trades": 317,
+        "win_rate": 53.63,
+        "net_pnl": 5437.04,
+        "return_pct": 54.37,
+        "pf": 1.567,
+        "max_dd": -8.84,
+        "calmar": 6.15,
+        "reasons": {
+          "SL": 97,
+          "TIME_EXIT": 71,
+          "BE_STOP": 37,
+          "RATCHET_EARLY": 33,
+          "TP2_RUNNER": 30,
+          "DECAY_SL": 22,
+          "ATR_TRAIL_POST_25R": 16,
+          "SWING_TRAIL": 11
+        }
+      }
+    },
+    "2.0x": {
+      "tier": "2.0x Conservative",
+      "leverage": 2.0,
+      "risk_pct": 0.025,
+      "metrics": {
+        "trades": 317,
+        "win_rate": 53.63,
+        "net_pnl": 12553.97,
+        "return_pct": 125.54,
+        "pf": 1.574,
+        "max_dd": -17.41,
+        "calmar": 7.21,
+        "reasons": {
+          "SL": 97,
+          "TIME_EXIT": 71,
+          "BE_STOP": 37,
+          "RATCHET_EARLY": 33,
+          "TP2_RUNNER": 30,
+          "DECAY_SL": 22,
+          "ATR_TRAIL_POST_25R": 16,
+          "SWING_TRAIL": 11
+        }
+      }
+    },
+    "2.5x": {
+      "tier": "2.5x Prop Conservative",
+      "leverage": 2.5,
+      "risk_pct": 0.03,
+      "metrics": {
+        "trades": 317,
+        "win_rate": 53.63,
+        "net_pnl": 16920.15,
+        "return_pct": 169.2,
+        "pf": 1.58,
+        "max_dd": -21.36,
+        "calmar": 7.92,
+        "reasons": {
+          "SL": 97,
+          "TIME_EXIT": 71,
+          "BE_STOP": 37,
+          "RATCHET_EARLY": 33,
+          "TP2_RUNNER": 30,
+          "DECAY_SL": 22,
+          "ATR_TRAIL_POST_25R": 16,
+          "SWING_TRAIL": 11
+        }
+      }
+    },
+    "3.0x": {
+      "tier": "3.0x Prop Sweet Spot",
+      "leverage": 3.0,
+      "risk_pct": 0.035,
+      "metrics": {
+        "trades": 317,
+        "win_rate": 53.63,
+        "net_pnl": 21944.85,
+        "return_pct": 219.45,
+        "pf": 1.587,
+        "max_dd": -25.16,
+        "calmar": 8.72,
+        "reasons": {
+          "SL": 97,
+          "TIME_EXIT": 71,
+          "BE_STOP": 37,
+          "RATCHET_EARLY": 33,
+          "TP2_RUNNER": 30,
+          "DECAY_SL": 22,
+          "ATR_TRAIL_POST_25R": 16,
+          "SWING_TRAIL": 11
+        }
+      }
+    },
+    "4.0x": {
+      "tier": "4.0x Aggressive",
+      "leverage": 4.0,
+      "risk_pct": 0.045,
+      "metrics": {
+        "trades": 317,
+        "win_rate": 53.63,
+        "net_pnl": 34032.28,
+        "return_pct": 340.32,
+        "pf": 1.599,
+        "max_dd": -32.4,
+        "calmar": 10.5,
+        "reasons": {
+          "SL": 97,
+          "TIME_EXIT": 71,
+          "BE_STOP": 37,
+          "RATCHET_EARLY": 33,
+          "TP2_RUNNER": 30,
+          "DECAY_SL": 22,
+          "ATR_TRAIL_POST_25R": 16,
+          "SWING_TRAIL": 11
+        }
+      }
+    },
+    "5.0x": {
+      "tier": "5.0x Max Strike",
+      "leverage": 5.0,
+      "risk_pct": 0.05,
+      "metrics": {
+        "trades": 317,
+        "win_rate": 53.63,
+        "net_pnl": 45442.17,
+        "return_pct": 454.42,
+        "pf": 1.602,
+        "max_dd": -38.44,
+        "calmar": 11.82,
+        "reasons": {
+          "SL": 97,
+          "TIME_EXIT": 71,
+          "BE_STOP": 37,
+          "RATCHET_EARLY": 33,
+          "TP2_RUNNER": 30,
+          "DECAY_SL": 22,
+          "ATR_TRAIL_POST_25R": 16,
+          "SWING_TRAIL": 11
+        }
+      }
+    }
+  }
+}

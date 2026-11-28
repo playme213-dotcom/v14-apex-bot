@@ -1,0 +1,58 @@
+[
+  {
+    "mode": "none",
+    "label": "Baseline PR-019 (Aggregate Volume Spike Alone)",
+    "leverage": 1.0,
+    "trades": 34,
+    "win_rate": 82.35,
+    "net_pnl": 2135.26,
+    "return_pct": 21.35,
+    "pf": 5.236,
+    "max_dd": -1.89,
+    "calmar": 11.297,
+    "avg_win": 94.26,
+    "avg_loss": 84.02
+  },
+  {
+    "mode": "none",
+    "label": "Baseline PR-019 (Aggregate Volume Spike Alone)",
+    "leverage": 2.5,
+    "trades": 34,
+    "win_rate": 82.35,
+    "net_pnl": 6082.46,
+    "return_pct": 60.82,
+    "pf": 5.346,
+    "max_dd": -4.37,
+    "calmar": 13.913,
+    "avg_win": 267.21,
+    "avg_loss": 233.25
+  },
+  {
+    "mode": "none",
+    "label": "Baseline PR-019 (Aggregate Volume Spike Alone)",
+    "leverage": 3.0,
+    "trades": 34,
+    "win_rate": 82.35,
+    "net_pnl": 7607.08,
+    "return_pct": 76.07,
+    "pf": 5.358,
+    "max_dd": -5.17,
+    "calmar": 14.713,
+    "avg_win": 334.02,
+    "avg_loss": 290.9
+  },
+  {
+    "mode": "none",
+    "label": "Baseline PR-019 (Aggregate Volume Spike Alone)",
+    "leverage": 5.0,
+    "trades": 34,
+    "win_rate": 82.35,
+    "net_pnl": 14513.87,
+    "return_pct": 145.14,
+    "pf": 5.348,
+    "max_dd": -8.02,
+    "calmar": 18.097,
+    "avg_win": 637.56,
+    "avg_loss": 556.31
+  }
+]

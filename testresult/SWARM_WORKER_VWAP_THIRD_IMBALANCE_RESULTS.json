@@ -1,0 +1,62 @@
+[
+  {
+    "trades": 42,
+    "win_rate": 54.76,
+    "net_pnl": 26356.55,
+    "return_pct": 263.57,
+    "pf": 2.382,
+    "max_dd": -25.36,
+    "label": "Base 4H Time-Decayed VWAP (PR-141)",
+    "mode": "base_decay_4h"
+  },
+  {
+    "trades": 8,
+    "win_rate": 37.5,
+    "net_pnl": -861.96,
+    "return_pct": -8.62,
+    "pf": 0.742,
+    "max_dd": -24.12,
+    "label": "15m Bottom-Third Imbalance >= 2.0x",
+    "mode": "imb_15m_ge_2"
+  },
+  {
+    "trades": 16,
+    "win_rate": 43.75,
+    "net_pnl": -1295.37,
+    "return_pct": -12.95,
+    "pf": 0.775,
+    "max_dd": -26.0,
+    "label": "15m Bottom-Third Imbalance >= 1.5x",
+    "mode": "imb_15m_ge_1_5"
+  },
+  {
+    "trades": 6,
+    "win_rate": 50.0,
+    "net_pnl": 373.96,
+    "return_pct": 3.74,
+    "pf": 1.173,
+    "max_dd": -16.37,
+    "label": "1-Hour Rolling Imbalance >= 1.5x",
+    "mode": "imb_1h_ge_1_5"
+  },
+  {
+    "trades": 3,
+    "win_rate": 66.67,
+    "net_pnl": 1521.68,
+    "return_pct": 15.22,
+    "pf": 3.137,
+    "max_dd": -7.12,
+    "label": "1-Hour Rolling Imbalance >= 2.0x",
+    "mode": "imb_1h_ge_2"
+  },
+  {
+    "trades": 5,
+    "win_rate": 40.0,
+    "net_pnl": -224.89,
+    "return_pct": -2.25,
+    "pf": 0.896,
+    "max_dd": -16.37,
+    "label": "Confluence (15m >= 1.5x & 1-Hour >= 1.5x)",
+    "mode": "confluence_dual_imb"
+  }
+]

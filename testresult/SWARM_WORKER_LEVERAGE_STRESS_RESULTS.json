@@ -1,0 +1,255 @@
+{
+  "experiment_1_leverage_scaling": {
+    "1.0x": {
+      "label": "1.0x (Spot / Conservative)",
+      "leverage": 1.0,
+      "risk_per_trade": 0.015,
+      "net_profit": 5772.51,
+      "return_pct": 57.73,
+      "ending_equity": 15772.51,
+      "profit_factor": 2.241,
+      "max_drawdown_pct": -2.72,
+      "calmar_ratio": 42.46,
+      "max_consec_losses": 4,
+      "liquidations": 0
+    },
+    "2.0x": {
+      "label": "2.0x (Moderate Trend)",
+      "leverage": 2.0,
+      "risk_per_trade": 0.025,
+      "net_profit": 14247.91,
+      "return_pct": 142.48,
+      "ending_equity": 24247.91,
+      "profit_factor": 2.226,
+      "max_drawdown_pct": -5.43,
+      "calmar_ratio": 52.49,
+      "max_consec_losses": 4,
+      "liquidations": 0
+    },
+    "3.0x": {
+      "label": "3.0x (Prop Sweet Spot)",
+      "leverage": 3.0,
+      "risk_per_trade": 0.035,
+      "net_profit": 26048.91,
+      "return_pct": 260.49,
+      "ending_equity": 36048.91,
+      "profit_factor": 2.21,
+      "max_drawdown_pct": -8.13,
+      "calmar_ratio": 64.07,
+      "max_consec_losses": 4,
+      "liquidations": 0
+    },
+    "4.0x": {
+      "label": "4.0x (Aggressive)",
+      "leverage": 4.0,
+      "risk_per_trade": 0.045,
+      "net_profit": 42375.75,
+      "return_pct": 423.76,
+      "ending_equity": 52375.75,
+      "profit_factor": 2.202,
+      "max_drawdown_pct": -10.76,
+      "calmar_ratio": 78.74,
+      "max_consec_losses": 4,
+      "liquidations": 0
+    },
+    "5.0x": {
+      "label": "5.0x (Maximum Strike)",
+      "leverage": 5.0,
+      "risk_per_trade": 0.05,
+      "net_profit": 60998.84,
+      "return_pct": 609.99,
+      "ending_equity": 70998.84,
+      "profit_factor": 2.202,
+      "max_drawdown_pct": -12.58,
+      "calmar_ratio": 96.95,
+      "max_consec_losses": 4,
+      "liquidations": 0
+    }
+  },
+  "experiment_2_loss_throttling": {
+    "3.0x": {
+      "unthrottled": {
+        "return_pct": 260.49,
+        "net_profit": 26048.91,
+        "max_drawdown_pct": -8.13,
+        "profit_factor": 2.21,
+        "calmar_ratio": 64.07
+      },
+      "throttled": {
+        "return_pct": 219.74,
+        "net_profit": 21974.16,
+        "max_drawdown_pct": -8.13,
+        "profit_factor": 2.062,
+        "calmar_ratio": 54.05
+      }
+    },
+    "5.0x": {
+      "unthrottled": {
+        "return_pct": 609.99,
+        "net_profit": 60998.84,
+        "max_drawdown_pct": -12.58,
+        "profit_factor": 2.202,
+        "calmar_ratio": 96.95
+      },
+      "throttled": {
+        "return_pct": 473.55,
+        "net_profit": 47354.93,
+        "max_drawdown_pct": -12.58,
+        "profit_factor": 2.01,
+        "calmar_ratio": 75.27
+      }
+    }
+  },
+  "experiment_3_position_sizing_models": {
+    "fixed_pct": {
+      "net_profit": 26048.91,
+      "return_pct": 260.49,
+      "profit_factor": 2.21,
+      "max_drawdown_pct": -8.13,
+      "calmar_ratio": 64.07
+    },
+    "atr_volatility": {
+      "net_profit": 20846.71,
+      "return_pct": 208.47,
+      "profit_factor": 2.171,
+      "max_drawdown_pct": -7.78,
+      "calmar_ratio": 53.62
+    },
+    "kelly_fractional": {
+      "net_profit": 26048.91,
+      "return_pct": 260.49,
+      "profit_factor": 2.21,
+      "max_drawdown_pct": -8.13,
+      "calmar_ratio": 64.07
+    }
+  },
+  "experiment_4_liquidation_buffers": {
+    "1.0x": {
+      "leverage_cap": 1.0,
+      "avg_effective_leverage": 1.0,
+      "min_liquidation_buffer_pct": 95.0,
+      "avg_liquidation_buffer_pct": 95.13,
+      "liquidations": 0,
+      "net_profit": 5772.51,
+      "max_drawdown_pct": -2.72
+    },
+    "2.0x": {
+      "leverage_cap": 2.0,
+      "avg_effective_leverage": 2.0,
+      "min_liquidation_buffer_pct": 47.5,
+      "avg_liquidation_buffer_pct": 47.56,
+      "liquidations": 0,
+      "net_profit": 14450.03,
+      "max_drawdown_pct": -5.43
+    },
+    "3.0x": {
+      "leverage_cap": 3.0,
+      "avg_effective_leverage": 3.0,
+      "min_liquidation_buffer_pct": 31.67,
+      "avg_liquidation_buffer_pct": 31.71,
+      "liquidations": 0,
+      "net_profit": 27273.37,
+      "max_drawdown_pct": -8.13
+    },
+    "4.0x": {
+      "leverage_cap": 4.0,
+      "avg_effective_leverage": 4.0,
+      "min_liquidation_buffer_pct": 23.75,
+      "avg_liquidation_buffer_pct": 23.78,
+      "liquidations": 0,
+      "net_profit": 45911.26,
+      "max_drawdown_pct": -10.82
+    },
+    "5.0x": {
+      "leverage_cap": 5.0,
+      "avg_effective_leverage": 4.99,
+      "min_liquidation_buffer_pct": 19.0,
+      "avg_liquidation_buffer_pct": 19.03,
+      "liquidations": 0,
+      "net_profit": 72566.14,
+      "max_drawdown_pct": -13.49
+    },
+    "6.0x": {
+      "leverage_cap": 6.0,
+      "avg_effective_leverage": 5.98,
+      "min_liquidation_buffer_pct": 15.83,
+      "avg_liquidation_buffer_pct": 15.88,
+      "liquidations": 0,
+      "net_profit": 110460.9,
+      "max_drawdown_pct": -16.15
+    },
+    "7.0x": {
+      "leverage_cap": 7.0,
+      "avg_effective_leverage": 6.92,
+      "min_liquidation_buffer_pct": 13.57,
+      "avg_liquidation_buffer_pct": 13.77,
+      "liquidations": 0,
+      "net_profit": 147676.55,
+      "max_drawdown_pct": -18.78
+    },
+    "8.0x": {
+      "leverage_cap": 8.0,
+      "avg_effective_leverage": 7.74,
+      "min_liquidation_buffer_pct": 11.88,
+      "avg_liquidation_buffer_pct": 12.37,
+      "liquidations": 0,
+      "net_profit": 186217.16,
+      "max_drawdown_pct": -19.58
+    },
+    "10.0x": {
+      "leverage_cap": 10.0,
+      "avg_effective_leverage": 9.21,
+      "min_liquidation_buffer_pct": 9.5,
+      "avg_liquidation_buffer_pct": 10.61,
+      "liquidations": 0,
+      "net_profit": 264723.72,
+      "max_drawdown_pct": -22.34
+    }
+  },
+  "experiment_5_slippage_friction": {
+    "slip_0.00": {
+      "slippage_ticks": 0.0,
+      "3x_profit": 26048.91,
+      "3x_return_pct": 260.49,
+      "3x_max_dd": -8.13,
+      "3x_profit_factor": 2.21,
+      "5x_profit": 60998.84,
+      "5x_return_pct": 609.99,
+      "5x_max_dd": -12.58,
+      "5x_profit_factor": 2.202
+    },
+    "slip_0.02": {
+      "slippage_ticks": 0.02,
+      "3x_profit": 25269.93,
+      "3x_return_pct": 252.7,
+      "3x_max_dd": -8.49,
+      "3x_profit_factor": 2.133,
+      "5x_profit": 58441.3,
+      "5x_return_pct": 584.41,
+      "5x_max_dd": -12.76,
+      "5x_profit_factor": 2.119
+    },
+    "slip_0.05": {
+      "slippage_ticks": 0.05,
+      "3x_profit": 24127.37,
+      "3x_return_pct": 241.27,
+      "3x_max_dd": -9.02,
+      "3x_profit_factor": 2.027,
+      "5x_profit": 54749.07,
+      "5x_return_pct": 547.49,
+      "5x_max_dd": -13.28,
+      "5x_profit_factor": 2.004
+    },
+    "slip_0.10": {
+      "slippage_ticks": 0.1,
+      "3x_profit": 22290.8,
+      "3x_return_pct": 222.91,
+      "3x_max_dd": -9.9,
+      "3x_profit_factor": 1.876,
+      "5x_profit": 48965.52,
+      "5x_return_pct": 489.66,
+      "5x_max_dd": -14.61,
+      "5x_profit_factor": 1.842
+    }
+  }
+}

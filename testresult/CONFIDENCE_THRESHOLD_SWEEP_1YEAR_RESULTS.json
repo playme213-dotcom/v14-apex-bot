@@ -1,0 +1,151 @@
+[
+  {
+    "worker": "Worker-5 (Confidence >= 60)",
+    "threshold": 60,
+    "trades": 33,
+    "strategy_breakdown": {
+      "PROP_SHIELD_VWAS": 12,
+      "APEX_POWER_CONFLUENCE": 20,
+      "GLOBAL_CALMAR_CVD": 1
+    },
+    "win_rate": 60.61,
+    "wins": 20,
+    "losses": 13,
+    "net_pnl": 1959.79,
+    "return_pct": 19.6,
+    "pf": 2.053,
+    "max_dd": -5.4,
+    "calmar": 3.628,
+    "ending_equity": 11959.79
+  },
+  {
+    "worker": "Worker-1 (Confidence >= 25)",
+    "threshold": 25,
+    "trades": 60,
+    "strategy_breakdown": {
+      "CYCLE_MOMENTUM_RUNNER": 17,
+      "PROP_SHIELD_VWAS": 21,
+      "APEX_POWER_CONFLUENCE": 14,
+      "GLOBAL_CALMAR_CVD": 8
+    },
+    "win_rate": 65.0,
+    "wins": 39,
+    "losses": 21,
+    "net_pnl": 3045.6,
+    "return_pct": 30.46,
+    "pf": 1.882,
+    "max_dd": -10.05,
+    "calmar": 3.031,
+    "ending_equity": 13045.6
+  },
+  {
+    "worker": "Worker-2 (Confidence >= 35)",
+    "threshold": 35,
+    "trades": 52,
+    "strategy_breakdown": {
+      "CYCLE_MOMENTUM_RUNNER": 7,
+      "PROP_SHIELD_VWAS": 22,
+      "APEX_POWER_CONFLUENCE": 14,
+      "GLOBAL_CALMAR_CVD": 9
+    },
+    "win_rate": 61.54,
+    "wins": 32,
+    "losses": 20,
+    "net_pnl": 2279.59,
+    "return_pct": 22.8,
+    "pf": 1.705,
+    "max_dd": -10.05,
+    "calmar": 2.269,
+    "ending_equity": 12279.59
+  },
+  {
+    "worker": "Worker-4 (Confidence >= 50)",
+    "threshold": 50,
+    "trades": 45,
+    "strategy_breakdown": {
+      "PROP_SHIELD_VWAS": 24,
+      "APEX_POWER_CONFLUENCE": 18,
+      "GLOBAL_CALMAR_CVD": 3
+    },
+    "win_rate": 57.78,
+    "wins": 26,
+    "losses": 19,
+    "net_pnl": 2189.8,
+    "return_pct": 21.9,
+    "pf": 1.708,
+    "max_dd": -9.68,
+    "calmar": 2.263,
+    "ending_equity": 12189.8
+  },
+  {
+    "worker": "Worker-3 (Confidence >= 40)",
+    "threshold": 40,
+    "trades": 48,
+    "strategy_breakdown": {
+      "CYCLE_MOMENTUM_RUNNER": 1,
+      "PROP_SHIELD_VWAS": 23,
+      "APEX_POWER_CONFLUENCE": 15,
+      "GLOBAL_CALMAR_CVD": 9
+    },
+    "win_rate": 58.33,
+    "wins": 28,
+    "losses": 20,
+    "net_pnl": 1894.49,
+    "return_pct": 18.94,
+    "pf": 1.603,
+    "max_dd": -10.05,
+    "calmar": 1.885,
+    "ending_equity": 11894.49
+  },
+  {
+    "worker": "Worker-7 (Confidence >= 75)",
+    "threshold": 75,
+    "trades": 21,
+    "strategy_breakdown": {
+      "APEX_POWER_CONFLUENCE": 21
+    },
+    "win_rate": 57.14,
+    "wins": 12,
+    "losses": 9,
+    "net_pnl": 1202.3,
+    "return_pct": 12.02,
+    "pf": 1.895,
+    "max_dd": -6.95,
+    "calmar": 1.731,
+    "ending_equity": 11202.3
+  },
+  {
+    "worker": "Worker-6 (Confidence >= 70)",
+    "threshold": 70,
+    "trades": 21,
+    "strategy_breakdown": {
+      "APEX_POWER_CONFLUENCE": 21
+    },
+    "win_rate": 57.14,
+    "wins": 12,
+    "losses": 9,
+    "net_pnl": 1202.3,
+    "return_pct": 12.02,
+    "pf": 1.895,
+    "max_dd": -6.95,
+    "calmar": 1.731,
+    "ending_equity": 11202.3
+  },
+  {
+    "worker": "Worker-8 (Confidence >= 80)",
+    "threshold": 80,
+    "trades": 4,
+    "strategy_breakdown": {
+      "APEX_POWER_CONFLUENCE": 4
+    },
+    "win_rate": 50.0,
+    "wins": 2,
+    "losses": 2,
+    "net_pnl": -256.19,
+    "return_pct": -2.56,
+    "pf": 0.076,
+    "max_dd": -2.77,
+    "calmar": -0.925,
+    "ending_equity": 9743.81
+  }
+]

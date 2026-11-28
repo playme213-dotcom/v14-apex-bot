@@ -1,0 +1,74 @@
+{
+  "BENCHMARK_CHOP_38_2": {
+    "trades_count": 36,
+    "winning_trades": 27,
+    "losing_trades": 9,
+    "win_rate": 75.0,
+    "profit_factor": 3.015,
+    "net_pnl": 7139.41,
+    "ending_capital": 17139.41,
+    "return_pct": 71.39,
+    "max_drawdown": -19.1,
+    "calmar_ratio": 3.74
+  },
+  "CHOP_38_2_x_TSI": {
+    "trades_count": 11,
+    "winning_trades": 6,
+    "losing_trades": 5,
+    "win_rate": 54.55,
+    "profit_factor": 1.214,
+    "net_pnl": 381.54,
+    "ending_capital": 10381.54,
+    "return_pct": 3.82,
+    "max_drawdown": -6.88,
+    "calmar_ratio": 0.55
+  },
+  "CHOP_38_2_x_VAH": {
+    "trades_count": 36,
+    "winning_trades": 27,
+    "losing_trades": 9,
+    "win_rate": 75.0,
+    "profit_factor": 3.015,
+    "net_pnl": 7139.41,
+    "ending_capital": 17139.41,
+    "return_pct": 71.39,
+    "max_drawdown": -19.1,
+    "calmar_ratio": 3.74
+  },
+  "HOLY_GRAIL_TRIAD_CHOP_38_2": {
+    "trades_count": 11,
+    "winning_trades": 6,
+    "losing_trades": 5,
+    "win_rate": 54.55,
+    "profit_factor": 1.214,
+    "net_pnl": 381.54,
+    "ending_capital": 10381.54,
+    "return_pct": 3.82,
+    "max_drawdown": -6.88,
+    "calmar_ratio": 0.55
+  },
+  "BALANCED_TRIAD_CHOP_45_0": {
+    "trades_count": 32,
+    "winning_trades": 22,
+    "losing_trades": 10,
+    "win_rate": 68.75,
+    "profit_factor": 2.2,
+    "net_pnl": 4712.11,
+    "ending_capital": 14712.11,
+    "return_pct": 47.12,
+    "max_drawdown": -10.14,
+    "calmar_ratio": 4.65
+  },
+  "COMPOUNDING_TRIAD_CHOP_50_0": {
+    "trades_count": 54,
+    "winning_trades": 37,
+    "losing_trades": 17,
+    "win_rate": 68.52,
+    "profit_factor": 1.784,
+    "net_pnl": 4644.67,
+    "ending_capital": 14644.67,
+    "return_pct": 46.45,
+    "max_drawdown": -22.07,
+    "calmar_ratio": 2.1
+  }
+}

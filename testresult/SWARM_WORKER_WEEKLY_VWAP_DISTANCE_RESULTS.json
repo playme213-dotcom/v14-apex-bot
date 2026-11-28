@@ -1,0 +1,74 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "min_dist": 0.0,
+    "require_24h_cap": true,
+    "require_slope": false
+  },
+  {
+    "trades": 34,
+    "win_rate": 79.41,
+    "net_pnl": 56831.83,
+    "return_pct": 568.32,
+    "pf": 4.139,
+    "max_dd": -19.9,
+    "label": "7D Weekly VWAP Breakdown (> 0.0% below 7D VWAP)",
+    "min_dist": 0.0,
+    "require_24h_cap": false,
+    "require_slope": false
+  },
+  {
+    "trades": 33,
+    "win_rate": 78.79,
+    "net_pnl": 51474.34,
+    "return_pct": 514.74,
+    "pf": 3.843,
+    "max_dd": -19.9,
+    "label": "7D Weekly VWAP Distance > 1.0% (Cascade Band)",
+    "min_dist": 1.0,
+    "require_24h_cap": false,
+    "require_slope": false
+  },
+  {
+    "trades": 30,
+    "win_rate": 76.67,
+    "net_pnl": 34761.24,
+    "return_pct": 347.61,
+    "pf": 3.176,
+    "max_dd": -19.9,
+    "label": "Dual 24h VWAP + 7D Weekly Distance > 1.0%",
+    "min_dist": 1.0,
+    "require_24h_cap": true,
+    "require_slope": false
+  },
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 47315.63,
+    "return_pct": 473.16,
+    "pf": 3.625,
+    "max_dd": -19.9,
+    "label": "7D Weekly Distance > 2.0% (Deep Institutional Flush)",
+    "min_dist": 2.0,
+    "require_24h_cap": false,
+    "require_slope": false
+  },
+  {
+    "trades": 23,
+    "win_rate": 82.61,
+    "net_pnl": 24775.29,
+    "return_pct": 247.75,
+    "pf": 7.647,
+    "max_dd": -14.81,
+    "label": "Sniper Weekly Cascade (Dual + Dist > 1.0% + 15m Slope <= 0%)",
+    "min_dist": 1.0,
+    "require_24h_cap": true,
+    "require_slope": true
+  }
+]

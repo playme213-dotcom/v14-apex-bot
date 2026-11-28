@@ -1,0 +1,74 @@
+{
+  "1.0x": {
+    "tier_name": "1.0x Spot (Safe)",
+    "leverage": 1.0,
+    "risk_per_trade_pct": 1.5,
+    "trades": 107,
+    "win_rate": 57.01,
+    "net_profit": 2466.21,
+    "return_pct": 24.66,
+    "profit_factor": 1.773,
+    "max_drawdown_pct": -4.08,
+    "calmar_ratio": 12.1
+  },
+  "2.5x": {
+    "tier_name": "2.5x Prop Conservative",
+    "leverage": 2.5,
+    "risk_per_trade_pct": 3.0,
+    "trades": 107,
+    "win_rate": 57.01,
+    "net_profit": 6513.99,
+    "return_pct": 65.14,
+    "profit_factor": 1.623,
+    "max_drawdown_pct": -9.97,
+    "calmar_ratio": 13.07
+  },
+  "3.0x": {
+    "tier_name": "3.0x Prop Sweet Spot",
+    "leverage": 3.0,
+    "risk_per_trade_pct": 3.5000000000000004,
+    "trades": 107,
+    "win_rate": 57.01,
+    "net_profit": 8034.43,
+    "return_pct": 80.34,
+    "profit_factor": 1.59,
+    "max_drawdown_pct": -11.87,
+    "calmar_ratio": 13.54
+  },
+  "3.5x": {
+    "tier_name": "3.5x Aggressive Prop",
+    "leverage": 3.5,
+    "risk_per_trade_pct": 4.0,
+    "trades": 107,
+    "win_rate": 57.01,
+    "net_profit": 9648.87,
+    "return_pct": 96.49,
+    "profit_factor": 1.56,
+    "max_drawdown_pct": -13.74,
+    "calmar_ratio": 14.04
+  },
+  "4.0x": {
+    "tier_name": "4.0x High Growth",
+    "leverage": 4.0,
+    "risk_per_trade_pct": 4.5,
+    "trades": 107,
+    "win_rate": 57.01,
+    "net_profit": 11347.54,
+    "return_pct": 113.48,
+    "profit_factor": 1.533,
+    "max_drawdown_pct": -15.59,
+    "calmar_ratio": 14.56
+  },
+  "5.0x": {
+    "tier_name": "5.0x Max Strike",
+    "leverage": 5.0,
+    "risk_per_trade_pct": 5.0,
+    "trades": 107,
+    "win_rate": 57.01,
+    "net_profit": 14282.16,
+    "return_pct": 142.82,
+    "profit_factor": 1.492,
+    "max_drawdown_pct": -19.02,
+    "calmar_ratio": 15.02
+  }
+}

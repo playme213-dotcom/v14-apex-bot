@@ -1,0 +1,101 @@
+[
+  {
+    "name": "Static 2.0x Benchmark",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 14938.3,
+    "return_pct": 149.38,
+    "ending_equity": 24938.3,
+    "profit_factor": 2.231,
+    "max_drawdown_pct": -5.15,
+    "calmar_ratio": 58.03
+  },
+  {
+    "name": "Static 3.0x Benchmark (Prop Sweet Spot)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 27511.54,
+    "return_pct": 275.12,
+    "ending_equity": 37511.54,
+    "profit_factor": 2.213,
+    "max_drawdown_pct": -7.72,
+    "calmar_ratio": 71.26
+  },
+  {
+    "name": "Static 4.0x Benchmark (Aggressive)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 45074.04,
+    "return_pct": 450.74,
+    "ending_equity": 55074.04,
+    "profit_factor": 2.204,
+    "max_drawdown_pct": -10.23,
+    "calmar_ratio": 88.1
+  },
+  {
+    "name": "Dynamic 2-Tier (Cutoff ATR=0.65)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 21189.56,
+    "return_pct": 211.9,
+    "ending_equity": 31189.56,
+    "profit_factor": 2.321,
+    "max_drawdown_pct": -7.34,
+    "calmar_ratio": 57.75
+  },
+  {
+    "name": "Dynamic 2-Tier (Cutoff ATR=0.75)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 19309.14,
+    "return_pct": 193.09,
+    "ending_equity": 29309.14,
+    "profit_factor": 2.129,
+    "max_drawdown_pct": -9.41,
+    "calmar_ratio": 41.03
+  },
+  {
+    "name": "Dynamic 2-Tier (Cutoff ATR=0.85)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 19552.25,
+    "return_pct": 195.52,
+    "ending_equity": 29552.25,
+    "profit_factor": 1.977,
+    "max_drawdown_pct": -9.41,
+    "calmar_ratio": 41.55
+  },
+  {
+    "name": "Dynamic 2-Tier (Cutoff ATR=0.95)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 22381.29,
+    "return_pct": 223.81,
+    "ending_equity": 32381.29,
+    "profit_factor": 2.043,
+    "max_drawdown_pct": -10.06,
+    "calmar_ratio": 44.5
+  },
+  {
+    "name": "Dynamic 3-Tier (4x Low / 3x Mid / 2x High ATR)",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 21051.23,
+    "return_pct": 210.51,
+    "ending_equity": 31051.23,
+    "profit_factor": 2.144,
+    "max_drawdown_pct": -8.37,
+    "calmar_ratio": 50.28
+  },
+  {
+    "name": "Continuous Inverse-ATR Dynamic Scaling",
+    "trades": 177,
+    "win_rate": 61.02,
+    "net_profit": 18509.37,
+    "return_pct": 185.09,
+    "ending_equity": 28509.37,
+    "profit_factor": 2.073,
+    "max_drawdown_pct": -8.68,
+    "calmar_ratio": 42.67
+  }
+]

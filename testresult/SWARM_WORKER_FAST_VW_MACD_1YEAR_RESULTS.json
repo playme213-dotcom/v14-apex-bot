@@ -1,0 +1,154 @@
+{
+  "Standard VW-MACD (12, 26, 9) Slope <= 0": {
+    "1.0x": {
+      "trades": 219,
+      "win_rate": 68.95,
+      "net_pnl": 8832.28,
+      "pf": 1.718,
+      "max_dd": -13.79,
+      "final_equity": 18832.28,
+      "return_pct": 88.32
+    },
+    "2.5x": {
+      "trades": 219,
+      "win_rate": 68.95,
+      "net_pnl": 22844.85,
+      "pf": 1.762,
+      "max_dd": -25.89,
+      "final_equity": 32844.85,
+      "return_pct": 228.45
+    },
+    "3.0x": {
+      "trades": 219,
+      "win_rate": 68.95,
+      "net_pnl": 28896.27,
+      "pf": 1.773,
+      "max_dd": -29.58,
+      "final_equity": 38896.27,
+      "return_pct": 288.96
+    },
+    "5.0x": {
+      "trades": 219,
+      "win_rate": 68.95,
+      "net_pnl": 51639.32,
+      "pf": 1.798,
+      "max_dd": -39.71,
+      "final_equity": 61639.32,
+      "return_pct": 516.39
+    }
+  },
+  "Fast VW-MACD (8, 17, 9) Slope <= 0": {
+    "1.0x": {
+      "trades": 228,
+      "win_rate": 67.11,
+      "net_pnl": 8613.41,
+      "pf": 1.638,
+      "max_dd": -9.9,
+      "final_equity": 18613.41,
+      "return_pct": 86.13
+    },
+    "2.5x": {
+      "trades": 228,
+      "win_rate": 67.11,
+      "net_pnl": 21913.99,
+      "pf": 1.678,
+      "max_dd": -19.18,
+      "final_equity": 31913.99,
+      "return_pct": 219.14
+    },
+    "3.0x": {
+      "trades": 228,
+      "win_rate": 67.11,
+      "net_pnl": 27536.36,
+      "pf": 1.689,
+      "max_dd": -22.23,
+      "final_equity": 37536.36,
+      "return_pct": 275.36
+    },
+    "5.0x": {
+      "trades": 228,
+      "win_rate": 67.11,
+      "net_pnl": 48082.04,
+      "pf": 1.716,
+      "max_dd": -32.3,
+      "final_equity": 58082.04,
+      "return_pct": 480.82
+    }
+  },
+  "Ultra-Fast VW-MACD (5, 13, 6) Slope <= 0": {
+    "1.0x": {
+      "trades": 231,
+      "win_rate": 67.1,
+      "net_pnl": 6038.3,
+      "pf": 1.462,
+      "max_dd": -10.92,
+      "final_equity": 16038.3,
+      "return_pct": 60.38
+    },
+    "2.5x": {
+      "trades": 231,
+      "win_rate": 67.1,
+      "net_pnl": 13845.12,
+      "pf": 1.467,
+      "max_dd": -21.01,
+      "final_equity": 23845.12,
+      "return_pct": 138.45
+    },
+    "3.0x": {
+      "trades": 231,
+      "win_rate": 67.1,
+      "net_pnl": 16779.34,
+      "pf": 1.467,
+      "max_dd": -24.19,
+      "final_equity": 26779.34,
+      "return_pct": 167.79
+    },
+    "5.0x": {
+      "trades": 231,
+      "win_rate": 67.1,
+      "net_pnl": 26204.26,
+      "pf": 1.461,
+      "max_dd": -33.19,
+      "final_equity": 36204.26,
+      "return_pct": 262.04
+    }
+  },
+  "Dual Fast + Std Slope <= 0 Confluence": {
+    "1.0x": {
+      "trades": 217,
+      "win_rate": 69.12,
+      "net_pnl": 9103.24,
+      "pf": 1.74,
+      "max_dd": -12.48,
+      "final_equity": 19103.24,
+      "return_pct": 91.03
+    },
+    "2.5x": {
+      "trades": 217,
+      "win_rate": 69.12,
+      "net_pnl": 23804.87,
+      "pf": 1.782,
+      "max_dd": -23.6,
+      "final_equity": 33804.87,
+      "return_pct": 238.05
+    },
+    "3.0x": {
+      "trades": 217,
+      "win_rate": 69.12,
+      "net_pnl": 30229.63,
+      "pf": 1.793,
+      "max_dd": -27.03,
+      "final_equity": 40229.63,
+      "return_pct": 302.3
+    },
+    "5.0x": {
+      "trades": 217,
+      "win_rate": 69.12,
+      "net_pnl": 54706.27,
+      "pf": 1.815,
+      "max_dd": -36.53,
+      "final_equity": 64706.27,
+      "return_pct": 547.06
+    }
+  }
+}

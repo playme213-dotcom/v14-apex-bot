@@ -1,0 +1,125 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:27:53.862159",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0 (No STC Gate)",
+      "description": "Apex Master Baseline across 524,161 1m bars",
+      "trades": 134,
+      "wins": 70,
+      "losses": 64,
+      "win_rate": 52.24,
+      "net_pnl_3x": 18462.88,
+      "return_pct_3x": 184.63,
+      "profit_factor_3x": 1.287,
+      "max_dd_3x": -48.05,
+      "net_pnl_1x": 5838.44,
+      "return_pct_1x": 58.38,
+      "profit_factor_1x": 1.392,
+      "max_dd_1x": -18.66,
+      "cfg": {
+        "stc_mode": null
+      }
+    },
+    {
+      "name": "2. Directive Model: 15m STC (23,50,10) Rolling Over from Overbought (STC >= 60, Slope < 0)",
+      "description": "Require 15m STC in overbought territory rolling over downwards",
+      "trades": 18,
+      "wins": 8,
+      "losses": 10,
+      "win_rate": 44.44,
+      "net_pnl_3x": 6069.12,
+      "return_pct_3x": 60.69,
+      "profit_factor_3x": 2.078,
+      "max_dd_3x": -17.86,
+      "net_pnl_1x": 1979.63,
+      "return_pct_1x": 19.8,
+      "profit_factor_1x": 2.372,
+      "max_dd_1x": -6.23,
+      "cfg": {
+        "stc_mode": "stc_rollover_80"
+      }
+    },
+    {
+      "name": "3. High Overbought Rollover: STC >= 75 and Slope < 0",
+      "description": "Require STC >= 75 rolling over downwards",
+      "trades": 13,
+      "wins": 5,
+      "losses": 8,
+      "win_rate": 38.46,
+      "net_pnl_3x": 2477.93,
+      "return_pct_3x": 24.78,
+      "profit_factor_3x": 1.652,
+      "max_dd_3x": -20.0,
+      "net_pnl_1x": 908.04,
+      "return_pct_1x": 9.08,
+      "profit_factor_1x": 1.878,
+      "max_dd_1x": -7.04,
+      "cfg": {
+        "stc_mode": "stc_falling_from_high"
+      }
+    },
+    {
+      "name": "4. STC Cross Under 80 Strict Level",
+      "description": "Require STC between 50 and 80 with negative slope",
+      "trades": 11,
+      "wins": 6,
+      "losses": 5,
+      "win_rate": 54.55,
+      "net_pnl_3x": 1471.33,
+      "return_pct_3x": 14.71,
+      "profit_factor_3x": 1.528,
+      "max_dd_3x": -13.38,
+      "net_pnl_1x": 579.85,
+      "return_pct_1x": 5.8,
+      "profit_factor_1x": 1.688,
+      "max_dd_1x": -4.57,
+      "cfg": {
+        "stc_mode": "stc_cross_under_80"
+      }
+    },
+    {
+      "name": "5. STC Downward Slope Condition (Slope <= 0)",
+      "description": "Require any falling STC cycle without level restriction",
+      "trades": 73,
+      "wins": 34,
+      "losses": 39,
+      "win_rate": 46.58,
+      "net_pnl_3x": 10950.17,
+      "return_pct_3x": 109.5,
+      "profit_factor_3x": 1.295,
+      "max_dd_3x": -44.27,
+      "net_pnl_1x": 4030.08,
+      "return_pct_1x": 40.3,
+      "profit_factor_1x": 1.421,
+      "max_dd_1x": -16.19,
+      "cfg": {
+        "stc_mode": "stc_slope_le_0"
+      }
+    },
+    {
+      "name": "6. Fast STC (12,26,10) Overbought Rollover (STC >= 60, Slope < 0)",
+      "description": "Faster MACD cycle STC (12,26,10) rolling over from overbought",
+      "trades": 23,
+      "wins": 9,
+      "losses": 14,
+      "win_rate": 39.13,
+      "net_pnl_3x": 2881.4,
+      "return_pct_3x": 28.81,
+      "profit_factor_3x": 1.408,
+      "max_dd_3x": -26.35,
+      "net_pnl_1x": 1150.32,
+      "return_pct_1x": 11.5,
+      "profit_factor_1x": 1.507,
+      "max_dd_1x": -9.38,
+      "cfg": {
+        "stc_mode": "stc_fast_rollover_80"
+      }
+    }
+  ]
+}

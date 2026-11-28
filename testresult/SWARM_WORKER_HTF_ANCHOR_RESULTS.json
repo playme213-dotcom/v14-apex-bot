@@ -1,0 +1,62 @@
+{
+  "BASELINE_D1_EMA20_x_H4_SLOPE03": {
+    "trades_count": 282,
+    "winning_trades": 190,
+    "losing_trades": 92,
+    "win_rate": 67.38,
+    "profit_factor": 1.653,
+    "net_pnl": 30286.81,
+    "ending_capital": 40286.81,
+    "return_pct": 302.87,
+    "max_drawdown": -28.7,
+    "calmar_ratio": 10.55
+  },
+  "PURE_ANCHOR_D1_EMA50_x_H4_EMA200": {
+    "trades_count": 302,
+    "winning_trades": 194,
+    "losing_trades": 108,
+    "win_rate": 64.24,
+    "profit_factor": 1.416,
+    "net_pnl": 14541.8,
+    "ending_capital": 24541.8,
+    "return_pct": 145.42,
+    "max_drawdown": -45.1,
+    "calmar_ratio": 3.22
+  },
+  "TRIPLE_ANCHOR_D1_EMA50_x_H4_SLOPE_x_H4_EMA200": {
+    "trades_count": 257,
+    "winning_trades": 172,
+    "losing_trades": 85,
+    "win_rate": 66.93,
+    "profit_factor": 1.643,
+    "net_pnl": 24499.61,
+    "ending_capital": 34499.61,
+    "return_pct": 245.0,
+    "max_drawdown": -28.95,
+    "calmar_ratio": 8.46
+  },
+  "D1_EMA20_x_H4_SLOPE_x_H4_EMA200": {
+    "trades_count": 266,
+    "winning_trades": 178,
+    "losing_trades": 88,
+    "win_rate": 66.92,
+    "profit_factor": 1.555,
+    "net_pnl": 21329.41,
+    "ending_capital": 31329.41,
+    "return_pct": 213.29,
+    "max_drawdown": -28.7,
+    "calmar_ratio": 7.43
+  },
+  "MACRO_BEAR_FORTRESS": {
+    "trades_count": 257,
+    "winning_trades": 172,
+    "losing_trades": 85,
+    "win_rate": 66.93,
+    "profit_factor": 1.643,
+    "net_pnl": 24499.61,
+    "ending_capital": 34499.61,
+    "return_pct": 245.0,
+    "max_drawdown": -28.95,
+    "calmar_ratio": 8.46
+  }
+}

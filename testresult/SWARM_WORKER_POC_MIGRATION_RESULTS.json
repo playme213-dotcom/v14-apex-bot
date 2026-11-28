@@ -1,0 +1,52 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "mode": "baseline"
+  },
+  {
+    "trades": 18,
+    "win_rate": 83.33,
+    "net_pnl": 26291.29,
+    "return_pct": 262.91,
+    "pf": 6.068,
+    "max_dd": -10.5,
+    "label": "1H POC Down-Step 1m (POC[t] < POC[t-1])",
+    "mode": "poc_down_1m"
+  },
+  {
+    "trades": 11,
+    "win_rate": 72.73,
+    "net_pnl": 12845.24,
+    "return_pct": 128.45,
+    "pf": 3.569,
+    "max_dd": -10.5,
+    "label": "1H POC Down-Step 15m (POC[t] < POC[t-15])",
+    "mode": "poc_down_15m"
+  },
+  {
+    "trades": 19,
+    "win_rate": 84.21,
+    "net_pnl": 32830.44,
+    "return_pct": 328.3,
+    "pf": 7.328,
+    "max_dd": -10.5,
+    "label": "Price <= 1H POC AND Down-Stepping POC",
+    "mode": "below_poc_and_down"
+  },
+  {
+    "trades": 14,
+    "win_rate": 85.71,
+    "net_pnl": 12703.41,
+    "return_pct": 127.03,
+    "pf": 9.945,
+    "max_dd": -10.5,
+    "label": "Sniper Confluence (POC Down + 15m VWAP Slope <= 0.0%)",
+    "mode": "sniper_poc_confluence"
+  }
+]

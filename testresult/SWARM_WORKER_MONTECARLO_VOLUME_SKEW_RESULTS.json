@@ -1,0 +1,71 @@
+{
+  "monte_carlo_volume_skew_10000_runs": {
+    "1.0x": {
+      "trades": 24,
+      "median_max_dd": -2.32,
+      "mean_max_dd": -2.32,
+      "p90_max_dd": -3.46,
+      "p95_max_dd": -3.46,
+      "p99_max_dd": -4.59,
+      "worst_max_dd": -5.7,
+      "prob_breach_10pct_dd": 0.0,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 11981.97,
+      "p5_final_equity": 11981.97,
+      "p95_final_equity": 11981.97,
+      "tier_name": "1.0x Spot Safe"
+    },
+    "2.5x": {
+      "trades": 24,
+      "median_max_dd": -5.75,
+      "mean_max_dd": -5.75,
+      "p90_max_dd": -8.5,
+      "p95_max_dd": -8.5,
+      "p99_max_dd": -11.17,
+      "worst_max_dd": -13.76,
+      "prob_breach_10pct_dd": 2.27,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 15541.08,
+      "p5_final_equity": 15541.08,
+      "p95_final_equity": 15541.08,
+      "tier_name": "2.5x Prop Conservative"
+    },
+    "3.0x": {
+      "trades": 24,
+      "median_max_dd": -6.88,
+      "mean_max_dd": -6.88,
+      "p90_max_dd": -10.14,
+      "p95_max_dd": -10.14,
+      "p99_max_dd": -13.28,
+      "worst_max_dd": -16.32,
+      "prob_breach_10pct_dd": 12.78,
+      "prob_breach_15pct_dd": 0.15,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 16900.39,
+      "p5_final_equity": 16900.39,
+      "p95_final_equity": 16900.39,
+      "tier_name": "3.0x Apex Champion"
+    },
+    "5.0x": {
+      "trades": 24,
+      "median_max_dd": -11.33,
+      "mean_max_dd": -11.32,
+      "p90_max_dd": -16.5,
+      "p95_max_dd": -16.5,
+      "p99_max_dd": -21.37,
+      "worst_max_dd": -25.96,
+      "prob_breach_10pct_dd": 74.64,
+      "prob_breach_15pct_dd": 16.75,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 23318.93,
+      "p5_final_equity": 23318.93,
+      "p95_final_equity": 23318.93,
+      "tier_name": "5.0x Max Strike"
+    }
+  },
+  "model": "15m VWAP Volume Skewness <= 0.0 (PR-100, PF 6.359, 86.36% WR)",
+  "total_trades": 24,
+  "timestamp": "2026-11-24T05:58:20.333440+00:00"
+}

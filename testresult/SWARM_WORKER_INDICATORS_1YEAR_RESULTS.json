@@ -1,0 +1,318 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:22:52.737486",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "base_leverage": 3.0,
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Apex v5.0 (3.0x Baseline)",
+      "description": "Current Apex Standard: 5m Stoch (9,3) K<=D + Rolling VWAP 24h + 90m Cooldown",
+      "trades": 253,
+      "wins": 128,
+      "losses": 125,
+      "win_rate": 50.59,
+      "net_pnl": 15482.97,
+      "return_pct": 154.83,
+      "profit_factor": 1.102,
+      "max_drawdown_pct": -78.87,
+      "cfg": {}
+    },
+    {
+      "name": "2. Keltner Channel Breakout (15m KC 20, 1.5 ATR Breakout)",
+      "description": "Require price to break below or trade below lower 15m KC band (momentum flush)",
+      "trades": 107,
+      "wins": 48,
+      "losses": 59,
+      "win_rate": 44.86,
+      "net_pnl": 5728.9,
+      "return_pct": 57.29,
+      "profit_factor": 1.056,
+      "max_drawdown_pct": -77.16,
+      "cfg": {
+        "use_15m_kc_breakout": true
+      }
+    },
+    {
+      "name": "3. Keltner Channel Upper Rejection (15m KC Upper Half)",
+      "description": "Require short entry to be at or above 15m KC Midline (exhaustion top)",
+      "trades": 155,
+      "wins": 83,
+      "losses": 72,
+      "win_rate": 53.55,
+      "net_pnl": 26153.1,
+      "return_pct": 261.53,
+      "profit_factor": 1.304,
+      "max_drawdown_pct": -45.93,
+      "cfg": {
+        "use_15m_kc_upper_rejection": true
+      }
+    },
+    {
+      "name": "4. CCI (14) < -100 Oversold Extreme Expansion",
+      "description": "Require 15m CCI 14 < -100 indicating deep downward acceleration impulse",
+      "trades": 106,
+      "wins": 47,
+      "losses": 59,
+      "win_rate": 44.34,
+      "net_pnl": 1888.28,
+      "return_pct": 18.88,
+      "profit_factor": 1.044,
+      "max_drawdown_pct": -74.63,
+      "cfg": {
+        "use_cci_14_oversold_extreme": true
+      }
+    },
+    {
+      "name": "5. CCI (14) Crossing Down Through -100",
+      "description": "Require 15m CCI 14 to cross from >= -100 to < -100 on the prior closed candle",
+      "trades": 45,
+      "wins": 22,
+      "losses": 23,
+      "win_rate": 48.89,
+      "net_pnl": 9139.94,
+      "return_pct": 91.4,
+      "profit_factor": 1.446,
+      "max_drawdown_pct": -43.81,
+      "cfg": {
+        "use_cci_14_crossing_down": true
+      }
+    },
+    {
+      "name": "6. CCI (14) Overbought Rejection (> +100)",
+      "description": "Require 15m CCI 14 > +100 (counter-trend exhaustion before roll-down)",
+      "trades": 119,
+      "wins": 56,
+      "losses": 63,
+      "win_rate": 47.06,
+      "net_pnl": 4217.37,
+      "return_pct": 42.17,
+      "profit_factor": 1.071,
+      "max_drawdown_pct": -61.99,
+      "cfg": {
+        "use_cci_14_overbought_down": true
+      }
+    },
+    {
+      "name": "7. Parabolic SAR 15m Trend Confirmation",
+      "description": "Require 15m Parabolic SAR (0.02, 0.2) to be in Bearish state (SAR > Price)",
+      "trades": 175,
+      "wins": 85,
+      "losses": 90,
+      "win_rate": 48.57,
+      "net_pnl": 12116.51,
+      "return_pct": 121.17,
+      "profit_factor": 1.117,
+      "max_drawdown_pct": -64.71,
+      "cfg": {
+        "use_15m_psar_bearish": true
+      }
+    },
+    {
+      "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+      "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+      "trades": 207,
+      "wins": 118,
+      "losses": 89,
+      "win_rate": 57.0,
+      "net_pnl": 99633.19,
+      "return_pct": 996.33,
+      "profit_factor": 1.344,
+      "max_drawdown_pct": -41.69,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05
+      }
+    },
+    {
+      "name": "9. Chaikin Money Flow (CMF 20 <= 0.00 Strict Net Outflow)",
+      "description": "Veto shorts unless money flow volume is strictly negative or zero (CMF <= 0.00)",
+      "trades": 182,
+      "wins": 94,
+      "losses": 88,
+      "win_rate": 51.65,
+      "net_pnl": 19429.09,
+      "return_pct": 194.29,
+      "profit_factor": 1.126,
+      "max_drawdown_pct": -57.34,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.0
+      }
+    },
+    {
+      "name": "10. Volume-Weighted MACD (VW-MACD Slope <= 0)",
+      "description": "5m VW-MACD slope is negative or zero (institutional momentum decaying)",
+      "trades": 227,
+      "wins": 115,
+      "losses": 112,
+      "win_rate": 50.66,
+      "net_pnl": 18743.73,
+      "return_pct": 187.44,
+      "profit_factor": 1.157,
+      "max_drawdown_pct": -68.33,
+      "cfg": {
+        "use_vw_macd_slope": true
+      }
+    },
+    {
+      "name": "11. CMF (<= 0.05) + VW-MACD Slope <= 0 Confluence",
+      "description": "Dual volume synergy: 15m CMF capital outflow filter + 5m VW-MACD slope filter",
+      "trades": 182,
+      "wins": 95,
+      "losses": 87,
+      "win_rate": 52.2,
+      "net_pnl": 30045.04,
+      "return_pct": 300.45,
+      "profit_factor": 1.252,
+      "max_drawdown_pct": -55.64,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05,
+        "use_vw_macd_slope": true
+      }
+    },
+    {
+      "name": "12. CMF (<= 0.05) + VW-MACD Slope <= 0 + 15m PSAR Confluence",
+      "description": "Triple confluence: CMF institutional outflow + VW-MACD momentum decay + 15m Parabolic SAR trend",
+      "trades": 114,
+      "wins": 58,
+      "losses": 56,
+      "win_rate": 50.88,
+      "net_pnl": 1728.11,
+      "return_pct": 17.28,
+      "profit_factor": 1.05,
+      "max_drawdown_pct": -51.37,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05,
+        "use_vw_macd_slope": true,
+        "use_15m_psar_bearish": true
+      }
+    },
+    {
+      "name": "13. Master Apex Confluence Suite (CMF <= 0.05 + VW-MACD + 15m KC Upper Rejection)",
+      "description": "Grand synergy: CMF capital outflow + VW-MACD decay + shorting premium KC pricing",
+      "trades": 83,
+      "wins": 42,
+      "losses": 41,
+      "win_rate": 50.6,
+      "net_pnl": 8349.9,
+      "return_pct": 83.5,
+      "profit_factor": 1.241,
+      "max_drawdown_pct": -28.88,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05,
+        "use_vw_macd_slope": true,
+        "use_15m_kc_upper_rejection": true
+      }
+    }
+  ],
+  "top_performer": {
+    "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+    "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+    "trades": 207,
+    "wins": 118,
+    "losses": 89,
+    "win_rate": 57.0,
+    "net_pnl": 99633.19,
+    "return_pct": 996.33,
+    "profit_factor": 1.344,
+    "max_drawdown_pct": -41.69,
+    "cfg": {
+      "use_cmf_15m": true,
+      "cmf_max": 0.05
+    }
+  },
+  "leverage_scaling": [
+    {
+      "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+      "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+      "trades": 207,
+      "wins": 118,
+      "losses": 89,
+      "win_rate": 57.0,
+      "net_pnl": 16121.5,
+      "return_pct": 161.21,
+      "profit_factor": 1.521,
+      "max_drawdown_pct": -14.56,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05
+      },
+      "leverage": 1.0
+    },
+    {
+      "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+      "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+      "trades": 207,
+      "wins": 118,
+      "losses": 89,
+      "win_rate": 57.0,
+      "net_pnl": 71112.44,
+      "return_pct": 711.12,
+      "profit_factor": 1.382,
+      "max_drawdown_pct": -35.3,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05
+      },
+      "leverage": 2.5
+    },
+    {
+      "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+      "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+      "trades": 207,
+      "wins": 118,
+      "losses": 89,
+      "win_rate": 57.0,
+      "net_pnl": 99633.19,
+      "return_pct": 996.33,
+      "profit_factor": 1.344,
+      "max_drawdown_pct": -41.69,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05
+      },
+      "leverage": 3.0
+    },
+    {
+      "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+      "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+      "trades": 207,
+      "wins": 118,
+      "losses": 89,
+      "win_rate": 57.0,
+      "net_pnl": 132878.66,
+      "return_pct": 1328.79,
+      "profit_factor": 1.31,
+      "max_drawdown_pct": -47.76,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05
+      },
+      "leverage": 3.5
+    },
+    {
+      "name": "8. Chaikin Money Flow (CMF 20 <= 0.05)",
+      "description": "Veto shorts if institutional volume accumulation is detected (CMF > 0.05)",
+      "trades": 207,
+      "wins": 118,
+      "losses": 89,
+      "win_rate": 57.0,
+      "net_pnl": 246041.91,
+      "return_pct": 2460.42,
+      "profit_factor": 1.227,
+      "max_drawdown_pct": -63.73,
+      "cfg": {
+        "use_cmf_15m": true,
+        "cmf_max": 0.05
+      },
+      "leverage": 5.0
+    }
+  ]
+}

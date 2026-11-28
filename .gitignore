@@ -1,0 +1,16 @@
+# Security - NEVER commit keys or env files
+id_rsa
+id_rsa*
+*.pem
+*.key
+.env
+.env*
+!*.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+*.log
+logs/

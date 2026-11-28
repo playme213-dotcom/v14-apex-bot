@@ -1,0 +1,110 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "NO_VOL_FILTER_BASE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_RVI_LE_60_DIRECTIVE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_RVI_GT_60_DISALLOWED_ZONE": {
+    "trades_count": 0,
+    "winning_trades": 0,
+    "losing_trades": 0,
+    "win_rate": 0.0,
+    "profit_factor": 0.0,
+    "net_pnl": 0.0,
+    "ending_capital": 10000.0,
+    "return_pct": 0.0,
+    "max_drawdown": 0.0,
+    "calmar_ratio": 0.0
+  },
+  "DAILY_RVI_LE_55": {
+    "trades_count": 234,
+    "winning_trades": 163,
+    "losing_trades": 71,
+    "win_rate": 69.66,
+    "profit_factor": 1.647,
+    "net_pnl": 23720.42,
+    "ending_capital": 33720.42,
+    "return_pct": 237.2,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 9.75
+  },
+  "DAILY_RVI_LE_50": {
+    "trades_count": 189,
+    "winning_trades": 125,
+    "losing_trades": 64,
+    "win_rate": 66.14,
+    "profit_factor": 1.441,
+    "net_pnl": 12605.05,
+    "ending_capital": 22605.05,
+    "return_pct": 126.05,
+    "max_drawdown": -26.95,
+    "calmar_ratio": 4.68
+  },
+  "DAILY_RVI_LE_65": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "CONFLUENCE_DAILY_RVI_LE_60_AND_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "CONFLUENCE_DAILY_RVI_LE_55_AND_HV_LT_80": {
+    "trades_count": 208,
+    "winning_trades": 152,
+    "losing_trades": 56,
+    "win_rate": 73.08,
+    "profit_factor": 1.836,
+    "net_pnl": 32997.36,
+    "ending_capital": 42997.36,
+    "return_pct": 329.97,
+    "max_drawdown": -21.69,
+    "calmar_ratio": 15.21
+  }
+}

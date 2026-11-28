@@ -1,0 +1,125 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:29:25.954893",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0 (No TEI Gate)",
+      "description": "Apex Master Baseline across 524,161 1m bars",
+      "trades": 134,
+      "wins": 70,
+      "losses": 64,
+      "win_rate": 52.24,
+      "net_pnl_3x": 18462.88,
+      "return_pct_3x": 184.63,
+      "profit_factor_3x": 1.287,
+      "max_dd_3x": -48.05,
+      "net_pnl_1x": 5838.44,
+      "return_pct_1x": 58.38,
+      "profit_factor_1x": 1.392,
+      "max_dd_1x": -18.66,
+      "cfg": {
+        "exhaustion_mode": null
+      }
+    },
+    {
+      "name": "2. 15m TEI 14 High Efficiency Exhaustion (TEI >= 60%)",
+      "description": "Require 15m Trend Exhaustion Index 14 >= 60%",
+      "trades": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "net_pnl_3x": 0.0,
+      "return_pct_3x": 0.0,
+      "profit_factor_3x": 0.0,
+      "max_dd_3x": -0.0,
+      "net_pnl_1x": 0.0,
+      "return_pct_1x": 0.0,
+      "profit_factor_1x": 0.0,
+      "max_dd_1x": -0.0,
+      "cfg": {
+        "exhaustion_mode": "tei14_ge_60"
+      }
+    },
+    {
+      "name": "3. 15m TEI 14 Moderate Exhaustion (TEI >= 50%)",
+      "description": "Require 15m Trend Exhaustion Index 14 >= 50%",
+      "trades": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "net_pnl_3x": 0.0,
+      "return_pct_3x": 0.0,
+      "profit_factor_3x": 0.0,
+      "max_dd_3x": -0.0,
+      "net_pnl_1x": 0.0,
+      "return_pct_1x": 0.0,
+      "profit_factor_1x": 0.0,
+      "max_dd_1x": -0.0,
+      "cfg": {
+        "exhaustion_mode": "tei14_ge_50"
+      }
+    },
+    {
+      "name": "4. 15m TEI 14 Drift / Low Efficiency Filter (TEI <= 30%)",
+      "description": "Require 15m TEI 14 <= 30% (filtering out mature directional displacement)",
+      "trades": 132,
+      "wins": 69,
+      "losses": 63,
+      "win_rate": 52.27,
+      "net_pnl_3x": 12937.16,
+      "return_pct_3x": 129.37,
+      "profit_factor_3x": 1.237,
+      "max_dd_3x": -51.27,
+      "net_pnl_1x": 4621.03,
+      "return_pct_1x": 46.21,
+      "profit_factor_1x": 1.331,
+      "max_dd_1x": -20.25,
+      "cfg": {
+        "exhaustion_mode": "tei14_le_30"
+      }
+    },
+    {
+      "name": "5. 15m TD Sequential Relief Exhaustion (Count >= 4)",
+      "description": "Require Tom DeMark sequential relief bounce count >= 4 before short trigger",
+      "trades": 65,
+      "wins": 33,
+      "losses": 32,
+      "win_rate": 50.77,
+      "net_pnl_3x": 4617.42,
+      "return_pct_3x": 46.17,
+      "profit_factor_3x": 1.164,
+      "max_dd_3x": -49.42,
+      "net_pnl_1x": 1798.66,
+      "return_pct_1x": 17.99,
+      "profit_factor_1x": 1.29,
+      "max_dd_1x": -19.2,
+      "cfg": {
+        "exhaustion_mode": "td_exhaustion_ge_4"
+      }
+    },
+    {
+      "name": "6. 15m TEI 21 Multi-Cycle Exhaustion (TEI 21 >= 55%)",
+      "description": "Require 21-period 15m TEI >= 55%",
+      "trades": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate": 0.0,
+      "net_pnl_3x": 0.0,
+      "return_pct_3x": 0.0,
+      "profit_factor_3x": 0.0,
+      "max_dd_3x": -0.0,
+      "net_pnl_1x": 0.0,
+      "return_pct_1x": 0.0,
+      "profit_factor_1x": 0.0,
+      "max_dd_1x": -0.0,
+      "cfg": {
+        "exhaustion_mode": "tei21_ge_55"
+      }
+    }
+  ]
+}

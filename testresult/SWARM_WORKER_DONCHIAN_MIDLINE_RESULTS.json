@@ -1,0 +1,106 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-11-28T10:17:09.481938",
+    "dataset": "/home/local-ai/v21/STRATEGY_RESULTS/SOL_USDT_1m_1year.csv",
+    "bars_tested": 524161,
+    "timeframe_span": "1 Year Continuous (Nov 2025 - Nov 2026)",
+    "risk_per_trade": 0.035
+  },
+  "experiments": [
+    {
+      "name": "1. Baseline Master: CMF <= 0.05 + Dual VW-MACD Slope <= 0 (No Midline Gate)",
+      "description": "Apex Master Baseline across 524,161 1m bars",
+      "trades": 134,
+      "wins": 70,
+      "losses": 64,
+      "win_rate": 52.24,
+      "net_pnl_3x": 18462.88,
+      "return_pct_3x": 184.63,
+      "profit_factor_3x": 1.287,
+      "max_dd_3x": -48.05,
+      "net_pnl_1x": 5838.44,
+      "return_pct_1x": 58.38,
+      "profit_factor_1x": 1.392,
+      "max_dd_1x": -18.66,
+      "cfg": {
+        "midline_mode": null
+      }
+    },
+    {
+      "name": "2. 15m Donchian Channel Midline (20-period) Breakdown: Price < DC Mid",
+      "description": "Require 1m execution price to be below the shifted 15m Donchian 20 midline",
+      "trades": 100,
+      "wins": 54,
+      "losses": 46,
+      "win_rate": 54.0,
+      "net_pnl_3x": 19536.39,
+      "return_pct_3x": 195.36,
+      "profit_factor_3x": 1.364,
+      "max_dd_3x": -44.99,
+      "net_pnl_1x": 5675.59,
+      "return_pct_1x": 56.76,
+      "profit_factor_1x": 1.509,
+      "max_dd_1x": -17.4,
+      "cfg": {
+        "midline_mode": "dc_mid_20"
+      }
+    },
+    {
+      "name": "3. 15m Donchian 20 Dual Close Confirmation: 15m Close < DC Mid AND 1m Price < DC Mid",
+      "description": "Require prior 15m bar close < DC 20 mid AND current 1m price < DC 20 mid",
+      "trades": 89,
+      "wins": 42,
+      "losses": 47,
+      "win_rate": 47.19,
+      "net_pnl_3x": 13384.2,
+      "return_pct_3x": 133.84,
+      "profit_factor_3x": 1.285,
+      "max_dd_3x": -51.63,
+      "net_pnl_1x": 4640.26,
+      "return_pct_1x": 46.4,
+      "profit_factor_1x": 1.417,
+      "max_dd_1x": -20.26,
+      "cfg": {
+        "midline_mode": "dc_mid_20_and_15m_close"
+      }
+    },
+    {
+      "name": "4. 15m Donchian Channel Midline (14-period) Breakdown: Price < DC Mid 14",
+      "description": "Require 1m execution price to be below the shifted 15m Donchian 14 midline",
+      "trades": 98,
+      "wins": 49,
+      "losses": 49,
+      "win_rate": 50.0,
+      "net_pnl_3x": 14209.69,
+      "return_pct_3x": 142.1,
+      "profit_factor_3x": 1.261,
+      "max_dd_3x": -54.34,
+      "net_pnl_1x": 4768.52,
+      "return_pct_1x": 47.69,
+      "profit_factor_1x": 1.408,
+      "max_dd_1x": -19.71,
+      "cfg": {
+        "midline_mode": "dc_mid_14"
+      }
+    },
+    {
+      "name": "5. 15m Keltner Channel Midline (20 EMA) Comparison: Price < KC Mid",
+      "description": "Direct comparison: Require 1m execution price < 15m Keltner median (20 EMA)",
+      "trades": 110,
+      "wins": 59,
+      "losses": 51,
+      "win_rate": 53.64,
+      "net_pnl_3x": 20571.58,
+      "return_pct_3x": 205.72,
+      "profit_factor_3x": 1.395,
+      "max_dd_3x": -38.45,
+      "net_pnl_1x": 5936.54,
+      "return_pct_1x": 59.37,
+      "profit_factor_1x": 1.503,
+      "max_dd_1x": -14.31,
+      "cfg": {
+        "midline_mode": "kc_mid_20"
+      }
+    }
+  ]
+}

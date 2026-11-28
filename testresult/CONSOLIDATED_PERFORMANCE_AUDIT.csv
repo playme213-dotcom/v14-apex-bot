@@ -1,0 +1,10 @@
+Strategy / Run,Trades,Win Rate,Net PnL,Return,Profit Factor,Status
+1. Baseline Discretionary Bot,599,57.4%,"$-1,031.26",-10.31%,0.96,Historical Loss
+2. Selective Indicator Bot,644,63.5%,"$-1,644.69",-16.45%,0.91,Historical Loss
+3. Manual June Log v1,6,50.0%,$-850.96,-8.51%,0.78,Historical Loss
+4. Manual June Log v2,3,33.3%,$-225.31,-2.25%,0.94,Historical Loss
+5. Elite Pro Model v1 (Original Dataset),73,35.6%,"+$2,882.12",+28.82%,1.56,Profitable
+6. Master Pro Engine Baseline (6M),144,36.1%,"+$7,904.43",+79.04%,1.64,Profitable Benchmark
+7. Grand Unified Swarm (1.0x Spot (Safe)),175,44.6%,"+$5,772.51",+57.73%,2.24,"Apex Production (1.0x, DD: -2.72%)"
+7. Grand Unified Swarm (3.0x Prop Sweet Spot),175,44.6%,"+$26,048.91",+260.49%,2.21,"Apex Production (3.0x, DD: -8.13%)"
+7. Grand Unified Swarm (5.0x Max Strike),175,44.6%,"+$60,998.84",+609.99%,2.20,"Apex Production (5.0x, DD: -12.58%)"

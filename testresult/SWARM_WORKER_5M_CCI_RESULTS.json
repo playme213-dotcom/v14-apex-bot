@@ -1,0 +1,230 @@
+{
+  "Fast Stoch (9,3) Benchmark": {
+    "1.0x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 5800.7,
+      "pf": 1.501,
+      "max_dd": -8.16,
+      "final_equity": 15800.7,
+      "return_pct": 58.01
+    },
+    "2.5x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 13643.36,
+      "pf": 1.463,
+      "max_dd": -15.78,
+      "final_equity": 23643.36,
+      "return_pct": 136.43
+    },
+    "3.0x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 16729.61,
+      "pf": 1.45,
+      "max_dd": -18.2,
+      "final_equity": 26729.61,
+      "return_pct": 167.3
+    },
+    "5.0x": {
+      "trades": 188,
+      "win_rate": 64.36,
+      "net_pnl": 27339.88,
+      "pf": 1.411,
+      "max_dd": -25.14,
+      "final_equity": 37339.88,
+      "return_pct": 273.4
+    }
+  },
+  "5m CCI (20) Cross Below -50 Alone": {
+    "1.0x": {
+      "trades": 57,
+      "win_rate": 61.4,
+      "net_pnl": 972.31,
+      "pf": 1.359,
+      "max_dd": -7.64,
+      "final_equity": 10972.31,
+      "return_pct": 9.72
+    },
+    "2.5x": {
+      "trades": 57,
+      "win_rate": 61.4,
+      "net_pnl": 1880.81,
+      "pf": 1.338,
+      "max_dd": -14.83,
+      "final_equity": 11880.81,
+      "return_pct": 18.81
+    },
+    "3.0x": {
+      "trades": 57,
+      "win_rate": 61.4,
+      "net_pnl": 2165.3,
+      "pf": 1.331,
+      "max_dd": -17.13,
+      "final_equity": 12165.3,
+      "return_pct": 21.65
+    },
+    "5.0x": {
+      "trades": 57,
+      "win_rate": 61.4,
+      "net_pnl": 2952.03,
+      "pf": 1.309,
+      "max_dd": -23.73,
+      "final_equity": 12952.03,
+      "return_pct": 29.52
+    }
+  },
+  "5m CCI (20) Cross Below Zero Alone": {
+    "1.0x": {
+      "trades": 65,
+      "win_rate": 70.77,
+      "net_pnl": 2200.64,
+      "pf": 1.808,
+      "max_dd": -7.64,
+      "final_equity": 12200.64,
+      "return_pct": 22.01
+    },
+    "2.5x": {
+      "trades": 65,
+      "win_rate": 70.77,
+      "net_pnl": 4641.69,
+      "pf": 1.78,
+      "max_dd": -14.83,
+      "final_equity": 14641.69,
+      "return_pct": 46.42
+    },
+    "3.0x": {
+      "trades": 65,
+      "win_rate": 70.77,
+      "net_pnl": 5504.59,
+      "pf": 1.771,
+      "max_dd": -17.13,
+      "final_equity": 15504.59,
+      "return_pct": 55.05
+    },
+    "5.0x": {
+      "trades": 65,
+      "win_rate": 70.77,
+      "net_pnl": 8223.36,
+      "pf": 1.744,
+      "max_dd": -23.73,
+      "final_equity": 18223.36,
+      "return_pct": 82.23
+    }
+  },
+  "5m CCI (20) Overbought Turning (>100)": {
+    "1.0x": {
+      "trades": 79,
+      "win_rate": 72.15,
+      "net_pnl": 3167.28,
+      "pf": 1.813,
+      "max_dd": -5.87,
+      "final_equity": 13167.28,
+      "return_pct": 31.67
+    },
+    "2.5x": {
+      "trades": 79,
+      "win_rate": 72.15,
+      "net_pnl": 6934.78,
+      "pf": 1.744,
+      "max_dd": -11.47,
+      "final_equity": 16934.78,
+      "return_pct": 69.35
+    },
+    "3.0x": {
+      "trades": 79,
+      "win_rate": 72.15,
+      "net_pnl": 8324.35,
+      "pf": 1.723,
+      "max_dd": -13.28,
+      "final_equity": 18324.35,
+      "return_pct": 83.24
+    },
+    "5.0x": {
+      "trades": 79,
+      "win_rate": 72.15,
+      "net_pnl": 12881.3,
+      "pf": 1.662,
+      "max_dd": -18.55,
+      "final_equity": 22881.3,
+      "return_pct": 128.81
+    }
+  },
+  "Dual Confluence: Fast Stoch & CCI Cross Below -50": {
+    "1.0x": {
+      "trades": 54,
+      "win_rate": 59.26,
+      "net_pnl": 628.2,
+      "pf": 1.235,
+      "max_dd": -7.64,
+      "final_equity": 10628.2,
+      "return_pct": 6.28
+    },
+    "2.5x": {
+      "trades": 54,
+      "win_rate": 59.26,
+      "net_pnl": 1153.36,
+      "pf": 1.213,
+      "max_dd": -14.83,
+      "final_equity": 11153.36,
+      "return_pct": 11.53
+    },
+    "3.0x": {
+      "trades": 54,
+      "win_rate": 59.26,
+      "net_pnl": 1303.16,
+      "pf": 1.206,
+      "max_dd": -17.13,
+      "final_equity": 11303.16,
+      "return_pct": 13.03
+    },
+    "5.0x": {
+      "trades": 54,
+      "win_rate": 59.26,
+      "net_pnl": 1671.2,
+      "pf": 1.183,
+      "max_dd": -23.73,
+      "final_equity": 11671.2,
+      "return_pct": 16.71
+    }
+  },
+  "Dual Confluence: Fast Stoch & CCI <= -50 (Bearish Zone)": {
+    "1.0x": {
+      "trades": 86,
+      "win_rate": 53.49,
+      "net_pnl": 47.82,
+      "pf": 1.009,
+      "max_dd": -13.46,
+      "final_equity": 10047.82,
+      "return_pct": 0.48
+    },
+    "2.5x": {
+      "trades": 86,
+      "win_rate": 53.49,
+      "net_pnl": -100.39,
+      "pf": 0.991,
+      "max_dd": -25.76,
+      "final_equity": 9899.61,
+      "return_pct": -1.0
+    },
+    "3.0x": {
+      "trades": 86,
+      "win_rate": 53.49,
+      "net_pnl": -191.13,
+      "pf": 0.985,
+      "max_dd": -29.6,
+      "final_equity": 9808.87,
+      "return_pct": -1.91
+    },
+    "5.0x": {
+      "trades": 86,
+      "win_rate": 53.49,
+      "net_pnl": -576.78,
+      "pf": 0.97,
+      "max_dd": -40.31,
+      "final_equity": 9423.22,
+      "return_pct": -5.77
+    }
+  }
+}

@@ -1,0 +1,98 @@
+[
+  {
+    "mode": "TOP4_POSITIVE_LOW_DD_ONLY",
+    "strategies": [
+      "MFI Money Flow Exhaustion",
+      "Elder Ray Bear Thrust",
+      "Cycle DPO Runner",
+      "Prop Shield VWAS"
+    ],
+    "trades": 71,
+    "trades_per_month": 5.9,
+    "win_rate": 64.79,
+    "net_pnl": 6678.16,
+    "return_pct": 66.78,
+    "pf": 2.098,
+    "max_dd": -14.15,
+    "calmar": 4.719,
+    "overrides": 0,
+    "strategy_breakdown": {
+      "MFI Money Flow Exhaustion": 40,
+      "Elder Ray Bear Thrust": 17,
+      "Cycle DPO Runner": 14
+    }
+  },
+  {
+    "mode": "TOP4_POSITIVE_PROFIT_RATIO_ONLY",
+    "strategies": [
+      "Elder Ray Bear Thrust",
+      "Ultra Volatility Spike",
+      "Cycle DPO Runner",
+      "MFI Money Flow Exhaustion"
+    ],
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 5174.16,
+    "return_pct": 51.74,
+    "pf": 1.752,
+    "max_dd": -17.55,
+    "calmar": 2.947,
+    "overrides": 2,
+    "strategy_breakdown": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Ultra Volatility Spike": 8
+    }
+  },
+  {
+    "mode": "TOP4_POSITIVE_WIN_RATE_ONLY",
+    "strategies": [
+      "Cycle DPO Runner",
+      "MFI Money Flow Exhaustion",
+      "Elder Ray Bear Thrust",
+      "Ultra Volatility Spike"
+    ],
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 4772.21,
+    "return_pct": 47.72,
+    "pf": 1.698,
+    "max_dd": -17.55,
+    "calmar": 2.719,
+    "overrides": 2,
+    "strategy_breakdown": {
+      "MFI Money Flow Exhaustion": 16,
+      "Cycle DPO Runner": 45,
+      "Ultra Volatility Spike": 8,
+      "Elder Ray Bear Thrust": 10
+    }
+  },
+  {
+    "mode": "ALL_POSITIVE_STRATEGIES_ONLY",
+    "strategies": [
+      "Elder Ray Bear Thrust",
+      "Cycle DPO Runner",
+      "MFI Money Flow Exhaustion",
+      "Ultra Volatility Spike",
+      "Prop Shield VWAS"
+    ],
+    "trades": 79,
+    "trades_per_month": 6.6,
+    "win_rate": 62.03,
+    "net_pnl": 5637.81,
+    "return_pct": 56.38,
+    "pf": 1.791,
+    "max_dd": -17.55,
+    "calmar": 3.212,
+    "overrides": 2,
+    "strategy_breakdown": {
+      "MFI Money Flow Exhaustion": 9,
+      "Elder Ray Bear Thrust": 33,
+      "Cycle DPO Runner": 29,
+      "Ultra Volatility Spike": 8
+    }
+  }
+]

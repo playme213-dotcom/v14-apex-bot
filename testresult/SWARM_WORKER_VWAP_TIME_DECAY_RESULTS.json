@@ -1,0 +1,62 @@
+[
+  {
+    "trades": 49,
+    "win_rate": 46.94,
+    "net_pnl": 14874.62,
+    "return_pct": 148.75,
+    "pf": 1.745,
+    "max_dd": -34.99,
+    "label": "Baseline (Price <= Rolling 24h VWAP)",
+    "mode": "baseline"
+  },
+  {
+    "trades": 42,
+    "win_rate": 54.76,
+    "net_pnl": 26356.55,
+    "return_pct": 263.57,
+    "pf": 2.382,
+    "max_dd": -25.36,
+    "label": "Time-Decayed VWAP (4H Half-Life)",
+    "mode": "decay_vwap_4h"
+  },
+  {
+    "trades": 37,
+    "win_rate": 51.35,
+    "net_pnl": 18816.16,
+    "return_pct": 188.16,
+    "pf": 2.125,
+    "max_dd": -25.29,
+    "label": "Fast Time-Decayed VWAP (2H Half-Life)",
+    "mode": "decay_vwap_2h"
+  },
+  {
+    "trades": 46,
+    "win_rate": 50.0,
+    "net_pnl": 17633.51,
+    "return_pct": 176.34,
+    "pf": 1.926,
+    "max_dd": -26.28,
+    "label": "Slow Time-Decayed VWAP (8H Half-Life)",
+    "mode": "decay_vwap_8h"
+  },
+  {
+    "trades": 42,
+    "win_rate": 52.38,
+    "net_pnl": 22170.39,
+    "return_pct": 221.7,
+    "pf": 2.272,
+    "max_dd": -30.24,
+    "label": "Dual 24h VWAP + 4H Decayed VWAP",
+    "mode": "dual_decay_24h"
+  },
+  {
+    "trades": 37,
+    "win_rate": 48.65,
+    "net_pnl": 12245.96,
+    "return_pct": 122.46,
+    "pf": 1.933,
+    "max_dd": -29.81,
+    "label": "Sniper Confluence (4H Decayed VWAP + Slope <= 0)",
+    "mode": "sniper_decay_slope"
+  }
+]

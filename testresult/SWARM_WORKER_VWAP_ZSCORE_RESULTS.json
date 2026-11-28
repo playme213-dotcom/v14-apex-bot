@@ -1,0 +1,74 @@
+[
+  {
+    "trades": 31,
+    "win_rate": 77.42,
+    "net_pnl": 38662.18,
+    "return_pct": 386.62,
+    "pf": 3.421,
+    "max_dd": -19.9,
+    "label": "Baseline (Price <= Rolling 24h VWAP, unconstrained Z)",
+    "z_max": 99.0,
+    "z_min": -99.0,
+    "require_slope": false
+  },
+  {
+    "trades": 22,
+    "win_rate": 72.73,
+    "net_pnl": 11465.86,
+    "return_pct": 114.66,
+    "pf": 2.291,
+    "max_dd": -19.72,
+    "label": "15m VWAP Z-Score <= -1.0 (Standard Breakdown)",
+    "z_max": -1.0,
+    "z_min": -99.0,
+    "require_slope": false
+  },
+  {
+    "trades": 17,
+    "win_rate": 82.35,
+    "net_pnl": 19512.51,
+    "return_pct": 195.13,
+    "pf": 4.572,
+    "max_dd": -10.5,
+    "label": "15m VWAP Z-Score <= -1.5 (Deep Breakdown Expansion)",
+    "z_max": -1.5,
+    "z_min": -99.0,
+    "require_slope": false
+  },
+  {
+    "trades": 10,
+    "win_rate": 90.0,
+    "net_pnl": 15243.55,
+    "return_pct": 152.44,
+    "pf": 9.378,
+    "max_dd": -10.5,
+    "label": "15m VWAP Z-Score <= -2.0 (Extreme Volatility Breakdown)",
+    "z_max": -2.0,
+    "z_min": -99.0,
+    "require_slope": false
+  },
+  {
+    "trades": 18,
+    "win_rate": 61.11,
+    "net_pnl": 418.35,
+    "return_pct": 4.18,
+    "pf": 1.067,
+    "max_dd": -24.75,
+    "label": "Bounded Z-Score (-2.0 <= Z <= -1.0, Non-Exhaustion Window)",
+    "z_max": -1.0,
+    "z_min": -2.0,
+    "require_slope": false
+  },
+  {
+    "trades": 14,
+    "win_rate": 85.71,
+    "net_pnl": 14095.98,
+    "return_pct": 140.96,
+    "pf": 9.602,
+    "max_dd": -10.5,
+    "label": "Sniper Z-Score Confluence (Z <= -1.5 + 15m Slope <= 0.0%)",
+    "z_max": -1.5,
+    "z_min": -99.0,
+    "require_slope": true
+  }
+]

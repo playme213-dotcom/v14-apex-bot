@@ -1,0 +1,1911 @@
+{
+  "total_experiments": 138,
+  "baseline": {
+    "trades": 144,
+    "win_rate": 36.11,
+    "net_pnl": 7904.43,
+    "pf": 1.641,
+    "max_dd": -8.73,
+    "final_equity": 17904.43,
+    "return_pct": 79.04
+  },
+  "top_by_pnl": [
+    {
+      "trades": 131,
+      "win_rate": 36.64,
+      "net_pnl": 9367.69,
+      "pf": 1.936,
+      "max_dd": -7.28,
+      "final_equity": 19367.69,
+      "return_pct": 93.68,
+      "test": "STOCH_5m_9_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 121,
+      "win_rate": 38.84,
+      "net_pnl": 9232.35,
+      "pf": 1.939,
+      "max_dd": -10.34,
+      "final_equity": 19232.35,
+      "return_pct": 92.32,
+      "test": "STOCH_5m_21_5_k_gt_70_ADX22"
+    },
+    {
+      "trades": 137,
+      "win_rate": 35.77,
+      "net_pnl": 9185.06,
+      "pf": 1.86,
+      "max_dd": -8.04,
+      "final_equity": 19185.06,
+      "return_pct": 91.85,
+      "test": "STOCH_5m_9_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 113,
+      "win_rate": 38.94,
+      "net_pnl": 9126.85,
+      "pf": 2.031,
+      "max_dd": -10.35,
+      "final_equity": 19126.85,
+      "return_pct": 91.27,
+      "test": "STOCH_15m_21_5_k_gt_50_ADX20"
+    },
+    {
+      "trades": 129,
+      "win_rate": 38.76,
+      "net_pnl": 8899.86,
+      "pf": 1.819,
+      "max_dd": -11.69,
+      "final_equity": 18899.86,
+      "return_pct": 89.0,
+      "test": "STOCH_5m_21_5_k_gt_70_ADX20"
+    },
+    {
+      "trades": 109,
+      "win_rate": 38.53,
+      "net_pnl": 8766.81,
+      "pf": 2.036,
+      "max_dd": -11.54,
+      "final_equity": 18766.81,
+      "return_pct": 87.67,
+      "test": "STOCH_15m_21_5_k_gt_50_ADX22"
+    },
+    {
+      "trades": 123,
+      "win_rate": 37.4,
+      "net_pnl": 8736.29,
+      "pf": 1.923,
+      "max_dd": -9.62,
+      "final_equity": 18736.29,
+      "return_pct": 87.36,
+      "test": "STOCH_5m_14_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 162,
+      "win_rate": 35.19,
+      "net_pnl": 8731.07,
+      "pf": 1.64,
+      "max_dd": -13.45,
+      "final_equity": 18731.07,
+      "return_pct": 87.31,
+      "test": "ADX_THRESH_16",
+      "adx": 16
+    },
+    {
+      "trades": 145,
+      "win_rate": 36.55,
+      "net_pnl": 8419.33,
+      "pf": 1.665,
+      "max_dd": -9.23,
+      "final_equity": 18419.33,
+      "return_pct": 84.19,
+      "test": "STOCH_5m_14_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 135,
+      "win_rate": 38.52,
+      "net_pnl": 8294.13,
+      "pf": 1.75,
+      "max_dd": -8.67,
+      "final_equity": 18294.13,
+      "return_pct": 82.94,
+      "test": "STOCH_5m_21_5_k_gt_50_ADX22"
+    },
+    {
+      "trades": 129,
+      "win_rate": 35.66,
+      "net_pnl": 8178.42,
+      "pf": 1.814,
+      "max_dd": -9.62,
+      "final_equity": 18178.42,
+      "return_pct": 81.78,
+      "test": "STOCH_5m_14_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 171,
+      "win_rate": 35.09,
+      "net_pnl": 8084.47,
+      "pf": 1.553,
+      "max_dd": -14.74,
+      "final_equity": 18084.47,
+      "return_pct": 80.84,
+      "test": "ADX_THRESH_None",
+      "adx": null
+    },
+    {
+      "trades": 126,
+      "win_rate": 38.89,
+      "net_pnl": 8082.08,
+      "pf": 1.781,
+      "max_dd": -7.44,
+      "final_equity": 18082.08,
+      "return_pct": 80.82,
+      "test": "STOCH_15m_21_5_k_lt_80_ADX22"
+    },
+    {
+      "trades": 161,
+      "win_rate": 34.78,
+      "net_pnl": 8015.25,
+      "pf": 1.593,
+      "max_dd": -13.45,
+      "final_equity": 18015.25,
+      "return_pct": 80.15,
+      "test": "ADX_THRESH_18",
+      "adx": 18
+    },
+    {
+      "trades": 144,
+      "win_rate": 36.11,
+      "net_pnl": 7904.43,
+      "pf": 1.641,
+      "max_dd": -8.73,
+      "final_equity": 17904.43,
+      "return_pct": 79.04,
+      "test": "ADX_THRESH_22",
+      "adx": 22
+    },
+    {
+      "trades": 141,
+      "win_rate": 36.88,
+      "net_pnl": 7874.71,
+      "pf": 1.698,
+      "max_dd": -9.23,
+      "final_equity": 17874.71,
+      "return_pct": 78.75,
+      "test": "STOCH_5m_14_3_k_gt_60_ADX22"
+    },
+    {
+      "trades": 118,
+      "win_rate": 38.98,
+      "net_pnl": 7861.22,
+      "pf": 1.813,
+      "max_dd": -6.47,
+      "final_equity": 17861.22,
+      "return_pct": 78.61,
+      "test": "STOCH_15m_14_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 114,
+      "win_rate": 38.6,
+      "net_pnl": 7648.18,
+      "pf": 1.779,
+      "max_dd": -11.7,
+      "final_equity": 17648.18,
+      "return_pct": 76.48,
+      "test": "STOCH_15m_9_3_k_gt_60_ADX22"
+    },
+    {
+      "trades": 133,
+      "win_rate": 37.59,
+      "net_pnl": 7644.09,
+      "pf": 1.701,
+      "max_dd": -8.83,
+      "final_equity": 17644.09,
+      "return_pct": 76.44,
+      "test": "STOCH_15m_21_5_k_lt_80_ADX20"
+    },
+    {
+      "trades": 121,
+      "win_rate": 38.84,
+      "net_pnl": 7556.48,
+      "pf": 1.694,
+      "max_dd": -9.85,
+      "final_equity": 17556.48,
+      "return_pct": 75.56,
+      "test": "STOCH_15m_9_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 152,
+      "win_rate": 34.87,
+      "net_pnl": 7470.74,
+      "pf": 1.58,
+      "max_dd": -10.63,
+      "final_equity": 17470.74,
+      "return_pct": 74.71,
+      "test": "ADX_THRESH_20",
+      "adx": 20
+    },
+    {
+      "trades": 153,
+      "win_rate": 35.29,
+      "net_pnl": 7438.01,
+      "pf": 1.553,
+      "max_dd": -10.59,
+      "final_equity": 17438.01,
+      "return_pct": 74.38,
+      "test": "STOCH_5m_14_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 111,
+      "win_rate": 39.64,
+      "net_pnl": 7344.3,
+      "pf": 1.796,
+      "max_dd": -7.59,
+      "final_equity": 17344.3,
+      "return_pct": 73.44,
+      "test": "STOCH_15m_14_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 142,
+      "win_rate": 37.32,
+      "net_pnl": 7319.49,
+      "pf": 1.624,
+      "max_dd": -10.04,
+      "final_equity": 17319.49,
+      "return_pct": 73.19,
+      "test": "STOCH_5m_21_5_k_gt_50_ADX20"
+    },
+    {
+      "trades": 137,
+      "win_rate": 37.23,
+      "net_pnl": 7190.05,
+      "pf": 1.666,
+      "max_dd": -10.61,
+      "final_equity": 17190.05,
+      "return_pct": 71.9,
+      "test": "STOCH_5m_9_3_k_gt_70_ADX22"
+    }
+  ],
+  "top_by_pf_filtered": [
+    {
+      "trades": 88,
+      "win_rate": 35.23,
+      "net_pnl": 6132.22,
+      "pf": 2.09,
+      "max_dd": -10.2,
+      "final_equity": 16132.22,
+      "return_pct": 61.32,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 109,
+      "win_rate": 38.53,
+      "net_pnl": 8766.81,
+      "pf": 2.036,
+      "max_dd": -11.54,
+      "final_equity": 18766.81,
+      "return_pct": 87.67,
+      "test": "STOCH_15m_21_5_k_gt_50_ADX22"
+    },
+    {
+      "trades": 113,
+      "win_rate": 38.94,
+      "net_pnl": 9126.85,
+      "pf": 2.031,
+      "max_dd": -10.35,
+      "final_equity": 19126.85,
+      "return_pct": 91.27,
+      "test": "STOCH_15m_21_5_k_gt_50_ADX20"
+    },
+    {
+      "trades": 96,
+      "win_rate": 35.42,
+      "net_pnl": 6226.74,
+      "pf": 2.013,
+      "max_dd": -9.47,
+      "final_equity": 16226.74,
+      "return_pct": 62.27,
+      "test": "CONFLUENCE_Safe_Pullback_Sniper_ADX22"
+    },
+    {
+      "trades": 93,
+      "win_rate": 37.63,
+      "net_pnl": 6747.65,
+      "pf": 1.999,
+      "max_dd": -7.75,
+      "final_equity": 16747.65,
+      "return_pct": 67.48,
+      "test": "CONFLUENCE_5m_MACD_slope_and_Stoch_gt_50_ADX22"
+    },
+    {
+      "trades": 106,
+      "win_rate": 33.96,
+      "net_pnl": 6247.36,
+      "pf": 1.975,
+      "max_dd": -8.83,
+      "final_equity": 16247.36,
+      "return_pct": 62.47,
+      "test": "CONFLUENCE_Stoch21_5_and_MACD_slope_ADX22"
+    },
+    {
+      "trades": 121,
+      "win_rate": 38.84,
+      "net_pnl": 9232.35,
+      "pf": 1.939,
+      "max_dd": -10.34,
+      "final_equity": 19232.35,
+      "return_pct": 92.32,
+      "test": "STOCH_5m_21_5_k_gt_70_ADX22"
+    },
+    {
+      "trades": 131,
+      "win_rate": 36.64,
+      "net_pnl": 9367.69,
+      "pf": 1.936,
+      "max_dd": -7.28,
+      "final_equity": 19367.69,
+      "return_pct": 93.68,
+      "test": "STOCH_5m_9_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 98,
+      "win_rate": 36.73,
+      "net_pnl": 6049.28,
+      "pf": 1.925,
+      "max_dd": -8.83,
+      "final_equity": 16049.28,
+      "return_pct": 60.49,
+      "test": "CONFLUENCE_Triple_5m_MACD_RSI_Stoch_ADX22"
+    },
+    {
+      "trades": 123,
+      "win_rate": 37.4,
+      "net_pnl": 8736.29,
+      "pf": 1.923,
+      "max_dd": -9.62,
+      "final_equity": 18736.29,
+      "return_pct": 87.36,
+      "test": "STOCH_5m_14_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 106,
+      "win_rate": 33.96,
+      "net_pnl": 6215.33,
+      "pf": 1.917,
+      "max_dd": -10.83,
+      "final_equity": 16215.33,
+      "return_pct": 62.15,
+      "test": "CONFLUENCE_Safe_Pullback_Sniper_ADX18"
+    },
+    {
+      "trades": 98,
+      "win_rate": 34.69,
+      "net_pnl": 6436.93,
+      "pf": 1.905,
+      "max_dd": -11.7,
+      "final_equity": 16436.93,
+      "return_pct": 64.37,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 103,
+      "win_rate": 37.86,
+      "net_pnl": 7125.92,
+      "pf": 1.875,
+      "max_dd": -10.35,
+      "final_equity": 17125.92,
+      "return_pct": 71.26,
+      "test": "STOCH_15m_9_3_k_gt_70_ADX22"
+    },
+    {
+      "trades": 95,
+      "win_rate": 32.63,
+      "net_pnl": 5417.1,
+      "pf": 1.874,
+      "max_dd": -10.2,
+      "final_equity": 15417.1,
+      "return_pct": 54.17,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 78,
+      "win_rate": 34.62,
+      "net_pnl": 4916.09,
+      "pf": 1.87,
+      "max_dd": -7.43,
+      "final_equity": 14916.09,
+      "return_pct": 49.16,
+      "test": "STOCH_5m_21_5_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 86,
+      "win_rate": 33.72,
+      "net_pnl": 4982.68,
+      "pf": 1.863,
+      "max_dd": -7.43,
+      "final_equity": 14982.68,
+      "return_pct": 49.83,
+      "test": "STOCH_5m_21_5_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 137,
+      "win_rate": 35.77,
+      "net_pnl": 9185.06,
+      "pf": 1.86,
+      "max_dd": -8.04,
+      "final_equity": 19185.06,
+      "return_pct": 91.85,
+      "test": "STOCH_5m_9_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 106,
+      "win_rate": 35.85,
+      "net_pnl": 6629.3,
+      "pf": 1.857,
+      "max_dd": -13.0,
+      "final_equity": 16629.3,
+      "return_pct": 66.29,
+      "test": "CONFLUENCE_5m_MACD_slope_and_Stoch_gt_50_ADX18"
+    },
+    {
+      "trades": 100,
+      "win_rate": 34.0,
+      "net_pnl": 5507.43,
+      "pf": 1.833,
+      "max_dd": -9.47,
+      "final_equity": 15507.43,
+      "return_pct": 55.07,
+      "test": "CONFLUENCE_Safe_Pullback_Sniper_ADX20"
+    },
+    {
+      "trades": 100,
+      "win_rate": 36.0,
+      "net_pnl": 6095.76,
+      "pf": 1.825,
+      "max_dd": -8.96,
+      "final_equity": 16095.76,
+      "return_pct": 60.96,
+      "test": "CONFLUENCE_5m_MACD_slope_and_Stoch_gt_50_ADX20"
+    },
+    {
+      "trades": 118,
+      "win_rate": 33.05,
+      "net_pnl": 6256.0,
+      "pf": 1.82,
+      "max_dd": -8.99,
+      "final_equity": 16256.0,
+      "return_pct": 62.56,
+      "test": "CONFLUENCE_Stoch21_5_and_MACD_slope_ADX18"
+    },
+    {
+      "trades": 129,
+      "win_rate": 38.76,
+      "net_pnl": 8899.86,
+      "pf": 1.819,
+      "max_dd": -11.69,
+      "final_equity": 18899.86,
+      "return_pct": 89.0,
+      "test": "STOCH_5m_21_5_k_gt_70_ADX20"
+    },
+    {
+      "trades": 129,
+      "win_rate": 35.66,
+      "net_pnl": 8178.42,
+      "pf": 1.814,
+      "max_dd": -9.62,
+      "final_equity": 18178.42,
+      "return_pct": 81.78,
+      "test": "STOCH_5m_14_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 118,
+      "win_rate": 38.98,
+      "net_pnl": 7861.22,
+      "pf": 1.813,
+      "max_dd": -6.47,
+      "final_equity": 17861.22,
+      "return_pct": 78.61,
+      "test": "STOCH_15m_14_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 106,
+      "win_rate": 33.96,
+      "net_pnl": 6153.55,
+      "pf": 1.81,
+      "max_dd": -10.15,
+      "final_equity": 16153.55,
+      "return_pct": 61.54,
+      "test": "STOCH_5m_9_3_k_below_d_and_gt_50_ADX22"
+    }
+  ],
+  "all_results": [
+    {
+      "trades": 171,
+      "win_rate": 35.09,
+      "net_pnl": 8084.47,
+      "pf": 1.553,
+      "max_dd": -14.74,
+      "final_equity": 18084.47,
+      "return_pct": 80.84,
+      "test": "ADX_THRESH_None",
+      "adx": null
+    },
+    {
+      "trades": 162,
+      "win_rate": 35.19,
+      "net_pnl": 8731.07,
+      "pf": 1.64,
+      "max_dd": -13.45,
+      "final_equity": 18731.07,
+      "return_pct": 87.31,
+      "test": "ADX_THRESH_16",
+      "adx": 16
+    },
+    {
+      "trades": 161,
+      "win_rate": 34.78,
+      "net_pnl": 8015.25,
+      "pf": 1.593,
+      "max_dd": -13.45,
+      "final_equity": 18015.25,
+      "return_pct": 80.15,
+      "test": "ADX_THRESH_18",
+      "adx": 18
+    },
+    {
+      "trades": 152,
+      "win_rate": 34.87,
+      "net_pnl": 7470.74,
+      "pf": 1.58,
+      "max_dd": -10.63,
+      "final_equity": 17470.74,
+      "return_pct": 74.71,
+      "test": "ADX_THRESH_20",
+      "adx": 20
+    },
+    {
+      "trades": 144,
+      "win_rate": 36.11,
+      "net_pnl": 7904.43,
+      "pf": 1.641,
+      "max_dd": -8.73,
+      "final_equity": 17904.43,
+      "return_pct": 79.04,
+      "test": "ADX_THRESH_22",
+      "adx": 22
+    },
+    {
+      "trades": 135,
+      "win_rate": 35.56,
+      "net_pnl": 6569.17,
+      "pf": 1.586,
+      "max_dd": -8.73,
+      "final_equity": 16569.17,
+      "return_pct": 65.69,
+      "test": "ADX_THRESH_24",
+      "adx": 24
+    },
+    {
+      "trades": 124,
+      "win_rate": 36.29,
+      "net_pnl": 5875.89,
+      "pf": 1.559,
+      "max_dd": -8.73,
+      "final_equity": 15875.89,
+      "return_pct": 58.76,
+      "test": "ADX_THRESH_26",
+      "adx": 26
+    },
+    {
+      "trades": 117,
+      "win_rate": 37.61,
+      "net_pnl": 6295.15,
+      "pf": 1.69,
+      "max_dd": -12.23,
+      "final_equity": 16295.15,
+      "return_pct": 62.95,
+      "test": "ADX_THRESH_28",
+      "adx": 28
+    },
+    {
+      "trades": 129,
+      "win_rate": 35.66,
+      "net_pnl": 8178.42,
+      "pf": 1.814,
+      "max_dd": -9.62,
+      "final_equity": 18178.42,
+      "return_pct": 81.78,
+      "test": "STOCH_5m_14_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 123,
+      "win_rate": 37.4,
+      "net_pnl": 8736.29,
+      "pf": 1.923,
+      "max_dd": -9.62,
+      "final_equity": 18736.29,
+      "return_pct": 87.36,
+      "test": "STOCH_5m_14_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 153,
+      "win_rate": 35.29,
+      "net_pnl": 7438.01,
+      "pf": 1.553,
+      "max_dd": -10.59,
+      "final_equity": 17438.01,
+      "return_pct": 74.38,
+      "test": "STOCH_5m_14_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 145,
+      "win_rate": 36.55,
+      "net_pnl": 8419.33,
+      "pf": 1.665,
+      "max_dd": -9.23,
+      "final_equity": 18419.33,
+      "return_pct": 84.19,
+      "test": "STOCH_5m_14_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 149,
+      "win_rate": 35.57,
+      "net_pnl": 6668.58,
+      "pf": 1.552,
+      "max_dd": -10.59,
+      "final_equity": 16668.58,
+      "return_pct": 66.69,
+      "test": "STOCH_5m_14_3_k_gt_60_ADX20"
+    },
+    {
+      "trades": 141,
+      "win_rate": 36.88,
+      "net_pnl": 7874.71,
+      "pf": 1.698,
+      "max_dd": -9.23,
+      "final_equity": 17874.71,
+      "return_pct": 78.75,
+      "test": "STOCH_5m_14_3_k_gt_60_ADX22"
+    },
+    {
+      "trades": 136,
+      "win_rate": 35.29,
+      "net_pnl": 4962.18,
+      "pf": 1.443,
+      "max_dd": -16.76,
+      "final_equity": 14962.18,
+      "return_pct": 49.62,
+      "test": "STOCH_5m_14_3_k_gt_70_ADX20"
+    },
+    {
+      "trades": 129,
+      "win_rate": 34.88,
+      "net_pnl": 4772.06,
+      "pf": 1.451,
+      "max_dd": -14.21,
+      "final_equity": 14772.06,
+      "return_pct": 47.72,
+      "test": "STOCH_5m_14_3_k_gt_70_ADX22"
+    },
+    {
+      "trades": 105,
+      "win_rate": 32.38,
+      "net_pnl": 5472.69,
+      "pf": 1.703,
+      "max_dd": -11.7,
+      "final_equity": 15472.69,
+      "return_pct": 54.73,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_50_ADX20"
+    },
+    {
+      "trades": 98,
+      "win_rate": 34.69,
+      "net_pnl": 6436.93,
+      "pf": 1.905,
+      "max_dd": -11.7,
+      "final_equity": 16436.93,
+      "return_pct": 64.37,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 95,
+      "win_rate": 32.63,
+      "net_pnl": 5417.1,
+      "pf": 1.874,
+      "max_dd": -10.2,
+      "final_equity": 15417.1,
+      "return_pct": 54.17,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 88,
+      "win_rate": 35.23,
+      "net_pnl": 6132.22,
+      "pf": 2.09,
+      "max_dd": -10.2,
+      "final_equity": 16132.22,
+      "return_pct": 61.32,
+      "test": "STOCH_5m_14_3_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 130,
+      "win_rate": 31.54,
+      "net_pnl": 5103.94,
+      "pf": 1.492,
+      "max_dd": -10.62,
+      "final_equity": 15103.94,
+      "return_pct": 51.04,
+      "test": "STOCH_5m_14_3_k_lt_80_ADX20"
+    },
+    {
+      "trades": 126,
+      "win_rate": 32.54,
+      "net_pnl": 4993.92,
+      "pf": 1.484,
+      "max_dd": -10.62,
+      "final_equity": 14993.92,
+      "return_pct": 49.94,
+      "test": "STOCH_5m_14_3_k_lt_80_ADX22"
+    },
+    {
+      "trades": 120,
+      "win_rate": 32.5,
+      "net_pnl": 4687.41,
+      "pf": 1.538,
+      "max_dd": -8.83,
+      "final_equity": 14687.41,
+      "return_pct": 46.87,
+      "test": "STOCH_5m_21_5_k_below_d_ADX20"
+    },
+    {
+      "trades": 116,
+      "win_rate": 33.62,
+      "net_pnl": 5138.15,
+      "pf": 1.624,
+      "max_dd": -8.83,
+      "final_equity": 15138.15,
+      "return_pct": 51.38,
+      "test": "STOCH_5m_21_5_k_below_d_ADX22"
+    },
+    {
+      "trades": 142,
+      "win_rate": 37.32,
+      "net_pnl": 7319.49,
+      "pf": 1.624,
+      "max_dd": -10.04,
+      "final_equity": 17319.49,
+      "return_pct": 73.19,
+      "test": "STOCH_5m_21_5_k_gt_50_ADX20"
+    },
+    {
+      "trades": 135,
+      "win_rate": 38.52,
+      "net_pnl": 8294.13,
+      "pf": 1.75,
+      "max_dd": -8.67,
+      "final_equity": 18294.13,
+      "return_pct": 82.94,
+      "test": "STOCH_5m_21_5_k_gt_50_ADX22"
+    },
+    {
+      "trades": 134,
+      "win_rate": 35.82,
+      "net_pnl": 5672.55,
+      "pf": 1.53,
+      "max_dd": -14.17,
+      "final_equity": 15672.55,
+      "return_pct": 56.73,
+      "test": "STOCH_5m_21_5_k_gt_60_ADX20"
+    },
+    {
+      "trades": 126,
+      "win_rate": 36.51,
+      "net_pnl": 5921.63,
+      "pf": 1.59,
+      "max_dd": -12.87,
+      "final_equity": 15921.63,
+      "return_pct": 59.22,
+      "test": "STOCH_5m_21_5_k_gt_60_ADX22"
+    },
+    {
+      "trades": 129,
+      "win_rate": 38.76,
+      "net_pnl": 8899.86,
+      "pf": 1.819,
+      "max_dd": -11.69,
+      "final_equity": 18899.86,
+      "return_pct": 89.0,
+      "test": "STOCH_5m_21_5_k_gt_70_ADX20"
+    },
+    {
+      "trades": 121,
+      "win_rate": 38.84,
+      "net_pnl": 9232.35,
+      "pf": 1.939,
+      "max_dd": -10.34,
+      "final_equity": 19232.35,
+      "return_pct": 92.32,
+      "test": "STOCH_5m_21_5_k_gt_70_ADX22"
+    },
+    {
+      "trades": 92,
+      "win_rate": 31.52,
+      "net_pnl": 4103.75,
+      "pf": 1.648,
+      "max_dd": -7.44,
+      "final_equity": 14103.75,
+      "return_pct": 41.04,
+      "test": "STOCH_5m_21_5_k_below_d_and_gt_50_ADX20"
+    },
+    {
+      "trades": 86,
+      "win_rate": 33.72,
+      "net_pnl": 4982.68,
+      "pf": 1.863,
+      "max_dd": -7.43,
+      "final_equity": 14982.68,
+      "return_pct": 49.83,
+      "test": "STOCH_5m_21_5_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 82,
+      "win_rate": 32.93,
+      "net_pnl": 4471.97,
+      "pf": 1.746,
+      "max_dd": -7.43,
+      "final_equity": 14471.97,
+      "return_pct": 44.72,
+      "test": "STOCH_5m_21_5_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 78,
+      "win_rate": 34.62,
+      "net_pnl": 4916.09,
+      "pf": 1.87,
+      "max_dd": -7.43,
+      "final_equity": 14916.09,
+      "return_pct": 49.16,
+      "test": "STOCH_5m_21_5_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 130,
+      "win_rate": 30.77,
+      "net_pnl": 3705.64,
+      "pf": 1.352,
+      "max_dd": -11.97,
+      "final_equity": 13705.64,
+      "return_pct": 37.06,
+      "test": "STOCH_5m_21_5_k_lt_80_ADX20"
+    },
+    {
+      "trades": 125,
+      "win_rate": 32.0,
+      "net_pnl": 4023.36,
+      "pf": 1.39,
+      "max_dd": -9.42,
+      "final_equity": 14023.36,
+      "return_pct": 40.23,
+      "test": "STOCH_5m_21_5_k_lt_80_ADX22"
+    },
+    {
+      "trades": 137,
+      "win_rate": 35.77,
+      "net_pnl": 9185.06,
+      "pf": 1.86,
+      "max_dd": -8.04,
+      "final_equity": 19185.06,
+      "return_pct": 91.85,
+      "test": "STOCH_5m_9_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 131,
+      "win_rate": 36.64,
+      "net_pnl": 9367.69,
+      "pf": 1.936,
+      "max_dd": -7.28,
+      "final_equity": 19367.69,
+      "return_pct": 93.68,
+      "test": "STOCH_5m_9_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 150,
+      "win_rate": 35.33,
+      "net_pnl": 6473.68,
+      "pf": 1.517,
+      "max_dd": -13.27,
+      "final_equity": 16473.68,
+      "return_pct": 64.74,
+      "test": "STOCH_5m_9_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 144,
+      "win_rate": 36.11,
+      "net_pnl": 7139.71,
+      "pf": 1.603,
+      "max_dd": -11.95,
+      "final_equity": 17139.71,
+      "return_pct": 71.4,
+      "test": "STOCH_5m_9_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 147,
+      "win_rate": 36.05,
+      "net_pnl": 6013.15,
+      "pf": 1.515,
+      "max_dd": -13.27,
+      "final_equity": 16013.15,
+      "return_pct": 60.13,
+      "test": "STOCH_5m_9_3_k_gt_60_ADX20"
+    },
+    {
+      "trades": 142,
+      "win_rate": 36.62,
+      "net_pnl": 6660.57,
+      "pf": 1.605,
+      "max_dd": -11.95,
+      "final_equity": 16660.57,
+      "return_pct": 66.61,
+      "test": "STOCH_5m_9_3_k_gt_60_ADX22"
+    },
+    {
+      "trades": 145,
+      "win_rate": 35.86,
+      "net_pnl": 6030.64,
+      "pf": 1.52,
+      "max_dd": -13.04,
+      "final_equity": 16030.64,
+      "return_pct": 60.31,
+      "test": "STOCH_5m_9_3_k_gt_70_ADX20"
+    },
+    {
+      "trades": 137,
+      "win_rate": 37.23,
+      "net_pnl": 7190.05,
+      "pf": 1.666,
+      "max_dd": -10.61,
+      "final_equity": 17190.05,
+      "return_pct": 71.9,
+      "test": "STOCH_5m_9_3_k_gt_70_ADX22"
+    },
+    {
+      "trades": 113,
+      "win_rate": 32.74,
+      "net_pnl": 5761.2,
+      "pf": 1.709,
+      "max_dd": -11.5,
+      "final_equity": 15761.2,
+      "return_pct": 57.61,
+      "test": "STOCH_5m_9_3_k_below_d_and_gt_50_ADX20"
+    },
+    {
+      "trades": 106,
+      "win_rate": 33.96,
+      "net_pnl": 6153.55,
+      "pf": 1.81,
+      "max_dd": -10.15,
+      "final_equity": 16153.55,
+      "return_pct": 61.54,
+      "test": "STOCH_5m_9_3_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 103,
+      "win_rate": 32.04,
+      "net_pnl": 4585.49,
+      "pf": 1.65,
+      "max_dd": -12.13,
+      "final_equity": 14585.49,
+      "return_pct": 45.85,
+      "test": "STOCH_5m_9_3_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 97,
+      "win_rate": 31.96,
+      "net_pnl": 4526.86,
+      "pf": 1.685,
+      "max_dd": -12.19,
+      "final_equity": 14526.86,
+      "return_pct": 45.27,
+      "test": "STOCH_5m_9_3_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 130,
+      "win_rate": 33.08,
+      "net_pnl": 6960.46,
+      "pf": 1.676,
+      "max_dd": -11.96,
+      "final_equity": 16960.46,
+      "return_pct": 69.6,
+      "test": "STOCH_5m_9_3_k_lt_80_ADX20"
+    },
+    {
+      "trades": 126,
+      "win_rate": 34.13,
+      "net_pnl": 6836.91,
+      "pf": 1.669,
+      "max_dd": -11.96,
+      "final_equity": 16836.91,
+      "return_pct": 68.37,
+      "test": "STOCH_5m_9_3_k_lt_80_ADX22"
+    },
+    {
+      "trades": 118,
+      "win_rate": 33.05,
+      "net_pnl": 2921.91,
+      "pf": 1.298,
+      "max_dd": -12.67,
+      "final_equity": 12921.91,
+      "return_pct": 29.22,
+      "test": "STOCH_15m_14_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 113,
+      "win_rate": 34.51,
+      "net_pnl": 3421.03,
+      "pf": 1.368,
+      "max_dd": -11.34,
+      "final_equity": 13421.03,
+      "return_pct": 34.21,
+      "test": "STOCH_15m_14_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 118,
+      "win_rate": 38.98,
+      "net_pnl": 7861.22,
+      "pf": 1.813,
+      "max_dd": -6.47,
+      "final_equity": 17861.22,
+      "return_pct": 78.61,
+      "test": "STOCH_15m_14_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 111,
+      "win_rate": 39.64,
+      "net_pnl": 7344.3,
+      "pf": 1.796,
+      "max_dd": -7.59,
+      "final_equity": 17344.3,
+      "return_pct": 73.44,
+      "test": "STOCH_15m_14_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 108,
+      "win_rate": 34.26,
+      "net_pnl": 4402.05,
+      "pf": 1.5,
+      "max_dd": -12.44,
+      "final_equity": 14402.05,
+      "return_pct": 44.02,
+      "test": "STOCH_15m_14_3_k_gt_60_ADX20"
+    },
+    {
+      "trades": 100,
+      "win_rate": 35.0,
+      "net_pnl": 3983.32,
+      "pf": 1.472,
+      "max_dd": -11.1,
+      "final_equity": 13983.32,
+      "return_pct": 39.83,
+      "test": "STOCH_15m_14_3_k_gt_60_ADX22"
+    },
+    {
+      "trades": 94,
+      "win_rate": 31.91,
+      "net_pnl": 1184.68,
+      "pf": 1.16,
+      "max_dd": -16.02,
+      "final_equity": 11184.68,
+      "return_pct": 11.85,
+      "test": "STOCH_15m_14_3_k_gt_70_ADX20"
+    },
+    {
+      "trades": 89,
+      "win_rate": 31.46,
+      "net_pnl": 1139.72,
+      "pf": 1.161,
+      "max_dd": -14.74,
+      "final_equity": 11139.72,
+      "return_pct": 11.4,
+      "test": "STOCH_15m_14_3_k_gt_70_ADX22"
+    },
+    {
+      "trades": 65,
+      "win_rate": 36.92,
+      "net_pnl": 2833.26,
+      "pf": 1.558,
+      "max_dd": -9.42,
+      "final_equity": 12833.26,
+      "return_pct": 28.33,
+      "test": "STOCH_15m_14_3_k_below_d_and_gt_50_ADX20"
+    },
+    {
+      "trades": 65,
+      "win_rate": 36.92,
+      "net_pnl": 2833.26,
+      "pf": 1.563,
+      "max_dd": -8.67,
+      "final_equity": 12833.26,
+      "return_pct": 28.33,
+      "test": "STOCH_15m_14_3_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 59,
+      "win_rate": 33.9,
+      "net_pnl": 1863.58,
+      "pf": 1.409,
+      "max_dd": -10.62,
+      "final_equity": 11863.58,
+      "return_pct": 18.64,
+      "test": "STOCH_15m_14_3_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 57,
+      "win_rate": 35.09,
+      "net_pnl": 2044.25,
+      "pf": 1.464,
+      "max_dd": -9.26,
+      "final_equity": 12044.25,
+      "return_pct": 20.44,
+      "test": "STOCH_15m_14_3_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 129,
+      "win_rate": 36.43,
+      "net_pnl": 6600.0,
+      "pf": 1.638,
+      "max_dd": -8.83,
+      "final_equity": 16600.0,
+      "return_pct": 66.0,
+      "test": "STOCH_15m_14_3_k_lt_80_ADX20"
+    },
+    {
+      "trades": 124,
+      "win_rate": 37.1,
+      "net_pnl": 6756.89,
+      "pf": 1.673,
+      "max_dd": -7.59,
+      "final_equity": 16756.89,
+      "return_pct": 67.57,
+      "test": "STOCH_15m_14_3_k_lt_80_ADX22"
+    },
+    {
+      "trades": 95,
+      "win_rate": 35.79,
+      "net_pnl": 3514.31,
+      "pf": 1.493,
+      "max_dd": -9.38,
+      "final_equity": 13514.31,
+      "return_pct": 35.14,
+      "test": "STOCH_15m_21_5_k_below_d_ADX20"
+    },
+    {
+      "trades": 90,
+      "win_rate": 36.67,
+      "net_pnl": 3641.6,
+      "pf": 1.537,
+      "max_dd": -10.2,
+      "final_equity": 13641.6,
+      "return_pct": 36.42,
+      "test": "STOCH_15m_21_5_k_below_d_ADX22"
+    },
+    {
+      "trades": 113,
+      "win_rate": 38.94,
+      "net_pnl": 9126.85,
+      "pf": 2.031,
+      "max_dd": -10.35,
+      "final_equity": 19126.85,
+      "return_pct": 91.27,
+      "test": "STOCH_15m_21_5_k_gt_50_ADX20"
+    },
+    {
+      "trades": 109,
+      "win_rate": 38.53,
+      "net_pnl": 8766.81,
+      "pf": 2.036,
+      "max_dd": -11.54,
+      "final_equity": 18766.81,
+      "return_pct": 87.67,
+      "test": "STOCH_15m_21_5_k_gt_50_ADX22"
+    },
+    {
+      "trades": 101,
+      "win_rate": 36.63,
+      "net_pnl": 5962.6,
+      "pf": 1.717,
+      "max_dd": -8.98,
+      "final_equity": 15962.6,
+      "return_pct": 59.63,
+      "test": "STOCH_15m_21_5_k_gt_60_ADX20"
+    },
+    {
+      "trades": 96,
+      "win_rate": 36.46,
+      "net_pnl": 5659.96,
+      "pf": 1.706,
+      "max_dd": -10.08,
+      "final_equity": 15659.96,
+      "return_pct": 56.6,
+      "test": "STOCH_15m_21_5_k_gt_60_ADX22"
+    },
+    {
+      "trades": 80,
+      "win_rate": 30.0,
+      "net_pnl": 1969.53,
+      "pf": 1.303,
+      "max_dd": -18.19,
+      "final_equity": 11969.53,
+      "return_pct": 19.7,
+      "test": "STOCH_15m_21_5_k_gt_70_ADX20"
+    },
+    {
+      "trades": 75,
+      "win_rate": 30.67,
+      "net_pnl": 2267.49,
+      "pf": 1.375,
+      "max_dd": -17.41,
+      "final_equity": 12267.49,
+      "return_pct": 22.67,
+      "test": "STOCH_15m_21_5_k_gt_70_ADX22"
+    },
+    {
+      "trades": 52,
+      "win_rate": 36.54,
+      "net_pnl": 1548.11,
+      "pf": 1.384,
+      "max_dd": -5.87,
+      "final_equity": 11548.11,
+      "return_pct": 15.48,
+      "test": "STOCH_15m_21_5_k_below_d_and_gt_50_ADX20"
+    },
+    {
+      "trades": 50,
+      "win_rate": 38.0,
+      "net_pnl": 1723.97,
+      "pf": 1.444,
+      "max_dd": -5.87,
+      "final_equity": 11723.97,
+      "return_pct": 17.24,
+      "test": "STOCH_15m_21_5_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 34,
+      "win_rate": 32.35,
+      "net_pnl": 891.93,
+      "pf": 1.383,
+      "max_dd": -7.28,
+      "final_equity": 10891.93,
+      "return_pct": 8.92,
+      "test": "STOCH_15m_21_5_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 32,
+      "win_rate": 34.38,
+      "net_pnl": 1057.79,
+      "pf": 1.485,
+      "max_dd": -5.87,
+      "final_equity": 11057.79,
+      "return_pct": 10.58,
+      "test": "STOCH_15m_21_5_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 133,
+      "win_rate": 37.59,
+      "net_pnl": 7644.09,
+      "pf": 1.701,
+      "max_dd": -8.83,
+      "final_equity": 17644.09,
+      "return_pct": 76.44,
+      "test": "STOCH_15m_21_5_k_lt_80_ADX20"
+    },
+    {
+      "trades": 126,
+      "win_rate": 38.89,
+      "net_pnl": 8082.08,
+      "pf": 1.781,
+      "max_dd": -7.44,
+      "final_equity": 18082.08,
+      "return_pct": 80.82,
+      "test": "STOCH_15m_21_5_k_lt_80_ADX22"
+    },
+    {
+      "trades": 119,
+      "win_rate": 32.77,
+      "net_pnl": 3016.41,
+      "pf": 1.3,
+      "max_dd": -12.11,
+      "final_equity": 13016.41,
+      "return_pct": 30.16,
+      "test": "STOCH_15m_9_3_k_below_d_ADX20"
+    },
+    {
+      "trades": 113,
+      "win_rate": 33.63,
+      "net_pnl": 3139.01,
+      "pf": 1.328,
+      "max_dd": -10.98,
+      "final_equity": 13139.01,
+      "return_pct": 31.39,
+      "test": "STOCH_15m_9_3_k_below_d_ADX22"
+    },
+    {
+      "trades": 129,
+      "win_rate": 37.21,
+      "net_pnl": 7049.93,
+      "pf": 1.609,
+      "max_dd": -11.2,
+      "final_equity": 17049.93,
+      "return_pct": 70.5,
+      "test": "STOCH_15m_9_3_k_gt_50_ADX20"
+    },
+    {
+      "trades": 121,
+      "win_rate": 38.84,
+      "net_pnl": 7556.48,
+      "pf": 1.694,
+      "max_dd": -9.85,
+      "final_equity": 17556.48,
+      "return_pct": 75.56,
+      "test": "STOCH_15m_9_3_k_gt_50_ADX22"
+    },
+    {
+      "trades": 122,
+      "win_rate": 36.89,
+      "net_pnl": 7138.99,
+      "pf": 1.677,
+      "max_dd": -13.12,
+      "final_equity": 17138.99,
+      "return_pct": 71.39,
+      "test": "STOCH_15m_9_3_k_gt_60_ADX20"
+    },
+    {
+      "trades": 114,
+      "win_rate": 38.6,
+      "net_pnl": 7648.18,
+      "pf": 1.779,
+      "max_dd": -11.7,
+      "final_equity": 17648.18,
+      "return_pct": 76.48,
+      "test": "STOCH_15m_9_3_k_gt_60_ADX22"
+    },
+    {
+      "trades": 111,
+      "win_rate": 36.04,
+      "net_pnl": 6631.79,
+      "pf": 1.747,
+      "max_dd": -11.69,
+      "final_equity": 16631.79,
+      "return_pct": 66.32,
+      "test": "STOCH_15m_9_3_k_gt_70_ADX20"
+    },
+    {
+      "trades": 103,
+      "win_rate": 37.86,
+      "net_pnl": 7125.92,
+      "pf": 1.875,
+      "max_dd": -10.35,
+      "final_equity": 17125.92,
+      "return_pct": 71.26,
+      "test": "STOCH_15m_9_3_k_gt_70_ADX22"
+    },
+    {
+      "trades": 72,
+      "win_rate": 37.5,
+      "net_pnl": 3413.46,
+      "pf": 1.66,
+      "max_dd": -12.65,
+      "final_equity": 13413.46,
+      "return_pct": 34.13,
+      "test": "STOCH_15m_9_3_k_below_d_and_gt_50_ADX20"
+    },
+    {
+      "trades": 67,
+      "win_rate": 40.3,
+      "net_pnl": 3825.1,
+      "pf": 1.782,
+      "max_dd": -9.97,
+      "final_equity": 13825.1,
+      "return_pct": 38.25,
+      "test": "STOCH_15m_9_3_k_below_d_and_gt_50_ADX22"
+    },
+    {
+      "trades": 58,
+      "win_rate": 36.21,
+      "net_pnl": 2442.42,
+      "pf": 1.576,
+      "max_dd": -13.55,
+      "final_equity": 12442.42,
+      "return_pct": 24.42,
+      "test": "STOCH_15m_9_3_k_below_d_and_gt_60_ADX20"
+    },
+    {
+      "trades": 56,
+      "win_rate": 37.5,
+      "net_pnl": 2631.9,
+      "pf": 1.641,
+      "max_dd": -12.24,
+      "final_equity": 12631.9,
+      "return_pct": 26.32,
+      "test": "STOCH_15m_9_3_k_below_d_and_gt_60_ADX22"
+    },
+    {
+      "trades": 131,
+      "win_rate": 35.11,
+      "net_pnl": 5117.55,
+      "pf": 1.461,
+      "max_dd": -8.83,
+      "final_equity": 15117.55,
+      "return_pct": 51.18,
+      "test": "STOCH_15m_9_3_k_lt_80_ADX20"
+    },
+    {
+      "trades": 126,
+      "win_rate": 35.71,
+      "net_pnl": 5260.43,
+      "pf": 1.486,
+      "max_dd": -8.04,
+      "final_equity": 15260.43,
+      "return_pct": 52.6,
+      "test": "STOCH_15m_9_3_k_lt_80_ADX22"
+    },
+    {
+      "trades": 124,
+      "win_rate": 34.68,
+      "net_pnl": 6257.26,
+      "pf": 1.722,
+      "max_dd": -9.04,
+      "final_equity": 16257.26,
+      "return_pct": 62.57,
+      "test": "MACD_5m_slope_neg_ADX20"
+    },
+    {
+      "trades": 119,
+      "win_rate": 35.29,
+      "net_pnl": 6412.02,
+      "pf": 1.788,
+      "max_dd": -9.11,
+      "final_equity": 16412.02,
+      "return_pct": 64.12,
+      "test": "MACD_5m_slope_neg_ADX22"
+    },
+    {
+      "trades": 93,
+      "win_rate": 35.48,
+      "net_pnl": 3335.62,
+      "pf": 1.421,
+      "max_dd": -8.11,
+      "final_equity": 13335.62,
+      "return_pct": 33.36,
+      "test": "MACD_5m_hist_neg_ADX20"
+    },
+    {
+      "trades": 89,
+      "win_rate": 37.08,
+      "net_pnl": 3744.87,
+      "pf": 1.487,
+      "max_dd": -7.95,
+      "final_equity": 13744.87,
+      "return_pct": 37.45,
+      "test": "MACD_5m_hist_neg_ADX22"
+    },
+    {
+      "trades": 133,
+      "win_rate": 34.59,
+      "net_pnl": 6146.8,
+      "pf": 1.573,
+      "max_dd": -10.2,
+      "final_equity": 16146.8,
+      "return_pct": 61.47,
+      "test": "MACD_5m_slope_neg_or_hist_neg_ADX20"
+    },
+    {
+      "trades": 128,
+      "win_rate": 35.94,
+      "net_pnl": 6273.29,
+      "pf": 1.605,
+      "max_dd": -8.83,
+      "final_equity": 16273.29,
+      "return_pct": 62.73,
+      "test": "MACD_5m_slope_neg_or_hist_neg_ADX22"
+    },
+    {
+      "trades": 71,
+      "win_rate": 32.39,
+      "net_pnl": 2328.15,
+      "pf": 1.415,
+      "max_dd": -14.11,
+      "final_equity": 12328.15,
+      "return_pct": 23.28,
+      "test": "MACD_5m_slope_neg_and_hist_neg_ADX20"
+    },
+    {
+      "trades": 67,
+      "win_rate": 34.33,
+      "net_pnl": 2706.48,
+      "pf": 1.51,
+      "max_dd": -13.27,
+      "final_equity": 12706.48,
+      "return_pct": 27.06,
+      "test": "MACD_5m_slope_neg_and_hist_neg_ADX22"
+    },
+    {
+      "trades": 102,
+      "win_rate": 36.27,
+      "net_pnl": 3415.14,
+      "pf": 1.361,
+      "max_dd": -10.62,
+      "final_equity": 13415.14,
+      "return_pct": 34.15,
+      "test": "MACD_15m_slope_neg_ADX20"
+    },
+    {
+      "trades": 96,
+      "win_rate": 37.5,
+      "net_pnl": 3541.49,
+      "pf": 1.386,
+      "max_dd": -9.48,
+      "final_equity": 13541.49,
+      "return_pct": 35.41,
+      "test": "MACD_15m_slope_neg_ADX22"
+    },
+    {
+      "trades": 101,
+      "win_rate": 25.74,
+      "net_pnl": 649.3,
+      "pf": 1.102,
+      "max_dd": -18.61,
+      "final_equity": 10649.3,
+      "return_pct": 6.49,
+      "test": "MACD_15m_hist_neg_ADX20"
+    },
+    {
+      "trades": 95,
+      "win_rate": 26.32,
+      "net_pnl": 1079.86,
+      "pf": 1.184,
+      "max_dd": -16.11,
+      "final_equity": 11079.86,
+      "return_pct": 10.8,
+      "test": "MACD_15m_hist_neg_ADX22"
+    },
+    {
+      "trades": 128,
+      "win_rate": 33.59,
+      "net_pnl": 3056.41,
+      "pf": 1.286,
+      "max_dd": -10.89,
+      "final_equity": 13056.41,
+      "return_pct": 30.56,
+      "test": "MACD_15m_slope_neg_or_hist_neg_ADX20"
+    },
+    {
+      "trades": 122,
+      "win_rate": 34.43,
+      "net_pnl": 3380.52,
+      "pf": 1.33,
+      "max_dd": -8.83,
+      "final_equity": 13380.52,
+      "return_pct": 33.81,
+      "test": "MACD_15m_slope_neg_or_hist_neg_ADX22"
+    },
+    {
+      "trades": 67,
+      "win_rate": 26.87,
+      "net_pnl": 563.79,
+      "pf": 1.116,
+      "max_dd": -9.02,
+      "final_equity": 10563.79,
+      "return_pct": 5.64,
+      "test": "MACD_15m_slope_neg_and_hist_neg_ADX20"
+    },
+    {
+      "trades": 61,
+      "win_rate": 27.87,
+      "net_pnl": 825.67,
+      "pf": 1.187,
+      "max_dd": -7.62,
+      "final_equity": 10825.67,
+      "return_pct": 8.26,
+      "test": "MACD_15m_slope_neg_and_hist_neg_ADX22"
+    },
+    {
+      "trades": 117,
+      "win_rate": 35.04,
+      "net_pnl": 4851.31,
+      "pf": 1.561,
+      "max_dd": -13.19,
+      "final_equity": 14851.31,
+      "return_pct": 48.51,
+      "test": "CONFLUENCE_5m_RSI_turning_and_Stoch_gt_50_ADX18"
+    },
+    {
+      "trades": 110,
+      "win_rate": 33.64,
+      "net_pnl": 3543.77,
+      "pf": 1.447,
+      "max_dd": -13.19,
+      "final_equity": 13543.77,
+      "return_pct": 35.44,
+      "test": "CONFLUENCE_5m_RSI_turning_and_Stoch_gt_50_ADX20"
+    },
+    {
+      "trades": 104,
+      "win_rate": 34.62,
+      "net_pnl": 3984.69,
+      "pf": 1.537,
+      "max_dd": -10.53,
+      "final_equity": 13984.69,
+      "return_pct": 39.85,
+      "test": "CONFLUENCE_5m_RSI_turning_and_Stoch_gt_50_ADX22"
+    },
+    {
+      "trades": 122,
+      "win_rate": 32.79,
+      "net_pnl": 5828.32,
+      "pf": 1.667,
+      "max_dd": -12.16,
+      "final_equity": 15828.32,
+      "return_pct": 58.28,
+      "test": "CONFLUENCE_5m_RSI_turning_and_Stoch_k_below_d_ADX18"
+    },
+    {
+      "trades": 115,
+      "win_rate": 33.04,
+      "net_pnl": 5603.63,
+      "pf": 1.674,
+      "max_dd": -10.12,
+      "final_equity": 15603.63,
+      "return_pct": 56.04,
+      "test": "CONFLUENCE_5m_RSI_turning_and_Stoch_k_below_d_ADX20"
+    },
+    {
+      "trades": 110,
+      "win_rate": 34.55,
+      "net_pnl": 5841.25,
+      "pf": 1.73,
+      "max_dd": -10.04,
+      "final_equity": 15841.25,
+      "return_pct": 58.41,
+      "test": "CONFLUENCE_5m_RSI_turning_and_Stoch_k_below_d_ADX22"
+    },
+    {
+      "trades": 85,
+      "win_rate": 37.65,
+      "net_pnl": 3543.23,
+      "pf": 1.561,
+      "max_dd": -9.68,
+      "final_equity": 13543.23,
+      "return_pct": 35.43,
+      "test": "CONFLUENCE_15m_RSI_turning_and_Stoch_gt_50_ADX18"
+    },
+    {
+      "trades": 79,
+      "win_rate": 35.44,
+      "net_pnl": 2895.66,
+      "pf": 1.491,
+      "max_dd": -9.68,
+      "final_equity": 12895.66,
+      "return_pct": 28.96,
+      "test": "CONFLUENCE_15m_RSI_turning_and_Stoch_gt_50_ADX20"
+    },
+    {
+      "trades": 78,
+      "win_rate": 34.62,
+      "net_pnl": 2631.74,
+      "pf": 1.454,
+      "max_dd": -9.68,
+      "final_equity": 12631.74,
+      "return_pct": 26.32,
+      "test": "CONFLUENCE_15m_RSI_turning_and_Stoch_gt_50_ADX22"
+    },
+    {
+      "trades": 106,
+      "win_rate": 35.85,
+      "net_pnl": 6629.3,
+      "pf": 1.857,
+      "max_dd": -13.0,
+      "final_equity": 16629.3,
+      "return_pct": 66.29,
+      "test": "CONFLUENCE_5m_MACD_slope_and_Stoch_gt_50_ADX18"
+    },
+    {
+      "trades": 100,
+      "win_rate": 36.0,
+      "net_pnl": 6095.76,
+      "pf": 1.825,
+      "max_dd": -8.96,
+      "final_equity": 16095.76,
+      "return_pct": 60.96,
+      "test": "CONFLUENCE_5m_MACD_slope_and_Stoch_gt_50_ADX20"
+    },
+    {
+      "trades": 93,
+      "win_rate": 37.63,
+      "net_pnl": 6747.65,
+      "pf": 1.999,
+      "max_dd": -7.75,
+      "final_equity": 16747.65,
+      "return_pct": 67.48,
+      "test": "CONFLUENCE_5m_MACD_slope_and_Stoch_gt_50_ADX22"
+    },
+    {
+      "trades": 108,
+      "win_rate": 34.26,
+      "net_pnl": 5472.14,
+      "pf": 1.76,
+      "max_dd": -12.81,
+      "final_equity": 15472.14,
+      "return_pct": 54.72,
+      "test": "CONFLUENCE_Triple_5m_MACD_RSI_Stoch_ADX18"
+    },
+    {
+      "trades": 103,
+      "win_rate": 34.95,
+      "net_pnl": 5337.84,
+      "pf": 1.765,
+      "max_dd": -10.13,
+      "final_equity": 15337.84,
+      "return_pct": 53.38,
+      "test": "CONFLUENCE_Triple_5m_MACD_RSI_Stoch_ADX20"
+    },
+    {
+      "trades": 98,
+      "win_rate": 36.73,
+      "net_pnl": 6049.28,
+      "pf": 1.925,
+      "max_dd": -8.83,
+      "final_equity": 16049.28,
+      "return_pct": 60.49,
+      "test": "CONFLUENCE_Triple_5m_MACD_RSI_Stoch_ADX22"
+    },
+    {
+      "trades": 100,
+      "win_rate": 31.0,
+      "net_pnl": 631.76,
+      "pf": 1.079,
+      "max_dd": -18.37,
+      "final_equity": 10631.76,
+      "return_pct": 6.32,
+      "test": "CONFLUENCE_15m_Stoch_Cross_and_5m_Pullback_ADX18"
+    },
+    {
+      "trades": 95,
+      "win_rate": 31.58,
+      "net_pnl": 1143.88,
+      "pf": 1.149,
+      "max_dd": -13.29,
+      "final_equity": 11143.88,
+      "return_pct": 11.44,
+      "test": "CONFLUENCE_15m_Stoch_Cross_and_5m_Pullback_ADX20"
+    },
+    {
+      "trades": 89,
+      "win_rate": 32.58,
+      "net_pnl": 1684.54,
+      "pf": 1.236,
+      "max_dd": -11.46,
+      "final_equity": 11684.54,
+      "return_pct": 16.85,
+      "test": "CONFLUENCE_15m_Stoch_Cross_and_5m_Pullback_ADX22"
+    },
+    {
+      "trades": 118,
+      "win_rate": 33.05,
+      "net_pnl": 6256.0,
+      "pf": 1.82,
+      "max_dd": -8.99,
+      "final_equity": 16256.0,
+      "return_pct": 62.56,
+      "test": "CONFLUENCE_Stoch21_5_and_MACD_slope_ADX18"
+    },
+    {
+      "trades": 112,
+      "win_rate": 32.14,
+      "net_pnl": 5064.82,
+      "pf": 1.69,
+      "max_dd": -8.83,
+      "final_equity": 15064.82,
+      "return_pct": 50.65,
+      "test": "CONFLUENCE_Stoch21_5_and_MACD_slope_ADX20"
+    },
+    {
+      "trades": 106,
+      "win_rate": 33.96,
+      "net_pnl": 6247.36,
+      "pf": 1.975,
+      "max_dd": -8.83,
+      "final_equity": 16247.36,
+      "return_pct": 62.47,
+      "test": "CONFLUENCE_Stoch21_5_and_MACD_slope_ADX22"
+    },
+    {
+      "trades": 88,
+      "win_rate": 32.95,
+      "net_pnl": 2414.12,
+      "pf": 1.43,
+      "max_dd": -12.87,
+      "final_equity": 12414.12,
+      "return_pct": 24.14,
+      "test": "CONFLUENCE_FastStoch9_3_and_15mMACD_ADX18"
+    },
+    {
+      "trades": 82,
+      "win_rate": 32.93,
+      "net_pnl": 2238.1,
+      "pf": 1.431,
+      "max_dd": -12.87,
+      "final_equity": 12238.1,
+      "return_pct": 22.38,
+      "test": "CONFLUENCE_FastStoch9_3_and_15mMACD_ADX20"
+    },
+    {
+      "trades": 74,
+      "win_rate": 33.78,
+      "net_pnl": 2756.61,
+      "pf": 1.631,
+      "max_dd": -12.87,
+      "final_equity": 12756.61,
+      "return_pct": 27.57,
+      "test": "CONFLUENCE_FastStoch9_3_and_15mMACD_ADX22"
+    },
+    {
+      "trades": 89,
+      "win_rate": 37.08,
+      "net_pnl": 5155.09,
+      "pf": 1.686,
+      "max_dd": -12.46,
+      "final_equity": 15155.09,
+      "return_pct": 51.55,
+      "test": "CONFLUENCE_Overbought_RSI_and_Stoch_Pullback_ADX18"
+    },
+    {
+      "trades": 84,
+      "win_rate": 36.9,
+      "net_pnl": 4939.95,
+      "pf": 1.713,
+      "max_dd": -11.62,
+      "final_equity": 14939.95,
+      "return_pct": 49.4,
+      "test": "CONFLUENCE_Overbought_RSI_and_Stoch_Pullback_ADX20"
+    },
+    {
+      "trades": 79,
+      "win_rate": 36.71,
+      "net_pnl": 4614.03,
+      "pf": 1.709,
+      "max_dd": -11.46,
+      "final_equity": 14614.03,
+      "return_pct": 46.14,
+      "test": "CONFLUENCE_Overbought_RSI_and_Stoch_Pullback_ADX22"
+    },
+    {
+      "trades": 106,
+      "win_rate": 33.96,
+      "net_pnl": 6215.33,
+      "pf": 1.917,
+      "max_dd": -10.83,
+      "final_equity": 16215.33,
+      "return_pct": 62.15,
+      "test": "CONFLUENCE_Safe_Pullback_Sniper_ADX18"
+    },
+    {
+      "trades": 100,
+      "win_rate": 34.0,
+      "net_pnl": 5507.43,
+      "pf": 1.833,
+      "max_dd": -9.47,
+      "final_equity": 15507.43,
+      "return_pct": 55.07,
+      "test": "CONFLUENCE_Safe_Pullback_Sniper_ADX20"
+    },
+    {
+      "trades": 96,
+      "win_rate": 35.42,
+      "net_pnl": 6226.74,
+      "pf": 2.013,
+      "max_dd": -9.47,
+      "final_equity": 16226.74,
+      "return_pct": 62.27,
+      "test": "CONFLUENCE_Safe_Pullback_Sniper_ADX22"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "NO_VOL_FILTER_BASE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_CHANDE_KROLL_15_DIRECTIVE": {
+    "trades_count": 208,
+    "winning_trades": 145,
+    "losing_trades": 63,
+    "win_rate": 69.71,
+    "profit_factor": 1.663,
+    "net_pnl": 20572.11,
+    "ending_capital": 30572.11,
+    "return_pct": 205.72,
+    "max_drawdown": -24.33,
+    "calmar_ratio": 8.46
+  },
+  "DAILY_CHANDE_KROLL_15_DISALLOWED": {
+    "trades_count": 45,
+    "winning_trades": 30,
+    "losing_trades": 15,
+    "win_rate": 66.67,
+    "profit_factor": 1.688,
+    "net_pnl": 3656.06,
+    "ending_capital": 13656.06,
+    "return_pct": 36.56,
+    "max_drawdown": -15.98,
+    "calmar_ratio": 2.29
+  },
+  "DAILY_CHANDE_KROLL_10_TIGHT": {
+    "trades_count": 166,
+    "winning_trades": 115,
+    "losing_trades": 51,
+    "win_rate": 69.28,
+    "profit_factor": 1.511,
+    "net_pnl": 10956.09,
+    "ending_capital": 20956.09,
+    "return_pct": 109.56,
+    "max_drawdown": -31.19,
+    "calmar_ratio": 3.51
+  },
+  "DAILY_CHANDE_KROLL_20_LOOSE": {
+    "trades_count": 235,
+    "winning_trades": 163,
+    "losing_trades": 72,
+    "win_rate": 69.36,
+    "profit_factor": 1.745,
+    "net_pnl": 30447.3,
+    "ending_capital": 40447.3,
+    "return_pct": 304.47,
+    "max_drawdown": -24.36,
+    "calmar_ratio": 12.5
+  },
+  "PURE_CHANDE_KROLL_REPLACE_EMA20": {
+    "trades_count": 210,
+    "winning_trades": 147,
+    "losing_trades": 63,
+    "win_rate": 70.0,
+    "profit_factor": 1.729,
+    "net_pnl": 23514.68,
+    "ending_capital": 33514.68,
+    "return_pct": 235.15,
+    "max_drawdown": -24.33,
+    "calmar_ratio": 9.66
+  },
+  "CONFLUENCE_CHANDE_KROLL_15_AND_HV_LT_80": {
+    "trades_count": 202,
+    "winning_trades": 144,
+    "losing_trades": 58,
+    "win_rate": 71.29,
+    "profit_factor": 1.771,
+    "net_pnl": 26469.48,
+    "ending_capital": 36469.48,
+    "return_pct": 264.69,
+    "max_drawdown": -24.33,
+    "calmar_ratio": 10.88
+  },
+  "CONFLUENCE_CHANDE_KROLL_20_AND_HV_LT_80": {
+    "trades_count": 217,
+    "winning_trades": 156,
+    "losing_trades": 61,
+    "win_rate": 71.89,
+    "profit_factor": 1.894,
+    "net_pnl": 41603.52,
+    "ending_capital": 51603.52,
+    "return_pct": 416.04,
+    "max_drawdown": -21.69,
+    "calmar_ratio": 19.18
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "monte_carlo_kst_cross_zero_10000_runs": {
+    "1.0x": {
+      "trades": 5,
+      "median_max_dd": 0.0,
+      "mean_max_dd": 0.0,
+      "p90_max_dd": 0.0,
+      "p95_max_dd": 0.0,
+      "p99_max_dd": 0.0,
+      "worst_max_dd": 0.0,
+      "prob_breach_10pct_dd": 0.0,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 10761.14,
+      "p5_final_equity": 10761.14,
+      "p95_final_equity": 10761.14,
+      "tier_name": "1.0x Spot Safe"
+    },
+    "2.5x": {
+      "trades": 5,
+      "median_max_dd": 0.0,
+      "mean_max_dd": 0.0,
+      "p90_max_dd": 0.0,
+      "p95_max_dd": 0.0,
+      "p99_max_dd": 0.0,
+      "worst_max_dd": 0.0,
+      "prob_breach_10pct_dd": 0.0,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 11981.44,
+      "p5_final_equity": 11981.44,
+      "p95_final_equity": 11981.44,
+      "tier_name": "2.5x Prop Conservative"
+    },
+    "3.0x": {
+      "trades": 5,
+      "median_max_dd": 0.0,
+      "mean_max_dd": 0.0,
+      "p90_max_dd": 0.0,
+      "p95_max_dd": 0.0,
+      "p99_max_dd": 0.0,
+      "worst_max_dd": 0.0,
+      "prob_breach_10pct_dd": 0.0,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 12409.97,
+      "p5_final_equity": 12409.97,
+      "p95_final_equity": 12409.97,
+      "tier_name": "3.0x Apex Champion"
+    },
+    "5.0x": {
+      "trades": 5,
+      "median_max_dd": 0.0,
+      "mean_max_dd": 0.0,
+      "p90_max_dd": 0.0,
+      "p95_max_dd": 0.0,
+      "p99_max_dd": 0.0,
+      "worst_max_dd": 0.0,
+      "prob_breach_10pct_dd": 0.0,
+      "prob_breach_15pct_dd": 0.0,
+      "prob_ruin_50pct": 0.0,
+      "median_final_equity": 14238.36,
+      "p5_final_equity": 14238.36,
+      "p95_final_equity": 14238.36,
+      "tier_name": "5.0x Max Strike"
+    }
+  },
+  "model": "5m KST Cross Below Zero Line (PR-114, 100% WR)",
+  "total_trades": 5,
+  "timestamp": "2026-11-24T13:27:02.879299+00:00"
+}

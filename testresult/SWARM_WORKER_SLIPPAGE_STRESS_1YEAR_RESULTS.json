@@ -1,0 +1,183 @@
+{
+  "slippage_stress_analysis": {
+    "1.0x": [
+      {
+        "slippage_bps": 0.0,
+        "slippage_pct": 0.0,
+        "trades": 127,
+        "win_rate": 56.69,
+        "profit_factor": 1.344,
+        "net_profit": 1133.24,
+        "return_pct": 11.33,
+        "max_drawdown_pct": -4.14,
+        "calmar_ratio": 2.74
+      },
+      {
+        "slippage_bps": 2.0,
+        "slippage_pct": 0.02,
+        "trades": 126,
+        "win_rate": 52.38,
+        "profit_factor": 1.307,
+        "net_profit": 1086.81,
+        "return_pct": 10.87,
+        "max_drawdown_pct": -5.3,
+        "calmar_ratio": 2.05
+      },
+      {
+        "slippage_bps": 5.0,
+        "slippage_pct": 0.05,
+        "trades": 124,
+        "win_rate": 38.71,
+        "profit_factor": 0.944,
+        "net_profit": -219.24,
+        "return_pct": -2.19,
+        "max_drawdown_pct": -7.65,
+        "calmar_ratio": -0.29
+      },
+      {
+        "slippage_bps": 10.0,
+        "slippage_pct": 0.1,
+        "trades": 123,
+        "win_rate": 34.15,
+        "profit_factor": 0.774,
+        "net_profit": -989.41,
+        "return_pct": -9.89,
+        "max_drawdown_pct": -13.4,
+        "calmar_ratio": -0.74
+      },
+      {
+        "slippage_bps": 20.0,
+        "slippage_pct": 0.2,
+        "trades": 125,
+        "win_rate": 26.4,
+        "profit_factor": 0.403,
+        "net_profit": -3254.17,
+        "return_pct": -32.54,
+        "max_drawdown_pct": -34.14,
+        "calmar_ratio": -0.95
+      }
+    ],
+    "2.5x": [
+      {
+        "slippage_bps": 0.0,
+        "slippage_pct": 0.0,
+        "trades": 127,
+        "win_rate": 56.69,
+        "profit_factor": 1.313,
+        "net_profit": 2735.52,
+        "return_pct": 27.36,
+        "max_drawdown_pct": -10.24,
+        "calmar_ratio": 2.67
+      },
+      {
+        "slippage_bps": 2.0,
+        "slippage_pct": 0.02,
+        "trades": 126,
+        "win_rate": 52.38,
+        "profit_factor": 1.276,
+        "net_profit": 2594.96,
+        "return_pct": 25.95,
+        "max_drawdown_pct": -13.01,
+        "calmar_ratio": 1.99
+      },
+      {
+        "slippage_bps": 5.0,
+        "slippage_pct": 0.05,
+        "trades": 124,
+        "win_rate": 38.71,
+        "profit_factor": 0.939,
+        "net_profit": -593.7,
+        "return_pct": -5.94,
+        "max_drawdown_pct": -18.45,
+        "calmar_ratio": -0.32
+      },
+      {
+        "slippage_bps": 10.0,
+        "slippage_pct": 0.1,
+        "trades": 123,
+        "win_rate": 34.15,
+        "profit_factor": 0.743,
+        "net_profit": -2506.03,
+        "return_pct": -25.06,
+        "max_drawdown_pct": -30.07,
+        "calmar_ratio": -0.83
+      },
+      {
+        "slippage_bps": 20.0,
+        "slippage_pct": 0.2,
+        "trades": 125,
+        "win_rate": 26.4,
+        "profit_factor": 0.376,
+        "net_profit": -6299.73,
+        "return_pct": -63.0,
+        "max_drawdown_pct": -64.49,
+        "calmar_ratio": -0.98
+      }
+    ],
+    "3.0x": [
+      {
+        "slippage_bps": 0.0,
+        "slippage_pct": 0.0,
+        "trades": 127,
+        "win_rate": 56.69,
+        "profit_factor": 1.304,
+        "net_profit": 3261.32,
+        "return_pct": 32.61,
+        "max_drawdown_pct": -12.22,
+        "calmar_ratio": 2.67
+      },
+      {
+        "slippage_bps": 2.0,
+        "slippage_pct": 0.02,
+        "trades": 126,
+        "win_rate": 52.38,
+        "profit_factor": 1.268,
+        "net_profit": 3093.63,
+        "return_pct": 30.94,
+        "max_drawdown_pct": -15.47,
+        "calmar_ratio": 2.0
+      },
+      {
+        "slippage_bps": 5.0,
+        "slippage_pct": 0.05,
+        "trades": 124,
+        "win_rate": 38.71,
+        "profit_factor": 0.936,
+        "net_profit": -742.41,
+        "return_pct": -7.42,
+        "max_drawdown_pct": -21.81,
+        "calmar_ratio": -0.34
+      },
+      {
+        "slippage_bps": 10.0,
+        "slippage_pct": 0.1,
+        "trades": 123,
+        "win_rate": 34.15,
+        "profit_factor": 0.738,
+        "net_profit": -2961.66,
+        "return_pct": -29.62,
+        "max_drawdown_pct": -34.86,
+        "calmar_ratio": -0.85
+      },
+      {
+        "slippage_bps": 20.0,
+        "slippage_pct": 0.2,
+        "trades": 125,
+        "win_rate": 26.4,
+        "profit_factor": 0.368,
+        "net_profit": -6978.9,
+        "return_pct": -69.79,
+        "max_drawdown_pct": -71.18,
+        "calmar_ratio": -0.98
+      }
+    ]
+  },
+  "tested_slippage_levels_bps": [
+    0.0,
+    2.0,
+    5.0,
+    10.0,
+    20.0
+  ],
+  "timestamp": "2026-11-24T05:38:15.690312"
+}

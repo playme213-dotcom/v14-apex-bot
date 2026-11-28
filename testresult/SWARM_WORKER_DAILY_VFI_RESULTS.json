@@ -1,0 +1,110 @@
+{
+  "PR068_BENCHMARK_CLOSE_HV_LT_80": {
+    "trades_count": 226,
+    "winning_trades": 164,
+    "losing_trades": 62,
+    "win_rate": 72.57,
+    "profit_factor": 1.896,
+    "net_pnl": 45166.11,
+    "ending_capital": 55166.11,
+    "return_pct": 451.66,
+    "max_drawdown": -22.5,
+    "calmar_ratio": 20.07
+  },
+  "NO_VOL_FILTER_BASE": {
+    "trades_count": 252,
+    "winning_trades": 175,
+    "losing_trades": 77,
+    "win_rate": 69.44,
+    "profit_factor": 1.735,
+    "net_pnl": 33263.69,
+    "ending_capital": 43263.69,
+    "return_pct": 332.64,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 13.68
+  },
+  "DAILY_VFI_LE_POS_5_DIRECTIVE": {
+    "trades_count": 244,
+    "winning_trades": 167,
+    "losing_trades": 77,
+    "win_rate": 68.44,
+    "profit_factor": 1.631,
+    "net_pnl": 24322.54,
+    "ending_capital": 34322.54,
+    "return_pct": 243.23,
+    "max_drawdown": -29.31,
+    "calmar_ratio": 8.3
+  },
+  "DAILY_VFI_GT_POS_5_DISALLOWED": {
+    "trades_count": 11,
+    "winning_trades": 10,
+    "losing_trades": 1,
+    "win_rate": 90.91,
+    "profit_factor": 9.007,
+    "net_pnl": 2802.46,
+    "ending_capital": 12802.46,
+    "return_pct": 28.02,
+    "max_drawdown": -3.5,
+    "calmar_ratio": 8.01
+  },
+  "DAILY_VFI_LE_0": {
+    "trades_count": 220,
+    "winning_trades": 149,
+    "losing_trades": 71,
+    "win_rate": 67.73,
+    "profit_factor": 1.389,
+    "net_pnl": 11149.86,
+    "ending_capital": 21149.86,
+    "return_pct": 111.5,
+    "max_drawdown": -31.3,
+    "calmar_ratio": 3.56
+  },
+  "DAILY_VFI_LE_NEG_5": {
+    "trades_count": 212,
+    "winning_trades": 147,
+    "losing_trades": 65,
+    "win_rate": 69.34,
+    "profit_factor": 1.535,
+    "net_pnl": 16099.06,
+    "ending_capital": 26099.06,
+    "return_pct": 160.99,
+    "max_drawdown": -24.32,
+    "calmar_ratio": 6.62
+  },
+  "DAILY_VFI_LE_POS_10": {
+    "trades_count": 245,
+    "winning_trades": 168,
+    "losing_trades": 77,
+    "win_rate": 68.57,
+    "profit_factor": 1.643,
+    "net_pnl": 25811.81,
+    "ending_capital": 35811.81,
+    "return_pct": 258.12,
+    "max_drawdown": -29.31,
+    "calmar_ratio": 8.81
+  },
+  "CONFLUENCE_VFI_LE_POS_5_AND_HV_LT_80": {
+    "trades_count": 218,
+    "winning_trades": 156,
+    "losing_trades": 62,
+    "win_rate": 71.56,
+    "profit_factor": 1.801,
+    "net_pnl": 33765.13,
+    "ending_capital": 43765.13,
+    "return_pct": 337.65,
+    "max_drawdown": -29.31,
+    "calmar_ratio": 11.52
+  },
+  "CONFLUENCE_VFI_LE_0_AND_HV_LT_80": {
+    "trades_count": 194,
+    "winning_trades": 138,
+    "losing_trades": 56,
+    "win_rate": 71.13,
+    "profit_factor": 1.574,
+    "net_pnl": 16968.47,
+    "ending_capital": 26968.47,
+    "return_pct": 169.68,
+    "max_drawdown": -31.3,
+    "calmar_ratio": 5.42
+  }
+}
