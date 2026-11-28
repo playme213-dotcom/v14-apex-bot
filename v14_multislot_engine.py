@@ -767,23 +767,14 @@ class V14MultiSlotPortfolioEngine:
         if not self.macro_pass:
             return
 
-        # Microstructure Pullback Gate: requires price to be in upper 0.8% of recent 60m range (high liquidity bounce)
-        min_pullback_high = lookback_high * 0.992 if not pd.isna(lookback_high) else 0.0
-        cur_1m_high = df_1m["high"].iloc[-1]
-        
-        # Diagnostic notification if signals are in STRIKE zone but awaiting 1m pullback touch
-        strike_signals = [k for k, s in self.slots.items() if not s.in_position and 0.0 <= s.proximity_pct <= 90.0]
-        if strike_signals and cur_1m_high < min_pullback_high:
-            dash_logger.info(f"⏳ [PULLBACK GATE] Signals in Strike Zone ({', '.join(strike_signals)}) awaiting 1m bounce: High ${cur_1m_high:.2f} < ${min_pullback_high:.2f} (Need +${min_pullback_high - cur_1m_high:.2f})")
-            return
-
-        if pd.isna(lookback_high) or cur_1m_high < min_pullback_high:
-            return
+        # Dynamic Stop Reference Anchor: Use recent 15m high if 60m lookback is too distant
+        recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
+        anchor_high = lookback_high if not pd.isna(lookback_high) else recent_15m_high
 
         # Check for Scale-In triggers on active Stage 1 positions first:
         for k, s in self.slots.items():
             if s.in_position and s.scale_stage == 1 and 50.0 <= s.proximity_pct <= 90.0:
-                await self.scale_in_slot(k, current_price, lookback_high)
+                await self.scale_in_slot(k, current_price, anchor_high)
 
         # 1. Collect all valid candidates triggering in this cycle
         candidates = []
@@ -817,9 +808,9 @@ class V14MultiSlotPortfolioEngine:
 
         for slot_key in candidates:
             if not self.slots[slot_key].in_position:
-                await self.allocate_and_enter(slot_key, current_price, lookback_high, assigned_budget_pct=shared_budget_pct)
+                await self.allocate_and_enter(slot_key, current_price, anchor_high, assigned_budget_pct=shared_budget_pct)
             elif self.slots[slot_key].scale_stage == 1 and self.slots[slot_key].proximity_pct >= 50.0:
-                await self.scale_in_slot(slot_key, current_price, lookback_high)
+                await self.scale_in_slot(slot_key, current_price, anchor_high)
 
     async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
         """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
@@ -908,10 +899,11 @@ class V14MultiSlotPortfolioEngine:
         else:
             dash_logger.info(f"⚡ [BATCH BUDGET ALLOCATION] Signal {slot_key} assigned {assigned_budget_pct*100:.1f}% partial share of portfolio.")
 
-        sl_price = round(lookback_high + 0.25 * self.macro_atr_1h, 2)
-        sl_dist = sl_price - current_price
-        if sl_dist < 0.20 or sl_dist > 2.00:
-            return
+        # Dynamic Stop Loss Anchor: clamp SL distance between 0.20 and 1.50 * 1H ATR to ensure tight protection
+        raw_sl_dist = lookback_high - current_price + (0.25 * self.macro_atr_1h)
+        safe_sl_dist = round(max(0.25, min(raw_sl_dist, 1.25 * self.macro_atr_1h)), 2)
+        sl_price = round(current_price + safe_sl_dist, 2)
+        sl_dist = safe_sl_dist
 
         # 2-STAGE SCALE-IN ARCHITECTURE:
         # If proximity is 0% to 50%: Enter with 1x PROBE size (unleveraged safe scout).
