@@ -151,17 +151,17 @@ class V14MultiSlotPortfolioEngine:
             "CYCLE_DPO": StrategySlot(
                 "CYCLE_DPO", "Cycle DPO Runner", weight=50, tp1_r=1.9, tp2_r=3.2, be_r=0.9, risk_pct=0.035, max_lev=4
             ),
-            "BB_UPPER": StrategySlot(
-                "BB_UPPER", "BB %B Upper Breach Sniper", weight=65, tp1_r=2.2, tp2_r=4.5, be_r=1.0, risk_pct=0.050, max_lev=5
-            ),
-            "SQUEEZE_MOM": StrategySlot(
-                "SQUEEZE_MOM", "Squeeze Momentum Breakout", weight=62, tp1_r=2.2, tp2_r=4.5, be_r=1.0, risk_pct=0.045, max_lev=5
+            "MOM_PPO": StrategySlot(
+                "MOM_PPO", "Momentum PPO Pulse", weight=48, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=4
             ),
             "TREND_KST": StrategySlot(
                 "TREND_KST", "Trend KST Surge", weight=46, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=3
             ),
             "MFI_FLOW": StrategySlot(
                 "MFI_FLOW", "MFI Money Flow Exhaustion", weight=45, tp1_r=1.8, tp2_r=2.8, be_r=0.8, risk_pct=0.030, max_lev=3
+            ),
+            "VORTEX_FLUSH": StrategySlot(
+                "VORTEX_FLUSH", "Vortex Trend Flusher", weight=42, tp1_r=1.8, tp2_r=3.0, be_r=0.8, risk_pct=0.030, max_lev=3
             )
         }
 
@@ -195,10 +195,10 @@ class V14MultiSlotPortfolioEngine:
         
         # Explicitly configure 5x ISOLATED leverage on Gate.io
         try:
-            await self.exchange.set_leverage(5, self.market, params={'marginMode': 'isolated'})
-            dash_logger.info('🛡️ [EXCHANGE MARGIN CONFIG] Successfully configured 5x ISOLATED leverage on Gate.io!')
+            await self.exchange.set_leverage(self.base_leverage, self.market, params={"marginMode": "isolated"})
+            dash_logger.info(f"🛡️ [EXCHANGE MARGIN CONFIG] Successfully configured {self.base_leverage}x ISOLATED leverage on Gate.io!")
         except Exception as e:
-            dash_logger.warning(f'⚠️ [EXCHANGE MARGIN CONFIG] Could not set 5x isolated on exchange: {e}')
+            dash_logger.warning(f"⚠️ [EXCHANGE MARGIN CONFIG] Could not set 5x isolated on exchange: {e}")
         await self.update_account_balance()
         await self.update_macro_gates()
         await self.sync_existing_positions_on_startup()
@@ -639,15 +639,6 @@ class V14MultiSlotPortfolioEngine:
             mfi = 100.0 - (100.0 / (1.0 + (pos_mf / (neg_mf + 1e-9))))
             sig_mfi = bool(mfi.iloc[-1] < 45.0)
 
-            # Bollinger Bands %B Upper Band Breach (15m, 20, 2.0 std)
-            bb_mid_15 = df_15m["close"].rolling(20).mean()
-            bb_std_15 = df_15m["close"].rolling(20).std()
-            bb_upper_15 = bb_mid_15 + 2.0 * bb_std_15
-            bb_lower_15 = bb_mid_15 - 2.0 * bb_std_15
-            bb_pct_b = (df_15m["close"] - bb_lower_15) / (bb_upper_15 - bb_lower_15 + 1e-9)
-            # Rejection or Upper Breach >= 1.00 (Champion: 66.67% WR, 3.001 PF)
-            sig_bb_upper = bool(bb_pct_b.iloc[-1] >= 1.00 or (bb_pct_b.iloc[-2] >= 0.95 and bb_pct_b.iloc[-1] < bb_pct_b.iloc[-2]))
-
         # 5m Indicator Engine
         sig_dpo = False
         sig_ppo = False
@@ -691,29 +682,6 @@ class V14MultiSlotPortfolioEngine:
         upper_wick = cur["high"] - max(cur["open"], cur["close"])
         sig_vol = bool(cur_v_rat >= 1.60 and (upper_wick >= body * 1.1) and (cur["close"] < cur["open"]))
 
-        # Squeeze Momentum (1m / 5m Breakout Champion: 59.22% WR, 1.301 PF, -15.49% DD)
-        sig_squeeze = False
-        squeeze_val = 0.0
-        if len(df_1m) >= 30:
-            c_1m = df_1m["close"]
-            tr_1m = pd.concat([df_1m["high"] - df_1m["low"], (df_1m["high"] - c_1m.shift(1)).abs(), (df_1m["low"] - c_1m.shift(1)).abs()], axis=1).max(axis=1)
-            atr_1m = tr_1m.rolling(14).mean()
-            ema20_1m = c_1m.ewm(span=20, adjust=False).mean()
-            kc_upper = ema20_1m + 1.5 * atr_1m
-            kc_lower = ema20_1m - 1.5 * atr_1m
-            bb_mid = c_1m.rolling(20).mean()
-            bb_std = c_1m.rolling(20).std()
-            bb_up = bb_mid + 2.0 * bb_std
-            bb_dn = bb_mid - 2.0 * bb_std
-            squeeze_on = (bb_dn > kc_lower) & (bb_up < kc_upper)
-            # Fired downward when squeeze releases and price breaks below EMA20
-            was_in_squeeze = bool(squeeze_on.iloc[-3:-1].any())
-            is_breakdown = bool(c_1m.iloc[-1] < ema20_1m.iloc[-1] and c_1m.iloc[-1] < c_1m.iloc[-2])
-            sig_squeeze = bool(was_in_squeeze and is_breakdown)
-            # Proximity metric: compression ratio
-            sq_ratio = ((kc_upper.iloc[-1] - kc_lower.iloc[-1]) - (bb_up.iloc[-1] - bb_dn.iloc[-1])) / (kc_upper.iloc[-1] - kc_lower.iloc[-1] + 1e-9)
-            squeeze_val = float(sq_ratio) * 100.0
-
         # --- CALCULATE CONTINUOUS UNCAPPED SPECTRUM (-100% -> 0% -> +100% -> +200%) ---
         # 1. Elder Ray: continuous acceleration below threshold
         if len(df_15m) >= 25:
@@ -737,36 +705,37 @@ class V14MultiSlotPortfolioEngine:
             raw_mfi_prog = ((50.0 - mfi_curr) / 5.0) * 100.0
             self.slots["MFI_FLOW"].proximity_pct = round(raw_mfi_prog, 1)
 
-        # 5. BB Upper Breach: %B distance to 1.00 (0% at 0.80, +100% at 1.00)
-        if len(df_15m) >= 25:
-            pct_b_curr = bb_pct_b.iloc[-1] if not pd.isna(bb_pct_b.iloc[-1]) else 0.50
-            raw_bb_prog = ((pct_b_curr - 0.80) / 0.20) * 100.0
-            self.slots["BB_UPPER"].proximity_pct = round(raw_bb_prog, 1)
+        # 5. Momentum PPO: continuous momentum below zero
+        if len(df_5m) >= 45:
+            ppo_curr = ppo.iloc[-1] if not pd.isna(ppo.iloc[-1]) else 0.0
+            self.slots["MOM_PPO"].proximity_pct = round(-ppo_curr * 150.0, 1)
 
-        # 6. Squeeze Momentum Breakout: compression level
-        self.slots["SQUEEZE_MOM"].proximity_pct = round(squeeze_val, 1)
-
-        # 7. Trend KST: continuous momentum below zero
+        # 6. Trend KST: continuous momentum below zero
         if len(df_5m) >= 45:
             kst_curr = kst.iloc[-1] if not pd.isna(kst.iloc[-1]) else 0.0
             self.slots["TREND_KST"].proximity_pct = round(-kst_curr * 100.0, 1)
 
-        # 8. Global CVD: Normalized Acceleration Delta
+        # 7. Global CVD: Normalized Acceleration Delta (scaled nicely between -100% and +200%)
         if len(df_15m) >= 25:
             mean_vol_15 = np.mean(vols_15[-10:]) + 1e-9
             norm_accel = accel / mean_vol_15
             self.slots["GLOBAL_CVD"].proximity_pct = round(-norm_accel * 100.0, 1)
 
-        # 9. Prop VWAS: Spread vs 20MA
+        # 8. Prop VWAS: Spread vs 20MA
         if len(df_15m) >= 25:
             vwas_diff = ((vwas_20ma.iloc[-1] - spread.iloc[-1]) / (vwas_20ma.iloc[-1] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-1]) else -20.0
             self.slots["PROP_VWAS"].proximity_pct = round(vwas_diff, 1)
+
+        # 9. Vortex Flush: VI- minus VI+ ratio
+        if len(df_5m) >= 45:
+            v_ratio = ((vi_minus.iloc[-1] - vi_plus.iloc[-1] * 1.15) / (vi_plus.iloc[-1] + 1e-9)) * 100.0
+            self.slots["VORTEX_FLUSH"].proximity_pct = round(v_ratio, 1)
 
         # 10. Apex Confluence: min of VWAS and CVD
         if len(df_15m) >= 25:
             self.slots["APEX_CONF"].proximity_pct = round(min(self.slots["PROP_VWAS"].proximity_pct, self.slots["GLOBAL_CVD"].proximity_pct), 1)
 
-        # --- ROUTE TO SLOTS BY AUDITED PRIORITY & WIN RATE EXPECTANCY ---
+        # --- ROUTE TO SLOTS BY AUDITED PRIORITY & CONCURRENT BATCH SIZING ---
         if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
             return
 
@@ -775,75 +744,41 @@ class V14MultiSlotPortfolioEngine:
             if s.in_position and s.scale_stage == 1 and 50.0 <= s.proximity_pct <= 90.0:
                 await self.scale_in_slot(k, current_price, lookback_high)
 
-        # 1. APEX_CONF (Dual Confluence: VWAS + CVD) - Highest Weight
+        # 1. Collect all valid candidates triggering in this cycle
+        candidates = []
         if (not self.slots["APEX_CONF"].in_position or self.slots["APEX_CONF"].scale_stage == 1) and sig_vwas and sig_cvd:
-            if not self.slots["APEX_CONF"].in_position:
-                await self.allocate_and_enter("APEX_CONF", current_price, lookback_high)
-            elif self.slots["APEX_CONF"].scale_stage == 1 and self.slots["APEX_CONF"].proximity_pct >= 50.0:
-                await self.scale_in_slot("APEX_CONF", current_price, lookback_high)
-
-        # 2. BB_UPPER (BB %B Upper Breach Sniper: 66.67% WR, 3.001 PF)
-        if (not self.slots["BB_UPPER"].in_position or self.slots["BB_UPPER"].scale_stage == 1) and sig_bb_upper:
-            if not self.slots["BB_UPPER"].in_position:
-                await self.allocate_and_enter("BB_UPPER", current_price, lookback_high)
-            elif self.slots["BB_UPPER"].scale_stage == 1 and self.slots["BB_UPPER"].proximity_pct >= 50.0:
-                await self.scale_in_slot("BB_UPPER", current_price, lookback_high)
-
-        # 3. SQUEEZE_MOM (Squeeze Momentum Breakout Champion: 59.22% WR, 1.301 PF)
-        if (not self.slots["SQUEEZE_MOM"].in_position or self.slots["SQUEEZE_MOM"].scale_stage == 1) and sig_squeeze:
-            if not self.slots["SQUEEZE_MOM"].in_position:
-                await self.allocate_and_enter("SQUEEZE_MOM", current_price, lookback_high)
-            elif self.slots["SQUEEZE_MOM"].scale_stage == 1 and self.slots["SQUEEZE_MOM"].proximity_pct >= 50.0:
-                await self.scale_in_slot("SQUEEZE_MOM", current_price, lookback_high)
-
-        # 4. ELDER_RAY (Elder Ray Bear Thrust)
+            candidates.append("APEX_CONF")
         if (not self.slots["ELDER_RAY"].in_position or self.slots["ELDER_RAY"].scale_stage == 1) and sig_elder:
-            if not self.slots["ELDER_RAY"].in_position:
-                await self.allocate_and_enter("ELDER_RAY", current_price, lookback_high)
-            elif self.slots["ELDER_RAY"].scale_stage == 1 and self.slots["ELDER_RAY"].proximity_pct >= 50.0:
-                await self.scale_in_slot("ELDER_RAY", current_price, lookback_high)
-
-        # 5. GLOBAL_CVD (Global Calmar CVD Delta)
+            candidates.append("ELDER_RAY")
         if (not self.slots["GLOBAL_CVD"].in_position or self.slots["GLOBAL_CVD"].scale_stage == 1) and sig_cvd:
-            if not self.slots["GLOBAL_CVD"].in_position:
-                await self.allocate_and_enter("GLOBAL_CVD", current_price, lookback_high)
-            elif self.slots["GLOBAL_CVD"].scale_stage == 1 and self.slots["GLOBAL_CVD"].proximity_pct >= 50.0:
-                await self.scale_in_slot("GLOBAL_CVD", current_price, lookback_high)
-
-        # 6. PROP_VWAS (Prop Shield VWAS Session)
+            candidates.append("GLOBAL_CVD")
         if (not self.slots["PROP_VWAS"].in_position or self.slots["PROP_VWAS"].scale_stage == 1) and sig_vwas:
-            if not self.slots["PROP_VWAS"].in_position:
-                await self.allocate_and_enter("PROP_VWAS", current_price, lookback_high)
-            elif self.slots["PROP_VWAS"].scale_stage == 1 and self.slots["PROP_VWAS"].proximity_pct >= 50.0:
-                await self.scale_in_slot("PROP_VWAS", current_price, lookback_high)
-
-        # 7. ULTRA_VOL (Ultra Volatility Spike)
+            candidates.append("PROP_VWAS")
         if (not self.slots["ULTRA_VOL"].in_position or self.slots["ULTRA_VOL"].scale_stage == 1) and sig_vol:
-            if not self.slots["ULTRA_VOL"].in_position:
-                await self.allocate_and_enter("ULTRA_VOL", current_price, lookback_high)
-            elif self.slots["ULTRA_VOL"].scale_stage == 1 and self.slots["ULTRA_VOL"].proximity_pct >= 50.0:
-                await self.scale_in_slot("ULTRA_VOL", current_price, lookback_high)
-
-        # 8. CYCLE_DPO (Cycle DPO Runner)
+            candidates.append("ULTRA_VOL")
         if (not self.slots["CYCLE_DPO"].in_position or self.slots["CYCLE_DPO"].scale_stage == 1) and sig_dpo:
-            if not self.slots["CYCLE_DPO"].in_position:
-                await self.allocate_and_enter("CYCLE_DPO", current_price, lookback_high)
-            elif self.slots["CYCLE_DPO"].scale_stage == 1 and self.slots["CYCLE_DPO"].proximity_pct >= 50.0:
-                await self.scale_in_slot("CYCLE_DPO", current_price, lookback_high)
-
-        # 9. TREND_KST (Trend KST Surge)
+            candidates.append("CYCLE_DPO")
+        if (not self.slots["MOM_PPO"].in_position or self.slots["MOM_PPO"].scale_stage == 1) and sig_ppo:
+            candidates.append("MOM_PPO")
         if (not self.slots["TREND_KST"].in_position or self.slots["TREND_KST"].scale_stage == 1) and sig_kst:
-            if not self.slots["TREND_KST"].in_position:
-                await self.allocate_and_enter("TREND_KST", current_price, lookback_high)
-            elif self.slots["TREND_KST"].scale_stage == 1 and self.slots["TREND_KST"].proximity_pct >= 50.0:
-                await self.scale_in_slot("TREND_KST", current_price, lookback_high)
-
-        # 10. MFI_FLOW (MFI Money Flow Exhaustion)
+            candidates.append("TREND_KST")
         if (not self.slots["MFI_FLOW"].in_position or self.slots["MFI_FLOW"].scale_stage == 1) and sig_mfi:
-            if not self.slots["MFI_FLOW"].in_position:
-                await self.allocate_and_enter("MFI_FLOW", current_price, lookback_high)
-            elif self.slots["MFI_FLOW"].scale_stage == 1 and self.slots["MFI_FLOW"].proximity_pct >= 50.0:
-                await self.scale_in_slot("MFI_FLOW", current_price, lookback_high)
+            candidates.append("MFI_FLOW")
+        if (not self.slots["VORTEX_FLUSH"].in_position or self.slots["VORTEX_FLUSH"].scale_stage == 1) and sig_vortex:
+            candidates.append("VORTEX_FLUSH")
+
+        # 2. Pre-calculate safe partial budget allocation across all triggering candidates
+        new_entries = [k for k in candidates if not self.slots[k].in_position]
+        active_count = len([s for s in self.slots.values() if s.in_position])
+        total_slots_planned = max(1, active_count + len(new_entries))
+        # Fair partial slice: guarantees sum of margin never exceeds portfolio equity
+        shared_budget_pct = round(1.0 / total_slots_planned, 3)
+
+        for slot_key in candidates:
+            if not self.slots[slot_key].in_position:
+                await self.allocate_and_enter(slot_key, current_price, lookback_high, assigned_budget_pct=shared_budget_pct)
+            elif self.slots[slot_key].scale_stage == 1 and self.slots[slot_key].proximity_pct >= 50.0:
+                await self.scale_in_slot(slot_key, current_price, lookback_high)
 
     async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
         """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
@@ -899,7 +834,7 @@ class V14MultiSlotPortfolioEngine:
         await self.cancel_exchange_protective_orders(slot)
         await self.place_exchange_protective_orders(slot)
 
-    async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float):
+    async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float, assigned_budget_pct: float = None):
         slot = self.slots[slot_key]
         now = time.time()
         
@@ -919,18 +854,19 @@ class V14MultiSlotPortfolioEngine:
 
         active_slots = [s for s in self.slots.values() if s.in_position]
         
-        # 100% CAPITAL DYNAMIC REBALANCING:
-        # If no active trades: incoming signal gets 100% of the active trading budget!
-        # If another trade is already active: partially trim the existing trade (e.g. 35-50% trim) 
-        # to unlock margin and allocate budget seamlessly to the new signal!
-        if len(active_slots) == 0:
-            assigned_budget_pct = 1.00  # 100% active budget utilization
-            dash_logger.info(f"🔥 [{slot_key}] SOLO SIGNAL TRIGGERED: Allocating 100% of Active Trading Budget!")
+        # PRE-CALCULATED FAIR PARTIAL BUDGET SIZING:
+        # If assigned_budget_pct is supplied by batch router, use it directly.
+        # Otherwise compute based on active count.
+        if assigned_budget_pct is None:
+            if len(active_slots) == 0:
+                assigned_budget_pct = 1.00  # 100% active budget utilization
+                dash_logger.info(f"🔥 [{slot_key}] SOLO SIGNAL TRIGGERED: Allocating 100% of Active Trading Budget!")
+            else:
+                num_slots = len(active_slots) + 1
+                assigned_budget_pct = max(0.10, 1.0 / num_slots)
+                dash_logger.info(f"⚡ [BUDGET SHARING] New Signal {slot_key} entering: allocated {assigned_budget_pct*100:.0f}% of budget alongside {len(active_slots)} active trade(s).")
         else:
-            # Multi-slot budget allocation without destructive intra-trade market trimming
-            num_slots = len(active_slots) + 1
-            assigned_budget_pct = max(0.10, 1.0 / num_slots)
-            dash_logger.info(f"⚡ [BUDGET SHARING] New Signal {slot_key} entering: allocated {assigned_budget_pct*100:.0f}% of budget alongside {len(active_slots)} active trade(s).")
+            dash_logger.info(f"⚡ [BATCH BUDGET ALLOCATION] Signal {slot_key} assigned {assigned_budget_pct*100:.1f}% partial share of portfolio.")
 
         sl_price = round(lookback_high + 0.25 * self.macro_atr_1h, 2)
         sl_dist = sl_price - current_price

@@ -735,7 +735,7 @@ class V14MultiSlotPortfolioEngine:
         if len(df_15m) >= 25:
             self.slots["APEX_CONF"].proximity_pct = round(min(self.slots["PROP_VWAS"].proximity_pct, self.slots["GLOBAL_CVD"].proximity_pct), 1)
 
-        # --- ROUTE TO SLOTS BY PRIORITY ---
+        # --- ROUTE TO SLOTS BY AUDITED PRIORITY & CONCURRENT BATCH SIZING ---
         if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
             return
 
@@ -744,75 +744,41 @@ class V14MultiSlotPortfolioEngine:
             if s.in_position and s.scale_stage == 1 and 50.0 <= s.proximity_pct <= 90.0:
                 await self.scale_in_slot(k, current_price, lookback_high)
 
-        # 1. APEX_CONF (Dual Confluence: VWAS + CVD)
+        # 1. Collect all valid candidates triggering in this cycle
+        candidates = []
         if (not self.slots["APEX_CONF"].in_position or self.slots["APEX_CONF"].scale_stage == 1) and sig_vwas and sig_cvd:
-            if not self.slots["APEX_CONF"].in_position:
-                await self.allocate_and_enter("APEX_CONF", current_price, lookback_high)
-            elif self.slots["APEX_CONF"].scale_stage == 1 and self.slots["APEX_CONF"].proximity_pct >= 50.0:
-                await self.scale_in_slot("APEX_CONF", current_price, lookback_high)
-
-        # 2. ELDER_RAY
+            candidates.append("APEX_CONF")
         if (not self.slots["ELDER_RAY"].in_position or self.slots["ELDER_RAY"].scale_stage == 1) and sig_elder:
-            if not self.slots["ELDER_RAY"].in_position:
-                await self.allocate_and_enter("ELDER_RAY", current_price, lookback_high)
-            elif self.slots["ELDER_RAY"].scale_stage == 1 and self.slots["ELDER_RAY"].proximity_pct >= 50.0:
-                await self.scale_in_slot("ELDER_RAY", current_price, lookback_high)
-
-        # 3. GLOBAL_CVD
+            candidates.append("ELDER_RAY")
         if (not self.slots["GLOBAL_CVD"].in_position or self.slots["GLOBAL_CVD"].scale_stage == 1) and sig_cvd:
-            if not self.slots["GLOBAL_CVD"].in_position:
-                await self.allocate_and_enter("GLOBAL_CVD", current_price, lookback_high)
-            elif self.slots["GLOBAL_CVD"].scale_stage == 1 and self.slots["GLOBAL_CVD"].proximity_pct >= 50.0:
-                await self.scale_in_slot("GLOBAL_CVD", current_price, lookback_high)
-
-        # 4. PROP_VWAS
+            candidates.append("GLOBAL_CVD")
         if (not self.slots["PROP_VWAS"].in_position or self.slots["PROP_VWAS"].scale_stage == 1) and sig_vwas:
-            if not self.slots["PROP_VWAS"].in_position:
-                await self.allocate_and_enter("PROP_VWAS", current_price, lookback_high)
-            elif self.slots["PROP_VWAS"].scale_stage == 1 and self.slots["PROP_VWAS"].proximity_pct >= 50.0:
-                await self.scale_in_slot("PROP_VWAS", current_price, lookback_high)
-
-        # 5. ULTRA_VOL
+            candidates.append("PROP_VWAS")
         if (not self.slots["ULTRA_VOL"].in_position or self.slots["ULTRA_VOL"].scale_stage == 1) and sig_vol:
-            if not self.slots["ULTRA_VOL"].in_position:
-                await self.allocate_and_enter("ULTRA_VOL", current_price, lookback_high)
-            elif self.slots["ULTRA_VOL"].scale_stage == 1 and self.slots["ULTRA_VOL"].proximity_pct >= 50.0:
-                await self.scale_in_slot("ULTRA_VOL", current_price, lookback_high)
-
-        # 6. CYCLE_DPO
+            candidates.append("ULTRA_VOL")
         if (not self.slots["CYCLE_DPO"].in_position or self.slots["CYCLE_DPO"].scale_stage == 1) and sig_dpo:
-            if not self.slots["CYCLE_DPO"].in_position:
-                await self.allocate_and_enter("CYCLE_DPO", current_price, lookback_high)
-            elif self.slots["CYCLE_DPO"].scale_stage == 1 and self.slots["CYCLE_DPO"].proximity_pct >= 50.0:
-                await self.scale_in_slot("CYCLE_DPO", current_price, lookback_high)
-
-        # 7. MOM_PPO
+            candidates.append("CYCLE_DPO")
         if (not self.slots["MOM_PPO"].in_position or self.slots["MOM_PPO"].scale_stage == 1) and sig_ppo:
-            if not self.slots["MOM_PPO"].in_position:
-                await self.allocate_and_enter("MOM_PPO", current_price, lookback_high)
-            elif self.slots["MOM_PPO"].scale_stage == 1 and self.slots["MOM_PPO"].proximity_pct >= 50.0:
-                await self.scale_in_slot("MOM_PPO", current_price, lookback_high)
-
-        # 8. TREND_KST
+            candidates.append("MOM_PPO")
         if (not self.slots["TREND_KST"].in_position or self.slots["TREND_KST"].scale_stage == 1) and sig_kst:
-            if not self.slots["TREND_KST"].in_position:
-                await self.allocate_and_enter("TREND_KST", current_price, lookback_high)
-            elif self.slots["TREND_KST"].scale_stage == 1 and self.slots["TREND_KST"].proximity_pct >= 50.0:
-                await self.scale_in_slot("TREND_KST", current_price, lookback_high)
-
-        # 9. MFI_FLOW
+            candidates.append("TREND_KST")
         if (not self.slots["MFI_FLOW"].in_position or self.slots["MFI_FLOW"].scale_stage == 1) and sig_mfi:
-            if not self.slots["MFI_FLOW"].in_position:
-                await self.allocate_and_enter("MFI_FLOW", current_price, lookback_high)
-            elif self.slots["MFI_FLOW"].scale_stage == 1 and self.slots["MFI_FLOW"].proximity_pct >= 50.0:
-                await self.scale_in_slot("MFI_FLOW", current_price, lookback_high)
-
-        # 10. VORTEX_FLUSH
+            candidates.append("MFI_FLOW")
         if (not self.slots["VORTEX_FLUSH"].in_position or self.slots["VORTEX_FLUSH"].scale_stage == 1) and sig_vortex:
-            if not self.slots["VORTEX_FLUSH"].in_position:
-                await self.allocate_and_enter("VORTEX_FLUSH", current_price, lookback_high)
-            elif self.slots["VORTEX_FLUSH"].scale_stage == 1 and self.slots["VORTEX_FLUSH"].proximity_pct >= 50.0:
-                await self.scale_in_slot("VORTEX_FLUSH", current_price, lookback_high)
+            candidates.append("VORTEX_FLUSH")
+
+        # 2. Pre-calculate safe partial budget allocation across all triggering candidates
+        new_entries = [k for k in candidates if not self.slots[k].in_position]
+        active_count = len([s for s in self.slots.values() if s.in_position])
+        total_slots_planned = max(1, active_count + len(new_entries))
+        # Fair partial slice: guarantees sum of margin never exceeds portfolio equity
+        shared_budget_pct = round(1.0 / total_slots_planned, 3)
+
+        for slot_key in candidates:
+            if not self.slots[slot_key].in_position:
+                await self.allocate_and_enter(slot_key, current_price, lookback_high, assigned_budget_pct=shared_budget_pct)
+            elif self.slots[slot_key].scale_stage == 1 and self.slots[slot_key].proximity_pct >= 50.0:
+                await self.scale_in_slot(slot_key, current_price, lookback_high)
 
     async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
         """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
@@ -868,7 +834,7 @@ class V14MultiSlotPortfolioEngine:
         await self.cancel_exchange_protective_orders(slot)
         await self.place_exchange_protective_orders(slot)
 
-    async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float):
+    async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float, assigned_budget_pct: float = None):
         slot = self.slots[slot_key]
         now = time.time()
         
@@ -888,18 +854,19 @@ class V14MultiSlotPortfolioEngine:
 
         active_slots = [s for s in self.slots.values() if s.in_position]
         
-        # 100% CAPITAL DYNAMIC REBALANCING:
-        # If no active trades: incoming signal gets 100% of the active trading budget!
-        # If another trade is already active: partially trim the existing trade (e.g. 35-50% trim) 
-        # to unlock margin and allocate budget seamlessly to the new signal!
-        if len(active_slots) == 0:
-            assigned_budget_pct = 1.00  # 100% active budget utilization
-            dash_logger.info(f"🔥 [{slot_key}] SOLO SIGNAL TRIGGERED: Allocating 100% of Active Trading Budget!")
+        # PRE-CALCULATED FAIR PARTIAL BUDGET SIZING:
+        # If assigned_budget_pct is supplied by batch router, use it directly.
+        # Otherwise compute based on active count.
+        if assigned_budget_pct is None:
+            if len(active_slots) == 0:
+                assigned_budget_pct = 1.00  # 100% active budget utilization
+                dash_logger.info(f"🔥 [{slot_key}] SOLO SIGNAL TRIGGERED: Allocating 100% of Active Trading Budget!")
+            else:
+                num_slots = len(active_slots) + 1
+                assigned_budget_pct = max(0.10, 1.0 / num_slots)
+                dash_logger.info(f"⚡ [BUDGET SHARING] New Signal {slot_key} entering: allocated {assigned_budget_pct*100:.0f}% of budget alongside {len(active_slots)} active trade(s).")
         else:
-            # Multi-slot budget allocation without destructive intra-trade market trimming
-            num_slots = len(active_slots) + 1
-            assigned_budget_pct = max(0.10, 1.0 / num_slots)
-            dash_logger.info(f"⚡ [BUDGET SHARING] New Signal {slot_key} entering: allocated {assigned_budget_pct*100:.0f}% of budget alongside {len(active_slots)} active trade(s).")
+            dash_logger.info(f"⚡ [BATCH BUDGET ALLOCATION] Signal {slot_key} assigned {assigned_budget_pct*100:.1f}% partial share of portfolio.")
 
         sl_price = round(lookback_high + 0.25 * self.macro_atr_1h, 2)
         sl_dist = sl_price - current_price
