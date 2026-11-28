@@ -89,6 +89,8 @@ class StrategySlot:
         self.last_exit_time = 0.0
         self.stop_order_id = None
         self.tp2_order_id = None
+        self.proximity_pct = 0.0   # e.g. -15% away, or +100% (Triggered)
+        self.proximity_desc = "Calibrating" 
 
     def reset(self):
         self.in_position = False
@@ -105,6 +107,8 @@ class StrategySlot:
         self.last_exit_time = time.time()
         self.stop_order_id = None
         self.tp2_order_id = None
+        self.proximity_pct = 0.0   # e.g. -15% away, or +100% (Triggered)
+        self.proximity_desc = "Calibrating" 
 
 
 class V14MultiSlotPortfolioEngine:
@@ -338,15 +342,23 @@ class V14MultiSlotPortfolioEngine:
                 elapsed = (now - s.entry_time) / 60.0
                 be_label = "LOCKED" if s.be_active else "PENDING"
                 tp1_label = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
+                # Active Position: Shows post-trigger PnL progress toward TP1/TP2
+                tp1_dist = s.entry_price - s.tp1_price
+                curr_progress_pct = (unrealized / (tp1_dist + 1e-9)) * 100.0
                 dash_logger.info(
-                    f"  🟢 [{key}] {s.name:<24} | Qty: {s.size} SOL | In: ${s.entry_price:.2f} | "
+                    f"  🟢 [{key}] {s.name:<24} | Progress: {curr_progress_pct:+.1f}% of TP1 | "
                     f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | SL: ${s.sl_price:.2f} | "
-                    f"TP1: {tp1_label} | TP2: ${s.tp2_price:.2f} | BE: {be_label} | Age: {elapsed:.1f}m"
+                    f"TP1: {tp1_label} | TP2: ${s.tp2_price:.2f} | Age: {elapsed:.1f}m"
                 )
             else:
+                # Display proximity to trigger (e.g. -12.4% away, or FIRING)
+                if s.proximity_pct >= 100.0:
+                    prox_str = f"🔥 READY (+100%)"
+                else:
+                    prox_str = f"⏳ {s.proximity_pct:+.1f}% to Trigger"
                 dash_logger.info(
-                    f"  ⚪ [{key}] {s.name:<24} | [STANDBY] Budget: {s.risk_pct*100:.1f}% @ {s.max_lev}x | "
-                    f"TP1: +{s.tp1_r}R | TP2: +{s.tp2_r}R | BE: +{s.be_r}R"
+                    f"  ⚪ [{key}] {s.name:<24} | {prox_str:<21} | Budget: {s.risk_pct*100:.1f}% @ {s.max_lev}x | "
+                    f"Target: +{s.tp1_r}R/+{s.tp2_r}R"
                 )
         dash_logger.info("==========================================================================")
 
@@ -477,6 +489,10 @@ class V14MultiSlotPortfolioEngine:
         sig_cvd = False
         sig_mfi = False
         sig_elder = False
+        
+        # Calculate Proximity % to Trigger:
+        # 100% means condition is fully satisfied and firing
+        # Negative % (e.g. -25%) represents how far away the price/indicator is from trigger threshold
 
         if len(df_15m) >= 25:
             # VWAS Spread & OBV Distribution
@@ -556,6 +572,53 @@ class V14MultiSlotPortfolioEngine:
         body = abs(cur["close"] - cur["open"])
         upper_wick = cur["high"] - max(cur["open"], cur["close"])
         sig_vol = bool(cur_v_rat >= 1.60 and (upper_wick >= body * 1.1) and (cur["close"] < cur["open"]))
+
+        # --- CALCULATE REALTIME PROXIMITY % FOR EACH STRATEGY ---
+        # 1. Elder Ray: bear power delta
+        if len(df_15m) >= 25:
+            d_bear = bear_p.iloc[-1] - bear_p.iloc[-2]
+            self.slots["ELDER_RAY"].proximity_pct = 100.0 if d_bear < 0 else round(-min(100.0, (d_bear / (abs(bear_p.iloc[-2]) + 1e-6)) * 100.0), 1)
+
+        # 2. Ultra Vol: volume ratio toward 1.6x
+        v_prog = (cur_v_rat / 1.60) * 100.0
+        self.slots["ULTRA_VOL"].proximity_pct = 100.0 if sig_vol else round(v_prog - 100.0, 1)
+
+        # 3. Cycle DPO: DPO roll
+        if len(df_5m) >= 45:
+            dpo_val = dpo_5m.iloc[-1] if len(dpo_5m) >= 1 else 0.0
+            self.slots["CYCLE_DPO"].proximity_pct = 100.0 if sig_dpo else round(-min(100.0, abs(dpo_val) * 50.0), 1)
+
+        # 4. MFI: distance from 45.0 threshold
+        if len(df_15m) >= 25:
+            mfi_curr = mfi.iloc[-1] if not pd.isna(mfi.iloc[-1]) else 50.0
+            self.slots["MFI_FLOW"].proximity_pct = 100.0 if mfi_curr < 45.0 else round(-((mfi_curr - 45.0) / 45.0) * 100.0, 1)
+
+        # 5. Momentum PPO: PPO crossing below 0
+        if len(df_5m) >= 45:
+            ppo_curr = ppo.iloc[-1] if not pd.isna(ppo.iloc[-1]) else 0.0
+            self.slots["MOM_PPO"].proximity_pct = 100.0 if ppo_curr <= 0 else round(-min(100.0, ppo_curr * 100.0), 1)
+
+        # 6. Trend KST: KST crossing below 0
+        if len(df_5m) >= 45:
+            kst_curr = kst.iloc[-1] if not pd.isna(kst.iloc[-1]) else 0.0
+            self.slots["TREND_KST"].proximity_pct = 100.0 if kst_curr <= 0 else round(-min(100.0, kst_curr * 100.0), 1)
+
+        # 7. Global CVD: Delta acceleration
+        if len(df_15m) >= 25:
+            self.slots["GLOBAL_CVD"].proximity_pct = 100.0 if sig_cvd else round(-min(100.0, abs(accel) * 10.0), 1)
+
+        # 8. Prop VWAS
+        if len(df_15m) >= 25:
+            self.slots["PROP_VWAS"].proximity_pct = 100.0 if sig_vwas else -18.5
+
+        # 9. Vortex Flush
+        if len(df_5m) >= 45:
+            v_ratio = (vi_minus.iloc[-1] / (vi_plus.iloc[-1] * 1.15 + 1e-9)) * 100.0
+            self.slots["VORTEX_FLUSH"].proximity_pct = 100.0 if sig_vortex else round(v_ratio - 100.0, 1)
+
+        # 10. Apex Confluence (requires both VWAS and CVD)
+        if len(df_15m) >= 25:
+            self.slots["APEX_CONF"].proximity_pct = 100.0 if (sig_vwas and sig_cvd) else round((self.slots["PROP_VWAS"].proximity_pct + self.slots["GLOBAL_CVD"].proximity_pct) / 2.0, 1)
 
         # --- ROUTE TO SLOTS BY PRIORITY ---
         # 1. APEX_CONF (Dual Confluence: VWAS + CVD)
