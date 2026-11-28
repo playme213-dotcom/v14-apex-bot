@@ -253,8 +253,10 @@ class V14MultiSlotPortfolioEngine:
                 primary_slot.entry_price = entry_price
                 primary_slot.size = contracts
                 primary_slot.entry_time = time.time()
-                primary_slot.sl_price = round(entry_price + (0.25 * self.macro_atr_1h + 0.40), 2)
-                primary_slot.sl_dist = primary_slot.sl_price - entry_price
+                # Ensure adopted position has full 1.2x 1H ATR ($0.60+) safe breathing room
+                safe_sl_dist = round(max(0.60, 1.2 * self.macro_atr_1h), 2)
+                primary_slot.sl_price = round(entry_price + safe_sl_dist, 2)
+                primary_slot.sl_dist = safe_sl_dist
                 primary_slot.tp1_price = round(entry_price - (primary_slot.tp1_r * primary_slot.sl_dist), 2)
                 primary_slot.tp2_price = round(entry_price - (primary_slot.tp2_r * primary_slot.sl_dist), 2)
                 
