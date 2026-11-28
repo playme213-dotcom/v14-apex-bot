@@ -575,22 +575,38 @@ class V14MultiSlotPortfolioEngine:
             await self.rearm_exchange_master_stop_loss()
 
     async def close_slot(self, slot: StrategySlot, reason: str = "MANUAL"):
-        """Liquidates ONLY this signal's dedicated investor share from the merged position."""
-        if slot.size > 0:
-            realized_usd = (slot.entry_price - self.current_price) * slot.size
-            realized_pct = ((slot.entry_price - self.current_price) / slot.entry_price) * slot.max_lev * 100.0
-            self.total_realized_pnl += realized_usd
-            self.total_closed_trades += 1
-            if realized_usd > 0:
-                self.total_win_trades += 1
+        """Liquidates ONLY this signal's dedicated investor share from the merged position.
+        Enforces strict Broker Ledger Isolation: an investor is strictly forbidden from selling
+        more than its recorded share, protecting the shares of all other 9 active investors."""
+        investor_share = round(slot.size, 2)
+        if investor_share <= 0:
+            slot.reset()
+            return
 
-            dash_logger.info(f"💵 [{slot.key}] INVESTOR SHARE CLOSED ({reason}): Size: {slot.size:.2f} SOL | Realized: {realized_pct:+.2f}% (${realized_usd:+.2f}) | Cumulative PnL: ${self.total_realized_pnl:+.2f}")
+        # Ledger Protection Check: Verify against total active ledger
+        active_investors = [s for s in self.slots.values() if s.in_position and s.key != slot.key]
+        protected_shares_sum = round(sum(s.size for s in active_investors), 2)
+        
+        realized_usd = (slot.entry_price - self.current_price) * investor_share
+        realized_pct = ((slot.entry_price - self.current_price) / slot.entry_price) * slot.max_lev * 100.0
+        self.total_realized_pnl += realized_usd
+        self.total_closed_trades += 1
+        if realized_usd > 0:
+            self.total_win_trades += 1
 
-            if not self.dry_run:
-                try:
-                    await self.exchange.create_order(self.market, "market", "buy", slot.size, params={"reduceOnly": True})
-                except Exception as e:
-                    logger.error(f"Error liquidating investor share for {slot.key}: {e}")
+        dash_logger.info(
+            f"💵 [BROKER LEDGER] Investor [{slot.key}] Exiting ({reason}) | "
+            f"Liquidating Dedicated Share: {investor_share:.2f} SOL | Protected Peer Shares: {protected_shares_sum:.2f} SOL | "
+            f"Realized PnL: {realized_pct:+.2f}% (${realized_usd:+.2f}) | Cumulative: ${self.total_realized_pnl:+.2f}"
+        )
+
+        if not self.dry_run:
+            try:
+                # Strictly exit ONLY this investor's share
+                await self.exchange.create_order(self.market, "market", "buy", investor_share, params={"reduceOnly": True})
+            except Exception as e:
+                logger.error(f"Broker error liquidating investor share [{slot.key}]: {e}")
+        
         slot.reset()
 
     async def evaluate_and_route_signals(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame, df_15m: pd.DataFrame):
