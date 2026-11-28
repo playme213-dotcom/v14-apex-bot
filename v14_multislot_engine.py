@@ -87,6 +87,7 @@ class StrategySlot:
         self.be_active = False
         self.vol_locked = False
         self.last_exit_time = 0.0
+        self.scale_stage = 0       # 0: None, 1: Probe (1x), 2: Full Scaled (dedicated leverage)
         self.order_id = None       # Gate.io Exchange Order/Position ID
         self.stop_order_id = None
         self.tp2_order_id = None
@@ -106,6 +107,7 @@ class StrategySlot:
         self.be_active = False
         self.vol_locked = False
         self.last_exit_time = time.time()
+        self.scale_stage = 0
         self.order_id = None       # Gate.io Exchange Order/Position ID
         self.stop_order_id = None
         self.tp2_order_id = None
@@ -402,8 +404,9 @@ class V14MultiSlotPortfolioEngine:
                     curr_progress_pct = (unrealized / (tp1_dist + 1e-9)) * 100.0
                     
                     id_str = f"ID: {s.order_id}" if s.order_id else "ID: Pending"
+                    stage_str = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev}x FULL"
                     dash_logger.info(
-                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Size: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
+                        f"  🟢 [{key}] {s.name:<20} | {id_str} | Stage: {stage_str} | Size: {s.size:.2f} SOL (${pos_notional:,.1f}) | "
                         f"PnL: {pnl_pct:+.2f}% ({r_mult:+.2f}R) | {sl_check} | {tp_check} | Age: {elapsed:.1f}m"
                     )
         else:
@@ -735,45 +738,135 @@ class V14MultiSlotPortfolioEngine:
         # --- ROUTE TO SLOTS BY PRIORITY ---
         if not self.macro_pass or pd.isna(lookback_high) or df_1m["high"].iloc[-1] < (lookback_high * 0.992):
             return
+
+        # Check for Scale-In triggers on active Stage 1 positions first:
+        for k, s in self.slots.items():
+            if s.in_position and s.scale_stage == 1 and 50.0 <= s.proximity_pct <= 90.0:
+                await self.scale_in_slot(k, current_price, lookback_high)
+
         # 1. APEX_CONF (Dual Confluence: VWAS + CVD)
-        if not self.slots["APEX_CONF"].in_position and sig_vwas and sig_cvd:
-            await self.allocate_and_enter("APEX_CONF", current_price, lookback_high)
+        if (not self.slots["APEX_CONF"].in_position or self.slots["APEX_CONF"].scale_stage == 1) and sig_vwas and sig_cvd:
+            if not self.slots["APEX_CONF"].in_position:
+                await self.allocate_and_enter("APEX_CONF", current_price, lookback_high)
+            elif self.slots["APEX_CONF"].scale_stage == 1 and self.slots["APEX_CONF"].proximity_pct >= 50.0:
+                await self.scale_in_slot("APEX_CONF", current_price, lookback_high)
 
         # 2. ELDER_RAY
-        if not self.slots["ELDER_RAY"].in_position and sig_elder:
-            await self.allocate_and_enter("ELDER_RAY", current_price, lookback_high)
+        if (not self.slots["ELDER_RAY"].in_position or self.slots["ELDER_RAY"].scale_stage == 1) and sig_elder:
+            if not self.slots["ELDER_RAY"].in_position:
+                await self.allocate_and_enter("ELDER_RAY", current_price, lookback_high)
+            elif self.slots["ELDER_RAY"].scale_stage == 1 and self.slots["ELDER_RAY"].proximity_pct >= 50.0:
+                await self.scale_in_slot("ELDER_RAY", current_price, lookback_high)
 
         # 3. GLOBAL_CVD
-        if not self.slots["GLOBAL_CVD"].in_position and sig_cvd:
-            await self.allocate_and_enter("GLOBAL_CVD", current_price, lookback_high)
+        if (not self.slots["GLOBAL_CVD"].in_position or self.slots["GLOBAL_CVD"].scale_stage == 1) and sig_cvd:
+            if not self.slots["GLOBAL_CVD"].in_position:
+                await self.allocate_and_enter("GLOBAL_CVD", current_price, lookback_high)
+            elif self.slots["GLOBAL_CVD"].scale_stage == 1 and self.slots["GLOBAL_CVD"].proximity_pct >= 50.0:
+                await self.scale_in_slot("GLOBAL_CVD", current_price, lookback_high)
 
         # 4. PROP_VWAS
-        if not self.slots["PROP_VWAS"].in_position and sig_vwas:
-            await self.allocate_and_enter("PROP_VWAS", current_price, lookback_high)
+        if (not self.slots["PROP_VWAS"].in_position or self.slots["PROP_VWAS"].scale_stage == 1) and sig_vwas:
+            if not self.slots["PROP_VWAS"].in_position:
+                await self.allocate_and_enter("PROP_VWAS", current_price, lookback_high)
+            elif self.slots["PROP_VWAS"].scale_stage == 1 and self.slots["PROP_VWAS"].proximity_pct >= 50.0:
+                await self.scale_in_slot("PROP_VWAS", current_price, lookback_high)
 
         # 5. ULTRA_VOL
-        if not self.slots["ULTRA_VOL"].in_position and sig_vol:
-            await self.allocate_and_enter("ULTRA_VOL", current_price, lookback_high)
+        if (not self.slots["ULTRA_VOL"].in_position or self.slots["ULTRA_VOL"].scale_stage == 1) and sig_vol:
+            if not self.slots["ULTRA_VOL"].in_position:
+                await self.allocate_and_enter("ULTRA_VOL", current_price, lookback_high)
+            elif self.slots["ULTRA_VOL"].scale_stage == 1 and self.slots["ULTRA_VOL"].proximity_pct >= 50.0:
+                await self.scale_in_slot("ULTRA_VOL", current_price, lookback_high)
 
         # 6. CYCLE_DPO
-        if not self.slots["CYCLE_DPO"].in_position and sig_dpo:
-            await self.allocate_and_enter("CYCLE_DPO", current_price, lookback_high)
+        if (not self.slots["CYCLE_DPO"].in_position or self.slots["CYCLE_DPO"].scale_stage == 1) and sig_dpo:
+            if not self.slots["CYCLE_DPO"].in_position:
+                await self.allocate_and_enter("CYCLE_DPO", current_price, lookback_high)
+            elif self.slots["CYCLE_DPO"].scale_stage == 1 and self.slots["CYCLE_DPO"].proximity_pct >= 50.0:
+                await self.scale_in_slot("CYCLE_DPO", current_price, lookback_high)
 
         # 7. MOM_PPO
-        if not self.slots["MOM_PPO"].in_position and sig_ppo:
-            await self.allocate_and_enter("MOM_PPO", current_price, lookback_high)
+        if (not self.slots["MOM_PPO"].in_position or self.slots["MOM_PPO"].scale_stage == 1) and sig_ppo:
+            if not self.slots["MOM_PPO"].in_position:
+                await self.allocate_and_enter("MOM_PPO", current_price, lookback_high)
+            elif self.slots["MOM_PPO"].scale_stage == 1 and self.slots["MOM_PPO"].proximity_pct >= 50.0:
+                await self.scale_in_slot("MOM_PPO", current_price, lookback_high)
 
         # 8. TREND_KST
-        if not self.slots["TREND_KST"].in_position and sig_kst:
-            await self.allocate_and_enter("TREND_KST", current_price, lookback_high)
+        if (not self.slots["TREND_KST"].in_position or self.slots["TREND_KST"].scale_stage == 1) and sig_kst:
+            if not self.slots["TREND_KST"].in_position:
+                await self.allocate_and_enter("TREND_KST", current_price, lookback_high)
+            elif self.slots["TREND_KST"].scale_stage == 1 and self.slots["TREND_KST"].proximity_pct >= 50.0:
+                await self.scale_in_slot("TREND_KST", current_price, lookback_high)
 
         # 9. MFI_FLOW
-        if not self.slots["MFI_FLOW"].in_position and sig_mfi:
-            await self.allocate_and_enter("MFI_FLOW", current_price, lookback_high)
+        if (not self.slots["MFI_FLOW"].in_position or self.slots["MFI_FLOW"].scale_stage == 1) and sig_mfi:
+            if not self.slots["MFI_FLOW"].in_position:
+                await self.allocate_and_enter("MFI_FLOW", current_price, lookback_high)
+            elif self.slots["MFI_FLOW"].scale_stage == 1 and self.slots["MFI_FLOW"].proximity_pct >= 50.0:
+                await self.scale_in_slot("MFI_FLOW", current_price, lookback_high)
 
         # 10. VORTEX_FLUSH
-        if not self.slots["VORTEX_FLUSH"].in_position and sig_vortex:
-            await self.allocate_and_enter("VORTEX_FLUSH", current_price, lookback_high)
+        if (not self.slots["VORTEX_FLUSH"].in_position or self.slots["VORTEX_FLUSH"].scale_stage == 1) and sig_vortex:
+            if not self.slots["VORTEX_FLUSH"].in_position:
+                await self.allocate_and_enter("VORTEX_FLUSH", current_price, lookback_high)
+            elif self.slots["VORTEX_FLUSH"].scale_stage == 1 and self.slots["VORTEX_FLUSH"].proximity_pct >= 50.0:
+                await self.scale_in_slot("VORTEX_FLUSH", current_price, lookback_high)
+
+    async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
+        """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
+        slot = self.slots[slot_key]
+        if not slot.in_position or slot.scale_stage != 1:
+            return
+        if slot.proximity_pct < 50.0 or slot.proximity_pct > 90.0:
+            return
+
+        now = time.time()
+        active_slots = [s for s in self.slots.values() if s.in_position]
+        num_slots = len(active_slots)
+        assigned_budget_pct = max(0.10, 1.0 / num_slots)
+        allocated_margin = self.account_equity * assigned_budget_pct
+        
+        # Calculate full position size at dedicated slot leverage
+        max_safe_notional = allocated_margin * slot.max_lev * 0.90
+        risk_dollars = allocated_margin * slot.risk_pct
+        risk_based_qty = risk_dollars / (slot.sl_dist + 1e-9)
+        max_notional_qty = max_safe_notional / current_price
+        full_target_qty = round(min(risk_based_qty, max_notional_qty), 2)
+        
+        additional_qty = round(full_target_qty - slot.size, 2)
+        if additional_qty <= 0:
+            slot.scale_stage = 2
+            return
+
+        add_notional = round(additional_qty * current_price, 2)
+        dash_logger.info("")
+        dash_logger.info("**************************************************************************")
+        dash_logger.info(f"🚀 [STAGE 2 SCALE-IN] >>> {slot_key} ({slot.name}) <<<")
+        dash_logger.info(f"   Confirmed Momentum: Proximity +{slot.proximity_pct:.0f}% reached >= 50%!")
+        dash_logger.info(f"   Adding +{additional_qty} SOL (${add_notional:,.2f}) -> Total {full_target_qty} SOL ({slot.max_lev}x Dedicated Leverage)")
+        dash_logger.info("**************************************************************************\n")
+
+        if not self.dry_run:
+            try:
+                await self.exchange.create_order(self.market, "market", "sell", additional_qty, params={"reduceOnly": False})
+                dash_logger.info(f"📝 [{slot_key}] Stage 2 Market Scale-In Executed on Gate.io!")
+            except Exception as e:
+                logger.error(f"Stage 2 scale-in failed: {e}")
+                return
+
+        # Weighted average entry price
+        slot.entry_price = round(((slot.entry_price * slot.size) + (current_price * additional_qty)) / full_target_qty, 2)
+        slot.size = full_target_qty
+        slot.scale_stage = 2
+        # Adjust TP targets based on new weighted entry
+        slot.tp1_price = round(slot.entry_price - (slot.tp1_r * slot.sl_dist), 2)
+        slot.tp2_price = round(slot.entry_price - (slot.tp2_r * slot.sl_dist), 2)
+        
+        # Re-arm exchange-side protective orders with new total quantity
+        await self.cancel_exchange_protective_orders(slot)
+        await self.place_exchange_protective_orders(slot)
 
     async def allocate_and_enter(self, slot_key: str, current_price: float, lookback_high: float):
         slot = self.slots[slot_key]
@@ -813,11 +906,23 @@ class V14MultiSlotPortfolioEngine:
         if sl_dist < 0.20 or sl_dist > 2.00:
             return
 
+        # 2-STAGE SCALE-IN ARCHITECTURE:
+        # If proximity is 0% to 50%: Enter with 1x PROBE size (unleveraged safe scout).
+        # If proximity is >= 50%: Enter immediately with full dedicated leverage (3x, 4x, 5x).
+        if slot.proximity_pct < 50.0:
+            effective_lev = 1
+            stage_num = 1
+            stage_name = "Stage 1 (1x Probe)"
+        else:
+            effective_lev = slot.max_lev
+            stage_num = 2
+            stage_name = f"Stage 2 ({slot.max_lev}x Full Conviction)"
+
         # EXACT NOTIONAL & RISK SIZING (5x Isolated Math):
         # 1. Allocated margin from portfolio equity
         allocated_margin = self.account_equity * assigned_budget_pct
-        # 2. Maximum safe notional at slot leverage (clamped to 90% to guarantee isolated margin buffer)
-        max_safe_notional = allocated_margin * slot.max_lev * 0.90
+        # 2. Maximum safe notional at effective leverage (clamped to 90% to guarantee isolated margin buffer)
+        max_safe_notional = allocated_margin * effective_lev * 0.90
         # 3. Dollar risk at Stop Loss (e.g. slot.risk_pct on allocated margin)
         risk_dollars = allocated_margin * slot.risk_pct
         # 4. Quantity derived strictly from Stop Loss distance: Size = Risk$ / SL_Dist$
@@ -827,15 +932,15 @@ class V14MultiSlotPortfolioEngine:
         target_qty = round(min(risk_based_qty, max_notional_qty), 2)
         
         target_notional = round(target_qty * current_price, 2)
-        margin_required = round(target_notional / slot.max_lev, 2)
+        margin_required = round(target_notional / effective_lev, 2)
         
         if target_qty <= 0:
             return
 
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
-        dash_logger.info(f"🚨 [SLOT ENTRY TRIGGERED] >>> {slot_key} ({slot.name}) <<<")
-        dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin) | Entry: ${current_price:.2f} | Leverage: {slot.max_lev}x Isolated")
+        dash_logger.info(f"🚨 [SLOT ENTRY TRIGGERED: {stage_name}] >>> {slot_key} ({slot.name}) <<<")
+        dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin) | Entry: ${current_price:.2f} | Leverage: {effective_lev}x (Exchange: 5x Isolated)")
         dash_logger.info(f"   Budget Share: {assigned_budget_pct*100:.0f}% (${allocated_margin:,.2f}) | SL: ${sl_price:.2f} (-${sl_dist:.2f})")
         dash_logger.info(f"   Targets: TP1 (+{slot.tp1_r}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************\n")
@@ -851,6 +956,7 @@ class V14MultiSlotPortfolioEngine:
                 return
 
         slot.in_position = True
+        slot.scale_stage = stage_num
         slot.entry_price = current_price
         slot.sl_price = sl_price
         slot.sl_dist = sl_dist
