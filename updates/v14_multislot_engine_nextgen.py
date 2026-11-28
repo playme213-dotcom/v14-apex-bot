@@ -863,7 +863,7 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info("**************************************************************************")
         dash_logger.info(f"🚨 [SLOT ENTRY TRIGGERED] >>> {slot_key} ({slot.name}) <<<")
         dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin) | Entry: ${current_price:.2f} | Leverage: {slot.max_lev}x Isolated")
-        dash_logger.info(f"   Budget Share: {assigned_budget_pct*100:.0f}% (${usable_capital:,.2f}) | SL: ${sl_price:.2f} (-${sl_dist:.2f})")
+        dash_logger.info(f"   Budget Share: {assigned_budget_pct*100:.0f}% (${allocated_margin:,.2f}) | SL: ${sl_price:.2f} (-${sl_dist:.2f})")
         dash_logger.info(f"   Targets: TP1 (+{slot.tp1_r}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************\n")
 
