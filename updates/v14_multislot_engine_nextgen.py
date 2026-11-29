@@ -33,7 +33,7 @@ import ccxt.pro as ccxtpro
 import ccxt
 from dotenv import load_dotenv
 
-ENGINE_VERSION = "v14.2.0"
+ENGINE_VERSION = "v14.2.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
