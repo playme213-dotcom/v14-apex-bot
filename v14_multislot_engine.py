@@ -33,7 +33,7 @@ import ccxt.pro as ccxtpro
 import ccxt
 from dotenv import load_dotenv
 
-ENGINE_VERSION = "v14.2.3"
+ENGINE_VERSION = "v14.2.4"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -77,7 +77,7 @@ s_handler.setFormatter(logging.Formatter("%(message)s"))
 dash_logger.addHandler(s_handler)
 
 class StrategySlot:
-    def __init__(self, key: str, name: str, weight: int, tp1_r: float, tp2_r: float, be_r: float, risk_pct: float, max_lev: float, win_rate: float = 50.0, max_dd: float = 20.0):
+    def __init__(self, key: str, name: str, weight: int, tp1_r: float, tp2_r: float, be_r: float, risk_pct: float, max_lev: float, win_rate: float = 50.0, max_dd: float = 20.0, slot_no: int = 1, tier: int = 1):
         self.key = key
         self.name = name
         self.weight = weight
@@ -88,6 +88,9 @@ class StrategySlot:
         self.max_lev = max_lev
         self.win_rate = win_rate       # Historical 1-Year Benchmark WR (%)
         self.max_dd = max_dd           # Historical 1-Year Benchmark Max DD (%)
+        self.slot_no = slot_no         # Physical Slot Number (1 to 10)
+        self.tier = tier               # Tier 1 (5x), Tier 2 (4x), Tier 3 (3x)
+        self.tier_label = f"TIER {tier} ({max_lev}x)"
         
         # Live Session Trade Tracking
         self.live_closed_trades = 0
@@ -158,63 +161,30 @@ class V14MultiSlotPortfolioEngine:
 
         # 10 Elite Audited Strategy Slots (Calibrated from 1-Year Continuous Backtest Suite)
         # Sizing & Leverage: Allocated according to Calmar Ratio, Win Rate, and Max Drawdown safety!
+        # 10 Sovereign Partitioned Slots across 3 Leverage Tiers:
+        # Tier 1 (5x Isolated): Slots 1 to 3 (Highest Win Rate & Compounding Alpha)
+        # Tier 2 (4x Isolated): Slots 4 to 6 (Directional Momentum & Volatility Squeezes)
+        # Tier 3 (3x Isolated): Slots 7 to 10 (Multi-Horizon Trend Continuation)
         self.slots: Dict[str, StrategySlot] = {
-            # 1. Apex Confluence: AVWAP + Negative CVD Acceleration (Highest Net PnL +126.8%, Calmar 5.39)
-            "APEX_CONF": StrategySlot(
-                "APEX_CONF", "Apex Power Confluence", weight=75, tp1_r=2.2, tp2_r=11.0, be_r=1.2, risk_pct=0.060, max_lev=5, win_rate=50.0, max_dd=23.5
-            ),
-            # 2. Cycle DPO Runner: Top Cycle Peak Momentum Compounding (+1,106% Alpha, 65.4% Win Rate)
-            "CYCLE_DPO": StrategySlot(
-                "CYCLE_DPO", "Cycle DPO Runner", weight=70, tp1_r=1.9, tp2_r=3.8, be_r=0.9, risk_pct=0.055, max_lev=5, win_rate=65.4, max_dd=25.7
-            ),
-            # 3. Elder Ray Bear Thrust: EMA-13 Bear Power Slope (Fast Reactive Trend Breakdown)
-            "ELDER_RAY": StrategySlot(
-                "ELDER_RAY", "Elder Ray Bear Thrust", weight=65, tp1_r=2.0, tp2_r=3.8, be_r=1.0, risk_pct=0.050, max_lev=5, win_rate=58.2, max_dd=18.4
-            ),
-            # 4. Global Calmar CVD Delta: 30m Order Flow Divergence (+174% Yield, 7.81 Calmar, 52.8% WR)
-            "GLOBAL_CVD": StrategySlot(
-                "GLOBAL_CVD", "Global Calmar CVD Delta", weight=62, tp1_r=2.0, tp2_r=4.0, be_r=1.0, risk_pct=0.045, max_lev=5, win_rate=52.8, max_dd=22.3
-            ),
-            # 5. Momentum PPO Pulse: Dynamic Zero-Center Exhaustion Cross (Calmar 4.68, 64.3% WR)
-            "MOM_PPO": StrategySlot(
-                "MOM_PPO", "Momentum PPO Pulse", weight=55, tp1_r=1.8, tp2_r=3.2, be_r=0.9, risk_pct=0.040, max_lev=4, win_rate=64.3, max_dd=16.6
-            ),
-            # 6. Prop Shield VWAS: Volume Weighted Spread Contraction (Institutional Fair Value Anchor)
-            "PROP_VWAS": StrategySlot(
-                "PROP_VWAS", "Prop Shield VWAS Session", weight=52, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.040, max_lev=4, win_rate=48.5, max_dd=19.5
-            ),
-            # 7. Ultra Volatility Spike: Climactic Volume Climax Exhaustion Fade (Super-Low DD -12.0%)
-            "ULTRA_VOL": StrategySlot(
-                "ULTRA_VOL", "Ultra Volatility Spike", weight=50, tp1_r=2.2, tp2_r=3.5, be_r=1.0, risk_pct=0.035, max_lev=4, win_rate=45.6, max_dd=12.0
-            ),
-            # 8. Trend KST Surge: Multi-Horizon Martin Pring Momentum (53.4% WR, -21.2% DD at 3x)
-            "TREND_KST": StrategySlot(
-                "TREND_KST", "Trend KST Surge", weight=48, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=3, win_rate=53.4, max_dd=21.2
-            ),
-            # 9. Hilbert Cycle Crest: DSP Instantaneous Phase Cycle Top Turnaround (63.6% WR, -7.90% DD, 2.42 PF)
-            "HILBERT_CREST": StrategySlot(
-                "HILBERT_CREST", "Hilbert Cycle Turnaround", weight=60, tp1_r=1.8, tp2_r=3.2, be_r=0.9, risk_pct=0.045, max_lev=5, win_rate=63.6, max_dd=7.9
-            ),
-            # 10. OBI Round-Number Reject: Microstructure $1.00/$2.50 Stop Raid Wick Reversal (60.4% WR, 2.05 PF)
-            "OBI_ROUND": StrategySlot(
-                "OBI_ROUND", "OBI Round Liquidity Reject", weight=58, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.040, max_lev=5, win_rate=60.4, max_dd=12.2
-            ),
-            # 11. Fisher Transform Gaussian Sniper: Extreme 10-period standard deviation peak (75.0% WR, 1.74 PF)
-            "FT_SNIPER": StrategySlot(
-                "FT_SNIPER", "Fisher Gaussian Sniper", weight=68, tp1_r=1.5, tp2_r=2.5, be_r=0.8, risk_pct=0.045, max_lev=5, win_rate=75.0, max_dd=6.9
-            ),
-            # 12. Chande Momentum Oscillator (CMO) Outlier Sniper: Directional Exhaustion (72.0% WR, 1.73 PF)
-            "CMO_SNIPER": StrategySlot(
-                "CMO_SNIPER", "CMO 50 Prop Sniper", weight=66, tp1_r=1.5, tp2_r=2.5, be_r=0.8, risk_pct=0.040, max_lev=4, win_rate=72.0, max_dd=8.5
-            ),
-            # 13. John Carter Squeeze Momentum: BB inside KC compression breakout (+74.6% Return, -16.2% DD)
-            "CARTER_SQZ": StrategySlot(
-                "CARTER_SQZ", "Carter Volatility Squeeze", weight=52, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=4, win_rate=54.1, max_dd=16.2
-            ),
-            # 14. Ribbon Trend Surge: 5m EMA Ribbon + ADX Expansion (+203% Return, 7.49 Calmar)
-            "RIBBON_TREND": StrategySlot(
-                "RIBBON_TREND", "EMA Ribbon Trend Surge", weight=50, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.035, max_lev=4, win_rate=53.2, max_dd=16.7
-            )
+            # === TIER 1 (5x ISOLATED) - Sharing Fixed Slots 1, 2, and 3 ===
+            "FT_SNIPER": StrategySlot("FT_SNIPER", "Fisher Gaussian Sniper", weight=75, tp1_r=1.5, tp2_r=2.5, be_r=0.8, risk_pct=0.050, max_lev=5, win_rate=75.0, max_dd=6.9, slot_no=1, tier=1),
+            "CYCLE_DPO": StrategySlot("CYCLE_DPO", "Cycle DPO Runner", weight=72, tp1_r=1.9, tp2_r=3.8, be_r=0.9, risk_pct=0.050, max_lev=5, win_rate=65.4, max_dd=25.7, slot_no=2, tier=1),
+            "HILBERT_CREST": StrategySlot("HILBERT_CREST", "Hilbert Cycle Turnaround", weight=70, tp1_r=1.8, tp2_r=3.2, be_r=0.9, risk_pct=0.045, max_lev=5, win_rate=63.6, max_dd=7.9, slot_no=3, tier=1),
+            "OBI_ROUND": StrategySlot("OBI_ROUND", "OBI Round Liquidity Reject", weight=68, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.045, max_lev=5, win_rate=60.4, max_dd=12.2, slot_no=1, tier=1),
+            "ELDER_RAY": StrategySlot("ELDER_RAY", "Elder Ray Bear Thrust", weight=65, tp1_r=2.0, tp2_r=3.8, be_r=1.0, risk_pct=0.045, max_lev=5, win_rate=58.2, max_dd=18.4, slot_no=2, tier=1),
+            "GLOBAL_CVD": StrategySlot("GLOBAL_CVD", "Global Calmar CVD Delta", weight=62, tp1_r=2.0, tp2_r=4.0, be_r=1.0, risk_pct=0.040, max_lev=5, win_rate=52.8, max_dd=22.3, slot_no=3, tier=1),
+            "APEX_CONF": StrategySlot("APEX_CONF", "Apex Power Confluence", weight=60, tp1_r=2.2, tp2_r=11.0, be_r=1.2, risk_pct=0.040, max_lev=5, win_rate=50.0, max_dd=23.5, slot_no=1, tier=1),
+
+            # === TIER 2 (4x ISOLATED) - Sharing Fixed Slots 4, 5, and 6 ===
+            "CMO_SNIPER": StrategySlot("CMO_SNIPER", "CMO 50 Prop Sniper", weight=58, tp1_r=1.5, tp2_r=2.5, be_r=0.8, risk_pct=0.040, max_lev=4, win_rate=72.0, max_dd=8.5, slot_no=4, tier=2),
+            "MOM_PPO": StrategySlot("MOM_PPO", "Momentum PPO Pulse", weight=55, tp1_r=1.8, tp2_r=3.2, be_r=0.9, risk_pct=0.035, max_lev=4, win_rate=64.3, max_dd=16.6, slot_no=5, tier=2),
+            "CARTER_SQZ": StrategySlot("CARTER_SQZ", "Carter Volatility Squeeze", weight=52, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=4, win_rate=54.1, max_dd=16.2, slot_no=6, tier=2),
+            "RIBBON_TREND": StrategySlot("RIBBON_TREND", "EMA Ribbon Trend Surge", weight=50, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.035, max_lev=4, win_rate=53.2, max_dd=16.7, slot_no=4, tier=2),
+            "PROP_VWAS": StrategySlot("PROP_VWAS", "Prop Shield VWAS Session", weight=48, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.030, max_lev=4, win_rate=48.5, max_dd=19.5, slot_no=5, tier=2),
+            "ULTRA_VOL": StrategySlot("ULTRA_VOL", "Ultra Volatility Spike", weight=45, tp1_r=2.2, tp2_r=3.5, be_r=1.0, risk_pct=0.030, max_lev=4, win_rate=45.6, max_dd=12.0, slot_no=6, tier=2),
+
+            # === TIER 3 (3x ISOLATED) - Sharing Fixed Slots 7, 8, 9, and 10 ===
+            "TREND_KST": StrategySlot("TREND_KST", "Trend KST Surge", weight=42, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.030, max_lev=3, win_rate=53.4, max_dd=21.2, slot_no=7, tier=3)
         }
         self.waiting_queue: List[Dict[str, Any]] = []  # Waiting list queue for when all 10 slots are occupied
 
@@ -568,8 +538,9 @@ class V14MultiSlotPortfolioEngine:
                     stage_str = f"{C_CYAN}1x PROBE{C_RESET}" if s.scale_stage == 1 else f"{C_BOLD}{C_MAGENTA}{s.max_lev}x FULL{C_RESET}"
                     investor_margin = (s.size * s.entry_price) / s.max_lev
                     margin_pct = (investor_margin / (self.account_equity + 1e-9)) * 100.0
+                    tier_badge = f"{C_MAGENTA}[SLOT-{s.slot_no:02d} | T{s.tier} {s.max_lev}x]{C_RESET}"
                     dash_logger.info(
-                        f"  🟢 [{key}] {C_BOLD}{s.name:<22}{C_RESET} | {stage_str} | "
+                        f"  🟢 {tier_badge} [{key}] {C_BOLD}{s.name:<20}{C_RESET} | {stage_str} | "
                         f"Share: {C_BOLD}{s.size:.2f} SOL (${pos_notional:,.1f}){C_RESET} | Margin: {C_YELLOW}${investor_margin:,.2f} ({margin_pct:.1f}%){C_RESET} | "
                         f"PnL: {item_pnl_col}{C_BOLD}{pnl_pct:+.2f}% ({r_mult:+.2f}R){C_RESET} | SL: {C_RED}${s.sl_price:.2f}{C_RESET} | TP1: {tp1_status} | TP2: {C_GREEN}${s.tp2_price:.2f}{C_RESET} | "
                         f"Live: {C_GREEN}WR {s.live_win_rate:.1f}%{C_RESET} ({s.live_win_trades}/{s.live_closed_trades}) | 1Y: {C_CYAN}WR {s.win_rate:.1f}%{C_RESET} (DD -{s.max_dd:.1f}%) | Age: {elapsed:.1f}m"
@@ -591,8 +562,9 @@ class V14MultiSlotPortfolioEngine:
 
                 live_wr_str = f"{C_GREEN}Live WR: {s.live_win_rate:.0f}% ({s.live_win_trades}/{s.live_closed_trades}){C_RESET}" if s.live_closed_trades > 0 else f"{C_GRAY}Live WR: 0.0% (0/0){C_RESET}"
                 wr_col = C_GREEN if s.win_rate >= 55.0 else C_CYAN
+                slot_tag = f"[SLOT-{s.slot_no:02d} | T{s.tier} {s.max_lev}x]"
                 dash_logger.info(
-                    f"  ⚪ [{key}] {s.name:<23} | {prox_str:<32} | "
+                    f"  ⚪ {C_GRAY}{slot_tag:<18}{C_RESET} [{key:<13}] {s.name:<21} | {prox_str:<32} | "
                     f"{live_wr_str} | 1Y: {wr_col}WR {s.win_rate:.1f}%{C_RESET} (DD -{s.max_dd:.1f}%) | "
                     f"Budget: {C_YELLOW}{s.risk_pct*100:.1f}% @ {s.max_lev}x{C_RESET} | Target: +{s.tp1_r}R/+{s.tp2_r}R"
                 )

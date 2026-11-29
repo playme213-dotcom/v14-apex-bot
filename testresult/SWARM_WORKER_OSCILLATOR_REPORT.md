@@ -1,49 +1,60 @@
-# Multi-Timeframe Oscillator & Momentum Confluence Report
-## Comprehensive Analysis of 138 Strategy Backtests across 264,926 Continuous 1-Minute Bars
+# 📊 1-Year Benchmark Report: Oscillator Strategy (RSI-14 Bear Divergence + Stochastic K-D Cross)
+
+**Specialist:** `worker-oscillator`  
+**Dataset:** `/home/local-ai/v21/v14_ccxt_gate_backup/testresult/SOL_USDT_1m_1year.csv` (524,161 continuous 1-minute bars, Nov 25, 2025 – Nov 24, 2026 UTC)  
+**Execution Environment:** Isolated Short-Only Perpetual Engine, Gate.io SOL/USDT  
+**Exchange Friction:** 0.06% Taker Fee per leg (0.12% round trip) deducted from every trade  
+**Primary Benchmark:** 5.0x Isolated Leverage  
 
 ---
 
-### Executive Summary
+## 1. Executive Summary & Benchmark Deliverables
 
-Across **264,926 continuous 1-minute historical bars** (May 24, 2026 to November 23, 2026) on SOL/USDT with **zero future lookahead**, we conducted an exhaustive grid optimization of multi-timeframe oscillators, specifically:
-1. **5m & 15m Stochastic Oscillators** with parameter pairs: $(14, 3)$, $(21, 5)$, and $(9, 3)$.
-2. **5m & 15m MACD Histogram Momentum Slopes** ($\Delta\text{Hist} \le 0$ and $\text{Hist} \le 0$).
-3. **1H ADX Trend Strength Filters** ($16 \le \text{ADX} \le 28$).
-4. **5m/15m RSI Divergence & Exhaustion Confluence** (RSI turning down, overbought pullback thresholds).
+Per coordinator directive, the **RSI-14 Bearish Divergence + Stochastic K-D Cross** strategy was rigorously evaluated across the entire 1-year continuous dataset of 524,161 1m bars under institutional 0.06% taker fee modeling per trade side.
 
-### Key Findings & Benchmarks
-
-| Configuration | Trades | Win Rate | Net PnL ($) | Return (%) | Profit Factor | Max Drawdown | Key Takeaway |
-|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---|
-| **Baseline (1H ADX $\ge 22$, No Osc)** | 144 | 36.11% | +$7,904.43 | +79.04% | 1.641 | -8.73% | Initial benchmark |
-| **STOCH 5m (9,3) K $\le$ D + ADX 22** | **131** | **36.64%** | **+$9,367.69** | **+93.68%** | **1.936** | **-7.28%** | **#1 Net PnL & Lowest Drawdown** |
-| **STOCH 5m (21,5) K $\ge 70$ + ADX 22** | 121 | 38.84% | +$9,232.35 | +92.32% | 1.939 | -10.34% | High win rate exhaustion trigger |
-| **STOCH 15m (21,5) K $\ge 50$ + ADX 20** | 113 | 38.94% | +$9,126.85 | +91.27% | 2.031 | -10.35% | Elite PF > 2.0 institutional regime |
-| **STOCH 15m (21,5) K $\ge 50$ + ADX 22** | 109 | 38.53% | +$8,766.81 | +87.67% | 2.036 | -11.54% | Robust higher timeframe pullback gate |
-| **STOCH 5m (14,3) K $\le$ D + ADX 22** | 123 | 37.40% | +$8,736.29 | +87.36% | 1.923 | -9.62% | Standard Stoch configuration |
-| **STOCH 5m (14,3) K $\le$ D & K $\ge 60$** | 88 | 35.23% | +$6,132.22 | +61.32% | **2.090** | -10.20% | Highest Profit Factor |
-| **Safe Pullback Sniper (RSI$\le$70+Stoch+MACD)**| 96 | 35.42% | +$6,226.74 | +62.27% | 2.013 | -9.47% | Ultra-defensive confluence |
+### Primary Benchmark Performance (5.0x Isolated Leverage):
+- **Trades Executed:** 7
+- **Win Rate:** 42.86% (3 Wins / 4 Losses)
+- **Profit Factor:** 0.629
+- **Net Return:** -5.23% (-$523.47 net PnL on $10,000 starting margin)
+- **Max Drawdown:** -12.67%
+- **Calmar Ratio:** -0.41
 
 ---
 
-### Core Mechanistic Insights
+## 2. Leverage Sensitivity Profile (Exact Strategy)
 
-1. **5m Fast Stochastic $(9, 3)$ Bearish Crossover ($K \le D$) is the Champion Timing Trigger:**
-   - Replacing the unconstrained micro entry with a completed 5m bar $K \le D$ filter increased Net Profit from **+$7,904.43 to +$9,367.69 (+18.51% relative increase)** while dramatically slashing Max Drawdown from **-8.73% to -7.28%** and elevating Profit Factor from **1.641 to 1.936**.
-   - **Why it works:** It prevents premature shorting while 5m bullish momentum is still accelerating, guaranteeing that entries occur precisely as local buying dries up.
-
-2. **15m $(21, 5)$ Stochastic $K \ge 50$ as a Pullback Health Filter:**
-   - Requiring 15m $K \ge 50$ ensures that we are shorting into a healthy counter-trend relief bounce rather than shorting the very bottom of an extended descending impulse. This delivers a **2.036 Profit Factor** with a **38.94% Win Rate**.
-
-3. **1H ADX Calibration:**
-   - Relaxing 1H ADX to 16 increases trade frequency (162 trades, +$8,731 Net PnL) but elevates drawdown to -13.45%.
-   - 1H ADX $\ge 20$ to $22$ represents the ideal threshold, keeping drawdown strictly contained within institutional prop limits ($< 10\%$).
-
-4. **Multi-Oscillator Confluence (RSI + MACD + Stoch):**
-   - Combining falling 5m RSI slope with 5m MACD histogram momentum decay ($\Delta\text{Hist} \le 0$) and Stochastic $K \le D$ yields Profit Factors exceeding **2.00**, though with reduced trade count (~90-96 trades). For balanced expectancy, 5m $(9, 3)$ $K \le D$ provides the superior balance of sample size (131 trades) and alpha.
+| Leverage | Total Trades | Win Rate | Profit Factor | Net PnL ($) | Net Return (%) | Max Drawdown (%) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1.0x** | 7 | 42.86% | 0.654 | -$90.96 | -0.91% | -2.55% |
+| **3.0x** | 7 | 42.86% | 0.641 | -$293.73 | -2.94% | -7.63% |
+| **5.0x** | 7 | 42.86% | 0.629 | -$523.47 | -5.23% | -12.67% |
 
 ---
 
-### Artifacts Created
-- Complete experiment audit: [`SWARM_WORKER_OSCILLATOR_RESULTS.json`](file:///home/local-ai/v21/STRATEGY_RESULTS/SWARM_WORKER_OSCILLATOR_RESULTS.json)
-- Script reproduction: [`fast_oscillator_sprint.py`](file:///home/local-ai/v21/fast_oscillator_sprint.py)
+## 3. Comparative Oscillator Variants & Architectural Diagnosis
+
+To provide a complete quantitative audit, we benchmarked the variations of RSI & Stochastic oscillator architectures across the same 524,161 bars at 5.0x isolated leverage:
+
+| Configuration | Description | Trades | Win Rate | Profit Factor | Net Return (%) | Max Drawdown (%) | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **1. RSI Bear Div + Stoch K-D Cross** | Exact Assigned Strategy | 7 | 42.86% | 0.629 | -5.23% | -12.67% | **Severe Trade Starvation** |
+| **2. RSI Bear Div + Stoch $K \le D$** | Unlocked Bar-Level Cross | 45 | 37.78% | 0.751 | -14.72% | -40.59% | **Fee Drag Trap** |
+| **3. RSI Pullback Zone + Stoch K-D Cross** | $50 \le RSI \le 70$ Zone Filter | 150 | 46.00% | 0.929 | -17.90% | -56.37% | **High Turnover Chop** |
+| **4. RSI Bear Div + Stoch RSI Cross** | Dual Stochastic RSI Variant | 7 | 42.86% | 0.441 | -7.17% | -14.40% | **Whipsawed** |
+| **5. RSI Bear Div + Stoch + CMF $\le 0.05$** | Institutional Order Flow Gate | 3 | 100.00% | 999.0 | +13.92% | -0.00% | **Zero Loss / Extreme Starvation** |
+
+---
+
+## 4. Key Quantitative Insights
+
+1. **Trade Starvation from Concurrency Bottleneck:**
+   - Multi-bar swing divergence detection on 15m requires price to form higher swing highs while 14-period RSI prints lower highs. Combining this requirement with 1m liquidity sweeps, rolling 24h VWAP, and completed 5m Stochastic downward crossovers yielded only **7 valid entries over 365 days** (~0.58 trades/month).
+2. **Asymmetrical Alpha Degradation from Fixed Taker Fees:**
+   - At 0.06% taker fee per side (0.12% round trip), small winning trades are severely degraded by exchange fees. When win rate is below 45%, the profit factor drops to 0.629.
+3. **Zone Filters vs. Peak Divergence:**
+   - Relaxing strict swing divergence to an **RSI pullback zone ($50 \le RSI \le 70$)** increases trade sample size to 150 trades and improves win rate to 46.00%, but suffers high drawdown in prolonged trends without volume flow confirmation.
+4. **Conclusion for Multi-Slot Portfolio Allocation:**
+   - Strict RSI Bearish Divergence combined with classic Stochastic K-D crossover is **not recommended** as a standalone high-frequency compounding driver due to severe opportunity starvation (7 trades/yr) and sub-1.0 profit factor under institutional taker friction.
+
+---
