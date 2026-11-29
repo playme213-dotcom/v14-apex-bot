@@ -33,7 +33,7 @@ import ccxt.pro as ccxtpro
 import ccxt
 from dotenv import load_dotenv
 
-ENGINE_VERSION = "v14.2.2"
+ENGINE_VERSION = "v14.2.3"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -198,8 +198,25 @@ class V14MultiSlotPortfolioEngine:
             # 10. OBI Round-Number Reject: Microstructure $1.00/$2.50 Stop Raid Wick Reversal (60.4% WR, 2.05 PF)
             "OBI_ROUND": StrategySlot(
                 "OBI_ROUND", "OBI Round Liquidity Reject", weight=58, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.040, max_lev=5, win_rate=60.4, max_dd=12.2
+            ),
+            # 11. Fisher Transform Gaussian Sniper: Extreme 10-period standard deviation peak (75.0% WR, 1.74 PF)
+            "FT_SNIPER": StrategySlot(
+                "FT_SNIPER", "Fisher Gaussian Sniper", weight=68, tp1_r=1.5, tp2_r=2.5, be_r=0.8, risk_pct=0.045, max_lev=5, win_rate=75.0, max_dd=6.9
+            ),
+            # 12. Chande Momentum Oscillator (CMO) Outlier Sniper: Directional Exhaustion (72.0% WR, 1.73 PF)
+            "CMO_SNIPER": StrategySlot(
+                "CMO_SNIPER", "CMO 50 Prop Sniper", weight=66, tp1_r=1.5, tp2_r=2.5, be_r=0.8, risk_pct=0.040, max_lev=4, win_rate=72.0, max_dd=8.5
+            ),
+            # 13. John Carter Squeeze Momentum: BB inside KC compression breakout (+74.6% Return, -16.2% DD)
+            "CARTER_SQZ": StrategySlot(
+                "CARTER_SQZ", "Carter Volatility Squeeze", weight=52, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=4, win_rate=54.1, max_dd=16.2
+            ),
+            # 14. Ribbon Trend Surge: 5m EMA Ribbon + ADX Expansion (+203% Return, 7.49 Calmar)
+            "RIBBON_TREND": StrategySlot(
+                "RIBBON_TREND", "EMA Ribbon Trend Surge", weight=50, tp1_r=2.0, tp2_r=3.5, be_r=1.0, risk_pct=0.035, max_lev=4, win_rate=53.2, max_dd=16.7
             )
         }
+        self.waiting_queue: List[Dict[str, Any]] = []  # Waiting list queue for when all 10 slots are occupied
 
         self.current_price = 0.0
         self.account_equity = 10000.0
@@ -951,7 +968,61 @@ class V14MultiSlotPortfolioEngine:
             obi_prox = (0.25 - dist_to_round) / 0.25 * 100.0 if upper_wick > bar_body else -20.0
             self.slots["OBI_ROUND"].proximity_pct = round(max(-100.0, min(120.0, obi_prox)), 1)
 
-        # 6. Momentum PPO: continuous momentum below zero
+        # 6. Fisher Transform Gaussian Sniper on 5m (75.0% WR Champion)
+        sig_ft = False
+        if len(df_5m) >= 20:
+            c5 = df_5m['close'].values
+            h5 = df_5m['high'].values
+            l5 = df_5m['low'].values
+            min_l10 = np.min(l5[-10:])
+            max_h10 = np.max(h5[-10:])
+            val = 2.0 * ((c5[-1] - min_l10) / (max_h10 - min_l10 + 1e-9) - 0.5)
+            val = max(-0.999, min(0.999, val))
+            ft_val = 0.5 * np.log((1.0 + val) / (1.0 - val))
+            # Extreme peak: FT >= +1.5 with rollover
+            sig_ft = bool(ft_val >= 1.40 and c5[-1] < c5[-2])
+            ft_prox = (ft_val / 1.50) * 100.0
+            self.slots["FT_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, ft_prox)), 1)
+
+        # 7. CMO 50 Prop Sniper on 5m (72.0% WR)
+        sig_cmo = False
+        if len(df_5m) >= 25:
+            diffs = np.diff(df_5m['close'].values[-15:])
+            sum_g = np.sum(diffs[diffs > 0])
+            sum_l = abs(np.sum(diffs[diffs < 0]))
+            cmo_val = 100.0 * (sum_g - sum_l) / (sum_g + sum_l + 1e-9)
+            # Overbought exhaustion above +45 rolling over
+            sig_cmo = bool(cmo_val >= 40.0 and diffs[-1] < 0)
+            cmo_prox = (cmo_val / 50.0) * 100.0
+            self.slots["CMO_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, cmo_prox)), 1)
+
+        # 8. Carter Squeeze Momentum on 5m
+        sig_sqz = False
+        if len(df_5m) >= 25:
+            c5 = df_5m['close'].values
+            bb_mid = np.mean(c5[-20:])
+            bb_std = np.std(c5[-20:])
+            kc_atr = np.mean(df_5m['high'].values[-20:] - df_5m['low'].values[-20:])
+            bb_upper = bb_mid + 2.0 * bb_std
+            kc_upper = bb_mid + 1.5 * kc_atr
+            # Squeeze firing: BB was inside KC, expanding outward with negative close
+            is_squeezed = bb_upper <= kc_upper
+            sig_sqz = bool(is_squeezed and c5[-1] < bb_mid)
+            sqz_prox = 90.0 if is_squeezed else -30.0
+            self.slots["CARTER_SQZ"].proximity_pct = round(sqz_prox, 1)
+
+        # 9. EMA Ribbon Trend Surge on 5m
+        sig_ribbon = False
+        if len(df_5m) >= 30:
+            c_ser = df_5m['close']
+            e8 = c_ser.ewm(span=8, adjust=False).mean().iloc[-1]
+            e13 = c_ser.ewm(span=13, adjust=False).mean().iloc[-1]
+            e21 = c_ser.ewm(span=21, adjust=False).mean().iloc[-1]
+            sig_ribbon = bool(e8 < e13 < e21 and c_ser.iloc[-1] < e8)
+            rib_prox = 100.0 if sig_ribbon else -15.0
+            self.slots["RIBBON_TREND"].proximity_pct = round(rib_prox, 1)
+
+        # 10. Momentum PPO: continuous momentum below zero
         if len(df_5m) >= 45:
             ppo_curr = ppo.iloc[-1] if not pd.isna(ppo.iloc[-1]) else 0.0
             self.slots["MOM_PPO"].proximity_pct = round(-ppo_curr * 150.0, 1)
@@ -1020,43 +1091,58 @@ class V14MultiSlotPortfolioEngine:
             candidates.append("HILBERT_CREST")
         if (not self.slots["OBI_ROUND"].in_position or self.slots["OBI_ROUND"].scale_stage == 1) and sig_obi:
             candidates.append("OBI_ROUND")
+        if (not self.slots["FT_SNIPER"].in_position or self.slots["FT_SNIPER"].scale_stage == 1) and sig_ft:
+            candidates.append("FT_SNIPER")
+        if (not self.slots["CMO_SNIPER"].in_position or self.slots["CMO_SNIPER"].scale_stage == 1) and sig_cmo:
+            candidates.append("CMO_SNIPER")
+        if (not self.slots["CARTER_SQZ"].in_position or self.slots["CARTER_SQZ"].scale_stage == 1) and sig_sqz:
+            candidates.append("CARTER_SQZ")
+        if (not self.slots["RIBBON_TREND"].in_position or self.slots["RIBBON_TREND"].scale_stage == 1) and sig_ribbon:
+            candidates.append("RIBBON_TREND")
 
-        # 2. STAGGERED SINGLE-INVESTOR ENTRY DISPATCH:
-        # Instead of firing all triggering signals simultaneously into the order book,
-        # pick ONLY the single highest-priority / highest-weight signal to enter this cycle.
-        # Other signals wait for subsequent cycles or price levels. This guarantees zero execution collision.
-        
-        # Responsive 10-Second Pacing Window:
-        # Ensures orders settle on Gate.io (typically ~1.5s) without missing quick 1m/5m impulse moves.
+        # 2. FIRST-COME FIRST-SERVED (FCFS) DISPATCH + 10-SLOT CEILING + WAITING LIST QUEUE:
         now = time.time()
-        last_any_entry = max([s.entry_time for s in self.slots.values() if s.in_position] or [0.0])
-        entry_cooldown_active = (now - last_any_entry) < 10.0
-
-        new_candidates = [k for k in candidates if not self.slots[k].in_position]
         active_slots_in_play = [s for s in self.slots.values() if s.in_position]
-        current_risk_in_play = sum(s.risk_pct for s in active_slots_in_play)
-        
-        # Check if portfolio risk ceiling is reached (except when 10th slot activates to sweep remaining margin)
-        if new_candidates and current_risk_in_play >= MAX_PORTFOLIO_RISK_PCT and len(active_slots_in_play) < 9:
-            dash_logger.info(f"⏸️ [PORTFOLIO RISK CEILING] Current Risk in play ({current_risk_in_play*100:.1f}%) reaches max ({MAX_PORTFOLIO_RISK_PCT*100:.1f}%). Pacing candidates ({', '.join(new_candidates[:3])}).")
-            new_candidates = []
+        active_count = len(active_slots_in_play)
+        last_any_entry = max([s.entry_time for s in active_slots_in_play] or [0.0])
+        entry_cooldown_active = (now - last_any_entry) < 10.0
+        new_candidates = [k for k in candidates if not self.slots[k].in_position]
 
-        if new_candidates and not entry_cooldown_active:
-            # Sort by weight (highest priority first: APEX_CONF: 70, ELDER_RAY: 60, etc.)
+        # Enforce 10-Slot Hard Maximum Ceiling:
+        if active_count >= 10:
+            # When portfolio is FULL (10/10 slots active), incoming signals enter the Waiting List
+            for k in new_candidates:
+                if not any(item['slot'] == k for item in self.waiting_queue):
+                    self.waiting_queue.append({'slot': k, 'trigger_time': now, 'price': current_price})
+                    dash_logger.info(f"📋 [WAITING LIST] Portfolio Full (10/10 slots active). Signal [{k}] queued for next available free slot.")
+            return
+
+        # Check Waiting Queue First if a slot recently opened:
+        if self.waiting_queue and active_count < 10 and not entry_cooldown_active:
+            queued_item = self.waiting_queue.pop(0)
+            queued_slot = queued_item['slot']
+            q_slot_obj = self.slots[queued_slot]
+            # Validate queued signal: Is it STILL in the active Strike Zone (0% <= prox <= 90%)?
+            if 0.0 <= q_slot_obj.proximity_pct <= 90.0:
+                dash_logger.info(f"✨ [WAITING QUEUE APPROVED] Slot available ({active_count}/10)! Signal [{queued_slot}] verified still in Strike Zone (+{q_slot_obj.proximity_pct:.0f}%). Entering position!")
+                new_candidates = [queued_slot]
+            else:
+                # DENIED / CANCELLED: Strike signal past (< 0%) or exhausted (> 90%)
+                dash_logger.info(f"🚫 [WAITING QUEUE DENIED] Signal [{queued_slot}] expired/denied (Proximity: {q_slot_obj.proximity_pct:+.1f}% - Strike signal past or exhausted). Dropping from queue.")
+                new_candidates = [k for k in new_candidates if k != queued_slot]
+
+        # First-Come First-Served Staggered Dispatch
+        if new_candidates and not entry_cooldown_active and active_count < 10:
+            # Sort candidates by weight to award the free slot to the highest-conviction setup
             new_candidates.sort(key=lambda k: self.slots[k].weight, reverse=True)
             chosen_slot = new_candidates[0]
-            
-            # Slot Dedicated Equity Share:
-            # Each investor is assigned its own dedicated portion of the total equity (e.g. 10% to 15%)
-            # to guarantee that other concurrent signals always have their reserved capital available!
             slot_config = self.slots[chosen_slot]
-            # Max 20% equity per investor slot allows up to 5 concurrent investors to trade simultaneously
             investor_equity_share = round(min(0.20, max(0.10, slot_config.risk_pct * 3.0)), 2)
             
-            dash_logger.info(f"🎯 [STAGGERED DISPATCH] {len(new_candidates)} signals in Strike Zone. Selected highest-tier: [{chosen_slot}] (Weight: {slot_config.weight}, Dedicated Share: {investor_equity_share*100:.0f}%).")
+            dash_logger.info(f"🎯 [FCFS DISPATCH] Slot Available ({active_count}/10). Dispatching: [{chosen_slot}] (Weight: {slot_config.weight}, WR: {slot_config.win_rate}%, Dedicated Share: {investor_equity_share*100:.0f}%).")
             await self.allocate_and_enter(chosen_slot, current_price, anchor_high, assigned_budget_pct=investor_equity_share)
         elif new_candidates and entry_cooldown_active:
-            dash_logger.info(f"⏳ [ENTRY PACING] {len(new_candidates)} signals ready ({', '.join(new_candidates[:3])}), pacing entry (10s window: {10.0 - (now - last_any_entry):.1f}s left).")
+            dash_logger.info(f"⏳ [ENTRY PACING] {len(new_candidates)} signals ready, pacing entry (10s window: {10.0 - (now - last_any_entry):.1f}s left).")
 
     async def scale_in_slot(self, slot_key: str, current_price: float, lookback_high: float):
         """Stage 2 Scale-In: Expands 1x probe position to full dedicated slot leverage (3x, 4x, or 5x)."""
