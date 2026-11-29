@@ -65,6 +65,15 @@ def get_current_version() -> str:
     return "v14.2.0"
 
 
+def parse_ver(v_str: str) -> tuple:
+    try:
+        clean = v_str.lstrip("v").strip()
+        parts = clean.split(".")
+        return tuple(int(x) for x in parts if x.isdigit())
+    except Exception:
+        return (0, 0, 0)
+
+
 def read_active_positions_count() -> int:
     """Reads active positions count from the persistent statistics file written by the engine."""
     if os.path.exists(STATS_FILE):
@@ -156,8 +165,8 @@ class BotSupervisor:
                 with open(VERSION_FILE, "r") as f1, open(staged_version, "r") as f2:
                     v_curr = f1.read().strip()
                     v_staged = f2.read().strip()
-                    if v_curr != v_staged:
-                        return True, f"Local Staged Version ({v_staged} != {v_curr})"
+                    if parse_ver(v_staged) > parse_ver(v_curr):
+                        return True, f"Local Staged Version ({v_staged} > {v_curr})"
             except Exception as e:
                 log_daemon(f"Error checking staged VERSION: {e}")
 
@@ -190,7 +199,7 @@ class BotSupervisor:
                 req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     remote_ver = resp.read().decode("utf-8").strip()
-                if remote_ver and remote_ver != self.current_version:
+                if remote_ver and parse_ver(remote_ver) > parse_ver(self.current_version):
                     return True, f"GitHub Direct HTTP ({remote_ver} > {self.current_version})"
             except Exception:
                 pass
