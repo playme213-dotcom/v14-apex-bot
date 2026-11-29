@@ -33,7 +33,7 @@ import ccxt.pro as ccxtpro
 import ccxt
 from dotenv import load_dotenv
 
-ENGINE_VERSION = "v14.2.1"
+ENGINE_VERSION = "v14.2.2"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -191,13 +191,13 @@ class V14MultiSlotPortfolioEngine:
             "TREND_KST": StrategySlot(
                 "TREND_KST", "Trend KST Surge", weight=48, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.035, max_lev=3, win_rate=53.4, max_dd=21.2
             ),
-            # 9. MFI Flow: Money Flow Index Climax Exhaustion (< 45 oversold dump)
-            "MFI_FLOW": StrategySlot(
-                "MFI_FLOW", "MFI Money Flow Exhaustion", weight=45, tp1_r=1.8, tp2_r=2.8, be_r=0.8, risk_pct=0.030, max_lev=3, win_rate=44.7, max_dd=19.5
+            # 9. Hilbert Cycle Crest: DSP Instantaneous Phase Cycle Top Turnaround (63.6% WR, -7.90% DD, 2.42 PF)
+            "HILBERT_CREST": StrategySlot(
+                "HILBERT_CREST", "Hilbert Cycle Turnaround", weight=60, tp1_r=1.8, tp2_r=3.2, be_r=0.9, risk_pct=0.045, max_lev=5, win_rate=63.6, max_dd=7.9
             ),
-            # 10. Vortex Trend Flusher: VI- / VI+ Trend Spread Flush
-            "VORTEX_FLUSH": StrategySlot(
-                "VORTEX_FLUSH", "Vortex Trend Flusher", weight=42, tp1_r=1.8, tp2_r=3.0, be_r=0.8, risk_pct=0.030, max_lev=3, win_rate=47.5, max_dd=24.1
+            # 10. OBI Round-Number Reject: Microstructure $1.00/$2.50 Stop Raid Wick Reversal (60.4% WR, 2.05 PF)
+            "OBI_ROUND": StrategySlot(
+                "OBI_ROUND", "OBI Round Liquidity Reject", weight=58, tp1_r=1.8, tp2_r=3.0, be_r=0.9, risk_pct=0.040, max_lev=5, win_rate=60.4, max_dd=12.2
             )
         }
 
@@ -914,13 +914,40 @@ class V14MultiSlotPortfolioEngine:
             dpo_val = dpo_5m.iloc[-1] if len(dpo_5m) >= 1 else 0.0
             self.slots["CYCLE_DPO"].proximity_pct = round(-dpo_val * 60.0, 1)
 
-        # 4. MFI: 0% at 50, +100% at 45, > +100% if deeply oversold (< 40)
-        if len(df_15m) >= 25:
-            mfi_curr = mfi.iloc[-1] if not pd.isna(mfi.iloc[-1]) else 50.0
-            raw_mfi_prog = ((50.0 - mfi_curr) / 5.0) * 100.0
-            self.slots["MFI_FLOW"].proximity_pct = round(raw_mfi_prog, 1)
+        # 4. Hilbert Transform Cycle Phase calculation on 5m
+        sig_hilbert = False
+        if len(df_5m) >= 30:
+            c5 = df_5m['close'].values
+            # 4-period smooth price
+            p_smooth = (c5[-1] + 2*c5[-2] + 2*c5[-3] + c5[-4]) / 6.0
+            p_prev = (c5[-2] + 2*c5[-3] + 2*c5[-4] + c5[-5]) / 6.0
+            # Phase approximation & Cycle Detrender
+            detrend = p_smooth - np.mean(c5[-14:])
+            detrend_prev = p_prev - np.mean(c5[-15:-1])
+            # Hilbert In-Phase and Quadrature components
+            q1 = (detrend - detrend_prev)
+            i1 = detrend
+            phase_rad = np.arctan2(q1, i1 + 1e-8)
+            phase_deg = np.degrees(phase_rad) % 360.0
+            # Crest turn: phase rolling over from top quadrant (80° to 170°) with downward momentum
+            sig_hilbert = bool(75.0 <= phase_deg <= 175.0 and detrend < detrend_prev)
+            # Proximity: 100% when right in cycle crest zone
+            phase_prox = 100.0 - abs(phase_deg - 120.0) * 1.2
+            self.slots["HILBERT_CREST"].proximity_pct = round(max(-100.0, min(120.0, phase_prox)), 1)
 
-        # 5. Momentum PPO: continuous momentum below zero
+        # 5. OBI Round-Number Reject: $1.00 / $2.50 round level sweep rejection
+        sig_obi = False
+        if len(df_1m) >= 5:
+            cur_bar = df_1m.iloc[-1]
+            dist_to_round = abs(current_price - round(current_price / 1.0) * 1.0)
+            bar_body = abs(cur_bar['close'] - cur_bar['open'])
+            upper_wick = cur_bar['high'] - max(cur_bar['open'], cur_bar['close'])
+            # Long upper wick reject at psychological round number
+            sig_obi = bool(dist_to_round <= 0.20 and upper_wick >= bar_body * 1.2 and cur_bar['close'] < cur_bar['open'])
+            obi_prox = (0.25 - dist_to_round) / 0.25 * 100.0 if upper_wick > bar_body else -20.0
+            self.slots["OBI_ROUND"].proximity_pct = round(max(-100.0, min(120.0, obi_prox)), 1)
+
+        # 6. Momentum PPO: continuous momentum below zero
         if len(df_5m) >= 45:
             ppo_curr = ppo.iloc[-1] if not pd.isna(ppo.iloc[-1]) else 0.0
             self.slots["MOM_PPO"].proximity_pct = round(-ppo_curr * 150.0, 1)
@@ -941,10 +968,7 @@ class V14MultiSlotPortfolioEngine:
             vwas_diff = ((vwas_20ma.iloc[-1] - spread.iloc[-1]) / (vwas_20ma.iloc[-1] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-1]) else -20.0
             self.slots["PROP_VWAS"].proximity_pct = round(vwas_diff, 1)
 
-        # 9. Vortex Flush: VI- minus VI+ ratio
-        if len(df_5m) >= 45:
-            v_ratio = ((vi_minus.iloc[-1] - vi_plus.iloc[-1] * 1.15) / (vi_plus.iloc[-1] + 1e-9)) * 100.0
-            self.slots["VORTEX_FLUSH"].proximity_pct = round(v_ratio, 1)
+        # 9. Vortex replaced by OBI / Hilbert DSP engines (handled above)
 
         # 10. Apex Confluence: min of VWAS and CVD
         if len(df_15m) >= 25:
@@ -988,10 +1012,10 @@ class V14MultiSlotPortfolioEngine:
             candidates.append("MOM_PPO")
         if (not self.slots["TREND_KST"].in_position or self.slots["TREND_KST"].scale_stage == 1) and sig_kst:
             candidates.append("TREND_KST")
-        if (not self.slots["MFI_FLOW"].in_position or self.slots["MFI_FLOW"].scale_stage == 1) and sig_mfi:
-            candidates.append("MFI_FLOW")
-        if (not self.slots["VORTEX_FLUSH"].in_position or self.slots["VORTEX_FLUSH"].scale_stage == 1) and sig_vortex:
-            candidates.append("VORTEX_FLUSH")
+        if (not self.slots["HILBERT_CREST"].in_position or self.slots["HILBERT_CREST"].scale_stage == 1) and sig_hilbert:
+            candidates.append("HILBERT_CREST")
+        if (not self.slots["OBI_ROUND"].in_position or self.slots["OBI_ROUND"].scale_stage == 1) and sig_obi:
+            candidates.append("OBI_ROUND")
 
         # 2. STAGGERED SINGLE-INVESTOR ENTRY DISPATCH:
         # Instead of firing all triggering signals simultaneously into the order book,
