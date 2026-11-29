@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.9"
+ENGINE_VERSION = "v14.7.0"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -851,7 +851,7 @@ class V14MultiSlotPortfolioEngine:
                 "settle": self.settle,
                 "initial": {
                     "contract": self.market.split(":")[0].replace("/", "_"),
-                    "size": int(round(-total_position_size)),
+                    "size": 0,
                     "price": "0",
                     "tif": "ioc",
                     "is_reduce_only": True,
@@ -861,7 +861,8 @@ class V14MultiSlotPortfolioEngine:
                     "strategy_type": 0,
                     "price_type": 0,
                     "rule": 1,
-                    "trigger_price": str(self.master_stop_price),
+                    "price": f"{self.master_stop_price:.2f}",
+                    "expiration": 604800,
                 },
             }
             res = await self.exchange.privateFuturesPostSettlePriceOrders(order_payload)
@@ -930,26 +931,35 @@ class V14MultiSlotPortfolioEngine:
                 need_master_rearm = True
                 continue
 
-            # TP1 Partial Scale Out (50% Exact Backtest Alignment)
+            # TP1 Partial Scale Out (50% trim with Gate.io 0.1 SOL minimum rule)
             if not s.tp1_hit and tick_price <= s.tp1_price:
-                scale_qty = round(s.size * 0.50, 2)
-                if scale_qty > 0:
-                    partial_realized_usd = (s.entry_price - tick_price) * scale_qty
-                    self.total_realized_pnl += partial_realized_usd
-                    strat.live_realized_pnl += partial_realized_usd
-                    self.save_statistics()
-                    dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
-                    if not self.dry_run:
-                        try:
-                            await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
-                        except Exception as e:
-                            logger.error(f"[{strat.key}] TP1 order error: {e}")
-                    s.size = round(s.size - scale_qty, 2)
-                    s.tp1_hit = True
-                    s.be_active = True
-                    # Lock in +0.75R guaranteed profit on the remaining 50% runner!
-                    s.sl_price = round(s.entry_price - 0.75 * s.sl_dist, 2)
+                scale_qty = round(s.size * 0.50, 1)
+                rem_size = round(s.size - scale_qty, 1)
+                # Gate.io futures requires order amount >= 0.1 SOL and 0.1 SOL increments.
+                # If position <= 0.2 SOL, 50% trim leaves sub-0.1 dust that Gate.io rejects.
+                # Clean full exit on TP1 for small positions to lock 100% profit without ghost positions.
+                if scale_qty < 0.1 or rem_size < 0.1:
+                    dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Clean full exit ({s.size:.1f} SOL) at  (position <= 0.2 SOL).")
+                    await self.close_slot(s, reason="TP1_FULL_CLEAN")
                     need_master_rearm = True
+                    continue
+
+                partial_realized_usd = (s.entry_price - tick_price) * scale_qty
+                self.total_realized_pnl += partial_realized_usd
+                strat.live_realized_pnl += partial_realized_usd
+                self.save_statistics()
+                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at  | Realized: +")
+                if not self.dry_run:
+                    try:
+                        await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
+                    except Exception as e:
+                        logger.error(f"[{strat.key}] TP1 order error: {e}")
+                s.size = rem_size
+                s.tp1_hit = True
+                s.be_active = True
+                # Lock in +0.75R guaranteed profit on the remaining 50% runner!
+                s.sl_price = round(s.entry_price - 0.75 * s.sl_dist, 2)
+                need_master_rearm = True
 
             # TP2 Full Target Runner
             elif tick_price <= s.tp2_price:
@@ -958,9 +968,9 @@ class V14MultiSlotPortfolioEngine:
                 need_master_rearm = True
                 continue
 
-            # Stagnation Time Stop (180 mins / 3 hours without TP1 - Exact Backtest Match)
-            elif elapsed_mins >= 180.0 and not s.tp1_hit:
-                dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] TIME STOP: 180 mins elapsed without TP1. Closing trade.")
+            # Stagnation Time Stop (90 mins early exit if negative R, 180 mins hard stop)
+            elif not s.tp1_hit and ((elapsed_mins >= 90.0 and tick_price >= s.entry_price + (0.30 * s.sl_dist)) or elapsed_mins >= 180.0):
+                dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] STAGNATION TIME STOP: {elapsed_mins:.0f} mins elapsed without TP1. Closing trade.")
                 await self.close_slot(s, reason="TIME_STOP")
                 need_master_rearm = True
                 continue
@@ -975,7 +985,7 @@ class V14MultiSlotPortfolioEngine:
             return
 
         strat = self.strategy_pool[slot.active_strat_key]
-        exec_qty = round(slot.size, 2)
+        exec_qty = round(slot.size, 1)
         if exec_qty <= 0:
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
@@ -1477,35 +1487,39 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info(f"🚫 [WAITING QUEUE DENIED] Queued [{q_key}] expired/exhausted (Proximity: {q_strat.proximity_pct:+.1f}%). Cancelled.")
                 triggers = [k for k in triggers if k != q_key]
 
-        # Dispatch highest conviction strategy to available slot matching tier
+        # Dispatch highest conviction strategy to available slot matching tier (Loop to prevent Head-of-Line Blocking)
         if triggers and not entry_pacing_active and occupied_count < 10:
             triggers.sort(key=lambda k: self.strategy_pool[k].weight, reverse=True)
-            chosen_strat_key = triggers[0]
-            chosen_strat = self.strategy_pool[chosen_strat_key]
+            for chosen_strat_key in triggers:
+                chosen_strat = self.strategy_pool[chosen_strat_key]
+                # Pre-filter to avoid picking exhausted signals or strategies currently in cooldown
+                if chosen_strat.in_position or (now - chosen_strat.last_exit_time < 900):
+                    continue
+                if chosen_strat.proximity_pct > 90.0 or chosen_strat.proximity_pct < 0.0:
+                    continue
 
-            # Tier Waterfall Selection Rule (User Mandate):
-            # High tier if full slot can use lower tier, but lower tier cant use higher tier slot.
-            # If higher tier uses lower tier they need to follow the budget and leverage there.
-            # - Tier 1: checks Tier 1 (Slots 1-3), then Tier 2 (Slots 4-6), then Tier 3 (Slots 7-10).
-            # - Tier 2: checks Tier 2 (Slots 4-6), then Tier 3 (Slots 7-10). (Never Tier 1).
-            # - Tier 3: checks Tier 3 (Slots 7-10) only. (Never Tier 1 or Tier 2).
-            target_slot = None
-            eligible_tiers = [t for t in [1, 2, 3] if t >= chosen_strat.tier]
-            for t in eligible_tiers:
-                free_in_tier = [s for s in self.slots.values() if not s.occupied and s.tier == t]
-                if free_in_tier:
-                    target_slot = free_in_tier[0]
+                # Tier Waterfall Selection Rule (User Mandate):
+                # High tier if full slot can use lower tier, but lower tier cant use higher tier slot.
+                # If higher tier uses lower tier they need to follow the budget and leverage there.
+                # - Tier 1: checks Tier 1 (Slots 1-3), then Tier 2 (Slots 4-6), then Tier 3 (Slots 7-10).
+                # - Tier 2: checks Tier 2 (Slots 4-6), then Tier 3 (Slots 7-10). (Never Tier 1).
+                # - Tier 3: checks Tier 3 (Slots 7-10) only. (Never Tier 1 or Tier 2).
+                target_slot = None
+                eligible_tiers = [t for t in [1, 2, 3] if t >= chosen_strat.tier]
+                for t in eligible_tiers:
+                    free_in_tier = [s for s in self.slots.values() if not s.occupied and s.tier == t]
+                    if free_in_tier:
+                        target_slot = free_in_tier[0]
+                        break
+
+                if target_slot:
+                    funnel_mode_str = "STRICT 4-4 (Full Lev Eligible)" if self.funnel_pass_strict else "RELAXED (1x Probe Only)"
+                    tier_note = ""
+                    if target_slot.tier > chosen_strat.tier:
+                        tier_note = f" (Spillover from T{chosen_strat.tier} -> T{target_slot.tier} slot: using dedicated {target_slot.budget_pct*100:.1f}% budget @ {target_slot.max_lev:.0f}x lev)"
+                    dash_logger.info(f"🎯 [SOVEREIGN DISPATCH: {funnel_mode_str}] Leasing [SLOT-{target_slot.slot_no:02d} | T{target_slot.tier} {target_slot.max_lev:.0f}x] to Strategy [{chosen_strat_key}] (Weight: {chosen_strat.weight}, 1Y WR: {chosen_strat.win_rate}%){tier_note}.")
+                    asyncio.create_task(self.allocate_and_enter(target_slot.slot_no, chosen_strat_key, current_price, anchor_high, is_strict=self.funnel_pass_strict))
                     break
-
-            if target_slot:
-                funnel_mode_str = "STRICT 4-4 (Full Lev Eligible)" if self.funnel_pass_strict else "RELAXED (1x Probe Only)"
-                tier_note = ""
-                if target_slot.tier > chosen_strat.tier:
-                    tier_note = f" (Spillover from T{chosen_strat.tier} -> T{target_slot.tier} slot: using dedicated {target_slot.budget_pct*100:.1f}% budget @ {target_slot.max_lev:.0f}x lev)"
-                dash_logger.info(f"🎯 [SOVEREIGN DISPATCH: {funnel_mode_str}] Leasing [SLOT-{target_slot.slot_no:02d} | T{target_slot.tier} {target_slot.max_lev:.0f}x] to Strategy [{chosen_strat_key}] (Weight: {chosen_strat.weight}, 1Y WR: {chosen_strat.win_rate}%){tier_note}.")
-                asyncio.create_task(self.allocate_and_enter(target_slot.slot_no, chosen_strat_key, current_price, anchor_high, is_strict=self.funnel_pass_strict))
-            else:
-                dash_logger.info(f"⏳ [TIER GOVERNANCE] No eligible slot free for T{chosen_strat.tier} strategy [{chosen_strat_key}]. Higher tier slots are protected and lower tier slots are full.")
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
 
@@ -1532,9 +1546,9 @@ class V14MultiSlotPortfolioEngine:
 
         usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
         full_target_notional = round(usable_margin * slot.max_lev, 2)
-        full_target_qty = max(0.01, round(full_target_notional / (current_price + 1e-9), 2))
+        full_target_qty = max(0.1, round(full_target_notional / (current_price + 1e-9), 1))
 
-        additional_qty = round(full_target_qty - slot.size, 2)
+        additional_qty = round(full_target_qty - slot.size, 1)
         if additional_qty <= 0:
             slot.scale_stage = 2
             return
@@ -1603,7 +1617,7 @@ class V14MultiSlotPortfolioEngine:
 
         usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
         target_notional = round(usable_margin * effective_lev, 2)
-        target_qty = max(0.01, round(target_notional / (current_price + 1e-9), 2))
+        target_qty = max(0.1, round(target_notional / (current_price + 1e-9), 1))
 
         if target_qty <= 0:
             return
@@ -1960,6 +1974,10 @@ class V14MultiSlotPortfolioEngine:
                     os.remove(self.sock_path)
                 except Exception:
                     pass
+            try:
+                await self.exchange.close()
+            except Exception:
+                pass
 
 
 async def main():
