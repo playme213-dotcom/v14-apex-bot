@@ -58,7 +58,7 @@ DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
 BASE_LEVERAGE = 5.0
-MAX_PORTFOLIO_RISK_PCT = 0.250  # 25.0% Portfolio Safety Ceiling
+MAX_PORTFOLIO_RISK_PCT = 0.450  # 45.0% Portfolio Sovereign Margin Ceiling (Supports all 10 slots + 95% sweep)
 
 # Colors for Dashboard
 C_RESET = "\033[0m"
