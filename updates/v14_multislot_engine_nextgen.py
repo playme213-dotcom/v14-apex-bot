@@ -468,7 +468,19 @@ class V14MultiSlotPortfolioEngine:
             sys.stdout.write("\033[H\033[J")
             sys.stdout.flush()
 
-        dash_logger.info(f"{C_BOLD}{C_CYAN}=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Version: {self.engine_version} | Build Date: {self.file_date_str} ==={C_RESET}")
+                # Check for pending update notification from supervisor
+        update_notice = ""
+        status_file = os.path.join(LOG_DIR, "pending_update.txt")
+        if os.path.exists(status_file):
+            try:
+                with open(status_file, "r") as sf:
+                    pending_ver = sf.read().strip()
+                if pending_ver:
+                    update_notice = f" {C_YELLOW}> {C_BOLD}(waiting) {pending_ver}{C_RESET}"
+            except Exception:
+                pass
+
+        dash_logger.info(f"{C_BOLD}{C_CYAN}=== [MULTI-SLOT BUDGET DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Version: {self.engine_version}{update_notice}{C_CYAN} | Build Date: {self.file_date_str} ==={C_RESET}")
         macro_status_str = f"{C_GREEN}🟢 OPEN (BEARISH CONFIRMED){C_RESET}" if self.macro_pass else f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
         dash_logger.info(
             f"Asset: {C_BOLD}{self.market}{C_RESET} | Price: {C_BOLD}${self.current_price:.2f}{C_RESET} | 1H ATR: ${self.macro_atr_1h:.2f}"

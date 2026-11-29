@@ -230,11 +230,31 @@ class BotSupervisor:
                 if now - last_update_check >= CHECK_INTERVAL_SECONDS:
                     last_update_check = now
                     has_update, source = self.check_for_updates()
+                    status_file = os.path.join(LOG_DIR, "pending_update.txt")
                     if has_update:
                         pending_update = source
-                        log_daemon(f"🔔 UPDATE DETECTED from {source}!")
+                        # Determine target version string
+                        target_ver = "v14.2.1"
+                        staged_ver_file = os.path.join(UPDATES_DIR, "VERSION")
+                        if os.path.exists(staged_ver_file):
+                            try:
+                                with open(staged_ver_file) as vf:
+                                    target_ver = vf.read().strip()
+                            except Exception:
+                                pass
+                        log_daemon(f"🔔 UPDATE DETECTED from {source} -> Target: {target_ver}!")
+                        try:
+                            with open(status_file, "w") as sf:
+                                sf.write(target_ver)
+                        except Exception:
+                            pass
                     else:
                         pending_update = None
+                        if os.path.exists(status_file):
+                            try:
+                                os.remove(status_file)
+                            except Exception:
+                                pass
 
                 # If an update is pending, check if it is safe to hot-reload
                 if pending_update:
