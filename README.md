@@ -10,6 +10,16 @@
 
 ---
 
+> [!IMPORTANT]
+> ### 🛡️ THE MANDATORY 1:1 TEST-FILE FIDELITY LAW
+> **The live trading engine MUST use an exact 1:1 mathematical, structural, and parameter mirror of its authoritative test file in [`testfiles/`](testfiles/).**
+> 
+> - **Zero Approximations:** Under no circumstances may an indicator, rolling lookback period, threshold, or formula be simplified, approximated, or guessed in `v14_multislot_engine.py`.
+> - **Authoritative Test Mapping:** Every strategy in the bot directly maps to a standalone benchmark script in [`testfiles/`](testfiles/) (e.g., `run_sprint16_taker_delta_acceleration.py`, `run_strat_worker_5_backtests.py`, `backtest_adaptive_filter_strategies.py`, `run_microstructure_specialist_suite.py`, `run_strat3_volume_vwap_suite.py`).
+> - **Test-First Requirement:** Any new strategy or logic modification MUST first be written, backtested, and proven on the 1-year historical dataset inside `testfiles/` before any code is introduced into the live trading engine.
+
+---
+
 ## 1. Project Overview & Institutional Benchmarks
 
 The **V14 Apex Multi-Slot Engine** is an event-driven algorithmic trading engine designed for `SOL/USDT:USDT` perpetual futures. It runs on a dedicated Vultr cloud host using **Python + CCXT Pro WebSockets**, unlocking sub-second execution, multi-timeframe flow analysis (1D, 4H, 1H, 15m, 5m, 1m), sovereign decoupled margin slot allocation, and a strict 6-layer anti-chop institutional execution funnel.
@@ -150,11 +160,17 @@ The engine features an **in-memory, zero-downtime auto-updater**:
 
 ---
 
-## 8. Strategy Governance & Test-Fidelity Rules
+## 8. Strategy Governance & Mandatory 1:1 Test-Fidelity Rules
 
 Mandatory repository rules are codified in [`STRATEGY_RULES.md`](STRATEGY_RULES.md) and [`.gemini/rules/strategy_test_fidelity.md`](.gemini/rules/strategy_test_fidelity.md):
-- **Test-First Requirement:** No strategy may be added or adjusted in `v14_multislot_engine.py` without a corresponding test file in `testfiles/`.
-- **1:1 Mathematical Fidelity:** Live code calculations must strictly replicate the benchmark test script.
+
+### 1. The 1:1 Test File Implementation Mandate
+- **Exact Mathematical Matching:** Indicator algorithms in `v14_multislot_engine.py` must duplicate the mathematical expressions in the test file line-for-line (e.g., Ehlers Hilbert Sine Wave crossover, Bill Williams Fractal Chaos Bands, 30-bar rolling CVD divergence, 4H Anchored Rolling VWAP, and Gaussian Fisher Transform).
+- **Zero Anti-Lookahead Compromise:** All strategy triggers must evaluate on closed bars (`.iloc[-2]`), exactly mimicking how `shift(1)` was used in the backtests.
+- **No Untested Approximations:** If a strategy requires tuning or parameter adjustment, the change **MUST** be made in the corresponding file inside `testfiles/` first, verified via backtest simulation, and only then mirrored into the live engine.
+
+### 2. Operational Constraints
 - **Directional Bias:** Strictly Short-Only on `SOL/USDT:USDT` perpetual futures.
 - **Margin Mode:** Strictly Isolated margin per slot.
 - **Max Risk:** Strictly capped at 10 physical slots (up to 45% maximum portfolio margin).
+- **Execution Funnel:** Standard pool strategies must satisfy the 6-layer anti-chop funnel (Closed bar, 24H VWAP ceiling, 60m sweep, candle rejection pin/engulf, volume expansion, 15m flow outflow) before slot dispatch.
