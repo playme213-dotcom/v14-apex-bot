@@ -261,23 +261,36 @@ class BotSupervisor:
                     status_file = os.path.join(LOG_DIR, "pending_update.txt")
                     if has_update:
                         pending_update = source
-                        # Determine target version string
-                        target_ver = "v14.2.2"
-                        staged_ver_file = os.path.join(UPDATES_DIR, "VERSION")
-                        if not os.path.exists(staged_ver_file):
-                            staged_ver_file = os.path.join(BASE_DIR, "VERSION")
-                        if os.path.exists(staged_ver_file):
+                        # Dynamically determine target version from staged file, remote source, or GitHub HTTP
+                        target_ver = ""
+                        for p in [os.path.join(UPDATES_DIR, "VERSION"), os.path.join(BASE_DIR, "VERSION")]:
+                            if os.path.exists(p):
+                                try:
+                                    with open(p) as vf:
+                                        target_ver = vf.read().strip()
+                                        if target_ver and target_ver != self.current_version:
+                                            break
+                                except Exception:
+                                    pass
+                        if not target_ver or target_ver == self.current_version:
                             try:
-                                with open(staged_ver_file) as vf:
-                                    target_ver = vf.read().strip()
+                                import urllib.request
+                                url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/VERSION"
+                                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                                with urllib.request.urlopen(req, timeout=5) as r:
+                                    target_ver = r.read().decode("utf-8").strip()
                             except Exception:
                                 pass
+                        if not target_ver:
+                            target_ver = "New Version"
+                        
                         log_daemon(f"🔔 UPDATE DETECTED from {source} -> Target: {target_ver}!")
-                        try:
-                            with open(status_file, "w") as sf:
-                                sf.write(target_ver)
-                        except Exception:
-                            pass
+                        if target_ver != self.current_version:
+                            try:
+                                with open(status_file, "w") as sf:
+                                    sf.write(target_ver)
+                            except Exception:
+                                pass
                     else:
                         pending_update = None
                         if os.path.exists(status_file):
