@@ -309,6 +309,7 @@ class V14MultiSlotPortfolioEngine:
 
     def load_statistics(self):
         """Loads cumulative bot and per-strategy statistics from persistent storage."""
+        self._saved_active_slots = {}
         if not os.path.exists(self.stats_file):
             return
         try:
@@ -317,13 +318,15 @@ class V14MultiSlotPortfolioEngine:
             self.total_realized_pnl = float(data.get("total_realized_pnl", 0.0))
             self.total_closed_trades = int(data.get("total_closed_trades", 0))
             self.total_win_trades = int(data.get("total_win_trades", 0))
+            self._saved_active_slots = data.get("active_slots", {})
             strat_stats = data.get("strategies", {})
             for key, strat in self.strategy_pool.items():
                 if key in strat_stats:
                     strat.live_closed_trades = int(strat_stats[key].get("closed_trades", 0))
                     strat.live_win_trades = int(strat_stats[key].get("win_trades", 0))
                     strat.live_realized_pnl = float(strat_stats[key].get("realized_pnl", 0.0))
-            dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL")
+            restored_slots_count = len(self._saved_active_slots)
+            dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL ({restored_slots_count} active slots tracked)")
         except Exception as e:
             logger.warning(f"Could not load statistics from {self.stats_file}: {e}")
 
@@ -339,6 +342,27 @@ class V14MultiSlotPortfolioEngine:
                     "win_rate": round(strat.live_win_rate, 2),
                     "realized_pnl": round(strat.live_realized_pnl, 2),
                 }
+            occupied_slots = [s for s in self.slots.values() if s.occupied]
+            slots_data = {}
+            for s in occupied_slots:
+                slots_data[str(s.slot_no)] = {
+                    "slot_no": s.slot_no,
+                    "tier": s.tier,
+                    "max_lev": s.max_lev,
+                    "budget_pct": s.budget_pct,
+                    "active_strat_key": s.active_strat_key,
+                    "entry_price": s.entry_price,
+                    "sl_price": s.sl_price,
+                    "sl_dist": s.sl_dist,
+                    "tp1_price": s.tp1_price,
+                    "tp2_price": s.tp2_price,
+                    "size": s.size,
+                    "entry_time": s.entry_time,
+                    "tp1_hit": s.tp1_hit,
+                    "be_active": s.be_active,
+                    "vol_locked": s.vol_locked,
+                    "scale_stage": s.scale_stage,
+                }
             payload = {
                 "version": self.engine_version,
                 "timestamp": time.time(),
@@ -346,6 +370,8 @@ class V14MultiSlotPortfolioEngine:
                 "total_closed_trades": self.total_closed_trades,
                 "total_win_trades": self.total_win_trades,
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
+                "active_slots_count": len(occupied_slots),
+                "active_slots": slots_data,
                 "strategies": strat_dict,
             }
             tmp_file = f"{self.stats_file}.tmp"
@@ -409,7 +435,7 @@ class V14MultiSlotPortfolioEngine:
             logger.warning(f"Exchange cleanup scan: {e}")
 
     async def sync_existing_positions_on_startup(self):
-        """Scan Gate.io on startup for already-open positions and adopt into Slot 1."""
+        """Scan Gate.io on startup for already-open positions and restore slot state losslessly."""
         if self.dry_run:
             return
         try:
@@ -427,25 +453,55 @@ class V14MultiSlotPortfolioEngine:
                 side = active_pos.get("side", "short")
                 dash_logger.info("**************************************************************************")
                 dash_logger.info(f"⚡ [STARTUP SYNC] Detected pre-existing open {side.upper()} position on Gate.io!")
-                dash_logger.info(f"   Position Size: {contracts} SOL | Average Entry: ${entry_price:.2f}")
-                
-                # Adopt position into Physical Slot 1 (Tier 1 5x) with primary strategy ELDER_RAY
-                slot = self.slots[1]
-                strat = self.strategy_pool["ELDER_RAY"]
-                
-                slot.occupied = True
-                slot.active_strat_key = "ELDER_RAY"
-                slot.entry_price = entry_price
-                slot.size = contracts
-                slot.entry_time = time.time()
-                slot.sl_dist = max(0.60, round(self.macro_atr_1h * 1.5, 2))
-                slot.sl_price = round(entry_price + slot.sl_dist, 2)
-                slot.tp1_price = round(entry_price - (strat.tp1_r * slot.sl_dist), 2)
-                slot.tp2_price = round(entry_price - (strat.tp2_r * slot.sl_dist), 2)
-                slot.scale_stage = 2
-                strat.current_slot_no = 1
-                
-                dash_logger.info(f"   Adopted pre-existing position into [SLOT-01 | T1 5x] -> Strategy [{strat.key}]!")
+                dash_logger.info(f"   Position Size: {contracts:.2f} SOL | Average Entry: ${entry_price:.2f}")
+
+                # Check if we have persistent slot data
+                saved_slots = getattr(self, "_saved_active_slots", {})
+                restored_size = 0.0
+                if saved_slots:
+                    for s_no_str, s_info in saved_slots.items():
+                        s_no = int(s_no_str)
+                        if s_no in self.slots:
+                            slot = self.slots[s_no]
+                            strat_key = s_info.get("active_strat_key")
+                            if strat_key and strat_key in self.strategy_pool:
+                                strat = self.strategy_pool[strat_key]
+                                slot.occupied = True
+                                slot.active_strat_key = strat_key
+                                slot.entry_price = float(s_info.get("entry_price", entry_price))
+                                slot.size = float(s_info.get("size", 0.0))
+                                slot.entry_time = float(s_info.get("entry_time", time.time()))
+                                slot.sl_dist = float(s_info.get("sl_dist", 0.60))
+                                slot.sl_price = float(s_info.get("sl_price", round(entry_price + slot.sl_dist, 2)))
+                                slot.tp1_price = float(s_info.get("tp1_price", round(entry_price - (strat.tp1_r * slot.sl_dist), 2)))
+                                slot.tp2_price = float(s_info.get("tp2_price", round(entry_price - (strat.tp2_r * slot.sl_dist), 2)))
+                                slot.tp1_hit = bool(s_info.get("tp1_hit", False))
+                                slot.be_active = bool(s_info.get("be_active", False))
+                                slot.vol_locked = bool(s_info.get("vol_locked", False))
+                                slot.scale_stage = int(s_info.get("scale_stage", 2))
+                                strat.current_slot_no = s_no
+                                restored_size += slot.size
+                                stage_label = "1x PROBE" if slot.scale_stage == 1 else f"{slot.max_lev:.0f}x FULL"
+                                dash_logger.info(f"   Restored [SLOT-{s_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat.key}] | Stage: {stage_label} | Size: {slot.size:.2f} SOL | SL: ${slot.sl_price:.2f}")
+
+                # If no saved slots or mismatch between restored size and exchange contracts, adopt remainder
+                diff = round(contracts - restored_size, 2)
+                if diff > 0.01:
+                    slot_target = 1 if not self.slots[1].occupied else next((i for i in range(1, 11) if not self.slots[i].occupied), 1)
+                    slot = self.slots[slot_target]
+                    strat = self.strategy_pool["ELDER_RAY"]
+                    slot.occupied = True
+                    slot.active_strat_key = "ELDER_RAY"
+                    slot.entry_price = entry_price
+                    slot.size = diff if restored_size > 0 else contracts
+                    slot.entry_time = time.time()
+                    slot.sl_dist = max(0.60, round(self.macro_atr_1h * 1.5, 2))
+                    slot.sl_price = round(entry_price + slot.sl_dist, 2)
+                    slot.tp1_price = round(entry_price - (strat.tp1_r * slot.sl_dist), 2)
+                    slot.tp2_price = round(entry_price - (strat.tp2_r * slot.sl_dist), 2)
+                    slot.scale_stage = 2
+                    strat.current_slot_no = slot_target
+                    dash_logger.info(f"   Adopted remaining position ({slot.size:.2f} SOL) into [SLOT-{slot_target:02d}] -> Strategy [{strat.key}]!")
                 dash_logger.info("**************************************************************************")
                 await self.rearm_exchange_master_stop_loss()
             else:
@@ -1473,6 +1529,7 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_price = round(slot.entry_price - (strat.tp1_r * slot.sl_dist), 2)
         slot.tp2_price = round(slot.entry_price - (strat.tp2_r * slot.sl_dist), 2)
         await self.rearm_exchange_master_stop_loss()
+        self.save_statistics()
 
     async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float, lookback_high: float, is_strict: bool = False):
         """Leases physical slot to strategy, setting isolated position size by slot's budget & leverage."""
@@ -1575,6 +1632,7 @@ class V14MultiSlotPortfolioEngine:
         # Mark strategy as active in this slot
         strat.current_slot_no = slot.slot_no
         await self.rearm_exchange_master_stop_loss()
+        self.save_statistics()
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         """Handles incoming IPC control commands from cmd_close.py / tmux shortcuts."""
