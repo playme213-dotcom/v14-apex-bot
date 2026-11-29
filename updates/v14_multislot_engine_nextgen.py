@@ -947,9 +947,16 @@ class V14MultiSlotPortfolioEngine:
         anchor_high = lookback_high if not pd.isna(lookback_high) else recent_15m_high
 
         # Check for Scale-In triggers on active Stage 1 positions first:
+        # Dual-Trigger Catch: Scales in if momentum confirmed (50% <= proximity <= 90%)
+        # OR if price violently spikes into profit (>= +0.40R profit) so you NEVER miss a fast runner!
         for k, s in self.slots.items():
-            if s.in_position and s.scale_stage == 1 and 50.0 <= s.proximity_pct <= 90.0:
-                await self.scale_in_slot(k, current_price, anchor_high)
+            if s.in_position and s.scale_stage == 1:
+                unrealized_dist = s.entry_price - current_price
+                current_r = unrealized_dist / (s.sl_dist + 1e-9)
+                momentum_confirmed = (50.0 <= s.proximity_pct <= 95.0)
+                fast_spike_runner = (current_r >= 0.40 and current_price < s.entry_price)
+                if momentum_confirmed or fast_spike_runner:
+                    await self.scale_in_slot(k, current_price, anchor_high)
 
         # 1. Collect all valid candidates triggering in this cycle
         candidates = []
@@ -1016,7 +1023,13 @@ class V14MultiSlotPortfolioEngine:
         slot = self.slots[slot_key]
         if not slot.in_position or slot.scale_stage != 1:
             return
-        if slot.proximity_pct < 50.0 or slot.proximity_pct > 90.0:
+        unrealized_dist = slot.entry_price - current_price
+        current_r = unrealized_dist / (slot.sl_dist + 1e-9)
+        momentum_confirmed = (50.0 <= slot.proximity_pct <= 95.0)
+        fast_spike_runner = (current_r >= 0.40 and current_price < slot.entry_price)
+        
+        # Guard: If neither momentum confirmed nor profitable spike, wait
+        if not (momentum_confirmed or fast_spike_runner):
             return
 
         now = time.time()
