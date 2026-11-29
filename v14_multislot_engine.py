@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.7.2"
+ENGINE_VERSION = "v14.7.3"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -789,7 +789,7 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
-        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}Shift+[1-0]{C_RESET} or {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[Backspace]{C_RESET} / {C_RED}{C_BOLD}[B]{C_RESET} / {C_RED}{C_BOLD}[X]{C_RESET} / {C_RED}{C_BOLD}Ctrl+Shift+Backspace{C_RESET}")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[Backspace]{C_RESET} / {C_RED}{C_BOLD}[B]{C_RESET} / {C_RED}{C_BOLD}[X]{C_RESET}  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}[C]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
@@ -1675,7 +1675,29 @@ class V14MultiSlotPortfolioEngine:
             await self.close_all_broker_positions(reason="SHORTCUT_BROKER_CLOSE")
             return {"status": "ok", "message": "All slots and broker positions closed successfully"}
 
+        elif action in ("clear_stats", "reset_stats", "clear"):
+            dash_logger.info("✨ [SHORTCUT TRIGGERED] Resetting all bot & strategy statistics...")
+            await self.clear_statistics()
+            return {"status": "ok", "message": "All bot and strategy statistics reset to zero successfully"}
+
         return {"status": "error", "message": f"Unknown action {action}"}
+
+    async def clear_statistics(self):
+        """Clears/resets all cumulative bot and per-strategy statistics to zero."""
+        self.total_realized_pnl = 0.0
+        self.total_closed_trades = 0
+        self.total_win_trades = 0
+        for strat in self.strategy_pool.values():
+            strat.live_closed_trades = 0
+            strat.live_win_trades = 0
+            strat.live_realized_pnl = 0.0
+        self.save_statistics()
+        dash_logger.info("")
+        dash_logger.info("**************************************************************************")
+        dash_logger.info("✨ [STATISTICS CLEARED] Realized PnL ($0.00), Win Rate (0.0%), and All Strategy Stats Reset!")
+        dash_logger.info("**************************************************************************")
+        self.last_dash_time = 0.0
+        self.render_terminal_dashboard()
 
     async def close_all_broker_positions(self, reason: str = "MANUAL_BROKER_CLOSE"):
         """Liquidates all active slots and eliminates any open broker contracts on Gate.io."""
@@ -1735,8 +1757,11 @@ class V14MultiSlotPortfolioEngine:
                     data = json.loads(line)
                     await self.process_control_action(data)
                 except Exception:
-                    parts = line.lower().split()
-                    if len(parts) >= 2 and parts[0] == "close":
+                    clean_line = line.lower().strip()
+                    parts = clean_line.split()
+                    if clean_line in ("clear", "reset", "stats", "cs", "clear stats", "reset stats", "clear_stats", "reset_stats"):
+                        await self.process_control_action({"action": "clear_stats"})
+                    elif len(parts) >= 2 and parts[0] == "close":
                         if parts[1] == "broker":
                             await self.process_control_action({"action": "close_broker"})
                         elif parts[1].isdigit():
@@ -1754,7 +1779,7 @@ class V14MultiSlotPortfolioEngine:
             tty.setcbreak(fd)
             loop = asyncio.get_running_loop()
             loop.add_reader(fd, self.on_stdin_data)
-            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening for Ctrl+Shift+1..0 / Backspace on stdin.")
+            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-0: Close Slot | Backspace/B/X: Close Broker | R/C/Ctrl+R: Clear Stats).")
         except Exception as e:
             logger.warning(f"Could not initialize raw stdin listener: {e}")
 
@@ -1800,6 +1825,24 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+5 (0x1d GS) -> Closing Slot 5")
                 asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 5}))
                 return
+
+            # Special terminal key codes for Clear/Reset Statistics:
+            # Ctrl+R -> sends 0x12 (18)
+            # Ctrl+Shift+R or terminal CSI sequences
+            CLEAR_STATS_SEQS = [
+                bytes([18]),       # 0x12 Ctrl+R
+                b"\x1b[114;5u",    # CSI u Ctrl+r
+                b"\x1b[27;5;114~", # xterm Ctrl+r
+                b"\x1b[114;6u",    # CSI u Ctrl+Shift+R
+                b"\x1b[27;6;114~", # xterm Ctrl+Shift+R
+                b"\x1b[99;5u",     # CSI u Ctrl+c
+                b"\x1b[99;6u",     # CSI u Ctrl+Shift+C
+            ]
+            for seq in CLEAR_STATS_SEQS:
+                if seq in raw_bytes:
+                    dash_logger.info(f"⌨️  [KEY TRIGGER] Clear Stats Shortcut Detected ({seq!r})")
+                    asyncio.create_task(self.process_control_action({"action": "clear_stats"}))
+                    return
 
             # 1. CSI u & modifyOtherKeys escape sequences for closing individual slots 1-10
             CSI_SLOT_MAP = {
@@ -1850,6 +1893,15 @@ class V14MultiSlotPortfolioEngine:
                 asyncio.create_task(self.process_control_action({"action": "close_broker"}))
                 return
 
+            # 3b. Single-key shortcuts for Clear / Reset Statistics:
+            # 'r' or 'R' -> Reset Stats
+            # 'c' or 'C' -> Clear Stats
+            if raw_bytes in (b"r", b"R", b"c", b"C"):
+                key_char = raw_bytes.decode('utf-8', errors='ignore')
+                dash_logger.info(f"⌨️  [KEY TRIGGER] Clear Stats Single-Key: '{key_char}'")
+                asyncio.create_task(self.process_control_action({"action": "clear_stats"}))
+                return
+
             # 4. Shifted number symbols fallback (! to ), Shift+1..Shift+0
             SHIFT_MAP = {
                 b"!": 1, b"@": 2, b"#": 3, b"$": 4, b"%": 5,
@@ -1875,7 +1927,11 @@ class V14MultiSlotPortfolioEngine:
             # 6. Text command fallback (c1-c10, cb, close 1-10, close broker, panic, flat, kill, exit)
             try:
                 text_in = raw_bytes.decode("utf-8", errors="ignore").strip().lower()
-                if text_in in ("cb", "close broker", "panic", "flat", "kill", "exit"):
+                if text_in in ("clear", "reset", "stats", "cs", "clear stats", "reset stats", "clear_stats", "reset_stats", "cls"):
+                    dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Clear Stats: '{text_in}'")
+                    asyncio.create_task(self.process_control_action({"action": "clear_stats"}))
+                    return
+                elif text_in in ("cb", "close broker", "panic", "flat", "kill", "exit"):
                     dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Broker Close: '{text_in}'")
                     asyncio.create_task(self.process_control_action({"action": "close_broker"}))
                 elif text_in.startswith("c") and text_in[1:].isdigit():

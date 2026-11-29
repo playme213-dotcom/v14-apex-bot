@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
 CLI Tool & Tmux Shortcut Handler for V14 Multi-Slot Engine.
-Sends manual close commands to the running bot engine via Unix socket or command queue.
+Sends manual control and close commands to the running bot engine via Unix socket or command queue.
 Usage:
     python3 cmd_close.py 1        # Close Slot 1
     python3 cmd_close.py 10       # Close Slot 10
     python3 cmd_close.py broker   # Close all broker positions
+    python3 cmd_close.py clear    # Clear/reset all statistics (PnL, WR, trade counts)
 """
 
 import sys
@@ -42,13 +43,16 @@ def send_command(action_data: dict) -> dict:
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python3 cmd_close.py <slot_number 1-10 | broker>")
+        print("Usage: python3 cmd_close.py <slot_number 1-10 | broker | clear>")
         sys.exit(1)
 
     arg = sys.argv[1].strip().lower()
     if arg in ("broker", "all", "panic"):
         res = send_command({"action": "close_broker"})
         print(f"🛑 [CLOSE BROKER] {res.get('message', res)}")
+    elif arg in ("clear", "reset", "stats", "cs", "clear_stats", "reset_stats", "clear stats"):
+        res = send_command({"action": "clear_stats"})
+        print(f"✨ [CLEAR STATS] {res.get('message', res)}")
     else:
         try:
             slot_no = int(arg)
@@ -59,7 +63,7 @@ def main():
                 print(f"❌ Invalid slot number {slot_no}. Must be 1 to 10.")
                 sys.exit(1)
         except ValueError:
-            print(f"❌ Unrecognized target '{arg}'. Use 1-10 or 'broker'.")
+            print(f"❌ Unrecognized target '{arg}'. Use 1-10, 'broker', or 'clear'.")
             sys.exit(1)
 
 if __name__ == "__main__":
