@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.7.0"
+ENGINE_VERSION = "v14.7.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -822,14 +822,14 @@ class V14MultiSlotPortfolioEngine:
         if len(occupied_slots) == 0:
             if self.master_stop_order_id and not self.dry_run:
                 try:
-                    await self.exchange.cancel_order(self.master_stop_order_id, self.market)
+                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
                 except Exception:
                     pass
                 self.master_stop_order_id = None
                 self.master_stop_price = 0.0
             return
 
-        total_position_size = round(sum(s.size for s in occupied_slots), 2)
+        total_position_size = round(sum(s.size for s in occupied_slots), 1)
         highest_sl = max(s.sl_price for s in occupied_slots)
         emergency_ceiling = round(highest_sl + 0.30, 2)
 
@@ -837,37 +837,25 @@ class V14MultiSlotPortfolioEngine:
             return
 
         self.master_stop_price = emergency_ceiling
-        if self.dry_run:
+        if self.dry_run or total_position_size < 0.1:
             return
 
         try:
             if self.master_stop_order_id:
                 try:
-                    await self.exchange.cancel_order(self.master_stop_order_id, self.market)
+                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
                 except Exception:
                     pass
 
-            order_payload = {
-                "settle": self.settle,
-                "initial": {
-                    "contract": self.market.split(":")[0].replace("/", "_"),
-                    "size": 0,
-                    "price": "0",
-                    "tif": "ioc",
-                    "is_reduce_only": True,
-                    "is_close": True,
-                },
-                "trigger": {
-                    "strategy_type": 0,
-                    "price_type": 0,
-                    "rule": 1,
-                    "price": f"{self.master_stop_price:.2f}",
-                    "expiration": 604800,
-                },
-            }
-            res = await self.exchange.privateFuturesPostSettlePriceOrders(order_payload)
-            self.master_stop_order_id = res.get("id")
-            dash_logger.info(f"🛡️ [GATE.IO CONDITIONAL SL ARMED] Order {self.master_stop_order_id} Trigger: ${self.master_stop_price:.2f} for {total_position_size} SOL")
+            order = await self.exchange.create_order(
+                self.market,
+                "market",
+                "buy",
+                total_position_size,
+                params={"stopLossPrice": self.master_stop_price, "reduceOnly": True}
+            )
+            self.master_stop_order_id = order.get("id")
+            dash_logger.info(f"🛡️ [GATE.IO CONDITIONAL SL ARMED] Order {self.master_stop_order_id} Trigger: ${self.master_stop_price:.2f} for {total_position_size:.1f} SOL")
         except Exception as e:
             logger.error(f"Failed to arm exchange Master Stop Loss: {e}")
 
