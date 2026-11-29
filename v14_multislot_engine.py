@@ -52,8 +52,8 @@ STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
 # load_dotenv()
-API_KEY = os.getenv("GATE_KEY", "")
-API_SECRET = os.getenv("GATE_SECRET", "")
+API_KEY = os.getenv("GATE_API_KEY", os.getenv("GATE_KEY", ""))
+API_SECRET = os.getenv("GATE_API_SECRET", os.getenv("GATE_SECRET", ""))
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
@@ -490,6 +490,9 @@ class V14MultiSlotPortfolioEngine:
             except Exception:
                 pass
 
+        # Clear screen so terminal stays clean on every refresh
+        sys.stdout.write("[2J[H")
+        sys.stdout.flush()
         dash_logger.info(f"{C_BOLD}{C_CYAN}=== [SOVEREIGN 10-SLOT DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Version: {self.engine_version}{update_notice}{C_CYAN} | Build Date: {self.file_date_str} ==={C_RESET}")
         macro_status_str = f"{C_GREEN}🟢 OPEN (BEARISH CONFIRMED){C_RESET}" if self.macro_pass else f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
         dash_logger.info(f"Asset: {self.market} | Price: ${self.current_price:.2f} | 1H ATR: ${self.macro_atr_1h:.2f}")
@@ -1264,14 +1267,20 @@ class V14MultiSlotPortfolioEngine:
                 await asyncio.sleep(2.0)
 
 
-if __name__ == "__main__":
+async def main():
     engine = V14MultiSlotPortfolioEngine()
     try:
-        asyncio.run(engine.init())
-        asyncio.run(engine.run())
+        await engine.init()
+        await engine.run()
     except KeyboardInterrupt:
         dash_logger.info("Bot stopped by user.")
         engine.save_statistics()
     except Exception as e:
         logger.critical(f"Fatal error: {e}")
         engine.save_statistics()
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
