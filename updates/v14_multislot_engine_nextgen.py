@@ -1,7 +1,7 @@
 """
 V14 APEX MULTI-SLOT PORTFOLIO ENGINE (REAL-TIME CONCURRENT PRODUCTION)
 ================================================================================
-RELEASE: v14.3.4 | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
+RELEASE: v14.4.0 (BACKTEST-MATCHED 6-LAYER INSTITUTIONAL FUNNEL) | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
 ================================================================================
 Architecture Principles:
 1. FIXED SOVEREIGN PHYSICAL SLOTS (1 to 10):
@@ -54,7 +54,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.3.4"
+ENGINE_VERSION = "v14.4.0"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -257,6 +257,21 @@ class V14MultiSlotPortfolioEngine:
         self.macro_pass = False
         self.macro_atr_1h = 0.50
         self.macro_hold_reasons = []
+        
+        # Multi-Timeframe & 6-Stage Institutional Backtest Funnel State
+        self.rolling_vwap_24h = 0.0
+        self.last_htf_update_time = 0.0
+        self.cached_df_1d = None
+        self.cached_df_4h = None
+        self.cached_df_1h = None
+        self.cached_df_5m_24h = None
+        self.d1_valid = True
+        self.h4_valid = True
+        self.h1_valid = True
+        self.funnel_candle_ok = False
+        self.funnel_sweep_ok = False
+        self.funnel_volume_ok = False
+        self.funnel_m15_ok = False
         self.total_realized_pnl = 0.0
         self.total_closed_trades = 0
         self.total_win_trades = 0
@@ -443,50 +458,118 @@ class V14MultiSlotPortfolioEngine:
             logger.error(f"Error updating balance: {e}")
 
     async def update_macro_gates(self):
-        """Macro Filter: 1H & 4H Trend, ADX >= 22, and ATR volatility checks."""
-        try:
-            ohlcv_1h = await self.exchange.fetch_ohlcv(self.market, "1h", limit=50)
-            df_1h = pd.DataFrame(ohlcv_1h, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            
-            # EMA 20 on 1H
-            df_1h["ema20"] = df_1h["close"].ewm(span=20, adjust=False).mean()
-            h1_bearish = df_1h["close"].iloc[-1] <= df_1h["ema20"].iloc[-1] * 1.015
+        """Macro Filter: 1D, 4H, 1H Trend, 24H Rolling VWAP, ADX >= 18, and ATR volatility checks."""
+        now = time.time()
+        # Fetch HTF data periodically (1D & 4H every 300s, 1H & 5m every 60s)
+        if (now - self.last_htf_update_time) >= 60.0 or self.cached_df_1d is None:
+            try:
+                # 1. 1D Daily OHLCV (every 300s)
+                if self.cached_df_1d is None or (now - self.last_htf_update_time) >= 300.0:
+                    ohlcv_1d = await self.exchange.fetch_ohlcv(self.market, "1d", limit=40)
+                    self.cached_df_1d = pd.DataFrame(ohlcv_1d, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                
+                # 2. 4H OHLCV (every 300s)
+                if self.cached_df_4h is None or (now - self.last_htf_update_time) >= 300.0:
+                    ohlcv_4h = await self.exchange.fetch_ohlcv(self.market, "4h", limit=50)
+                    self.cached_df_4h = pd.DataFrame(ohlcv_4h, columns=["timestamp", "open", "high", "low", "close", "volume"])
 
-            # ATR 1H
-            high = df_1h["high"]
-            low = df_1h["low"]
-            close = df_1h["close"]
-            tr1 = high - low
-            tr2 = (high - close.shift(1)).abs()
-            tr3 = (low - close.shift(1)).abs()
-            tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-            atr_series = tr.rolling(14).mean()
+                # 3. 1H OHLCV (every 60s)
+                ohlcv_1h = await self.exchange.fetch_ohlcv(self.market, "1h", limit=50)
+                self.cached_df_1h = pd.DataFrame(ohlcv_1h, columns=["timestamp", "open", "high", "low", "close", "volume"])
+
+                # 4. 5m OHLCV for 24H Rolling VWAP (288 bars = 24h)
+                ohlcv_5m_24h = await self.exchange.fetch_ohlcv(self.market, "5m", limit=288)
+                self.cached_df_5m_24h = pd.DataFrame(ohlcv_5m_24h, columns=["timestamp", "open", "high", "low", "close", "volume"])
+
+                self.last_htf_update_time = now
+            except Exception as e:
+                logger.error(f"Error fetching HTF OHLCV: {e}")
+
+        if self.cached_df_1h is None or len(self.cached_df_1h) < 20:
+            return
+
+        try:
+            df_1d = self.cached_df_1d
+            df_4h = self.cached_df_4h
+            df_1h = self.cached_df_1h
+            df_5m = self.cached_df_5m_24h
+
+            # --- 1D DAILY MACRO REGIME ---
+            ema20_1d = df_1d["close"].ewm(span=20, adjust=False).mean()
+            ema20_slope_1d = float(ema20_1d.iloc[-1] - ema20_1d.iloc[-2]) if len(ema20_1d) >= 2 else 0.0
+            tr_1d = pd.concat([df_1d["high"] - df_1d["low"], (df_1d["high"] - df_1d["close"].shift(1)).abs(), (df_1d["low"] - df_1d["close"].shift(1)).abs()], axis=1).max(axis=1)
+            atr14_1d = tr_1d.rolling(14).mean()
+            atr14_ma30_1d = atr14_1d.rolling(30).mean()
+            atr_breaker_ok = bool(atr14_1d.iloc[-1] <= 1.25 * atr14_ma30_1d.iloc[-1]) if len(atr14_1d) >= 30 and not pd.isna(atr14_ma30_1d.iloc[-1]) else True
+            self.d1_valid = bool(df_1d["close"].iloc[-1] <= ema20_1d.iloc[-1] * 1.015 and ema20_slope_1d <= 0.05 and atr_breaker_ok)
+
+            # --- 4H INTERMEDIATE TREND ---
+            ema20_4h = df_4h["close"].ewm(span=20, adjust=False).mean()
+            ema50_4h = df_4h["close"].ewm(span=50, adjust=False).mean()
+            ema20_slope_4h = float(ema20_4h.iloc[-1] - ema20_4h.iloc[-2]) if len(ema20_4h) >= 2 else 0.0
+            self.h4_valid = bool(ema20_4h.iloc[-1] <= ema50_4h.iloc[-1] * 1.015 and ema20_slope_4h <= 0.02)
+
+            # --- 1H STRUCTURE & VOLATILITY ---
+            ema20_1h = df_1h["close"].ewm(span=20, adjust=False).mean()
+            ema50_1h = df_1h["close"].ewm(span=50, adjust=False).mean()
+            self.h1_valid = bool(df_1h["close"].iloc[-1] <= ema20_1h.iloc[-1] * 1.015 and ema20_1h.iloc[-1] <= ema50_1h.iloc[-1] * 1.015)
+            
+            # 1H ATR
+            high_1h = df_1h["high"]
+            low_1h = df_1h["low"]
+            close_1h = df_1h["close"]
+            tr1 = high_1h - low_1h
+            tr2 = (high_1h - close_1h.shift(1)).abs()
+            tr3 = (low_1h - close_1h.shift(1)).abs()
+            tr_1h_series = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+            atr_series = tr_1h_series.rolling(14).mean()
             self.macro_atr_1h = float(atr_series.iloc[-1]) if not pd.isna(atr_series.iloc[-1]) else 0.50
 
-            # ADX 1H
-            up_move = high - high.shift(1)
-            down_move = low.shift(1) - low
+            # 1H ADX
+            up_move = high_1h - high_1h.shift(1)
+            down_move = low_1h.shift(1) - low_1h
             pos_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
             neg_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
-            tr_smooth = tr.rolling(14).sum()
+            tr_smooth = tr_1h_series.rolling(14).sum()
             plus_di = 100.0 * (pd.Series(pos_dm).rolling(14).sum() / (tr_smooth + 1e-9))
             minus_di = 100.0 * (pd.Series(neg_dm).rolling(14).sum() / (tr_smooth + 1e-9))
             dx = 100.0 * ((plus_di - minus_di).abs() / (plus_di + minus_di + 1e-9))
             adx_val = float(dx.rolling(14).mean().iloc[-1]) if not pd.isna(dx.rolling(14).mean().iloc[-1]) else 25.0
 
+            # 1H RSI
+            delta_1h = close_1h.diff()
+            gain_1h = delta_1h.where(delta_1h > 0, 0.0).rolling(14).mean()
+            loss_1h = (-delta_1h.where(delta_1h < 0, 0.0)).rolling(14).mean()
+            rs_1h = gain_1h / (loss_1h + 1e-9)
+            rsi_val = float((100.0 - (100.0 / (1.0 + rs_1h))).iloc[-1]) if len(rs_1h) >= 14 else 50.0
+
+            # --- 24H ROLLING VWAP CEILING ---
+            if df_5m is not None and len(df_5m) >= 20:
+                tp_5m = (df_5m["high"] + df_5m["low"] + df_5m["close"]) / 3.0
+                vol_5m = df_5m["volume"]
+                self.rolling_vwap_24h = float((tp_5m * vol_5m).sum() / (vol_5m.sum() + 1e-9))
+
             reasons = []
-            if not h1_bearish:
+            if not self.d1_valid:
+                reasons.append("1D Trend Bullish/Above EMA20")
+            if not self.h4_valid:
+                reasons.append("4H Trend Bullish/EMA20>EMA50")
+            if not self.h1_valid:
                 reasons.append("1H Close > EMA20")
-            if adx_val < 20.0:
-                reasons.append(f"ADX Low ({adx_val:.1f} < 20)")
+            if adx_val < 18.0:
+                reasons.append(f"ADX Low ({adx_val:.1f} < 18)")
+            if rsi_val < 32.0:
+                reasons.append(f"1H RSI Oversold ({rsi_val:.1f} < 32)")
             if self.macro_atr_1h < 0.20:
                 reasons.append(f"ATR Compressed (${self.macro_atr_1h:.2f})")
+            if self.rolling_vwap_24h > 0 and self.current_price > (self.rolling_vwap_24h * 1.002):
+                reasons.append(f"Price > 24H VWAP (${self.rolling_vwap_24h:.2f})")
 
             self.macro_hold_reasons = reasons
             self.macro_pass = len(reasons) == 0
         except Exception as e:
             logger.error(f"Error evaluating macro gates: {e}")
-            self.macro_pass = True
+            self.macro_pass = False
 
     def render_terminal_dashboard(self):
         """Renders live terminal dashboard showing 10 Sovereign Physical Slots and Pluggable Pool."""
@@ -518,9 +601,19 @@ class V14MultiSlotPortfolioEngine:
         sys.stdout.write("[2J[H")
         sys.stdout.flush()
         dash_logger.info(f"{C_BOLD}{C_CYAN}=== [SOVEREIGN 10-SLOT DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Version: {self.engine_version}{update_notice}{C_CYAN} | Build Date: {self.file_date_str} ==={C_RESET}")
-        macro_status_str = f"{C_GREEN}🟢 OPEN (BEARISH CONFIRMED){C_RESET}" if self.macro_pass else f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
-        dash_logger.info(f"Asset: {self.market} | Price: ${self.current_price:.2f} | 1H ATR: ${self.macro_atr_1h:.2f}")
+        macro_status_str = f"{C_GREEN}🟢 OPEN (1D, 4H, 1H Bearish & VWAP Ceiling OK){C_RESET}" if self.macro_pass else f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
+        vwap_diff_pct = ((self.current_price / self.rolling_vwap_24h - 1.0) * 100.0) if self.rolling_vwap_24h > 0 else 0.0
+        vwap_col = C_GREEN if vwap_diff_pct <= 0.2 else C_YELLOW
+
+        dash_logger.info(f"Asset: {self.market} | Price: ${self.current_price:.2f} | 24H VWAP: {vwap_col}${self.rolling_vwap_24h:.2f} ({vwap_diff_pct:+.2f}%){C_RESET} | 1H ATR: ${self.macro_atr_1h:.2f}")
         dash_logger.info(f"Macro Gate Status: {macro_status_str}")
+
+        # Execution Funnel
+        c_sym = f"{C_GREEN}🟢 Rejection Pin/Engulf{C_RESET}" if self.funnel_candle_ok else f"{C_GRAY}⚪ Candle Shape{C_RESET}"
+        s_sym = f"{C_GREEN}🟢 Swept 60m High{C_RESET}" if self.funnel_sweep_ok else f"{C_GRAY}⚪ 60m Pullback Sweep{C_RESET}"
+        v_sym = f"{C_GREEN}🟢 1m Vol Active{C_RESET}" if self.funnel_volume_ok else f"{C_GRAY}⚪ 1m Vol Confirm{C_RESET}"
+        f_sym = f"{C_GREEN}🟢 15m Flow Outflow{C_RESET}" if self.funnel_m15_ok else f"{C_GRAY}⚪ 15m Flow CMF/BB{C_RESET}"
+        dash_logger.info(f"Execution Funnel: {c_sym} | {s_sym} | {v_sym} | {f_sym}")
 
         # Live Realized PnL & Cumulative WR
         bot_wr_str = f"{(self.total_win_trades / self.total_closed_trades * 100.0):.1f}%" if self.total_closed_trades > 0 else "0.0%"
@@ -730,15 +823,15 @@ class V14MultiSlotPortfolioEngine:
                 need_master_rearm = True
                 continue
 
-            # TP1 Partial Scale Out (25%)
+            # TP1 Partial Scale Out (50% Exact Backtest Alignment)
             if not s.tp1_hit and tick_price <= s.tp1_price:
-                scale_qty = round(s.size * 0.25, 2)
+                scale_qty = round(s.size * 0.50, 2)
                 if scale_qty > 0:
                     partial_realized_usd = (s.entry_price - tick_price) * scale_qty
                     self.total_realized_pnl += partial_realized_usd
                     strat.live_realized_pnl += partial_realized_usd
                     self.save_statistics()
-                    dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 25% ({scale_qty} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
+                    dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                     if not self.dry_run:
                         try:
                             await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
@@ -747,7 +840,8 @@ class V14MultiSlotPortfolioEngine:
                     s.size = round(s.size - scale_qty, 2)
                     s.tp1_hit = True
                     s.be_active = True
-                    s.sl_price = round(s.entry_price - 0.50 * s.sl_dist, 2)
+                    # Lock in +0.75R guaranteed profit on the remaining 50% runner!
+                    s.sl_price = round(s.entry_price - 0.75 * s.sl_dist, 2)
                     need_master_rearm = True
 
             # TP2 Full Target Runner
@@ -757,9 +851,9 @@ class V14MultiSlotPortfolioEngine:
                 need_master_rearm = True
                 continue
 
-            # Stagnation Time Stop (4 hours without TP1)
-            elif elapsed_mins >= 240.0 and not s.tp1_hit:
-                dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] TIME STOP: 240 mins elapsed without TP1. Closing trade.")
+            # Stagnation Time Stop (180 mins / 3 hours without TP1 - Exact Backtest Match)
+            elif elapsed_mins >= 180.0 and not s.tp1_hit:
+                dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] TIME STOP: 180 mins elapsed without TP1. Closing trade.")
                 await self.close_slot(s, reason="TIME_STOP")
                 need_master_rearm = True
                 continue
@@ -827,131 +921,156 @@ class V14MultiSlotPortfolioEngine:
 
     def evaluate_and_route_signals(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame, df_15m: pd.DataFrame):
         """Multi-Timeframe Evaluation across 18 Pluggable Strategies & Sovereign Slot Dispatch."""
-        if len(df_1m) < 65:
+        if len(df_1m) < 65 or len(df_5m) < 45 or len(df_15m) < 25:
             return
 
-        current_price = df_1m["close"].iloc[-1]
-        lookback_high = df_1m["high"].iloc[-61:-1].max()
+        current_price = float(df_1m["close"].iloc[-1]) if self.current_price <= 0 else self.current_price
+        lookback_high = float(df_1m["high"].iloc[-62:-2].max())
 
-        # 15m Indicators
-        sig_vwas = False
-        sig_cvd = False
-        sig_elder = False
+        # -------------------------------------------------------------
+        # 1. 1m CLOSED CANDLE REJECTION & LIQUIDITY SWEEP FUNNEL
+        # -------------------------------------------------------------
+        # In the institutional backtest, signals require:
+        # a) Closed bar validation (.iloc[-2]) to prevent intra-tick false alarms
+        # b) Candle rejection (upper wick >= 1.05x body) OR bear engulfing
+        # c) Liquidity sweep into recent 60m high (high >= 99.2% of 60m peak)
+        # d) 1m Volume expansion (>= 85% of 20MA)
+        bar_closed = df_1m.iloc[-2]
+        bar_open = float(bar_closed['open'])
+        bar_high = float(bar_closed['high'])
+        bar_low = float(bar_closed['low'])
+        bar_close = float(bar_closed['close'])
+        bar_volume = float(bar_closed['volume'])
+        prev_close = float(df_1m.iloc[-3]['close'])
+        
+        bar_body = abs(bar_close - bar_open)
+        bar_range = bar_high - bar_low
+        upper_wick = bar_high - max(bar_open, bar_close)
 
-        if len(df_15m) >= 25:
-            # VWAS Spread
-            spread = (df_15m['high'] - df_15m['low']) * df_15m['volume']
-            vwas_20ma = spread.rolling(20).mean()
-            vwas_contracting = spread.iloc[-1] < vwas_20ma.iloc[-1] if not pd.isna(vwas_20ma.iloc[-1]) else False
-            closes_15 = df_15m['close'].values
-            vols_15 = df_15m['volume'].values
-            direction = np.where(closes_15[1:] > closes_15[:-1], 1.0, np.where(closes_15[1:] < closes_15[:-1], -1.0, 0.0))
-            obv = np.concatenate([[0.0], np.cumsum(direction * vols_15[1:])])
-            obv_falling = bool(obv[-1] <= obv[-2]) if len(obv) >= 2 else False
-            sig_vwas = bool(vwas_contracting and obv_falling)
+        is_rejection = bool((upper_wick >= bar_body * 1.05) and (bar_close < bar_open))
+        is_bear_engulf = bool((bar_close < bar_open) and ((bar_body / (bar_range + 1e-9)) > 0.55) and (bar_close < prev_close))
+        self.funnel_candle_ok = bool(is_rejection or is_bear_engulf)
 
-            # CVD Delta Acceleration & Taker Flow Impulsion (High-PF Ultra-Titans)
-            opens_15 = df_15m['open'].values
-            highs_15 = df_15m['high'].values
-            lows_15 = df_15m['low'].values
-            ranges = highs_15 - lows_15
-            ranges[ranges == 0] = 1e-8
-            delta = vols_15 * ((closes_15 - opens_15) / ranges)
-            accel = delta[-1] - (2.0 * delta[-2]) + delta[-3]
-            delta_velocity = delta[-1] - delta[-2]
-            
-            # CVD Acceleration Sniper (PF 30.74, 94.1% WR, DD -0.4%)
-            sig_cvd_accel = bool(accel <= 0.0 and delta[-1] <= 0.0)
-            # Taker Delta Burst (PF 29.81, 94.1% WR, DD -0.4%)
-            sig_taker_delta = bool(delta[-1] <= 0.0 and delta_velocity <= 0.0 and accel <= 0.0)
-            sig_cvd = bool(accel <= 0.0 and delta[-1] <= 0.0)
+        self.funnel_sweep_ok = bool(bar_high >= (lookback_high * 0.992) or bar_close >= (lookback_high * 0.990))
 
-            # Elder Ray
-            ema13_15m = df_15m["close"].ewm(span=13, adjust=False).mean()
-            bear_p = df_15m["low"] - ema13_15m
-            sig_elder = bool(bear_p.iloc[-1] < bear_p.iloc[-2])
+        vol_ma20 = float(df_1m['volume'].iloc[-22:-2].mean())
+        self.funnel_volume_ok = bool(bar_volume >= 0.85 * vol_ma20)
 
-        # 5m Indicators
-        sig_dpo = False
-        sig_ppo = False
-        sig_kst = False
-        sig_ft = False
-        sig_cmo = False
-        sig_cmo_vol = False
-        sig_sqz = False
-        sig_ribbon = False
-        sig_hilbert = False
+        # -------------------------------------------------------------
+        # 2. 15m INTERMEDIATE FLOW CONFLUENCE
+        # -------------------------------------------------------------
+        mid_15m = df_15m['close'].rolling(20).mean()
+        std_15m = df_15m['close'].rolling(20).std()
+        bb_pct_b = (df_15m['close'] - (mid_15m - 2*std_15m)) / (4*std_15m + 1e-9)
+        m15_pct_b_ok = bool(bb_pct_b.iloc[-2] <= 0.95)
 
-        if len(df_5m) >= 45:
-            closes_5m = df_5m["close"]
-            c5 = closes_5m.values
-            h5 = df_5m['high'].values
-            l5 = df_5m['low'].values
+        mfv_15m = (((df_15m['close'] - df_15m['low']) - (df_15m['high'] - df_15m['close'])) / (df_15m['high'] - df_15m['low'] + 1e-9)) * df_15m['volume']
+        cmf_15m = mfv_15m.rolling(20).sum() / (df_15m['volume'].rolling(20).sum() + 1e-9)
+        m15_cmf_ok = bool(cmf_15m.iloc[-2] <= 0.08)
+        self.funnel_m15_ok = bool(m15_pct_b_ok and m15_cmf_ok)
 
-            # DPO
-            dpo_5m = closes_5m - closes_5m.rolling(20).mean().shift(11)
-            sig_dpo = bool(len(dpo_5m) >= 3 and dpo_5m.iloc[-1] < dpo_5m.iloc[-2] and dpo_5m.iloc[-2] > 0)
+        # Unified Institutional Funnel Gate
+        funnel_pass = bool(self.funnel_candle_ok and self.funnel_sweep_ok and self.funnel_volume_ok and self.funnel_m15_ok)
 
-            # PPO
-            ema12 = closes_5m.ewm(span=12, adjust=False).mean()
-            ema26 = closes_5m.ewm(span=26, adjust=False).mean()
-            ppo = ((ema12 - ema26) / ema26.replace(0, 1e-8)) * 100.0
-            sig_ppo = bool(ppo.iloc[-1] <= 0)
+        # -------------------------------------------------------------
+        # 3. 15m INDICATORS (Evaluated on Completed Bars)
+        # -------------------------------------------------------------
+        closes_15 = df_15m['close'].values
+        vols_15 = df_15m['volume'].values
+        opens_15 = df_15m['open'].values
+        highs_15 = df_15m['high'].values
+        lows_15 = df_15m['low'].values
 
-            # KST
-            roc1 = closes_5m.diff(10) / closes_5m.shift(10).replace(0, 1e-8)
-            roc2 = closes_5m.diff(15) / closes_5m.shift(15).replace(0, 1e-8)
-            roc3 = closes_5m.diff(20) / closes_5m.shift(20).replace(0, 1e-8)
-            roc4 = closes_5m.diff(30) / closes_5m.shift(30).replace(0, 1e-8)
-            kst = (roc1.rolling(10).mean()*1.0) + (roc2.rolling(10).mean()*2.0) + (roc3.rolling(10).mean()*3.0) + (roc4.rolling(15).mean()*4.0)
-            sig_kst = bool(kst.iloc[-1] <= 0)
+        # VWAS Spread
+        spread = (df_15m['high'] - df_15m['low']) * df_15m['volume']
+        vwas_20ma = spread.rolling(20).mean()
+        vwas_contracting = spread.iloc[-2] < vwas_20ma.iloc[-2] if not pd.isna(vwas_20ma.iloc[-2]) else False
+        direction = np.where(closes_15[1:] > closes_15[:-1], 1.0, np.where(closes_15[1:] < closes_15[:-1], -1.0, 0.0))
+        obv = np.concatenate([[0.0], np.cumsum(direction * vols_15[1:])])
+        obv_falling = bool(obv[-2] <= obv[-3]) if len(obv) >= 3 else False
+        sig_vwas = bool(vwas_contracting and obv_falling)
 
-            # Fisher Transform
-            med_5m = (h5 + l5) / 2.0
-            min_l10 = np.min(l5[-10:])
-            max_h10 = np.max(h5[-10:])
-            raw_v = 2.0 * ((med_5m[-1] - min_l10) / (max_h10 - min_l10 + 1e-9) - 0.5)
-            raw_v = max(-0.999, min(0.999, raw_v))
-            ft_val = 0.5 * np.log((1.0 + raw_v) / (1.0 - raw_v))
-            sig_ft = bool(ft_val >= 1.40 and c5[-1] < c5[-2])
+        # CVD Delta Acceleration & Taker Flow Impulsion
+        ranges_15 = highs_15 - lows_15
+        ranges_15[ranges_15 == 0] = 1e-8
+        delta = vols_15 * ((closes_15 - opens_15) / ranges_15)
+        accel = delta[-2] - (2.0 * delta[-3]) + delta[-4]
+        delta_velocity = delta[-2] - delta[-3]
 
-            # CMO + Vol Envelope
-            diffs = np.diff(c5[-15:])
-            sum_g = np.sum(diffs[diffs > 0])
-            sum_l = abs(np.sum(diffs[diffs < 0]))
-            cmo_val = 100.0 * (sum_g - sum_l) / (sum_g + sum_l + 1e-9)
-            sig_cmo = bool(cmo_val >= 40.0 and diffs[-1] < 0)
-            sig_cmo_vol = bool(cmo_val >= 35.0 and diffs[-1] < 0)
+        sig_cvd_accel = bool(accel <= 0.0 and delta[-2] <= 0.0)
+        sig_taker_delta = bool(delta[-2] <= 0.0 and delta_velocity <= 0.0 and accel <= 0.0)
+        sig_cvd = bool(accel <= 0.0 and delta[-2] <= 0.0)
 
-            # Carter Squeeze
-            bb_mid = np.mean(c5[-20:])
-            bb_std = np.std(c5[-20:])
-            kc_atr = np.mean(h5[-20:] - l5[-20:])
-            is_squeezed = (bb_mid + 2.0 * bb_std) <= (bb_mid + 1.5 * kc_atr)
-            sig_sqz = bool(is_squeezed and c5[-1] < bb_mid)
+        # Elder Ray Bear Thrust (15m low - EMA13 turning down)
+        ema13_15m = df_15m["close"].ewm(span=13, adjust=False).mean()
+        bear_p = df_15m["low"] - ema13_15m
+        sig_elder = bool(bear_p.iloc[-2] < bear_p.iloc[-3])
 
-            # Triple EMA Ribbon
-            e8 = closes_5m.ewm(span=8, adjust=False).mean().iloc[-1]
-            e13 = closes_5m.ewm(span=13, adjust=False).mean().iloc[-1]
-            e21 = closes_5m.ewm(span=21, adjust=False).mean().iloc[-1]
-            sig_ribbon = bool(e8 < e13 < e21 and closes_5m.iloc[-1] < e8)
+        # -------------------------------------------------------------
+        # 4. 5m INDICATORS (Evaluated on Completed Bars)
+        # -------------------------------------------------------------
+        closes_5m = df_5m["close"]
+        c5 = closes_5m.values
+        h5 = df_5m['high'].values
+        l5 = df_5m['low'].values
 
-            # Hilbert Cycle Phase
-            p_smooth = (c5[-1] + 2*c5[-2] + 2*c5[-3] + c5[-4]) / 6.0
-            p_prev = (c5[-2] + 2*c5[-3] + 2*c5[-4] + c5[-5]) / 6.0
-            detrend = p_smooth - np.mean(c5[-14:])
-            detrend_prev = p_prev - np.mean(c5[-15:-1])
-            q1 = detrend - detrend_prev
-            i1 = detrend
-            phase_deg = np.degrees(np.arctan2(q1, i1 + 1e-8)) % 360.0
-            sig_hilbert = bool(75.0 <= phase_deg <= 175.0 and detrend < detrend_prev)
+        # DPO
+        dpo_5m = closes_5m - closes_5m.rolling(20).mean().shift(11)
+        sig_dpo = bool(len(dpo_5m) >= 4 and dpo_5m.iloc[-2] < dpo_5m.iloc[-3] and dpo_5m.iloc[-3] > 0)
 
-        # 1m OBI Round Number Sweep
-        cur_bar = df_1m.iloc[-1]
-        dist_to_round = abs(current_price - round(current_price / 1.0) * 1.0)
-        bar_body = abs(cur_bar['close'] - cur_bar['open'])
-        upper_wick = cur_bar['high'] - max(cur_bar['open'], cur_bar['close'])
-        sig_obi = bool(dist_to_round <= 0.20 and upper_wick >= bar_body * 1.1 and cur_bar['close'] < cur_bar['open'])
+        # PPO
+        ema12 = closes_5m.ewm(span=12, adjust=False).mean()
+        ema26 = closes_5m.ewm(span=26, adjust=False).mean()
+        ppo = ((ema12 - ema26) / ema26.replace(0, 1e-8)) * 100.0
+        sig_ppo = bool(ppo.iloc[-2] <= 0)
+
+        # KST
+        roc1 = closes_5m.diff(10) / closes_5m.shift(10).replace(0, 1e-8)
+        roc2 = closes_5m.diff(15) / closes_5m.shift(15).replace(0, 1e-8)
+        roc3 = closes_5m.diff(20) / closes_5m.shift(20).replace(0, 1e-8)
+        roc4 = closes_5m.diff(30) / closes_5m.shift(30).replace(0, 1e-8)
+        kst = (roc1.rolling(10).mean()*1.0) + (roc2.rolling(10).mean()*2.0) + (roc3.rolling(10).mean()*3.0) + (roc4.rolling(15).mean()*4.0)
+        sig_kst = bool(kst.iloc[-2] <= 0)
+
+        # Fisher Transform
+        med_5m = (h5 + l5) / 2.0
+        min_l10 = np.min(l5[-11:-1])
+        max_h10 = np.max(h5[-11:-1])
+        raw_v = 2.0 * ((med_5m[-2] - min_l10) / (max_h10 - min_l10 + 1e-9) - 0.5)
+        raw_v = max(-0.999, min(0.999, raw_v))
+        ft_val = 0.5 * np.log((1.0 + raw_v) / (1.0 - raw_v))
+        sig_ft = bool(ft_val >= 1.40 and c5[-2] < c5[-3])
+
+        # CMO + Vol Envelope
+        diffs = np.diff(c5[-16:-1])
+        sum_g = np.sum(diffs[diffs > 0])
+        sum_l = abs(np.sum(diffs[diffs < 0]))
+        cmo_val = 100.0 * (sum_g - sum_l) / (sum_g + sum_l + 1e-9)
+        sig_cmo = bool(cmo_val >= 45.0 and diffs[-1] < 0)
+        sig_cmo_vol = bool(cmo_val >= 35.0 and diffs[-1] < 0)
+
+        # Carter Squeeze
+        bb_mid = np.mean(c5[-21:-1])
+        bb_std = np.std(c5[-21:-1])
+        kc_atr = np.mean(h5[-21:-1] - l5[-21:-1])
+        is_squeezed = (bb_mid + 2.0 * bb_std) <= (bb_mid + 1.5 * kc_atr)
+        sig_sqz = bool(is_squeezed and c5[-2] < bb_mid)
+
+        # Triple EMA Ribbon
+        e8 = closes_5m.ewm(span=8, adjust=False).mean().iloc[-2]
+        e13 = closes_5m.ewm(span=13, adjust=False).mean().iloc[-2]
+        e21 = closes_5m.ewm(span=21, adjust=False).mean().iloc[-2]
+        sig_ribbon = bool(e8 < e13 < e21 and closes_5m.iloc[-2] < e8)
+
+        # Hilbert Cycle Phase
+        p_smooth = (c5[-2] + 2*c5[-3] + 2*c5[-4] + c5[-5]) / 6.0
+        p_prev = (c5[-3] + 2*c5[-4] + 2*c5[-5] + c5[-6]) / 6.0
+        detrend = p_smooth - np.mean(c5[-15:-1])
+        detrend_prev = p_prev - np.mean(c5[-16:-2])
+        q1 = detrend - detrend_prev
+        i1 = detrend
+        phase_deg = np.degrees(np.arctan2(q1, i1 + 1e-8)) % 360.0
+        sig_hilbert = bool(75.0 <= phase_deg <= 175.0 and detrend < detrend_prev)
 
         # Multi-Scale Wavelet Confluence
         sig_wavelet = bool((sig_dpo and sig_cmo_vol) or (sig_ft and sig_dpo) or (sig_ft and sig_cmo_vol))
@@ -966,7 +1085,7 @@ class V14MultiSlotPortfolioEngine:
             self.strategy_pool["CMO_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, cmo_prox)), 1)
             self.strategy_pool["CMO_VOLBAND"].proximity_pct = round(max(-100.0, min(120.0, (cmo_val / 35.0) * 100.0)), 1)
             # Cycle DPO
-            dpo_val = dpo_5m.iloc[-1] if len(dpo_5m) >= 1 else 0.0
+            dpo_val = dpo_5m.iloc[-2] if len(dpo_5m) >= 2 else 0.0
             self.strategy_pool["CYCLE_DPO"].proximity_pct = round(-dpo_val * 60.0, 1)
             # Hilbert Cycle Crest
             phase_prox = 100.0 - abs(phase_deg - 120.0) * 1.2 if 'phase_deg' in locals() else -20.0
@@ -980,11 +1099,11 @@ class V14MultiSlotPortfolioEngine:
 
         if len(df_15m) >= 25:
             # Elder Ray
-            d_bear = bear_p.iloc[-1] - bear_p.iloc[-2]
-            scale = abs(bear_p.iloc[-2]) + 1e-6
+            d_bear = bear_p.iloc[-2] - bear_p.iloc[-3]
+            scale = abs(bear_p.iloc[-3]) + 1e-6
             self.strategy_pool["ELDER_RAY"].proximity_pct = round((-d_bear / scale) * 100.0, 1)
             # CVD Acceleration Sniper & Taker Delta Burst (PF 30.74 & PF 29.81 Titans)
-            mean_vol_15 = np.mean(vols_15[-10:]) + 1e-9
+            mean_vol_15 = np.mean(vols_15[-11:-1]) + 1e-9
             norm_accel = accel / mean_vol_15
             norm_vel = delta_velocity / mean_vol_15
             self.strategy_pool["CVD_ACCEL_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, -norm_accel * 120.0)), 1)
@@ -992,7 +1111,7 @@ class V14MultiSlotPortfolioEngine:
             # Global CVD
             self.strategy_pool["GLOBAL_CVD"].proximity_pct = round(-norm_accel * 100.0, 1)
             # Apex Confluence
-            vwas_diff = ((vwas_20ma.iloc[-1] - spread.iloc[-1]) / (vwas_20ma.iloc[-1] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-1]) else -20.0
+            vwas_diff = ((vwas_20ma.iloc[-2] - spread.iloc[-2]) / (vwas_20ma.iloc[-2] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-2]) else -20.0
             self.strategy_pool["APEX_CONF"].proximity_pct = round(min(vwas_diff, -norm_accel * 100.0), 1)
 
         # OBI Round Number Sweep ($2.50 Major vs $1.00 Round)
@@ -1003,8 +1122,8 @@ class V14MultiSlotPortfolioEngine:
         self.strategy_pool["OBI_ROUND_25"].proximity_pct = round(max(-100.0, min(120.0, obi_prox_25)), 1)
         self.strategy_pool["OBI_ROUND_1"].proximity_pct = round(max(-100.0, min(120.0, obi_prox_10)), 1)
 
-        sig_obi_25 = bool(dist_25 <= 0.20 and upper_wick >= bar_body * 1.2 and cur_bar['close'] < cur_bar['open'])
-        sig_obi_1 = bool(dist_10 <= 0.15 and upper_wick >= bar_body * 1.1 and cur_bar['close'] < cur_bar['open'])
+        sig_obi_25 = bool(dist_25 <= 0.20 and upper_wick >= bar_body * 1.2 and bar_close < bar_open)
+        sig_obi_1 = bool(dist_10 <= 0.15 and upper_wick >= bar_body * 1.1 and bar_close < bar_open)
         sig_fractal_wav = bool(sig_hilbert and sig_ft)
 
         # --- DISPATCH TO SOVEREIGN SLOTS ---
@@ -1012,7 +1131,7 @@ class V14MultiSlotPortfolioEngine:
             return
 
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
-        anchor_high = lookback_high if not pd.isna(lookback_high) else recent_15m_high
+        anchor_high = max(lookback_high, bar_high) if not pd.isna(lookback_high) else recent_15m_high
 
         # 1. Check Scale-In for Stage 1 Probes across active slots
         for s in self.slots.values():
@@ -1025,40 +1144,44 @@ class V14MultiSlotPortfolioEngine:
                 if momentum_confirmed or fast_spike_runner:
                     asyncio.create_task(self.scale_in_slot(s.slot_no, current_price, anchor_high))
 
-        # 2. Collect Valid Strategy Triggers (14 High-WR & High-Yield Strategies)
+        # 2. Collect Valid Strategy Triggers (Institutuional Backtest Funnel Guarded)
         triggers = []
-        if not self.strategy_pool["CVD_ACCEL_SNIPER"].in_position and sig_cvd_accel:
-            triggers.append("CVD_ACCEL_SNIPER")
-        if not self.strategy_pool["TAKER_DELTA_BURST"].in_position and sig_taker_delta:
-            triggers.append("TAKER_DELTA_BURST")
-        if not self.strategy_pool["FT_SNIPER"].in_position and sig_ft:
-            triggers.append("FT_SNIPER")
-        if not self.strategy_pool["CMO_SNIPER"].in_position and sig_cmo:
-            triggers.append("CMO_SNIPER")
-        if not self.strategy_pool["HILBERT_CREST"].in_position and sig_hilbert:
-            triggers.append("HILBERT_CREST")
+        # Microstructure Round-Number sweeps (self-contained order-book sweeps)
         if not self.strategy_pool["OBI_ROUND_25"].in_position and sig_obi_25:
             triggers.append("OBI_ROUND_25")
-        if not self.strategy_pool["HYBRID_CMO_RIBBON"].in_position and (sig_cmo_vol and sig_ribbon):
-            triggers.append("HYBRID_CMO_RIBBON")
-        if not self.strategy_pool["HYBRID_WAV_RIBBON"].in_position and (sig_wavelet and sig_ribbon):
-            triggers.append("HYBRID_WAV_RIBBON")
-        if not self.strategy_pool["ELDER_RAY"].in_position and sig_elder:
-            triggers.append("ELDER_RAY")
-        if not self.strategy_pool["GLOBAL_CVD"].in_position and sig_cvd:
-            triggers.append("GLOBAL_CVD")
         if not self.strategy_pool["OBI_ROUND_1"].in_position and sig_obi_1:
             triggers.append("OBI_ROUND_1")
-        if not self.strategy_pool["FRACTAL_WAV"].in_position and sig_fractal_wav:
-            triggers.append("FRACTAL_WAV")
-        if not self.strategy_pool["CYCLE_DPO"].in_position and sig_dpo:
-            triggers.append("CYCLE_DPO")
-        if not self.strategy_pool["CMO_VOLBAND"].in_position and sig_cmo_vol:
-            triggers.append("CMO_VOLBAND")
-        if not self.strategy_pool["WAVELET_OSC"].in_position and sig_wavelet:
-            triggers.append("WAVELET_OSC")
-        if not self.strategy_pool["APEX_CONF"].in_position and (sig_vwas and sig_cvd):
-            triggers.append("APEX_CONF")
+
+        # All other strategies REQUIRE funnel_pass (anti-chop institutional filter)
+        if funnel_pass:
+            if not self.strategy_pool["CVD_ACCEL_SNIPER"].in_position and sig_cvd_accel:
+                triggers.append("CVD_ACCEL_SNIPER")
+            if not self.strategy_pool["TAKER_DELTA_BURST"].in_position and sig_taker_delta:
+                triggers.append("TAKER_DELTA_BURST")
+            if not self.strategy_pool["FT_SNIPER"].in_position and sig_ft:
+                triggers.append("FT_SNIPER")
+            if not self.strategy_pool["CMO_SNIPER"].in_position and sig_cmo:
+                triggers.append("CMO_SNIPER")
+            if not self.strategy_pool["HILBERT_CREST"].in_position and sig_hilbert:
+                triggers.append("HILBERT_CREST")
+            if not self.strategy_pool["HYBRID_CMO_RIBBON"].in_position and (sig_cmo_vol and sig_ribbon):
+                triggers.append("HYBRID_CMO_RIBBON")
+            if not self.strategy_pool["HYBRID_WAV_RIBBON"].in_position and (sig_wavelet and sig_ribbon):
+                triggers.append("HYBRID_WAV_RIBBON")
+            if not self.strategy_pool["ELDER_RAY"].in_position and sig_elder:
+                triggers.append("ELDER_RAY")
+            if not self.strategy_pool["GLOBAL_CVD"].in_position and sig_cvd:
+                triggers.append("GLOBAL_CVD")
+            if not self.strategy_pool["FRACTAL_WAV"].in_position and sig_fractal_wav:
+                triggers.append("FRACTAL_WAV")
+            if not self.strategy_pool["CYCLE_DPO"].in_position and sig_dpo:
+                triggers.append("CYCLE_DPO")
+            if not self.strategy_pool["CMO_VOLBAND"].in_position and sig_cmo_vol:
+                triggers.append("CMO_VOLBAND")
+            if not self.strategy_pool["WAVELET_OSC"].in_position and sig_wavelet:
+                triggers.append("WAVELET_OSC")
+            if not self.strategy_pool["APEX_CONF"].in_position and (sig_vwas and sig_cvd):
+                triggers.append("APEX_CONF")
 
         now = time.time()
         occupied_count = len([s for s in self.slots.values() if s.occupied])
