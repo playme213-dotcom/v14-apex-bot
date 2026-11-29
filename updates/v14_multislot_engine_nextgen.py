@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.7"
+ENGINE_VERSION = "v14.6.8"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -209,21 +209,22 @@ class V14MultiSlotPortfolioEngine:
         # ----------------------------------------------------------------------
         # 1. 10 FIXED SOVEREIGN PHYSICAL EXECUTION SLOTS (Holds Budget & Leverage)
         # ----------------------------------------------------------------------
-        # Total portfolio budget = 97.0% (9.7% per slot across all 10 slots), leaving 3.0% free margin buffer
+        # Option B Tier-Weighted Budget Allocation: Total 97.0% (3.0% free margin buffer)
+        # Tier 1 (3 slots @ 13.0% = 39.0%) | Tier 2 (3 slots @ 10.0% = 30.0%) | Tier 3 (4 slots @ 7.0% = 28.0%)
         self.slots: Dict[int, PhysicalSlot] = {
-            # TIER 1 (5x Isolated | 9.7% Margin Budget): Slots 1, 2, 3
-            1: PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.097),
-            2: PhysicalSlot(slot_no=2, tier=1, max_lev=5.0, budget_pct=0.097),
-            3: PhysicalSlot(slot_no=3, tier=1, max_lev=5.0, budget_pct=0.097),
-            # TIER 2 (4x Isolated | 9.7% Margin Budget): Slots 4, 5, 6
-            4: PhysicalSlot(slot_no=4, tier=2, max_lev=4.0, budget_pct=0.097),
-            5: PhysicalSlot(slot_no=5, tier=2, max_lev=4.0, budget_pct=0.097),
-            6: PhysicalSlot(slot_no=6, tier=2, max_lev=4.0, budget_pct=0.097),
-            # TIER 3 (3x Isolated | 9.7% Margin Budget): Slots 7, 8, 9, 10
-            7: PhysicalSlot(slot_no=7, tier=3, max_lev=3.0, budget_pct=0.097),
-            8: PhysicalSlot(slot_no=8, tier=3, max_lev=3.0, budget_pct=0.097),
-            9: PhysicalSlot(slot_no=9, tier=3, max_lev=3.0, budget_pct=0.097),
-            10: PhysicalSlot(slot_no=10, tier=3, max_lev=3.0, budget_pct=0.097),
+            # TIER 1 (5x Isolated | 13.0% Margin Budget): Slots 1, 2, 3
+            1: PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.130),
+            2: PhysicalSlot(slot_no=2, tier=1, max_lev=5.0, budget_pct=0.130),
+            3: PhysicalSlot(slot_no=3, tier=1, max_lev=5.0, budget_pct=0.130),
+            # TIER 2 (4x Isolated | 10.0% Margin Budget): Slots 4, 5, 6
+            4: PhysicalSlot(slot_no=4, tier=2, max_lev=4.0, budget_pct=0.100),
+            5: PhysicalSlot(slot_no=5, tier=2, max_lev=4.0, budget_pct=0.100),
+            6: PhysicalSlot(slot_no=6, tier=2, max_lev=4.0, budget_pct=0.100),
+            # TIER 3 (3x Isolated | 7.0% Margin Budget): Slots 7, 8, 9, 10
+            7: PhysicalSlot(slot_no=7, tier=3, max_lev=3.0, budget_pct=0.070),
+            8: PhysicalSlot(slot_no=8, tier=3, max_lev=3.0, budget_pct=0.070),
+            9: PhysicalSlot(slot_no=9, tier=3, max_lev=3.0, budget_pct=0.070),
+            10: PhysicalSlot(slot_no=10, tier=3, max_lev=3.0, budget_pct=0.070),
         }
 
         # ----------------------------------------------------------------------
@@ -389,9 +390,9 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"🚀 V14 APEX MULTI-SLOT ENGINE ({self.engine_version}) LOADED!")
         dash_logger.info("   ARCHITECTURE: 10 Sovereign Sovereign Physical Slots (Fixed Budget & Leverage)")
         dash_logger.info(f"   POOL: {len(self.strategy_pool)} Elite Audited Strategies Leased on FCFS Strike")
-        dash_logger.info("   TIER 1 (Slots 1-3):  5.0x Isolated | 9.7% Fixed Margin Budget Share")
-        dash_logger.info("   TIER 2 (Slots 4-6):  4.0x Isolated | 9.7% Fixed Margin Budget Share")
-        dash_logger.info("   TIER 3 (Slots 7-10): 3.0x Isolated | 9.7% Fixed Margin Budget Share")
+        dash_logger.info("   TIER 1 (Slots 1-3):  5.0x Isolated | 13.0% Margin Budget Share (39.0% total)")
+        dash_logger.info("   TIER 2 (Slots 4-6):  4.0x Isolated | 10.0% Margin Budget Share (30.0% total)")
+        dash_logger.info("   TIER 3 (Slots 7-10): 3.0x Isolated |  7.0% Margin Budget Share (28.0% total)")
         dash_logger.info("==========================================================================")
 
         # Ensure leverage and isolated margin on broker
@@ -1795,19 +1796,19 @@ class V14MultiSlotPortfolioEngine:
             # Ctrl+Shift+6 / Ctrl+^ -> sends 0x1e (RS)
             # Ctrl+Shift+4 / Ctrl+$ -> sends 0x1c (FS)
             # Ctrl+Shift+5 / Ctrl+% -> sends 0x1d (GS)
-            if b" " in raw_bytes:
+            if bytes([0]) in raw_bytes:
                 dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+2 (0x00 NUL) -> Closing Slot 2")
                 asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 2}))
                 return
-            if b"" in raw_bytes:
+            if bytes([30]) in raw_bytes:
                 dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+6 (0x1e RS) -> Closing Slot 6")
                 asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 6}))
                 return
-            if b"" in raw_bytes:
+            if bytes([28]) in raw_bytes:
                 dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+4 (0x1c FS) -> Closing Slot 4")
                 asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 4}))
                 return
-            if b"" in raw_bytes:
+            if bytes([29]) in raw_bytes:
                 dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+5 (0x1d GS) -> Closing Slot 5")
                 asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 5}))
                 return
