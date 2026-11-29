@@ -158,15 +158,19 @@ class BotSupervisor:
             except Exception as e:
                 log_daemon(f"Error checking local update diff: {e}")
 
+        # Check if VERSION on disk is newer than currently running version in memory
+        disk_ver = get_current_version()
+        if parse_ver(disk_ver) > parse_ver(self.current_version):
+            return True, f"Disk Version ({disk_ver} > {self.current_version})"
+
         # 3. Check local staged VERSION file
         staged_version = os.path.join(UPDATES_DIR, "VERSION")
         if os.path.exists(staged_version):
             try:
-                with open(VERSION_FILE, "r") as f1, open(staged_version, "r") as f2:
-                    v_curr = f1.read().strip()
+                with open(staged_version, "r") as f2:
                     v_staged = f2.read().strip()
-                    if parse_ver(v_staged) > parse_ver(v_curr):
-                        return True, f"Local Staged Version ({v_staged} > {v_curr})"
+                    if parse_ver(v_staged) > parse_ver(self.current_version):
+                        return True, f"Local Staged Version ({v_staged} > {self.current_version})"
             except Exception as e:
                 log_daemon(f"Error checking staged VERSION: {e}")
 
