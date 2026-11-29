@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.5"
+ENGINE_VERSION = "v14.6.6"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -785,7 +785,7 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
-        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}Ctrl+Shift+[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}Ctrl+Shift+Backspace{C_RESET}")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}Shift+[1-0]{C_RESET} or {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[Backspace]{C_RESET} / {C_RED}{C_BOLD}[B]{C_RESET} / {C_RED}{C_BOLD}[X]{C_RESET} / {C_RED}{C_BOLD}Ctrl+Shift+Backspace{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
@@ -1790,69 +1790,92 @@ class V14MultiSlotPortfolioEngine:
             if not raw_bytes:
                 return
 
-            # Map of CSI u and xterm modifyOtherKeys escape sequences
-            CSI_MAP = {
-                b"[49;6u": ("close_slot", 1),
-                b"[50;6u": ("close_slot", 2),
-                b"[51;6u": ("close_slot", 3),
-                b"[52;6u": ("close_slot", 4),
-                b"[53;6u": ("close_slot", 5),
-                b"[54;6u": ("close_slot", 6),
-                b"[55;6u": ("close_slot", 7),
-                b"[56;6u": ("close_slot", 8),
-                b"[57;6u": ("close_slot", 9),
-                b"[48;6u": ("close_slot", 10),
-                b"[127;6u": ("close_broker", None),
-                b"[8;6u": ("close_broker", None),
-                b"[27;6;49~": ("close_slot", 1),
-                b"[27;6;50~": ("close_slot", 2),
-                b"[27;6;51~": ("close_slot", 3),
-                b"[27;6;52~": ("close_slot", 4),
-                b"[27;6;53~": ("close_slot", 5),
-                b"[27;6;54~": ("close_slot", 6),
-                b"[27;6;55~": ("close_slot", 7),
-                b"[27;6;56~": ("close_slot", 8),
-                b"[27;6;57~": ("close_slot", 9),
-                b"[27;6;48~": ("close_slot", 10),
-                b"[27;6;127~": ("close_broker", None),
-                b"[27;6;8~": ("close_broker", None),
-                b"[127;5u": ("close_broker", None),
-                b"[8;5u": ("close_broker", None),
-                b"": ("close_broker", None),
-                b"": ("close_broker", None),
-                b"": ("close_broker", None),
+            # 1. CSI u & modifyOtherKeys escape sequences for closing individual slots 1-10
+            CSI_SLOT_MAP = {
+                b"[49;6u": 1, b"[50;6u": 2, b"[51;6u": 3, b"[52;6u": 4, b"[53;6u": 5,
+                b"[54;6u": 6, b"[55;6u": 7, b"[56;6u": 8, b"[57;6u": 9, b"[48;6u": 10,
+                b"[27;6;49~": 1, b"[27;6;50~": 2, b"[27;6;51~": 3, b"[27;6;52~": 4, b"[27;6;53~": 5,
+                b"[27;6;54~": 6, b"[27;6;55~": 7, b"[27;6;56~": 8, b"[27;6;57~": 9, b"[27;6;48~": 10,
             }
-
-            for seq, (act, target) in CSI_MAP.items():
+            for seq, s_num in CSI_SLOT_MAP.items():
                 if seq in raw_bytes:
-                    if act == "close_slot":
-                        asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": target}))
-                    else:
-                        asyncio.create_task(self.process_control_action({"action": "close_broker"}))
+                    dash_logger.info(f"⌨️  [KEY TRIGGER] CSI Slot Close: Slot {s_num}")
+                    asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                     return
 
-            # Shifted number symbols fallback (! to ), Shift+1..Shift+0
+            # 2. Comprehensive Broker Close sequences across all terminal emulators:
+            # - CSI u & xterm modifyOtherKeys: Ctrl+Shift+Backspace, Ctrl+Backspace, Shift+Backspace
+            # - Windows Terminal / PuTTY / Linux: 0x17 (^W), 0x7f (DEL), 0x08 (^H), 0x1f (^_), , 
+            # - Delete key: [3~, [3;5~ (Ctrl+Del), [3;6~ (Ctrl+Shift+Del), [3;2~ (Shift+Del)
+            # - Control keys: 0x18 (^X), 0x0b (^K)
+            BROKER_CLOSE_SEQS = [
+                b"[127;6u", b"[8;6u",
+                b"[27;6;127~", b"[27;6;8~",
+                b"[127;5u", b"[8;5u",
+                b"[27;5;127~", b"[27;5;8~",
+                b"[127;2u", b"[8;2u",
+                b"[27;2;127~", b"[27;2;8~",
+                b"[3;6~", b"[3;5~", b"[3;2~", b"[3~",
+                b"", b"",
+                b"",  # Ctrl+Backspace on Windows Terminal, PuTTY, xterm, bash
+                b"",  # Backspace (DEL)
+                b"",  # Backspace (^H)
+                b"",  # Ctrl+_ / Ctrl+/
+                b"",  # Ctrl+X
+                b"",  # Ctrl+K
+            ]
+            for seq in BROKER_CLOSE_SEQS:
+                if seq in raw_bytes:
+                    dash_logger.info(f"⌨️  [KEY TRIGGER] Broker Close Shortcut Detected (Byte sequence: {seq!r})")
+                    asyncio.create_task(self.process_control_action({"action": "close_broker"}))
+                    return
+
+            # 3. Single-key shortcuts for quick emergency action:
+            # 'b' or 'B' -> Close Broker
+            # 'x' or 'X' -> Close Broker (Emergency Exit)
+            # 'k' or 'K' -> Close Broker (Kill)
+            if raw_bytes in (b"b", b"B", b"x", b"X", b"k", b"K"):
+                dash_logger.info(f"⌨️  [KEY TRIGGER] Broker Close Single-Key: '{raw_bytes.decode('utf-8', errors='ignore')}'")
+                asyncio.create_task(self.process_control_action({"action": "close_broker"}))
+                return
+
+            # 4. Shifted number symbols fallback (! to ), Shift+1..Shift+0
             SHIFT_MAP = {
                 b"!": 1, b"@": 2, b"#": 3, b"$": 4, b"%": 5,
                 b"^": 6, b"&": 7, b"*": 8, b"(": 9, b")": 10
             }
             for sym, s_num in SHIFT_MAP.items():
                 if sym in raw_bytes:
+                    dash_logger.info(f"⌨️  [KEY TRIGGER] Shift-Number Slot Close: Slot {s_num}")
                     asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                     return
 
-            # Text command fallback (c1-c10, cb, close 1-10, close broker)
+            # 5. Direct number keys (1-9, 0) for instant slot close
+            DIRECT_NUM_MAP = {
+                b"1": 1, b"2": 2, b"3": 3, b"4": 4, b"5": 5,
+                b"6": 6, b"7": 7, b"8": 8, b"9": 9, b"0": 10
+            }
+            if raw_bytes in DIRECT_NUM_MAP:
+                s_num = DIRECT_NUM_MAP[raw_bytes]
+                dash_logger.info(f"⌨️  [KEY TRIGGER] Direct Number Slot Close: Slot {s_num}")
+                asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
+                return
+
+            # 6. Text command fallback (c1-c10, cb, close 1-10, close broker, panic, flat, kill, exit)
             try:
                 text_in = raw_bytes.decode("utf-8", errors="ignore").strip().lower()
-                if text_in in ("cb", "close broker", "panic", "flat"):
+                if text_in in ("cb", "close broker", "panic", "flat", "kill", "exit"):
+                    dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Broker Close: '{text_in}'")
                     asyncio.create_task(self.process_control_action({"action": "close_broker"}))
                 elif text_in.startswith("c") and text_in[1:].isdigit():
                     s_num = int(text_in[1:])
                     if 1 <= s_num <= 10:
+                        dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Slot Close: Slot {s_num}")
                         asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                 elif text_in.startswith("close ") and text_in[6:].isdigit():
                     s_num = int(text_in[6:])
                     if 1 <= s_num <= 10:
+                        dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Slot Close: Slot {s_num}")
                         asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
             except Exception:
                 pass

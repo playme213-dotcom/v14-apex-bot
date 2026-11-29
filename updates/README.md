@@ -161,9 +161,10 @@ Operators can manually close individual slots or trigger an emergency broker-wid
 | `Ctrl + Shift + 8` | **Close Slot 8** | Immediate market close of Slot 8 |
 | `Ctrl + Shift + 9` | **Close Slot 9** | Immediate market close of Slot 9 |
 | `Ctrl + Shift + 0` | **Close Slot 10** | Immediate market close of Slot 10 |
-| `Ctrl + Shift + Backspace` | **Close Broker** | **Emergency Broker Close**: Closes all 10 slots and purges all open triggers |
+| `Ctrl + Shift + Backspace` / `Backspace` / `B` / `X` | **Close Broker** | **Emergency Broker Close**: Closes all 10 slots and purges all open triggers |
+| `1` .. `9`, `0` or `Shift + [1-0]` | **Close Slot 1..10** | Immediate market close of specific slot (1-key instant close) |
 
-> Shortcuts operate via Unix domain socket `/tmp/v14_engine.sock` and tmux key bindings in `~/.tmux.conf`.
+> Shortcuts operate via Unix domain socket `/tmp/v14_engine.sock`, raw terminal stdin listener (Backspace / B / X / 1-0), and tmux key bindings in `~/.tmux.conf`. You can also run `python3 cmd_close.py broker` from any shell.
 
 ---
 
