@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.3"
+ENGINE_VERSION = "v14.6.4"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -703,7 +703,8 @@ class V14MultiSlotPortfolioEngine:
 
         # Broker Master Position
         total_sol_contracts = round(sum(s.size for s in occupied_slots), 2)
-        total_used_margin = sum((s.size * s.entry_price) / (1.0 if s.scale_stage == 1 else s.max_lev) for s in occupied_slots)
+        # Margin computed using 5x market leverage (self.base_leverage) for 1x positions, or dedicated max_lev for full leverage
+        total_used_margin = sum((s.size * s.entry_price) / (self.base_leverage if s.scale_stage == 1 else s.max_lev) for s in occupied_slots)
         avg_entry_price = (sum(s.entry_price * s.size for s in occupied_slots) / (total_sol_contracts + 1e-9)) if total_sol_contracts > 0 else 0.0
         upnl_usd = (avg_entry_price - self.current_price) * total_sol_contracts if total_sol_contracts > 0 else 0.0
         upnl_pct = (upnl_usd / (self.account_equity + 1e-9)) * 100.0
@@ -738,7 +739,8 @@ class V14MultiSlotPortfolioEngine:
                 strat = self.strategy_pool[s.active_strat_key]
                 elapsed = (now - s.entry_time) / 60.0
                 unrealized = (s.entry_price - self.current_price) * s.size
-                effective_slot_lev = 1.0 if s.scale_stage == 1 else s.max_lev
+                # 1x margin computed using 5x leverage of the market (self.base_leverage)
+                effective_slot_lev = self.base_leverage if s.scale_stage == 1 else s.max_lev
                 pnl_pct = ((s.entry_price - self.current_price) / s.entry_price) * effective_slot_lev * 100.0
                 r_mult = (s.entry_price - self.current_price) / (s.sl_dist + 1e-9)
                 item_pnl_col = C_GREEN if unrealized >= 0 else C_RED
@@ -1603,12 +1605,14 @@ class V14MultiSlotPortfolioEngine:
             return
 
         target_notional = round(target_qty * current_price, 2)
-        margin_required = round(target_notional / effective_lev, 2)
+        # 1x margin computed using 5x leverage of the market (self.base_leverage)
+        effective_margin_lev = self.base_leverage if stage_num == 1 else effective_lev
+        margin_required = round(target_notional / effective_margin_lev, 2)
 
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
         dash_logger.info(f"🚨 [ENTRY TRIGGERED: {stage_name}] >>> [SLOT-{slot.slot_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat_key}] ({strat.name}) <<<")
-        dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin) | Entry: ${current_price:.2f}")
+        dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin @ {effective_margin_lev:.0f}x Market Lev) | Entry: ${current_price:.2f}")
         dash_logger.info(f"   Slot Budget: {budget_share*100:.1f}% (${allocated_margin:,.2f}) | SL: ${sl_price:.2f} (-${safe_sl_dist:.2f})")
         dash_logger.info(f"   Targets: TP1 (+{strat.tp1_r}R) | TP2 (+{strat.tp2_r}R) | BE Trigger (+{strat.be_r}R)")
         dash_logger.info("**************************************************************************")
