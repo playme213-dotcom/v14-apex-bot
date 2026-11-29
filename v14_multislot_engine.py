@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.2"
+ENGINE_VERSION = "v14.6.3"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1521,16 +1521,8 @@ class V14MultiSlotPortfolioEngine:
 
         now = time.time()
 
-        # 10th Slot 95% Margin Sweep Rule
-        peer_occupied = [s for s in self.slots.values() if s.occupied and s.slot_no != slot_no]
-        if len(peer_occupied) == 9:
-            remaining_margin = max(0.0, self.free_margin)
-            if remaining_margin <= 0 or remaining_margin >= self.account_equity:
-                used_margin = sum((s.size * s.entry_price) / (1.0 if s.scale_stage == 1 else s.max_lev) for s in peer_occupied)
-                remaining_margin = max(1.0, self.account_equity - used_margin)
-            allocated_margin = round(remaining_margin * 0.95, 2)
-        else:
-            allocated_margin = round(self.account_equity * slot.budget_pct, 2)
+        # Dedicated Slot Margin Budget (10.0% fixed per slot)
+        allocated_margin = round(self.account_equity * slot.budget_pct, 2)
 
         usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
         full_target_notional = round(usable_margin * slot.max_lev, 2)
@@ -1577,22 +1569,9 @@ class V14MultiSlotPortfolioEngine:
         if now - strat.last_exit_time < 900:
             return
 
-        occupied_count = len([s for s in self.slots.values() if s.occupied])
-        is_10th_slot = (occupied_count == 9)
-
-        if is_10th_slot:
-            remaining_margin = max(0.0, self.free_margin)
-            if remaining_margin <= 0 or remaining_margin >= self.account_equity:
-                used_margin = sum((s.size * s.entry_price) / (1.0 if s.scale_stage == 1 else s.max_lev) for s in self.slots.values() if s.occupied)
-                remaining_margin = max(1.0, self.account_equity - used_margin)
-            allocated_margin = round(remaining_margin * 0.95, 2)
-            budget_share = allocated_margin / (self.account_equity + 1e-9)
-            dash_logger.info("**************************************************************************")
-            dash_logger.info(f"⚡ [10TH SLOT 95% SWEEP] Allocating 95% remaining margin (${allocated_margin:.2f} of ${remaining_margin:.2f}) to final slot [SLOT-{slot.slot_no:02d} | {strat_key}]!")
-            dash_logger.info("**************************************************************************")
-        else:
-            allocated_margin = round(self.account_equity * slot.budget_pct, 2)
-            budget_share = slot.budget_pct
+        # Dedicated Slot Margin Budget (10.0% fixed per slot)
+        allocated_margin = round(self.account_equity * slot.budget_pct, 2)
+        budget_share = slot.budget_pct
 
         min_breathing_room = max(0.60, 1.2 * self.macro_atr_1h)
         raw_sl_dist = max(min_breathing_room, lookback_high - current_price + (0.25 * self.macro_atr_1h))
