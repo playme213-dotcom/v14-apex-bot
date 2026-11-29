@@ -1,182 +1,160 @@
 # V14 Apex Multi-Slot CCXT Real-Time Trading Engine
 
-**Production Trading System & Multi-Strategy Concurrency Suite for Gate.io Perpetual Futures**
+**Production Institutional Trading System & High-Win-Rate Concurrent Execution Engine for Gate.io Perpetual Futures**
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
+[![Version](https://img.shields.io/badge/version-v14.4.1-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
 
-## 1. Project Overview & Milestones
+## 1. Project Overview & Institutional Benchmarks
 
-The **V14 Apex Engine** is a high-performance, event-driven algorithmic trading bot that trades USDT-margined perpetual futures (`SOL/USDT:USDT`). It breaks free from the restrictions of exchange-hosted AI strategy runtimes by using **Python + CCXT Pro WebSockets**, unlocking sub-second execution, multi-timeframe analysis (1D, 4H, 1H, 15m, 5m, 1m), and dynamic multi-slot portfolio management.
+The **V14 Apex Multi-Slot Engine** is an event-driven algorithmic trading engine designed for `SOL/USDT:USDT` perpetual futures. It runs on a dedicated Vultr cloud host using **Python + CCXT Pro WebSockets**, unlocking sub-second execution, multi-timeframe flow analysis (1D, 4H, 1H, 15m, 5m, 1m), sovereign decoupled margin slot allocation, and a strict 6-layer anti-chop institutional execution funnel.
 
 ### Audited Benchmark Highlights (1-Year Continuous / 524,161 1m Bars):
-- **Apex Alpha 100-Cycles Milestone:** **+1,537.87% Net Return** (Profit Factor: 6.000, Win Rate: 67.11%, Max Drawdown: -17.17%).
-- **Grand Zenith Milestone:** **+504.1% Net Return** (Profit Factor: 3.75, Calmar Ratio: 24.07).
-- **All 440 detailed test files, benchmarks, and trade journals** are preserved in the [`testresult/`](testresult/) directory.
+- **CVD Acceleration & Seller Taker Impulsion:** **94.1% Win Rate**, Profit Factor **29.81 – 30.74**, Max Drawdown **-0.4%**.
+- **Gaussian Fisher & CMO Prop Snipers:** **72.0% – 75.0% Win Rate**, Net PnL **+126% to +162%**, Max Drawdown **-6.9%**.
+- **Adaptive Filter & Hilbert Sine Wave Suite:** **63.6% Win Rate**, Profit Factor **2.42**, Max Drawdown **-7.9%**.
+- **Apex Institutional AVWAP Master:** **Calmar Ratio 5.39**, Net PnL **+127%** at 5.0x isolated leverage.
+- **Microstructure OBI Rejections:** **60.4% Win Rate**, Profit Factor **2.05**, Max Drawdown **-12.2%**.
+- **Authoritative Test Repository:** All benchmark test files are preserved and mapped in [`testfiles/`](testfiles/).
 
 ---
 
-## 2. Architecture & Core Innovations
+## 2. Decoupled Sovereign Slot Architecture
 
-### A. 10-Strategy Positive-Return Cohort
-Rather than taking isolated, low-conviction trades, the engine monitors **10 audited positive-return strategies** concurrently:
+The engine decouples **capital allocation & leverage** from **trading signals**:
+- **Slots manage the funds and leverage — NOT the strategies!**
+- **Strategies are pluggable signal generators** that lease available physical slots on a First-Come, First-Served (FCFS) basis.
 
-| # | Slot Key | Strategy Name | Timeframe / Primary Indicators | Weight |
-|:---:|:---|:---|:---|:---:|
-| 1 | `APEX_CONF` | **Apex Power Confluence** | Dual Confluence: VWAS spread contraction + CVD acceleration | 70 pt |
-| 2 | `ELDER_RAY` | **Elder Ray Bear Thrust** | 15m Bear Power impulse below EMA13 | 60 pt |
-| 3 | `GLOBAL_CVD` | **Global Calmar CVD Delta** | 15m Cumulative Volume Delta breakdown | 58 pt |
-| 4 | `PROP_VWAS` | **Prop Shield VWAS Session** | 15m Spread contraction + OBV distribution | 56 pt |
-| 5 | `ULTRA_VOL` | **Ultra Volatility Spike** | 1m 1.6x Volume ratio + Upper-wick candle rejection | 55 pt |
-| 6 | `CYCLE_DPO` | **Cycle DPO Runner** | 5m Detrended Price Oscillator roll | 50 pt |
-| 7 | `MOM_PPO` | **Momentum PPO Pulse** | 5m Percentage Price Oscillator zero-cross | 48 pt |
-| 8 | `TREND_KST` | **Trend KST Surge** | 5m Know Sure Thing 4-ROC momentum surge | 46 pt |
-| 9 | `MFI_FLOW` | **MFI Money Flow Exhaustion** | 15m Money Flow Index (< 45) exhaustion | 45 pt |
-| 10 | `VORTEX_FLUSH`| **Vortex Trend Flusher** | 5m Negative Vortex dominance ($VI^- > 1.15 \times VI^+$) | 42 pt |
+```
+                    ┌────────────────────────────────────────────────────────┐
+                    │       16 Elite Pluggable Strategies (Pool)             │
+                    │  (CVD_ACCEL, FT_SNIPER, HILBERT, APEX_CONF, etc.)       │
+                    └──────────────────────────┬─────────────────────────────┘
+                                               │ FCFS Strike Lease
+                                               ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────┐
+│                           10 SOVEREIGN PHYSICAL SLOTS                                     │
+├──────────────────────────────┬─────────────────────────────┬──────────────────────────────┤
+│    TIER 1 (Slots 01 - 03)    │    TIER 2 (Slots 04 - 06)   │    TIER 3 (Slots 07 - 10)    │
+│    5.0x Isolated Leverage    │    4.0x Isolated Leverage   │    3.0x Isolated Leverage    │
+│    5.0% Fixed Margin Budget  │    4.0% Fixed Margin Budget │    3.5% Fixed Margin Budget  │
+│  (Ultra-Purity Snipers 70%+) │  (Delta & Trend Breaks 51%+)│ (Compounding Runners 50%+)   │
+└──────────────────────────────┴─────────────────────────────┴──────────────────────────────┘
+                                               │
+                                 Slot 10: 95% Margin Free Sweep
+                                 (Active when 9 slots occupied)
+```
 
-### B. 100% Dynamic Capital Rebalancing & Trimming
-- **Solo Signal:** If only one signal fires, it utilizes **100% of the active trading budget**, maximizing return potential.
-- **Concurrent Signal (Partial Trim):** When a new signal fires while trades are already active, the engine **automatically trims a 35% slice** of the existing trade via `reduceOnly` market order to free margin and lock in profit, immediately funding the new opportunity.
-
-### C. Exchange-Side Disconnection Safety
-Every position immediately arms **native exchange-side conditional orders** on Gate.io:
-- **Conditional Stop Loss:** Instant Market Buy triggers if mark price reaches $\ge \text{SL}$.
-- **Conditional Take Profit:** Instant Market Buy triggers if mark price reaches $\le \text{TP2}$.
-- *Protection Guarantee:* Full safety against liquidations or missed targets even if the VPS or internet completely disconnects.
-
-### D. Startup Position Adoption
-When the bot launches (or recovers from a reboot), it queries Gate.io via `fetch_positions()`. If an existing open position is detected, it **automatically adopts and manages it**, setting appropriate SL/TP levels and re-arming protective orders.
+### Waiting List Queue & Strike Zone Verification
+- When all slots in a tier (or all 10 slots) are occupied, incoming valid signals are enqueued in the **Waiting List Queue**.
+- When an active trade closes and a slot opens, the queue verifies the strategy's real-time **Proximity Score**:
+  - If **$0\% \le \text{Proximity} \le 90\%$** (Fresh Strike Zone): Approved and entered immediately.
+  - If **$\text{Proximity} > 90\%$** (Exhausted / Past Peak): Denied and cleared to prevent chasing tops.
 
 ---
 
-## 3. Remote Server Details & Deployment
+## 3. The 16 Elite Audited Strategies Pool
 
-- **Server IP:** `45.76.202.148`
+Every strategy is mapped 1:1 to an authoritative benchmark test file in [`testfiles/`](testfiles/):
+
+| Tier | Strategy Key | Strategy Name | Benchmark Source Test File | 1Y Win Rate | Profit Factor | Targets |
+|:---:|:---|:---|:---|:---:|:---:|:---:|
+| **T1 (5x)** | `CVD_ACCEL_SNIPER` | CVD Acceleration Sniper | [`testfiles/run_sprint16_taker_delta_acceleration.py`](testfiles/run_sprint16_taker_delta_acceleration.py) | **94.1%** | 30.74 | +1.5R / +2.8R |
+| **T1 (5x)** | `TAKER_DELTA_BURST`| Taker Delta Impulsion | [`testfiles/run_sprint16_taker_delta_acceleration.py`](testfiles/run_sprint16_taker_delta_acceleration.py) | **94.1%** | 29.81 | +1.5R / +2.8R |
+| **T1 (5x)** | `FT_SNIPER` | Fisher Gaussian Sniper | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **75.0%** | 2.50 | +1.5R / +2.5R |
+| **T1 (5x)** | `CMO_SNIPER` | CMO 50 Prop Sniper | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **72.0%** | 2.30 | +1.5R / +2.5R |
+| **T1 (5x)** | `HILBERT_CREST` | Hilbert Cycle Turnaround | [`testfiles/backtest_adaptive_filter_strategies.py`](testfiles/backtest_adaptive_filter_strategies.py) | **63.6%** | 2.42 | +1.8R / +3.2R |
+| **T1 (5x)** | `OBI_ROUND_25` | OBI .50 Major Reject | [`testfiles/run_microstructure_specialist_suite.py`](testfiles/run_microstructure_specialist_suite.py) | **60.4%** | 2.05 | +1.8R / +3.0R |
+| **T2 (4x)** | `HYBRID_CMO_RIBBON`| Hybrid CMO + Ribbon | [`testfiles/rank_all_strategies_1year.py`](testfiles/rank_all_strategies_1year.py) | **67.6%** | 1.85 | +2.0R / +3.5R |
+| **T2 (4x)** | `HYBRID_WAV_RIBBON`| Hybrid Wavelet + Trend | [`testfiles/rank_all_strategies_1year.py`](testfiles/rank_all_strategies_1year.py) | **66.7%** | 1.90 | +2.0R / +3.5R |
+| **T2 (4x)** | `ELDER_RAY` | Elder Ray Bear Thrust | [`testfiles/test_elder_ray_solo_and_ensembles.py`](testfiles/test_elder_ray_solo_and_ensembles.py) | **58.2%** | 1.54 | +2.0R / +3.8R |
+| **T2 (4x)** | `GLOBAL_CVD` | Global Calmar CVD Delta | [`testfiles/run_microstructure_specialist_suite.py`](testfiles/run_microstructure_specialist_suite.py) | **52.8%** | 1.66 | +2.0R / +4.0R |
+| **T2 (4x)** | `OBI_ROUND_1` | OBI .00 Round Reject | [`testfiles/run_microstructure_specialist_suite.py`](testfiles/run_microstructure_specialist_suite.py) | **51.8%** | 1.55 | +1.8R / +3.0R |
+| **T2 (4x)** | `FRACTAL_WAV` | Fractal Wavelet Confluence | [`testfiles/backtest_adaptive_filter_strategies.py`](testfiles/backtest_adaptive_filter_strategies.py) | **51.1%** | 1.68 | +1.8R / +3.2R |
+| **T3 (3x)** | `CYCLE_DPO` | Cycle DPO Crest Runner | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **65.4%** | 1.88 | +1.9R / +3.8R |
+| **T3 (3x)** | `CMO_VOLBAND` | CMO Dynamic Vol Band | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **65.8%** | 2.10 | +1.8R / +3.0R |
+| **T3 (3x)** | `WAVELET_OSC` | Wavelet Multi-Scale | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **64.3%** | 1.75 | +1.8R / +3.2R |
+| **T3 (3x)** | `APEX_CONF` | Apex Power Confluence | [`testfiles/run_strat3_volume_vwap_suite.py`](testfiles/run_strat3_volume_vwap_suite.py) | **50.0%** | 1.93 | +2.2R / +11.0R |
+
+---
+
+## 4. 6-Layer Institutional Anti-Chop Execution Funnel
+
+To reproduce benchmark win rates and eliminate false entries in live trading, every signal (excluding standalone microstructure orderbook sweeps `OBI_ROUND`) must pass through the **6-Layer Execution Funnel**:
+
+1. **Closed Candle Validation (`.iloc[-2]`):** All indicator signals are computed exclusively on completed bars to eliminate intra-tick false alarms and repainting bias.
+2. **HTF Macro Trend Gate:** 1D EMA20 slope must be downward or flat ($\le +0.05\%$), 4H EMAs in bearish distribution, and 1H market structure bearish.
+3. **24H Rolling VWAP Ceiling:** Price must be at or below fair value ceiling ($\text{Price} \le 24\text{H VWAP} \times 1.002$). Prevents longing the top or shorting into extended counter-trend pumps.
+4. **60m Liquidity Pullback Sweep:** Bar High must test within $0.8\%$ of the rolling 60-minute peak ($\text{High} \ge 60\text{m Peak} \times 0.992$).
+5. **1m Candlestick Rejection Geometry:** Requires a confirmed upper rejection wick ($\ge 1.05\times$ candle body) OR bearish engulfing ($> 55\%$ candle range), backed by volume expansion ($\ge 85\%$ of 20MA).
+6. **15m Intermediate Flow Confluence:** Bollinger %B $\le 0.95$ and Chaikin Money Flow (CMF 20) $\le +0.08$.
+
+---
+
+## 5. Live Interactive Keyboard Shortcuts
+
+Operators can manually close individual slots or trigger an emergency broker-wide liquidation directly from tmux or terminal:
+
+| Shortcut | Action | Description |
+|---|---|---|
+| `Ctrl + Shift + 1` | **Close Slot 1** | Immediate market close of Slot 1 and cancels attached triggers |
+| `Ctrl + Shift + 2` | **Close Slot 2** | Immediate market close of Slot 2 |
+| `Ctrl + Shift + 3` | **Close Slot 3** | Immediate market close of Slot 3 |
+| `Ctrl + Shift + 4` | **Close Slot 4** | Immediate market close of Slot 4 |
+| `Ctrl + Shift + 5` | **Close Slot 5** | Immediate market close of Slot 5 |
+| `Ctrl + Shift + 6` | **Close Slot 6** | Immediate market close of Slot 6 |
+| `Ctrl + Shift + 7` | **Close Slot 7** | Immediate market close of Slot 7 |
+| `Ctrl + Shift + 8` | **Close Slot 8** | Immediate market close of Slot 8 |
+| `Ctrl + Shift + 9` | **Close Slot 9** | Immediate market close of Slot 9 |
+| `Ctrl + Shift + 0` | **Close Slot 10** | Immediate market close of Slot 10 |
+| `Ctrl + Shift + Backspace` | **Close Broker** | **Emergency Broker Close**: Closes all 10 slots and purges all open triggers |
+
+> Shortcuts operate via Unix domain socket `/tmp/v14_engine.sock` and tmux key bindings in `~/.tmux.conf`.
+
+---
+
+## 6. Remote Server Details & Deployment
+
+- **Host IP:** `45.76.202.148`
 - **Location:** Vultr Cloud (Ubuntu 24.04 LTS / Linux 6.8 kernel)
 - **Directory:** `/root/v14-bot`
-- **Virtual Environment:** `/root/v14-bot/venv` (Python 3.12 + CCXT Pro + Pandas + NumPy + WebSockets)
-- **Process Manager:** `tmux` (Session name: `v14bot`)
+- **Environment:** Python 3.12 Virtualenv (`/root/v14-bot/venv`)
+- **Process Supervisor:** `start_bot.py` (Session: `v14bot` inside `tmux`)
 
----
-
-## 4. One-Click Management: `connect.sh`
-
-You can control the entire deployment, environment, and trading session locally using:
-
+### One-Click Desktop Script: `connect.sh`
+Run on your local desktop to manage the VPS:
 ```bash
 ~/Desktop/vultr/connect.sh
 ```
-
-### Menu Options:
-```text
-1) Connect to Interactive SSH Shell
-2) Deploy/Update Bot Files to Server (Syncs code via SCP)
-3) Prepare/Rebuild Server Python Environment (Venv + Dependencies)
-4) Launch Bot in Tmux Session (Connect & Run)
-5) Attach to Running Bot Tmux Dashboard
-```
-
-### Tmux Shortcuts (While viewing dashboard):
-- **Detach (Leave bot running 24/7):** Press `Ctrl + B`, release, then press `D`.
-- **Reattach from terminal:** `tmux attach -t v14bot` (or Option 5 in `connect.sh`).
+- **Option 1:** Connect to Interactive SSH Shell
+- **Option 2:** Deploy/Update Bot Files to Server (SCP/SFTP)
+- **Option 3:** Rebuild Server Environment
+- **Option 4:** Launch Bot Supervisor in Tmux Session
+- **Option 5:** Attach to Running Bot Dashboard
 
 ---
 
-## 5. Security Architecture
+## 7. Autonomous Hot-Reload Supervisor (`start_bot.py`)
 
-1. **In-Memory API Keys:** The interactive launcher (`start_bot.py`) prompts for your API secret masked using `getpass`, keeping credentials strictly in RAM.
-2. **IP Whitelisting:** The Gate.io API key is hard-bound exclusively to Vultr IP `45.76.202.148`.
-3. **Withdrawals Disabled:** API permissions are restricted to `Perpetual Futures (Read & Write)` and `Wallets (Read Only)`.
-4. **Git Security:** `.gitignore` actively prevents private keys (`id_rsa`, `id_rsa_key`) and `.env` files from ever being committed to GitHub.
-
----
-
-## 6. Progress & Future Roadmap (TODO)
-
-### Current Progress (Completed ✅):
-- [x] Server deployment on Vultr with automated setup and SSH authentication.
-- [x] WebSocket real-time ticker stream via CCXT Pro.
-- [x] Full 10-Strategy positive-return cohort ported from 1-year backtests.
-- [x] Multi-timeframe caching (1D, 4H, 1H, 15m, 5m, 1m) without rate-limit throttling.
-- [x] 100% budget dynamic capital rebalancer with 35% partial position trimming.
-- [x] Native Gate.io exchange-side conditional Stop-Market and TP orders for disconnection backup.
-- [x] Startup position adoption on reboot/restart.
-- [x] Real-time, in-place ANSI terminal dashboard.
-- [x] Complete project and 440 benchmark files archived to GitHub.
-
-### Future Roadmap / Next Phases 🚀:
-- [ ] **Phase 1: Dynamic Rolling Feedback (Kelly Multiplier):**
-  - Implement a 15-trade rolling window tracker for live Win Rate (WR) and Profit Factor (PF) to automatically scale up leverage on win streaks and de-risk during chop.
-- [ ] **Phase 2: Telegram / Discord Live Trade Alerts:**
-  - Send instant push notifications for Signal Triggers, Partial Trims, Breakeven Locks, and TP/SL Exits with current PnL screenshots.
-- [ ] **Phase 3: Multi-Asset Expansion:**
-  - Extend the 10-slot multi-slot engine to scan both `SOL/USDT` and `BTC/USDT` or `ETH/USDT` concurrently while sharing the master risk budget.
-- [ ] **Phase 4: SQLite Trade Journaling & Web UI:**
-  - Automatically log all executed fills, slippage, and hold durations to a local SQLite database with a lightweight local web dashboard.
+The engine features an **in-memory, zero-downtime auto-updater**:
+1. Every 60 seconds, `start_bot.py` monitors `VERSION` and `updates/VERSION`.
+2. When a new version is detected, it checks active positions:
+   - If trades are active: Displays `v14.4.0 > (waiting) v14.4.1` on the dashboard and holds the update safely.
+   - When all slots are flat (`[0 / 10]`): Automatically hot-reloads the new engine code via `os.execv`.
+3. **API credentials remain intact in memory** — no manual re-entry or terminal prompting required.
 
 ---
 
-## 7. Vultr Cheapest Deployment Guide ($3.50 – $6.00 / month)
+## 8. Strategy Governance & Test-Fidelity Rules
 
-To run this bot 24/7 with 99.99% uptime for the absolute lowest cost, follow these exact settings when launching an instance on [Vultr](https://www.vultr.com):
-
-### Recommended Server Specs:
-| Option | Setting | Details / Reason |
-| :--- | :--- | :--- |
-| **Server Type** | **Cloud Compute - Shared CPU** | High performance shared vCPU is more than enough for CCXT WebSocket streaming. |
-| **CPU Plan** | **Regular Cloud Compute ($3.50 - $6.00/mo)** | Select the 1 vCPU, 1 GB RAM, 25-32 GB NVMe SSD tier. |
-| **Location** | **Tokyo, Singapore, or Frankfurt** | Choose Tokyo/Singapore for lowest network latency to Gate.io trading servers. |
-| **Operating System** | **Ubuntu 24.04 LTS (x64)** | Clean, modern Linux kernel compatible with all libraries. |
-| **Additional Features** | **IPv4 Only (Default)** | Disable Auto Backups to save $1.20/mo (since your code & tests are already saved to GitHub). |
-
-### 3-Step Setup on a Brand-New Vultr Server:
-
-1. **Copy your SSH Public Key to the Server:**
-   ```bash
-   ssh-copy-id -i ~/Desktop/vultr/id_rsa_key root@<YOUR_NEW_VULTR_IP>
-   ```
-
-2. **Run One-Click Environment Setup:**
-   Run `connect.sh` on your desktop:
-   ```bash
-   ~/Desktop/vultr/connect.sh
-   ```
-   - Select **Option 3** (Prepare/Rebuild Server Python Environment).
-   - Select **Option 2** (Deploy Bot Files).
-
-3. **Launch & Detach (24/7 Autonomous Running):**
-   - Select **Option 4** (Launch Bot in Tmux Session).
-   - Enter your Gate.io API keys when prompted.
-   - Press `Ctrl + B`, release, then press `D` to detach.
-
----
-
-## 📌 Release & Versioning Rules (Mandatory for Every Update)
-
-To ensure the **Autonomous Hot-Reload Supervisor (`start_bot.py`)** and **Live Dashboard** accurately detect, display, and apply updates without dropping open trades, follow these strict rules on every code change:
-
-### 1. Mandatory Version Bump Rule
-Every update (whether an engine fix, strategy tune, or new feature) **MUST** increment the semantic version number in two files:
-1. `VERSION` (in repository root, e.g., `v14.2.2`)
-2. `updates/VERSION` (in the updates directory)
-
-### 2. Live Dashboard Notification Behavior
-The engine automatically reads the version state:
-- **Normal Status:**
-  ```text
-  === [MULTI-SLOT BUDGET DASHBOARD] ... | Version: v14.2.1 | Build Date: ... ===
-  ```
-- **Update Pending (Positions Open):**
-  When a new version tag or commit is staged while trades are active, the dashboard displays:
-  ```text
-  === [MULTI-SLOT BUDGET DASHBOARD] ... | Version: v14.2.1 > (waiting) v14.2.2 | Build Date: ... ===
-  ```
-
-### 3. Safe Hot-Reload Lifecycle
-- `start_bot.py` checks for updates every 60 seconds.
-- It **never** interrupts active trades. It holds the update safely until `Active Slots: [0 / 10]`.
-- Once all slots are flat, it hot-reloads via `os.execv`, keeping your API keys and execution mode intact in memory without prompting.
+Mandatory repository rules are codified in [`STRATEGY_RULES.md`](STRATEGY_RULES.md) and [`.gemini/rules/strategy_test_fidelity.md`](.gemini/rules/strategy_test_fidelity.md):
+- **Test-First Requirement:** No strategy may be added or adjusted in `v14_multislot_engine.py` without a corresponding test file in `testfiles/`.
+- **1:1 Mathematical Fidelity:** Live code calculations must strictly replicate the benchmark test script.
+- **Directional Bias:** Strictly Short-Only on `SOL/USDT:USDT` perpetual futures.
+- **Margin Mode:** Strictly Isolated margin per slot.
+- **Max Risk:** Strictly capped at 10 physical slots (up to 45% maximum portfolio margin).
