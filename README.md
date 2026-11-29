@@ -152,3 +152,31 @@ To run this bot 24/7 with 99.99% uptime for the absolute lowest cost, follow the
    - Select **Option 4** (Launch Bot in Tmux Session).
    - Enter your Gate.io API keys when prompted.
    - Press `Ctrl + B`, release, then press `D` to detach.
+
+---
+
+## 📌 Release & Versioning Rules (Mandatory for Every Update)
+
+To ensure the **Autonomous Hot-Reload Supervisor (`start_bot.py`)** and **Live Dashboard** accurately detect, display, and apply updates without dropping open trades, follow these strict rules on every code change:
+
+### 1. Mandatory Version Bump Rule
+Every update (whether an engine fix, strategy tune, or new feature) **MUST** increment the semantic version number in two files:
+1. `VERSION` (in repository root, e.g., `v14.2.2`)
+2. `updates/VERSION` (in the updates directory)
+
+### 2. Live Dashboard Notification Behavior
+The engine automatically reads the version state:
+- **Normal Status:**
+  ```text
+  === [MULTI-SLOT BUDGET DASHBOARD] ... | Version: v14.2.1 | Build Date: ... ===
+  ```
+- **Update Pending (Positions Open):**
+  When a new version tag or commit is staged while trades are active, the dashboard displays:
+  ```text
+  === [MULTI-SLOT BUDGET DASHBOARD] ... | Version: v14.2.1 > (waiting) v14.2.2 | Build Date: ... ===
+  ```
+
+### 3. Safe Hot-Reload Lifecycle
+- `start_bot.py` checks for updates every 60 seconds.
+- It **never** interrupts active trades. It holds the update safely until `Active Slots: [0 / 10]`.
+- Once all slots are flat, it hot-reloads via `os.execv`, keeping your API keys and execution mode intact in memory without prompting.
