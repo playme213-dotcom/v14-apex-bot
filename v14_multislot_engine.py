@@ -475,8 +475,12 @@ class V14MultiSlotPortfolioEngine:
             try:
                 with open(status_file, "r") as sf:
                     pending_ver = sf.read().strip()
-                if pending_ver:
+                # Only display if pending version is actually newer / different than active engine
+                if pending_ver and pending_ver != self.engine_version:
                     update_notice = f" {C_YELLOW}> {C_BOLD}(waiting) {pending_ver}{C_RESET}"
+                elif pending_ver == self.engine_version:
+                    # Clean up stale status file
+                    os.remove(status_file)
             except Exception:
                 pass
 

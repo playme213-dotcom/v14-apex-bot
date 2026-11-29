@@ -262,8 +262,10 @@ class BotSupervisor:
                     if has_update:
                         pending_update = source
                         # Determine target version string
-                        target_ver = "v14.2.1"
+                        target_ver = "v14.2.2"
                         staged_ver_file = os.path.join(UPDATES_DIR, "VERSION")
+                        if not os.path.exists(staged_ver_file):
+                            staged_ver_file = os.path.join(BASE_DIR, "VERSION")
                         if os.path.exists(staged_ver_file):
                             try:
                                 with open(staged_ver_file) as vf:
