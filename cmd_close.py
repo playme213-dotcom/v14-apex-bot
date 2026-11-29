@@ -43,27 +43,40 @@ def send_command(action_data: dict) -> dict:
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python3 cmd_close.py <slot_number 1-10 | broker | clear>")
+        print("Usage: python3 cmd_close.py <slot_number 1-10 | broker | clear> [--force | -f]")
         sys.exit(1)
 
-    arg = sys.argv[1].strip().lower()
-    if arg in ("broker", "all", "panic"):
-        res = send_command({"action": "close_broker"})
-        print(f"🛑 [CLOSE BROKER] {res.get('message', res)}")
-    elif arg in ("clear", "reset", "stats", "cs", "clear_stats", "reset_stats", "clear stats"):
-        res = send_command({"action": "clear_stats"})
-        print(f"✨ [CLEAR STATS] {res.get('message', res)}")
+    args = [a.strip().lower() for a in sys.argv[1:]]
+    force = ("--force" in args or "-f" in args)
+    target = [a for a in args if a not in ("--force", "-f")][0] if any(a not in ("--force", "-f") for a in args) else ""
+
+    if target in ("broker", "all", "panic"):
+        res = send_command({"action": "close_broker", "force": force})
+        status = res.get("status", "")
+        if status == "pending_confirmation":
+            print(f"⚠️  [CONFIRMATION REQUIRED] {res.get('message', res)}")
+            print("   Repeat the command within 3s or pass --force / -f to proceed.")
+        else:
+            print(f"🛑 [CLOSE BROKER] {res.get('message', res)}")
+    elif target in ("clear", "reset", "stats", "cs", "clear_stats", "reset_stats", "clear stats"):
+        res = send_command({"action": "clear_stats", "force": force})
+        status = res.get("status", "")
+        if status == "pending_confirmation":
+            print(f"⚠️  [CONFIRMATION REQUIRED] {res.get('message', res)}")
+            print("   Repeat the command within 3s or pass --force / -f to proceed.")
+        else:
+            print(f"✨ [CLEAR STATS] {res.get('message', res)}")
     else:
         try:
-            slot_no = int(arg)
+            slot_no = int(target)
             if 1 <= slot_no <= 10:
-                res = send_command({"action": "close_slot", "slot": slot_no})
+                res = send_command({"action": "close_slot", "slot": slot_no, "force": force})
                 print(f"🚪 [CLOSE SLOT {slot_no}] {res.get('message', res)}")
             else:
                 print(f"❌ Invalid slot number {slot_no}. Must be 1 to 10.")
                 sys.exit(1)
         except ValueError:
-            print(f"❌ Unrecognized target '{arg}'. Use 1-10, 'broker', or 'clear'.")
+            print(f"❌ Unrecognized target '{target}'. Use 1-10, 'broker', or 'clear'.")
             sys.exit(1)
 
 if __name__ == "__main__":

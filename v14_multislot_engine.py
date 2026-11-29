@@ -35,6 +35,7 @@ import os
 import sys
 import json
 import time
+import shutil
 import asyncio
 import logging
 from typing import Dict, Any, List, Optional
@@ -56,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.7.3"
+ENGINE_VERSION = "v14.8.0"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -68,6 +69,29 @@ MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
 BASE_LEVERAGE = 5.0
 MAX_PORTFOLIO_RISK_PCT = 0.95  # 95.0% Portfolio Margin Ceiling (5.0% Free Margin Cushion on Gate.io)
+
+# ----------------------------------------------------------------------
+# v14.8.0 SAFETY LAYER (every value can be overridden with an env var)
+# ----------------------------------------------------------------------
+# "Stop risk" = USD lost if a stop loss is hit (size x distance to SL). Not margin.
+MAX_TRADE_RISK_PCT = float(os.getenv("MAX_TRADE_RISK_PCT", "1.5")) / 100.0        # per trade, % of equity
+MAX_COMBINED_RISK_PCT = float(os.getenv("MAX_COMBINED_RISK_PCT", "5.0")) / 100.0  # all open SLs hit together
+MAX_STOPS_PER_CLUSTER = int(os.getenv("MAX_STOPS_PER_CLUSTER", "3"))              # max slots with SLs bunched together
+STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))         # "bunched" = within 0.25 x 1H ATR
+EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
+POSITION_RECONCILE_SECS = 15.0
+LOSS_STREAK_PAUSE_N = int(os.getenv("LOSS_STREAK_PAUSE_N", "3"))                  # pause strategy after N straight losses
+LOSS_STREAK_PAUSE_HOURS = float(os.getenv("LOSS_STREAK_PAUSE_HOURS", "24"))
+DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", "4.0")) / 100.0    # halt new entries for the UTC day
+CONFIRM_WINDOW_SECS = 3.0                                                         # keyboard: press twice to confirm
+# Walk-forward audit results: DISABLED never trade; REDUCED trade 1x probe only (never scale in).
+DEFAULT_DISABLED_STRATS = "ELDER_RAY,CARTER_SQZ,TREND_KST,OBI_ROUND_1,OBI_ROUND_25,HILBERT_CREST"
+DEFAULT_REDUCED_STRATS = "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,MOM_PPO,GLOBAL_CVD,PROP_VWAS"
+
+DISABLED_STRATEGIES = set(filter(None, os.getenv("DISABLED_STRATEGIES", DEFAULT_DISABLED_STRATS).split(",")))
+REDUCED_STRATEGIES = set(filter(None, os.getenv("REDUCED_STRATEGIES", DEFAULT_REDUCED_STRATS).split(",")))
+# Manual exits are the user's decision, so they never count toward a strategy's losing streak.
+MANUAL_EXIT_PREFIXES = ("SHORTCUT", "MANUAL")
 
 # Colors for Dashboard
 C_RESET = "\033[0m"
@@ -131,6 +155,8 @@ class PhysicalSlot:
     order_id: Optional[str] = None
     stop_order_id: Optional[str] = None
     tp2_order_id: Optional[str] = None
+    stop_armed_price: float = 0.0   # trigger price of this slot's own exchange stop order
+    stop_armed_size: float = 0.0
 
     def __post_init__(self):
         self.tier_label = f"T{self.tier} ({self.max_lev:.0f}x)"
@@ -152,6 +178,8 @@ class PhysicalSlot:
         self.order_id = None
         self.stop_order_id = None
         self.tp2_order_id = None
+        self.stop_armed_price = 0.0
+        self.stop_armed_size = 0.0
 
 
 @dataclass
@@ -178,6 +206,16 @@ class StrategyProfile:
     live_closed_trades: int = 0
     live_win_trades: int = 0
     live_realized_pnl: float = 0.0
+
+    # Safety layer
+    consec_losses: int = 0          # automated exits only (manual closes are ignored)
+    paused_until: float = 0.0       # epoch seconds; strategy cannot enter before this
+    enabled: bool = True            # False = disabled by walk-forward audit
+    reduced: bool = False           # True = 1x probe only, never scales in
+
+    @property
+    def is_paused(self) -> bool:
+        return time.time() < self.paused_until
 
     @property
     def live_win_rate(self) -> float:
@@ -301,6 +339,19 @@ class V14MultiSlotPortfolioEngine:
         self.cmd_server = None
         self.orig_term_attr = None
         
+        # v14.8.0 Safety Tracking
+        self.daily_pnl_date = time.strftime("%Y-%m-%d", time.gmtime())
+        self.daily_realized_pnl = 0.0
+        self.last_reconcile_time = 0.0
+        self.last_confirm_action = None
+        self.last_confirm_time = 0.0
+
+        for strat_k, strat_obj in self.strategy_pool.items():
+            if strat_k in DISABLED_STRATEGIES:
+                strat_obj.enabled = False
+            if strat_k in REDUCED_STRATEGIES:
+                strat_obj.reduced = True
+
         try:
             self.file_path = os.path.abspath(__file__)
             mtime = os.path.getmtime(self.file_path)
@@ -323,6 +374,11 @@ class V14MultiSlotPortfolioEngine:
             self.total_realized_pnl = float(data.get("total_realized_pnl", 0.0))
             self.total_closed_trades = int(data.get("total_closed_trades", 0))
             self.total_win_trades = int(data.get("total_win_trades", 0))
+            self.daily_pnl_date = str(data.get("daily_pnl_date", time.strftime("%Y-%m-%d", time.gmtime())))
+            self.daily_realized_pnl = float(data.get("daily_realized_pnl", 0.0))
+            if self.daily_pnl_date != time.strftime("%Y-%m-%d", time.gmtime()):
+                self.daily_pnl_date = time.strftime("%Y-%m-%d", time.gmtime())
+                self.daily_realized_pnl = 0.0
             self._saved_active_slots = data.get("active_slots", {})
             strat_stats = data.get("strategies", {})
             for key, strat in self.strategy_pool.items():
@@ -330,8 +386,10 @@ class V14MultiSlotPortfolioEngine:
                     strat.live_closed_trades = int(strat_stats[key].get("closed_trades", 0))
                     strat.live_win_trades = int(strat_stats[key].get("win_trades", 0))
                     strat.live_realized_pnl = float(strat_stats[key].get("realized_pnl", 0.0))
+                    strat.consec_losses = int(strat_stats[key].get("consec_losses", 0))
+                    strat.paused_until = float(strat_stats[key].get("paused_until", 0.0))
             restored_slots_count = len(self._saved_active_slots)
-            dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL ({restored_slots_count} active slots tracked)")
+            dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL ({restored_slots_count} active slots tracked, Today PnL: ${self.daily_realized_pnl:+.2f})")
         except Exception as e:
             logger.warning(f"Could not load statistics from {self.stats_file}: {e}")
 
@@ -346,6 +404,10 @@ class V14MultiSlotPortfolioEngine:
                     "win_trades": strat.live_win_trades,
                     "win_rate": round(strat.live_win_rate, 2),
                     "realized_pnl": round(strat.live_realized_pnl, 2),
+                    "consec_losses": strat.consec_losses,
+                    "paused_until": strat.paused_until,
+                    "enabled": strat.enabled,
+                    "reduced": strat.reduced,
                 }
             occupied_slots = [s for s in self.slots.values() if s.occupied]
             slots_data = {}
@@ -367,10 +429,15 @@ class V14MultiSlotPortfolioEngine:
                     "be_active": s.be_active,
                     "vol_locked": s.vol_locked,
                     "scale_stage": s.scale_stage,
+                    "stop_order_id": s.stop_order_id,
+                    "stop_armed_price": s.stop_armed_price,
+                    "stop_armed_size": s.stop_armed_size,
                 }
             payload = {
                 "version": self.engine_version,
                 "timestamp": time.time(),
+                "daily_pnl_date": self.daily_pnl_date,
+                "daily_realized_pnl": round(self.daily_realized_pnl, 2),
                 "total_realized_pnl": round(self.total_realized_pnl, 2),
                 "total_closed_trades": self.total_closed_trades,
                 "total_win_trades": self.total_win_trades,
@@ -494,9 +561,9 @@ class V14MultiSlotPortfolioEngine:
                 if diff > 0.01:
                     slot_target = 1 if not self.slots[1].occupied else next((i for i in range(1, 11) if not self.slots[i].occupied), 1)
                     slot = self.slots[slot_target]
-                    strat = self.strategy_pool["ELDER_RAY"]
+                    strat = self.strategy_pool.get("FT_SNIPER", list(self.strategy_pool.values())[0])
                     slot.occupied = True
-                    slot.active_strat_key = "ELDER_RAY"
+                    slot.active_strat_key = strat.key
                     slot.entry_price = entry_price
                     slot.size = diff if restored_size > 0 else contracts
                     slot.entry_time = time.time()
@@ -507,6 +574,24 @@ class V14MultiSlotPortfolioEngine:
                     slot.scale_stage = 2
                     strat.current_slot_no = slot_target
                     dash_logger.info(f"   Adopted remaining position ({slot.size:.2f} SOL) into [SLOT-{slot_target:02d}] -> Strategy [{strat.key}]!")
+
+                # Startup integrity check: has price breached SL while bot was restarting?
+                try:
+                    ticker = await self.exchange.fetch_ticker(self.market)
+                    cur_price = float(ticker.get("last", 0.0) or ticker.get("close", 0.0) or entry_price)
+                    if cur_price > 0:
+                        self.current_price = cur_price
+                        for s in list(self.slots.values()):
+                            if s.occupied and s.sl_price > 0 and cur_price >= s.sl_price:
+                                dash_logger.info(f"🛑 [STARTUP BREACH EXIT] Restored [SLOT-{s.slot_no:02d} | {s.active_strat_key}] price ${cur_price:.2f} >= SL ${s.sl_price:.2f}. Liquidating immediately to prevent runaway loss!")
+                                await self.close_slot(s, reason="STARTUP_BREACHED_SL")
+                except Exception as e:
+                    logger.warning(f"Startup price check error: {e}")
+
+                # Arm individual exchange stops for surviving slots
+                for s in self.slots.values():
+                    if s.occupied and s.size >= 0.1:
+                        await self.arm_slot_exchange_stop(s)
                 dash_logger.info("**************************************************************************")
                 await self.rearm_exchange_master_stop_loss()
             else:
@@ -703,8 +788,14 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"Execution Funnel{funnel_tag}: {c_sym} | {s_sym} | {v_sym} | {f_sym}")
 
         # Live Realized PnL & Cumulative WR
+        current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+
         bot_wr_str = f"{(self.total_win_trades / self.total_closed_trades * 100.0):.1f}%" if self.total_closed_trades > 0 else "0.0%"
         realized_col = C_GREEN if self.total_realized_pnl >= 0 else C_RED
+        daily_col = C_GREEN if self.daily_realized_pnl >= 0 else C_RED
 
         # Broker Master Position
         total_sol_contracts = round(sum(s.size for s in occupied_slots), 2)
@@ -716,7 +807,7 @@ class V14MultiSlotPortfolioEngine:
         upnl_col = C_GREEN if upnl_usd >= 0 else C_RED
 
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f} | Realized PnL: {realized_col}${self.total_realized_pnl:+,.2f}{C_RESET} | "
+            f"Capital: ${self.account_equity:,.2f} | Realized PnL: {realized_col}${self.total_realized_pnl:+,.2f}{C_RESET} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
             f"UPnL: {upnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
         )
         dash_logger.info(
@@ -769,6 +860,16 @@ class V14MultiSlotPortfolioEngine:
         for key, strat in self.strategy_pool.items():
             if strat.in_position:
                 continue
+            if not strat.enabled:
+                safety_tag = f" {C_RED}[🚫 DISABLED]{C_RESET}"
+            elif strat.is_paused:
+                rem_h = max(0.1, (strat.paused_until - now) / 3600.0)
+                safety_tag = f" {C_YELLOW}[⏸️ PAUSED {rem_h:.1f}h]{C_RESET}"
+            elif strat.reduced:
+                safety_tag = f" {C_CYAN}[🛡️ 1x PROBE]{C_RESET}"
+            else:
+                safety_tag = ""
+
             if strat.proximity_pct > 90.0:
                 prox_str = f"{C_RED}⚠️ EXHAUST ({strat.proximity_pct:+.0f}%){C_RESET}"
             elif strat.proximity_pct >= 0.0:
@@ -780,7 +881,7 @@ class V14MultiSlotPortfolioEngine:
             wr_col = C_GREEN if strat.win_rate >= 60.0 else (C_CYAN if strat.win_rate >= 50.0 else C_WHITE)
             tier_tag = f"[T{strat.tier} Pool]"
             dash_logger.info(
-                f"  ⚪ {C_GRAY}{tier_tag:<10}{C_RESET} [{key:<17}] {strat.name:<24} | {prox_str:<32} | "
+                f"  ⚪ {C_GRAY}{tier_tag:<10}{C_RESET} [{key:<17}] {strat.name:<24}{safety_tag} | {prox_str:<32} | "
                 f"{live_wr_str} | 1Y: {wr_col}WR {strat.win_rate:.1f}%{C_RESET} (DD -{strat.max_dd:.1f}%) | Targets: +{strat.tp1_r}R/+{strat.tp2_r}R"
             )
 
@@ -789,32 +890,109 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
-        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[Backspace]{C_RESET} / {C_RED}{C_BOLD}[B]{C_RESET} / {C_RED}{C_BOLD}[X]{C_RESET}  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}[C]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET}")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
         dash_logger.info(f"   Slots: 10 Sovereign Physical Slots | Pool: {len(self.strategy_pool)} High-WR Strategies | Max Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
         dash_logger.info("==========================================================================")
 
-    async def reconcile_active_order_status(self):
-        """Polls Gate.io to verify if conditional Master SL fired on exchange."""
-        if self.dry_run or not self.master_stop_order_id:
+    async def arm_slot_exchange_stop(self, slot: PhysicalSlot):
+        """Places or updates an individual protective stop order on Gate.io for this slot."""
+        if self.dry_run or slot.size < 0.1:
+            return
+        target_sl = round(slot.sl_price, 2)
+        target_qty = round(slot.size, 1)
+        if slot.stop_order_id and abs(slot.stop_armed_price - target_sl) < 0.02 and abs(slot.stop_armed_size - target_qty) < 0.05:
+            return
+
+        await self.cancel_slot_exchange_stop(slot)
+        try:
+            order = await self.exchange.create_order(
+                self.market,
+                "market",
+                "buy",
+                target_qty,
+                params={"stopLossPrice": target_sl, "reduceOnly": True}
+            )
+            slot.stop_order_id = str(order.get("id"))
+            slot.stop_armed_price = target_sl
+            slot.stop_armed_size = target_qty
+            dash_logger.info(f"🛡️ [SLOT-{slot.slot_no:02d} EXCHANGE SL ARMED] Order {slot.stop_order_id} Trigger: ${target_sl:.2f} for {target_qty:.1f} SOL")
+        except Exception as e:
+            logger.warning(f"Could not arm exchange SL for SLOT-{slot.slot_no:02d}: {e}")
+
+    async def cancel_slot_exchange_stop(self, slot: PhysicalSlot):
+        """Cancels this slot's individual exchange stop order."""
+        if self.dry_run or not slot.stop_order_id:
+            slot.stop_order_id = None
+            slot.stop_armed_price = 0.0
+            slot.stop_armed_size = 0.0
             return
         try:
-            o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
-                'settle': self.settle,
-                'order_id': str(self.master_stop_order_id)
-            })
-            order_status = o.get('status')
-            if order_status in ('finished', 'triggered'):
-                dash_logger.info(f"🚨 [MASTER SL TRIGGERED] Exchange Master Stop Loss Order {self.master_stop_order_id} TRIGGERED on Gate.io! Liquidating all slots.")
-                self.master_stop_order_id = None
-                for s in self.slots.values():
-                    if s.occupied and s.active_strat_key:
-                        self.strategy_pool[s.active_strat_key].current_slot_no = None
-                        s.reset()
+            await self.exchange.cancel_order(slot.stop_order_id, self.market, params={"trigger": True})
         except Exception:
             pass
+        slot.stop_order_id = None
+        slot.stop_armed_price = 0.0
+        slot.stop_armed_size = 0.0
+
+    async def reconcile_active_order_status(self):
+        """Polls Gate.io to verify if conditional Master or Slot SL fired on exchange, and reconciles positions."""
+        if self.dry_run:
+            return
+        now = time.time()
+        # 1. Master Stop Loss check
+        if self.master_stop_order_id:
+            try:
+                o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                    'settle': self.settle,
+                    'order_id': str(self.master_stop_order_id)
+                })
+                order_status = o.get('status')
+                if order_status in ('finished', 'triggered'):
+                    dash_logger.info(f"🚨 [MASTER SL TRIGGERED] Exchange Master Stop Loss Order {self.master_stop_order_id} TRIGGERED on Gate.io! Liquidating all slots.")
+                    self.master_stop_order_id = None
+                    for s in list(self.slots.values()):
+                        if s.occupied and s.active_strat_key:
+                            await self.close_slot(s, reason="EXCHANGE_MASTER_SL")
+                    return
+            except Exception:
+                pass
+
+        # 2. Check individual slot exchange stops
+        for s in list(self.slots.values()):
+            if s.occupied and s.stop_order_id:
+                try:
+                    o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                        'settle': self.settle,
+                        'order_id': str(s.stop_order_id)
+                    })
+                    if o.get('status') in ('finished', 'triggered'):
+                        dash_logger.info(f"🛑 [EXCHANGE SL FIRED: SLOT-{s.slot_no:02d} | {s.active_strat_key}] Gate.io stop order {s.stop_order_id} filled!")
+                        await self.close_slot(s, reason="EXCHANGE_SL")
+                except Exception:
+                    pass
+
+        # 3. Position Reconciliation (every 15 seconds)
+        if (now - self.last_reconcile_time) >= POSITION_RECONCILE_SECS:
+            self.last_reconcile_time = now
+            occupied_slots = [s for s in self.slots.values() if s.occupied and s.size > 0]
+            if occupied_slots:
+                try:
+                    positions = await self.exchange.fetch_positions([self.market])
+                    live_contracts = 0.0
+                    for p in positions:
+                        if p.get("symbol") == self.market:
+                            live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
+                            break
+                    if live_contracts == 0:
+                        dash_logger.info("ℹ️  [POSITION RECONCILIATION] Gate.io has 0 open contracts. Clearing finished slots...")
+                        for s in list(occupied_slots):
+                            await self.close_slot(s, reason="EXCHANGE_FLATTENED")
+                        await self.rearm_exchange_master_stop_loss()
+                except Exception as e:
+                    logger.warning(f"Position reconciliation check: {e}")
 
     async def rearm_exchange_master_stop_loss(self):
         """Maintains native exchange-side conditional Stop Loss order on Gate.io."""
@@ -893,6 +1071,7 @@ class V14MultiSlotPortfolioEngine:
                 s.sl_price = min(s.sl_price, s.entry_price)
                 s.be_active = True
                 dash_logger.info(f"🎯 [SLOT-{s.slot_no:02d} | {strat.key}] INVESTOR BE RATCHET: Share {s.size:.2f} SOL locked at ${s.sl_price:.2f} (Reached +{strat.be_r}R)")
+                await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
             # Individual Stop Loss
@@ -910,16 +1089,21 @@ class V14MultiSlotPortfolioEngine:
                 # If position <= 0.2 SOL, 50% trim leaves sub-0.1 dust that Gate.io rejects.
                 # Clean full exit on TP1 for small positions to lock 100% profit without ghost positions.
                 if scale_qty < 0.1 or rem_size < 0.1:
-                    dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Clean full exit ({s.size:.1f} SOL) at  (position <= 0.2 SOL).")
+                    dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Clean full exit ({s.size:.1f} SOL) at ${tick_price:.2f} (position <= 0.2 SOL).")
                     await self.close_slot(s, reason="TP1_FULL_CLEAN")
                     need_master_rearm = True
                     continue
 
                 partial_realized_usd = (s.entry_price - tick_price) * scale_qty
                 self.total_realized_pnl += partial_realized_usd
+                current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
+                if self.daily_pnl_date != current_utc_date:
+                    self.daily_pnl_date = current_utc_date
+                    self.daily_realized_pnl = 0.0
+                self.daily_realized_pnl += partial_realized_usd
                 strat.live_realized_pnl += partial_realized_usd
                 self.save_statistics()
-                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at  | Realized: +")
+                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                 if not self.dry_run:
                     try:
                         await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
@@ -930,6 +1114,7 @@ class V14MultiSlotPortfolioEngine:
                 s.be_active = True
                 # Lock in +0.75R guaranteed profit on the remaining 50% runner!
                 s.sl_price = round(s.entry_price - 0.75 * s.sl_dist, 2)
+                await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
             # TP2 Full Target Runner
@@ -952,12 +1137,14 @@ class V14MultiSlotPortfolioEngine:
     async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL"):
         """Liquidates dedicated position of this physical slot and immediately frees it up."""
         if not slot.occupied or not slot.active_strat_key:
+            await self.cancel_slot_exchange_stop(slot)
             slot.reset()
             return
 
         strat = self.strategy_pool[slot.active_strat_key]
         exec_qty = round(slot.size, 1)
         if exec_qty <= 0:
+            await self.cancel_slot_exchange_stop(slot)
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
             slot.reset()
@@ -974,7 +1161,7 @@ class V14MultiSlotPortfolioEngine:
                     if p.get("symbol") == self.market:
                         live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
                         if live_contracts > 0:
-                            exec_qty = round(live_contracts, 2)
+                            exec_qty = round(live_contracts, 1)
                             break
             except Exception:
                 pass
@@ -985,15 +1172,38 @@ class V14MultiSlotPortfolioEngine:
         if realized_usd > 0:
             self.total_win_trades += 1
 
+        # Track daily PnL
+        current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+        self.daily_realized_pnl += realized_usd
+
         strat.live_closed_trades += 1
         strat.live_realized_pnl += realized_usd
         if realized_usd > 0:
             strat.live_win_trades += 1
 
+        # Losing-streak auto-pause tracking (automated exits only; manual closes ignored)
+        if not any(reason.startswith(p) for p in MANUAL_EXIT_PREFIXES):
+            if realized_usd < 0:
+                strat.consec_losses += 1
+                if strat.consec_losses >= LOSS_STREAK_PAUSE_N:
+                    strat.paused_until = time.time() + (LOSS_STREAK_PAUSE_HOURS * 3600.0)
+                    dash_logger.info(
+                        f"⏸️  [LOSING STREAK PAUSE] Strategy [{strat.key}] reached {strat.consec_losses} consecutive losses. "
+                        f"Paused for {LOSS_STREAK_PAUSE_HOURS:.0f}h until {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(strat.paused_until))} UTC."
+                    )
+            elif realized_usd > 0:
+                strat.consec_losses = 0
+
         dash_logger.info(
             f"  🚪 [SLOT FREED: SLOT-{slot.slot_no:02d}] Closed [{strat.key}] | Realized: ${realized_usd:+,.2f} | "
             f"Strategy Live WR: {strat.live_win_rate:.1f}% ({strat.live_win_trades}/{strat.live_closed_trades}) | Reason: {reason}"
         )
+
+        # Cancel this slot's individual protective stop on Gate.io
+        await self.cancel_slot_exchange_stop(slot)
 
         if not self.dry_run:
             try:
@@ -1502,6 +1712,10 @@ class V14MultiSlotPortfolioEngine:
 
         strat = self.strategy_pool[slot.active_strat_key]
 
+        if strat.reduced:
+            dash_logger.info(f"🛡️  [SCALE-IN BLOCKED: SLOT-{slot.slot_no:02d} | {strat.key}] Strategy in REDUCED 1x probe mode. Scale-in disallowed.")
+            return
+
         # Enforce Rule: "only if it pass strict allow full if not above 90 and not below 50"
         if not self.funnel_pass_strict:
             dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Waiting for Strict 4-4 Funnel confirmation.")
@@ -1524,6 +1738,13 @@ class V14MultiSlotPortfolioEngine:
             slot.scale_stage = 2
             return
 
+        # Portfolio Risk Cap on Scale-In
+        current_combined_risk = sum(s.size * s.sl_dist for s in self.slots.values() if s.occupied)
+        max_combined_risk = self.account_equity * MAX_COMBINED_RISK_PCT
+        if (current_combined_risk + (additional_qty * slot.sl_dist)) > max_combined_risk:
+            dash_logger.info(f"🛑 [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Combined stop risk would exceed {MAX_COMBINED_RISK_PCT*100:.1f}% cap (${max_combined_risk:.2f}).")
+            return
+
         add_notional = round(additional_qty * current_price, 2)
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
@@ -1543,6 +1764,7 @@ class V14MultiSlotPortfolioEngine:
         slot.scale_stage = 2
         slot.tp1_price = round(slot.entry_price - (strat.tp1_r * slot.sl_dist), 2)
         slot.tp2_price = round(slot.entry_price - (strat.tp2_r * slot.sl_dist), 2)
+        await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
         self.save_statistics()
 
@@ -1554,6 +1776,27 @@ class V14MultiSlotPortfolioEngine:
 
         if slot.occupied or strat.in_position:
             return
+
+        # 1. Strategy Disabled / Pause Check
+        if not strat.enabled:
+            dash_logger.info(f"🚫 [{strat_key}] Entry Blocked: Strategy is DISABLED by walk-forward safety audit.")
+            return
+        if strat.is_paused:
+            rem_pause = max(0.0, strat.paused_until - now)
+            dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
+            return
+
+        # 2. Daily Loss Limit Check
+        current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+
+        daily_loss_limit = self.account_equity * DAILY_LOSS_LIMIT_PCT
+        if self.daily_realized_pnl <= -daily_loss_limit:
+            dash_logger.info(f"🛑 [DAILY LOSS LIMIT HIT] Today's loss (${self.daily_realized_pnl:+.2f}) reached -{DAILY_LOSS_LIMIT_PCT*100:.1f}% equity limit (-${daily_loss_limit:.2f}). Blocking entry for [{strat_key}].")
+            return
+
         if strat.proximity_pct > 90.0:
             dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
             return
@@ -1569,10 +1812,22 @@ class V14MultiSlotPortfolioEngine:
         safe_sl_dist = round(min(raw_sl_dist, 3.0 * self.macro_atr_1h), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
 
-        # 2-Stage Sizing (User Rule):
-        # Strict 4-4 can trigger full leverage (if not above 90 and not below 50: [50, 90]).
-        # Relaxed can trigger 1x probe only. Real 1x margin sizing (100% of slot budget).
-        if is_strict and (50.0 <= strat.proximity_pct <= 90.0):
+        # 3. Stop Clustering Check (Domino Stop Prevention)
+        cluster_band = STOP_CLUSTER_ATR_FRAC * self.macro_atr_1h
+        clustered_slots = [s for s in self.slots.values() if s.occupied and abs(s.sl_price - sl_price) <= cluster_band]
+        if len(clustered_slots) >= MAX_STOPS_PER_CLUSTER:
+            dash_logger.info(f"🛑 [STOP CLUSTER REJECT] {len(clustered_slots)} slots already have stops clustered within +/-${cluster_band:.2f} of ${sl_price:.2f}. Blocking [{strat_key}] to prevent domino stops.")
+            return
+
+        # Sizing determination:
+        # If strategy is reduced: probe 1x only (never scale in)
+        # Strict 4-4: stage 2 (full dedicated leverage)
+        # Relaxed: stage 1 (1x probe)
+        if strat.reduced:
+            effective_lev = 1.0
+            stage_num = 1
+            stage_name = "Stage 1 (1x Reduced Risk Probe)"
+        elif is_strict and (50.0 <= strat.proximity_pct <= 90.0):
             effective_lev = slot.max_lev
             stage_num = 2
             stage_name = f"Stage 2 ({slot.max_lev:.0f}x Full Dedicated Leverage)"
@@ -1592,6 +1847,31 @@ class V14MultiSlotPortfolioEngine:
 
         if target_qty <= 0:
             return
+
+        # 4. Per-Trade Stop Risk Cap (<= 1.5% equity)
+        max_trade_risk = self.account_equity * MAX_TRADE_RISK_PCT
+        if (target_qty * safe_sl_dist) > max_trade_risk:
+            capped_qty = max(0.1, round(max_trade_risk / (safe_sl_dist + 1e-9), 1))
+            if capped_qty < target_qty:
+                dash_logger.info(f"🛡️  [TRADE RISK CAP: {strat_key}] Downsizing {target_qty} -> {capped_qty} SOL to cap stop risk to ${max_trade_risk:.2f} ({MAX_TRADE_RISK_PCT*100:.1f}% equity).")
+                target_qty = capped_qty
+
+        # 5. Combined Portfolio Stop Risk Cap (<= 5.0% equity)
+        current_combined_risk = sum(s.size * s.sl_dist for s in self.slots.values() if s.occupied)
+        trade_stop_risk = target_qty * safe_sl_dist
+        max_combined_risk = self.account_equity * MAX_COMBINED_RISK_PCT
+        if (current_combined_risk + trade_stop_risk) > max_combined_risk:
+            remaining_risk_budget = max_combined_risk - current_combined_risk
+            if remaining_risk_budget < (0.1 * safe_sl_dist):
+                dash_logger.info(f"🛑 [PORTFOLIO RISK CAP] Combined stop risk (${current_combined_risk + trade_stop_risk:.2f}) exceeds {MAX_COMBINED_RISK_PCT*100:.1f}% equity cap (${max_combined_risk:.2f}). Holding [{strat_key}].")
+                return
+            capped_qty = round(remaining_risk_budget / (safe_sl_dist + 1e-9), 1)
+            if capped_qty >= 0.1:
+                dash_logger.info(f"🛡️  [PORTFOLIO RISK CAP: {strat_key}] Downsizing {target_qty} -> {capped_qty} SOL to fit under combined stop risk cap (${max_combined_risk:.2f}).")
+                target_qty = capped_qty
+            else:
+                dash_logger.info(f"🛑 [PORTFOLIO RISK CAP] Insufficient risk budget for min 0.1 SOL order. Holding [{strat_key}].")
+                return
 
         target_notional = round(target_qty * current_price, 2)
         # 1x margin computed using 5x leverage of the market (self.base_leverage)
@@ -1632,6 +1912,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Mark strategy as active in this slot
         strat.current_slot_no = slot.slot_no
+        await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
         self.save_statistics()
 
@@ -1656,6 +1937,22 @@ class V14MultiSlotPortfolioEngine:
     async def process_control_action(self, action_data: dict) -> dict:
         """Executes manual trade close actions (slot 1-10 or full broker flatten)."""
         action = action_data.get("action")
+        force = bool(action_data.get("force", False))
+
+        # Destructive actions require double-tap confirmation within 3.0s
+        if action in ("close_broker", "clear_stats", "reset_stats", "clear"):
+            now = time.time()
+            if not force:
+                if self.last_confirm_action != action or (now - self.last_confirm_time) > CONFIRM_WINDOW_SECS:
+                    self.last_confirm_action = action
+                    self.last_confirm_time = now
+                    action_desc = "CLOSE ALL BROKER POSITIONS" if action == "close_broker" else "RESET ALL BOT STATISTICS"
+                    key_hint = "[B] / [X]" if action == "close_broker" else "[R]"
+                    dash_logger.info(f"⚠️  [CONFIRMATION REQUIRED] Press {key_hint} again within {CONFIRM_WINDOW_SECS:.0f}s to confirm {action_desc}!")
+                    return {"status": "pending_confirmation", "message": f"Press {key_hint} again within {CONFIRM_WINDOW_SECS:.0f}s to confirm"}
+            self.last_confirm_action = None
+            self.last_confirm_time = 0.0
+
         if action == "close_slot":
             slot_no = action_data.get("slot")
             if slot_no not in self.slots:
@@ -1684,13 +1981,24 @@ class V14MultiSlotPortfolioEngine:
 
     async def clear_statistics(self):
         """Clears/resets all cumulative bot and per-strategy statistics to zero."""
+        try:
+            if os.path.exists(self.stats_file):
+                bak_file = f"{self.stats_file}.bak.{int(time.time())}"
+                shutil.copy2(self.stats_file, bak_file)
+                dash_logger.info(f"💾 [STATS BACKUP] Created timestamped backup: {bak_file}")
+        except Exception as e:
+            logger.warning(f"Failed to create stats backup: {e}")
+
         self.total_realized_pnl = 0.0
         self.total_closed_trades = 0
         self.total_win_trades = 0
+        self.daily_realized_pnl = 0.0
         for strat in self.strategy_pool.values():
             strat.live_closed_trades = 0
             strat.live_win_trades = 0
             strat.live_realized_pnl = 0.0
+            strat.consec_losses = 0
+            strat.paused_until = 0.0
         self.save_statistics()
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
@@ -1779,7 +2087,7 @@ class V14MultiSlotPortfolioEngine:
             tty.setcbreak(fd)
             loop = asyncio.get_running_loop()
             loop.add_reader(fd, self.on_stdin_data)
-            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-0: Close Slot | Backspace/B/X: Close Broker | R/C/Ctrl+R: Clear Stats).")
+            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-0: Close Slot | B/X x2: Close Broker | R x2/Ctrl+R: Clear Stats).")
         except Exception as e:
             logger.warning(f"Could not initialize raw stdin listener: {e}")
 
@@ -1835,8 +2143,6 @@ class V14MultiSlotPortfolioEngine:
                 b"\x1b[27;5;114~", # xterm Ctrl+r
                 b"\x1b[114;6u",    # CSI u Ctrl+Shift+R
                 b"\x1b[27;6;114~", # xterm Ctrl+Shift+R
-                b"\x1b[99;5u",     # CSI u Ctrl+c
-                b"\x1b[99;6u",     # CSI u Ctrl+Shift+C
             ]
             for seq in CLEAR_STATS_SEQS:
                 if seq in raw_bytes:
@@ -1894,9 +2200,8 @@ class V14MultiSlotPortfolioEngine:
                 return
 
             # 3b. Single-key shortcuts for Clear / Reset Statistics:
-            # 'r' or 'R' -> Reset Stats
-            # 'c' or 'C' -> Clear Stats
-            if raw_bytes in (b"r", b"R", b"c", b"C"):
+            # 'r' or 'R' -> Reset Stats (double-tap confirmed)
+            if raw_bytes in (b"r", b"R"):
                 key_char = raw_bytes.decode('utf-8', errors='ignore')
                 dash_logger.info(f"⌨️  [KEY TRIGGER] Clear Stats Single-Key: '{key_char}'")
                 asyncio.create_task(self.process_control_action({"action": "clear_stats"}))
