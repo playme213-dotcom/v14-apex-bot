@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.8.0"
+ENGINE_VERSION = "v14.8.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -84,9 +84,9 @@ LOSS_STREAK_PAUSE_N = int(os.getenv("LOSS_STREAK_PAUSE_N", "3"))                
 LOSS_STREAK_PAUSE_HOURS = float(os.getenv("LOSS_STREAK_PAUSE_HOURS", "24"))
 DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", "4.0")) / 100.0    # halt new entries for the UTC day
 CONFIRM_WINDOW_SECS = 3.0                                                         # keyboard: press twice to confirm
-# Walk-forward audit results: DISABLED never trade; REDUCED trade 1x probe only (never scale in).
-DEFAULT_DISABLED_STRATS = "ELDER_RAY,CARTER_SQZ,TREND_KST,OBI_ROUND_1,OBI_ROUND_25,HILBERT_CREST"
-DEFAULT_REDUCED_STRATS = "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,MOM_PPO,GLOBAL_CVD,PROP_VWAS"
+# Strategy pool configuration: rolled back to original (all 22 strategies active & unreduced)
+DEFAULT_DISABLED_STRATS = ""
+DEFAULT_REDUCED_STRATS = ""
 
 DISABLED_STRATEGIES = set(filter(None, os.getenv("DISABLED_STRATEGIES", DEFAULT_DISABLED_STRATS).split(",")))
 REDUCED_STRATEGIES = set(filter(None, os.getenv("REDUCED_STRATEGIES", DEFAULT_REDUCED_STRATS).split(",")))
