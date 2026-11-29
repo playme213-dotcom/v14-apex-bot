@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.8"
+ENGINE_VERSION = "v14.6.9"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -67,7 +67,7 @@ DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
 BASE_LEVERAGE = 5.0
-MAX_PORTFOLIO_RISK_PCT = 0.97  # 97.0% Portfolio Sovereign Margin Ceiling (Supports all 10 slots @ 9.7% each)
+MAX_PORTFOLIO_RISK_PCT = 0.95  # 95.0% Portfolio Margin Ceiling (5.0% Free Margin Cushion on Gate.io)
 
 # Colors for Dashboard
 C_RESET = "\033[0m"
@@ -209,22 +209,25 @@ class V14MultiSlotPortfolioEngine:
         # ----------------------------------------------------------------------
         # 1. 10 FIXED SOVEREIGN PHYSICAL EXECUTION SLOTS (Holds Budget & Leverage)
         # ----------------------------------------------------------------------
-        # Option B Tier-Weighted Budget Allocation: Total 97.0% (3.0% free margin buffer)
-        # Tier 1 (3 slots @ 13.0% = 39.0%) | Tier 2 (3 slots @ 10.0% = 30.0%) | Tier 3 (4 slots @ 7.0% = 28.0%)
+        # 95.0% Target Margin Utilization (Max 5.0% Free Margin Cushion on Gate.io)
+        # Tier 1 (3 slots @ 15.5% budget | 5x = 46.5% margin)
+        # Tier 2 (3 slots @ 12.0% budget | 4x = 28.8% margin)
+        # Tier 3 (4 slots @ 8.2% budget  | 3x = 19.68% margin)
+        # Total Full Dedicated Leverage Margin: 46.5% + 28.8% + 19.68% = 94.98% (~95.0% Max Risk, 5.0% Cushion)
         self.slots: Dict[int, PhysicalSlot] = {
-            # TIER 1 (5x Isolated | 13.0% Margin Budget): Slots 1, 2, 3
-            1: PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.130),
-            2: PhysicalSlot(slot_no=2, tier=1, max_lev=5.0, budget_pct=0.130),
-            3: PhysicalSlot(slot_no=3, tier=1, max_lev=5.0, budget_pct=0.130),
-            # TIER 2 (4x Isolated | 10.0% Margin Budget): Slots 4, 5, 6
-            4: PhysicalSlot(slot_no=4, tier=2, max_lev=4.0, budget_pct=0.100),
-            5: PhysicalSlot(slot_no=5, tier=2, max_lev=4.0, budget_pct=0.100),
-            6: PhysicalSlot(slot_no=6, tier=2, max_lev=4.0, budget_pct=0.100),
-            # TIER 3 (3x Isolated | 7.0% Margin Budget): Slots 7, 8, 9, 10
-            7: PhysicalSlot(slot_no=7, tier=3, max_lev=3.0, budget_pct=0.070),
-            8: PhysicalSlot(slot_no=8, tier=3, max_lev=3.0, budget_pct=0.070),
-            9: PhysicalSlot(slot_no=9, tier=3, max_lev=3.0, budget_pct=0.070),
-            10: PhysicalSlot(slot_no=10, tier=3, max_lev=3.0, budget_pct=0.070),
+            # TIER 1 (5x Isolated | 15.5% Margin Budget): Slots 1, 2, 3
+            1: PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.155),
+            2: PhysicalSlot(slot_no=2, tier=1, max_lev=5.0, budget_pct=0.155),
+            3: PhysicalSlot(slot_no=3, tier=1, max_lev=5.0, budget_pct=0.155),
+            # TIER 2 (4x Isolated | 12.0% Margin Budget): Slots 4, 5, 6
+            4: PhysicalSlot(slot_no=4, tier=2, max_lev=4.0, budget_pct=0.120),
+            5: PhysicalSlot(slot_no=5, tier=2, max_lev=4.0, budget_pct=0.120),
+            6: PhysicalSlot(slot_no=6, tier=2, max_lev=4.0, budget_pct=0.120),
+            # TIER 3 (3x Isolated | 8.2% Margin Budget): Slots 7, 8, 9, 10
+            7: PhysicalSlot(slot_no=7, tier=3, max_lev=3.0, budget_pct=0.082),
+            8: PhysicalSlot(slot_no=8, tier=3, max_lev=3.0, budget_pct=0.082),
+            9: PhysicalSlot(slot_no=9, tier=3, max_lev=3.0, budget_pct=0.082),
+            10: PhysicalSlot(slot_no=10, tier=3, max_lev=3.0, budget_pct=0.082),
         }
 
         # ----------------------------------------------------------------------
@@ -651,7 +654,7 @@ class V14MultiSlotPortfolioEngine:
         self.last_dash_time = now
 
         occupied_slots = [s for s in self.slots.values() if s.occupied]
-        total_risk_in_play = sum(s.budget_pct for s in occupied_slots)
+        total_risk_in_play = sum(s.budget_pct * ((1.0 if s.scale_stage == 1 else s.max_lev) / self.base_leverage) for s in occupied_slots)
 
         update_notice = ""
         status_file = os.path.join(LOG_DIR, "pending_update.txt")
