@@ -1,7 +1,7 @@
 """
 V14 APEX MULTI-SLOT PORTFOLIO ENGINE (REAL-TIME CONCURRENT PRODUCTION)
 ================================================================================
-RELEASE: v14.4.0 (BACKTEST-MATCHED 6-LAYER INSTITUTIONAL FUNNEL) | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
+RELEASE: v14.4.1 (100% BENCHMARK-TEST-FIDELITY UPGRADE) | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
 ================================================================================
 Architecture Principles:
 1. FIXED SOVEREIGN PHYSICAL SLOTS (1 to 10):
@@ -54,7 +54,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.4.0"
+ENGINE_VERSION = "v14.4.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -973,7 +973,33 @@ class V14MultiSlotPortfolioEngine:
         funnel_pass = bool(self.funnel_candle_ok and self.funnel_sweep_ok and self.funnel_volume_ok and self.funnel_m15_ok)
 
         # -------------------------------------------------------------
-        # 3. 15m INDICATORS (Evaluated on Completed Bars)
+        # 3. 1m MICROSTRUCTURE & 4H AVWAP (GLOBAL_CVD & APEX_CONF)
+        # -------------------------------------------------------------
+        # 3a. 1m Tick Delta & 30-Bar Cumulative Volume Delta Divergence (STRAT4_2_CVD_DIV)
+        # Exact math from run_microstructure_specialist_suite.py:
+        # Price pushes to a fresh 30-bar swing high, but CVD fails to confirm (< 70% of peak)
+        r_1m = df_1m['high'] - df_1m['low']
+        r_1m = r_1m.replace(0, 1e-8)
+        delta_1m = df_1m['volume'] * ((df_1m['close'] - df_1m['open']) / r_1m)
+        cvd_30_1m = delta_1m.rolling(30, min_periods=5).sum()
+        
+        prev_h_30 = float(df_1m['high'].iloc[-32:-7].max()) if len(df_1m) >= 35 else bar_high
+        prev_cvd_30 = float(cvd_30_1m.iloc[-32:-7].max()) if len(cvd_30_1m) >= 35 else float(cvd_30_1m.iloc[-2])
+        curr_cvd_30 = float(cvd_30_1m.iloc[-2])
+
+        sig_global_cvd = bool((bar_high > prev_h_30) and (curr_cvd_30 < prev_cvd_30 * 0.70) and (bar_close < bar_open) and (upper_wick >= 0.20))
+
+        # 3b. 4H Rolling Anchored VWAP (240 1m bars) for APEX_CONF
+        # Exact math from run_strat3_volume_vwap_suite.py:
+        tp_1m = (df_1m['high'] + df_1m['low'] + df_1m['close']) / 3.0
+        roll_vp_4h = (tp_1m * df_1m['volume']).rolling(240, min_periods=25).sum()
+        roll_v_4h = df_1m['volume'].rolling(240, min_periods=25).sum()
+        vwap_4h_series = roll_vp_4h / (roll_v_4h + 1e-9)
+        vwap_4h_val = float(vwap_4h_series.iloc[-2]) if not pd.isna(vwap_4h_series.iloc[-2]) else self.rolling_vwap_24h
+        high_tested_vwap_4h = bool(bar_high >= vwap_4h_val * 0.999)
+
+        # -------------------------------------------------------------
+        # 4. 15m INDICATORS (Evaluated on Completed Bars)
         # -------------------------------------------------------------
         closes_15 = df_15m['close'].values
         vols_15 = df_15m['volume'].values
@@ -999,7 +1025,11 @@ class V14MultiSlotPortfolioEngine:
 
         sig_cvd_accel = bool(accel <= 0.0 and delta[-2] <= 0.0)
         sig_taker_delta = bool(delta[-2] <= 0.0 and delta_velocity <= 0.0 and accel <= 0.0)
-        sig_cvd = bool(accel <= 0.0 and delta[-2] <= 0.0)
+
+        # Apex AVWAP Confluence Master (4H AVWAP retest + VWAS contraction + Negative CVD accel)
+        # Exact match to run_strat3_volume_vwap_suite.py:
+        # lambda t: cvd_accel_neg_arr[t] and vwas_contracting_arr[t] and (highs[t] >= vwap_4h_arr[t])
+        sig_apex_conf = bool(sig_cvd_accel and vwas_contracting and high_tested_vwap_4h)
 
         # Elder Ray Bear Thrust (15m low - EMA13 turning down)
         ema13_15m = df_15m["close"].ewm(span=13, adjust=False).mean()
@@ -1007,7 +1037,7 @@ class V14MultiSlotPortfolioEngine:
         sig_elder = bool(bear_p.iloc[-2] < bear_p.iloc[-3])
 
         # -------------------------------------------------------------
-        # 4. 5m INDICATORS (Evaluated on Completed Bars)
+        # 5. 5m INDICATORS (Evaluated on Completed Bars)
         # -------------------------------------------------------------
         closes_5m = df_5m["close"]
         c5 = closes_5m.values
@@ -1062,20 +1092,58 @@ class V14MultiSlotPortfolioEngine:
         e21 = closes_5m.ewm(span=21, adjust=False).mean().iloc[-2]
         sig_ribbon = bool(e8 < e13 < e21 and closes_5m.iloc[-2] < e8)
 
-        # Hilbert Cycle Phase
-        p_smooth = (c5[-2] + 2*c5[-3] + 2*c5[-4] + c5[-5]) / 6.0
-        p_prev = (c5[-3] + 2*c5[-4] + 2*c5[-5] + c5[-6]) / 6.0
-        detrend = p_smooth - np.mean(c5[-15:-1])
-        detrend_prev = p_prev - np.mean(c5[-16:-2])
-        q1 = detrend - detrend_prev
-        i1 = detrend
-        phase_deg = np.degrees(np.arctan2(q1, i1 + 1e-8)) % 360.0
-        sig_hilbert = bool(75.0 <= phase_deg <= 175.0 and detrend < detrend_prev)
+        # Ehlers Hilbert Transform Sine Wave Cycle Crest Turnaround
+        # Exact match to backtest_adaptive_filter_strategies.py:
+        detrended = closes_5m - closes_5m.rolling(20).mean().bfill().fillna(closes_5m.iloc[0])
+        q_hilbert = (detrended - detrended.shift(6)) * 0.25 + (detrended.shift(2) - detrended.shift(4)) * 0.75
+        i_hilbert = detrended.shift(3)
+        phase = np.arctan2(q_hilbert, i_hilbert + 1e-9)
+        sine_wave = np.sin(phase)
+        lead_sine = np.sin(phase + np.pi / 4.0)
+
+        sine_curr = float(sine_wave.iloc[-2])
+        lead_curr = float(lead_sine.iloc[-2])
+        sine_prev = float(sine_wave.iloc[-3])
+        lead_prev = float(lead_sine.iloc[-3])
+
+        crest_flip = bool(lead_curr < sine_curr and lead_prev >= sine_prev and sine_curr > 0.15)
+        sig_hilbert = crest_flip
+
+        # Bill Williams 5-bar Fractal Chaos Bands (FCB) & Wavelet D2 Turning Breakdown
+        # Exact match to backtest_adaptive_filter_strategies.py:
+        s_h5 = df_5m['high']
+        s_l5 = df_5m['low']
+        f_top = (s_h5.shift(2) > s_h5.shift(4)) & (s_h5.shift(2) > s_h5.shift(3)) & (s_h5.shift(2) > s_h5.shift(1)) & (s_h5.shift(2) > s_h5)
+        f_bot = (s_l5.shift(2) < s_l5.shift(4)) & (s_l5.shift(2) < s_l5.shift(3)) & (s_l5.shift(2) < s_l5.shift(1)) & (s_l5.shift(2) < s_l5)
+
+        fcb_upper = s_h5.shift(2).where(f_top).ffill().fillna(s_h5)
+        fcb_lower = s_l5.shift(2).where(f_bot).ffill().fillna(s_l5)
+        fcb_mid = (fcb_upper + fcb_lower) / 2.0
+        fcb_width = fcb_upper - fcb_lower
+        rolling_high_10 = s_h5.rolling(10).max()
+
+        sig_fcb = bool(
+            (rolling_high_10.iloc[-2] >= fcb_upper.iloc[-2] * 0.998) and
+            (closes_5m.iloc[-2] < fcb_mid.iloc[-2]) and
+            (fcb_width.iloc[-2] >= 0.30)
+        )
+
+        ema4 = closes_5m.ewm(span=4, adjust=False).mean()
+        ema16 = closes_5m.ewm(span=16, adjust=False).mean()
+        ema64 = closes_5m.ewm(span=64, adjust=False).mean()
+        d2 = ema4 - ema16
+        d3 = ema16 - ema64
+
+        d2_turning = bool((d2.iloc[-2] < d2.iloc[-3]) and (d2.iloc[-5:-2].max() > 0))
+        d3_bear = bool(d3.iloc[-2] <= 0)
+        sig_wavelet_turn = bool(d2_turning and d3_bear and (closes_5m.iloc[-2] < ema4.iloc[-2]))
+
+        sig_fractal_wav = bool(sig_fcb and sig_wavelet_turn)
 
         # Multi-Scale Wavelet Confluence
         sig_wavelet = bool((sig_dpo and sig_cmo_vol) or (sig_ft and sig_dpo) or (sig_ft and sig_cmo_vol))
 
-        # --- UPDATE PROXIMITY SPECTRUM FOR 14 BALANCED STRATEGIES ---
+        # --- UPDATE PROXIMITY SPECTRUM FOR ALL 16 STRATEGIES ---
         if len(df_5m) >= 45:
             # FT Sniper
             ft_prox = (ft_val / 1.50) * 100.0 if 'ft_val' in locals() else -20.0
@@ -1087,15 +1155,26 @@ class V14MultiSlotPortfolioEngine:
             # Cycle DPO
             dpo_val = dpo_5m.iloc[-2] if len(dpo_5m) >= 2 else 0.0
             self.strategy_pool["CYCLE_DPO"].proximity_pct = round(-dpo_val * 60.0, 1)
-            # Hilbert Cycle Crest
-            phase_prox = 100.0 - abs(phase_deg - 120.0) * 1.2 if 'phase_deg' in locals() else -20.0
-            self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-100.0, min(120.0, phase_prox)), 1)
+            # Hilbert Cycle Crest (Ehlers Sine Wave)
+            if crest_flip:
+                self.strategy_pool["HILBERT_CREST"].proximity_pct = round(100.0 + (sine_curr * 20.0), 1)
+            elif sine_curr > 0.15:
+                lead_gap = lead_curr - sine_curr
+                self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-50.0, min(95.0, (1.0 - lead_gap / 0.60) * 100.0)), 1)
+            else:
+                self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-100.0, sine_curr * 100.0), 1)
+            # Fractal Wavelet Confluence
+            if sig_fractal_wav:
+                self.strategy_pool["FRACTAL_WAV"].proximity_pct = 100.0
+            else:
+                fcb_prox = (rolling_high_10.iloc[-2] / (fcb_upper.iloc[-2] + 1e-9) - 0.990) / 0.010 * 50.0
+                wav_prox = 50.0 if d2_turning else -20.0
+                self.strategy_pool["FRACTAL_WAV"].proximity_pct = round(max(-100.0, min(95.0, fcb_prox + wav_prox)), 1)
             # Wavelet Confluence
             self.strategy_pool["WAVELET_OSC"].proximity_pct = 100.0 if sig_wavelet else -25.0
             # Hybrids
             self.strategy_pool["HYBRID_CMO_RIBBON"].proximity_pct = round((cmo_prox + (100.0 if sig_ribbon else -15.0)) / 2.0, 1)
             self.strategy_pool["HYBRID_WAV_RIBBON"].proximity_pct = 100.0 if (sig_wavelet and sig_ribbon) else -20.0
-            self.strategy_pool["FRACTAL_WAV"].proximity_pct = 100.0 if (sig_hilbert and sig_ft) else -20.0
 
         if len(df_15m) >= 25:
             # Elder Ray
@@ -1108,11 +1187,24 @@ class V14MultiSlotPortfolioEngine:
             norm_vel = delta_velocity / mean_vol_15
             self.strategy_pool["CVD_ACCEL_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, -norm_accel * 120.0)), 1)
             self.strategy_pool["TAKER_DELTA_BURST"].proximity_pct = round(max(-100.0, min(120.0, (-norm_vel - norm_accel) * 60.0)), 1)
-            # Global CVD
-            self.strategy_pool["GLOBAL_CVD"].proximity_pct = round(-norm_accel * 100.0, 1)
-            # Apex Confluence
-            vwas_diff = ((vwas_20ma.iloc[-2] - spread.iloc[-2]) / (vwas_20ma.iloc[-2] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-2]) else -20.0
-            self.strategy_pool["APEX_CONF"].proximity_pct = round(min(vwas_diff, -norm_accel * 100.0), 1)
+            # Global CVD Divergence (30-bar swing high failure)
+            if bar_high > prev_h_30:
+                cvd_ratio = curr_cvd_30 / (prev_cvd_30 + 1e-9) if prev_cvd_30 > 0 else 1.0
+                if cvd_ratio < 0.70:
+                    self.strategy_pool["GLOBAL_CVD"].proximity_pct = round(100.0 + (0.70 - cvd_ratio) * 100.0, 1)
+                else:
+                    self.strategy_pool["GLOBAL_CVD"].proximity_pct = round((1.0 - cvd_ratio) * 100.0, 1)
+            else:
+                dist_to_peak = (bar_high / (prev_h_30 + 1e-9) - 1.0) * 100.0
+                self.strategy_pool["GLOBAL_CVD"].proximity_pct = round(max(-100.0, min(90.0, dist_to_peak * 20.0)), 1)
+            # Apex AVWAP Confluence Master
+            vwap_4h_dist_pct = ((bar_high / (vwap_4h_val + 1e-9) - 1.0) * 100.0)
+            prox_avwap = max(0.0, min(100.0, (1.0 - abs(vwap_4h_dist_pct) / 0.50) * 100.0))
+            vwas_diff_pct = ((vwas_20ma.iloc[-2] - spread.iloc[-2]) / (vwas_20ma.iloc[-2] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-2]) else 0.0
+            if sig_apex_conf:
+                self.strategy_pool["APEX_CONF"].proximity_pct = 100.0
+            else:
+                self.strategy_pool["APEX_CONF"].proximity_pct = round(min(prox_avwap, max(-50.0, vwas_diff_pct)), 1)
 
         # OBI Round Number Sweep ($2.50 Major vs $1.00 Round)
         dist_25 = abs(current_price - round(current_price / 2.5) * 2.5)
@@ -1124,7 +1216,6 @@ class V14MultiSlotPortfolioEngine:
 
         sig_obi_25 = bool(dist_25 <= 0.20 and upper_wick >= bar_body * 1.2 and bar_close < bar_open)
         sig_obi_1 = bool(dist_10 <= 0.15 and upper_wick >= bar_body * 1.1 and bar_close < bar_open)
-        sig_fractal_wav = bool(sig_hilbert and sig_ft)
 
         # --- DISPATCH TO SOVEREIGN SLOTS ---
         if not self.macro_pass:
@@ -1170,7 +1261,7 @@ class V14MultiSlotPortfolioEngine:
                 triggers.append("HYBRID_WAV_RIBBON")
             if not self.strategy_pool["ELDER_RAY"].in_position and sig_elder:
                 triggers.append("ELDER_RAY")
-            if not self.strategy_pool["GLOBAL_CVD"].in_position and sig_cvd:
+            if not self.strategy_pool["GLOBAL_CVD"].in_position and sig_global_cvd:
                 triggers.append("GLOBAL_CVD")
             if not self.strategy_pool["FRACTAL_WAV"].in_position and sig_fractal_wav:
                 triggers.append("FRACTAL_WAV")
@@ -1180,7 +1271,7 @@ class V14MultiSlotPortfolioEngine:
                 triggers.append("CMO_VOLBAND")
             if not self.strategy_pool["WAVELET_OSC"].in_position and sig_wavelet:
                 triggers.append("WAVELET_OSC")
-            if not self.strategy_pool["APEX_CONF"].in_position and (sig_vwas and sig_cvd):
+            if not self.strategy_pool["APEX_CONF"].in_position and sig_apex_conf:
                 triggers.append("APEX_CONF")
 
         now = time.time()
@@ -1610,11 +1701,11 @@ class V14MultiSlotPortfolioEngine:
                     # 1. Poll Multi-Timeframe Candlestick Data every 5s
                     if (now - last_1m_poll) >= 5.0:
                         last_1m_poll = now
-                        ohlcv_1m = await self.exchange.fetch_ohlcv(self.market, "1m", limit=70)
+                        ohlcv_1m = await self.exchange.fetch_ohlcv(self.market, "1m", limit=250)
                         df_1m = pd.DataFrame(ohlcv_1m, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                        ohlcv_5m = await self.exchange.fetch_ohlcv(self.market, "5m", limit=60)
+                        ohlcv_5m = await self.exchange.fetch_ohlcv(self.market, "5m", limit=80)
                         df_5m = pd.DataFrame(ohlcv_5m, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                        ohlcv_15m = await self.exchange.fetch_ohlcv(self.market, "15m", limit=40)
+                        ohlcv_15m = await self.exchange.fetch_ohlcv(self.market, "15m", limit=50)
                         df_15m = pd.DataFrame(ohlcv_15m, columns=["timestamp", "open", "high", "low", "close", "volume"])
 
                         self.current_price = float(df_1m["close"].iloc[-1])
