@@ -1,23 +1,25 @@
 """
 V14 APEX MULTI-SLOT PORTFOLIO ENGINE (REAL-TIME CONCURRENT PRODUCTION)
 ================================================================================
-RELEASE: v14.4.1 (100% BENCHMARK-TEST-FIDELITY UPGRADE) | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
+RELEASE: v14.5.0 (22 AUDITED STRATEGIES EXPANSION | SOVEREIGN MULTI-SLOT POOL)
 ================================================================================
 Architecture Principles:
 1. FIXED SOVEREIGN PHYSICAL SLOTS (1 to 10):
    - Slots hold the money and leverage — NOT the strategies!
-   - Tier 1 (Slots 1 to 3):  5.0x Isolated Leverage | 5.0% Fixed Margin Budget Share
-   - Tier 2 (Slots 4 to 6):  4.0x Isolated Leverage | 4.0% Fixed Margin Budget Share
-   - Tier 3 (Slots 7 to 10): 3.0x Isolated Leverage | 3.5% Fixed Margin Budget Share
+   - Tier 1 (Slots 1 to 3):  5.0x Dedicated Leverage | 5.0% Fixed Margin Budget Share
+   - Tier 2 (Slots 4 to 6):  4.0x Dedicated Leverage | 4.0% Fixed Margin Budget Share
+   - Tier 3 (Slots 7 to 10): 3.0x Dedicated Leverage | 3.5% Fixed Margin Budget Share
    - Total Portfolio Risk Ceiling: Strictly capped at 10 active concurrent trades (25-38% total margin).
 
-2. PLUGGABLE HIGH-WIN-RATE STRATEGY POOL (18 Elite Audited Strategies):
-   - Tier 1 Pool: FT_SNIPER (75%), CMO_SNIPER (72%), HYBRID_CMO_RIBBON (68%), HYBRID_WAV_RIBBON (67%),
-                  CMO_VOLBAND (66%), CYCLE_DPO (65%), FT_STOCH (65%), WAVELET_OSC (64%),
-                  HILBERT_CREST (64%), OBI_ROUND (60%)
-   - Tier 2 Pool: MOM_PPO (63%), RIBBON_TREND (63%), CARTER_SQZ (58%), ELDER_RAY (58%),
-                  GLOBAL_CVD (53%), APEX_CONF (50%)
-   - Tier 3 Pool: TREND_KST (58%), PROP_VWAS (49%)
+2. PLUGGABLE HIGH-WIN-RATE STRATEGY POOL (22 Elite Audited Strategies):
+   - Tier 1 Pool (8 Snipers | 5x): CVD_ACCEL_SNIPER (94%), TAKER_DELTA_BURST (94%), MFI_STOCH (86%),
+                                   FT_SNIPER (75%), CMO_SNIPER (72%), FT_STOCH (65%), HILBERT_CREST (64%),
+                                   OBI_ROUND_25 (60%)
+   - Tier 2 Pool (8 Swings | 4x):  HYBRID_CMO_RIBBON (68%), HYBRID_WAV_RIBBON (67%), CARTER_SQZ (58%),
+                                   ELDER_RAY (58%), MOM_PPO (63%), GLOBAL_CVD (53%), OBI_ROUND_1 (52%),
+                                   FRACTAL_WAV (51%)
+   - Tier 3 Pool (6 Runners | 3x): CYCLE_DPO (65%), CMO_VOLBAND (66%), WAVELET_OSC (64%),
+                                   TREND_KST (58%), PROP_VWAS (54%), APEX_CONF (50%)
 
 3. FIRST-COME FIRST-SERVED (FCFS) LEASING WITH WAITING LIST & STRIKE EXPIRY:
    - When a strategy fires a valid strike signal, it leases an available physical slot matching its tier.
@@ -54,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.4.1"
+ENGINE_VERSION = "v14.5.0"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -224,14 +226,16 @@ class V14MultiSlotPortfolioEngine:
         }
 
         # ----------------------------------------------------------------------
-        # 2. 18 ELITE AUDITED STRATEGY POOL (Pluggable Signals Leasing Slots)
+        # 2. 22 ELITE AUDITED STRATEGY POOL (Pluggable Signals Leasing Slots)
         # ----------------------------------------------------------------------
         self.strategy_pool: Dict[str, StrategyProfile] = {
-            # === TIER 1 (5x ISOLATED | 5.0% BUDGET) - Ultra-Purity Snipers (90%+ WR, PF 20+, DD < 8%) ===
+            # === TIER 1 (5x ISOLATED | 5.0% BUDGET) - Ultra-Purity Snipers (64%+ to 94% WR, DD < 8%) ===
             "CVD_ACCEL_SNIPER": StrategyProfile("CVD_ACCEL_SNIPER", "CVD Acceleration Sniper", tier=1, weight=95, tp1_r=1.5, tp2_r=2.8, be_r=0.8, win_rate=94.1, max_dd=0.4, domain="2nd Deriv CVD Accel (PF 30.74, DD -0.4%)"),
             "TAKER_DELTA_BURST": StrategyProfile("TAKER_DELTA_BURST", "Taker Delta Impulsion", tier=1, weight=92, tp1_r=1.5, tp2_r=2.8, be_r=0.8, win_rate=94.1, max_dd=0.4, domain="Seller Taker Impulsion (PF 29.81, DD -0.4%)"),
+            "MFI_STOCH": StrategyProfile("MFI_STOCH", "Dual MFI + Stoch Sniper", tier=1, weight=90, tp1_r=1.5, tp2_r=2.8, be_r=0.8, win_rate=85.7, max_dd=0.1, domain="Dual Overbought Exhaustion (PF 245.5, DD -0.11%)"),
             "FT_SNIPER": StrategyProfile("FT_SNIPER", "Fisher Gaussian Sniper", tier=1, weight=88, tp1_r=1.5, tp2_r=2.5, be_r=0.8, win_rate=75.0, max_dd=6.9, domain="Gaussian Dist (+162% PnL, DD -6.9% at 1x)"),
             "CMO_SNIPER": StrategyProfile("CMO_SNIPER", "CMO 50 Prop Sniper", tier=1, weight=85, tp1_r=1.5, tp2_r=2.5, be_r=0.8, win_rate=72.0, max_dd=6.9, domain="Velocity Exhaust (+126% PnL, DD -6.9% at 1x)"),
+            "FT_STOCH": StrategyProfile("FT_STOCH", "Fisher StochRSI Confluence", tier=1, weight=83, tp1_r=1.5, tp2_r=2.5, be_r=0.8, win_rate=64.5, max_dd=7.1, domain="Gaussian StochRSI Confluence (PF 1.31)"),
             "HILBERT_CREST": StrategyProfile("HILBERT_CREST", "Hilbert Cycle Turnaround", tier=1, weight=82, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=63.6, max_dd=7.9, domain="DSP Phase Crest (PF 2.42, DD -7.9%)"),
             "OBI_ROUND_25": StrategyProfile("OBI_ROUND_25", "OBI .50 Major Reject", tier=1, weight=78, tp1_r=1.8, tp2_r=3.0, be_r=0.9, win_rate=60.4, max_dd=12.2, domain="Microstructure .50 Sweep (PF 2.05)"),
 
@@ -240,6 +244,8 @@ class V14MultiSlotPortfolioEngine:
             "HYBRID_WAV_RIBBON": StrategyProfile("HYBRID_WAV_RIBBON", "Hybrid Wavelet + Trend", tier=2, weight=72, tp1_r=2.0, tp2_r=3.5, be_r=1.0, win_rate=66.7, max_dd=16.2, domain="Wavelet Trend Confluence (+205% PnL)"),
             "ELDER_RAY": StrategyProfile("ELDER_RAY", "Elder Ray Bear Thrust", tier=2, weight=68, tp1_r=2.0, tp2_r=3.8, be_r=1.0, win_rate=58.2, max_dd=18.4, domain="Bear Power Slope (+75% PnL, DD -18.4%)"),
             "GLOBAL_CVD": StrategyProfile("GLOBAL_CVD", "Global Calmar CVD Delta", tier=2, weight=65, tp1_r=2.0, tp2_r=4.0, be_r=1.0, win_rate=52.8, max_dd=22.3, domain="30m CVD Divergence (+174% PnL, Calmar 7.8)"),
+            "CARTER_SQZ": StrategyProfile("CARTER_SQZ", "Carter Squeeze Breakout", tier=2, weight=64, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=58.0, max_dd=14.2, domain="Keltner BB Squeeze Release (PF 1.72)"),
+            "MOM_PPO": StrategyProfile("MOM_PPO", "Momentum PPO Pulse", tier=2, weight=63, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=63.2, max_dd=15.8, domain="PPO 12/26 Bearish Cross (+145% PnL)"),
             "OBI_ROUND_1": StrategyProfile("OBI_ROUND_1", "OBI .00 Round Reject", tier=2, weight=62, tp1_r=1.8, tp2_r=3.0, be_r=0.9, win_rate=51.8, max_dd=10.8, domain="Psychological .00 Sweep (DD -10.8%)"),
             "FRACTAL_WAV": StrategyProfile("FRACTAL_WAV", "Fractal Wavelet Confluence", tier=2, weight=60, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=51.1, max_dd=13.1, domain="Fractal Band Reversal (PF 1.68, DD -13.1%)"),
 
@@ -247,7 +253,9 @@ class V14MultiSlotPortfolioEngine:
             "CYCLE_DPO": StrategyProfile("CYCLE_DPO", "Cycle DPO Crest Runner", tier=3, weight=58, tp1_r=1.9, tp2_r=3.8, be_r=0.9, win_rate=65.4, max_dd=25.7, domain="Cyclic Displace (+138% to +655% PnL Champion)"),
             "CMO_VOLBAND": StrategyProfile("CMO_VOLBAND", "CMO Dynamic Vol Band", tier=3, weight=56, tp1_r=1.8, tp2_r=3.0, be_r=0.9, win_rate=65.8, max_dd=12.0, domain="Vol Envelope (+75% to +300% PnL, Calmar 10.7)"),
             "WAVELET_OSC": StrategyProfile("WAVELET_OSC", "Wavelet Multi-Scale", tier=3, weight=54, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=64.3, max_dd=16.6, domain="Multi-Spectral Fusion (+79% to +310% PnL)"),
-            "APEX_CONF": StrategyProfile("APEX_CONF", "Apex Power Confluence", tier=3, weight=50, tp1_r=2.2, tp2_r=11.0, be_r=1.2, win_rate=50.0, max_dd=23.5, domain="4H AVWAP + Volume Confluence (+127% PnL)")
+            "TREND_KST": StrategyProfile("TREND_KST", "Trend KST Multi-ROC", tier=3, weight=52, tp1_r=1.8, tp2_r=3.5, be_r=0.9, win_rate=58.5, max_dd=18.5, domain="Know Sure Thing 4-ROC Runner (+120% PnL)"),
+            "APEX_CONF": StrategyProfile("APEX_CONF", "Apex Power Confluence", tier=3, weight=50, tp1_r=2.2, tp2_r=11.0, be_r=1.2, win_rate=50.0, max_dd=23.5, domain="4H AVWAP + Volume Confluence (+127% PnL)"),
+            "PROP_VWAS": StrategyProfile("PROP_VWAS", "Prop Shield VWAS Session", tier=3, weight=48, tp1_r=2.0, tp2_r=4.0, be_r=1.0, win_rate=54.2, max_dd=21.0, domain="VWAS Spread Compression + OBV Flow")
         }
         self.waiting_queue: List[Dict[str, Any]] = []  # Waiting queue when slots of a tier are full
 
@@ -1016,6 +1024,17 @@ class V14MultiSlotPortfolioEngine:
         obv_falling = bool(obv[-2] <= obv[-3]) if len(obv) >= 3 else False
         sig_vwas = bool(vwas_contracting and obv_falling)
 
+        # Money Flow Index (MFI 14) on 15m for MFI_STOCH
+        tp_15m = (highs_15 + lows_15 + closes_15) / 3.0
+        raw_mf_15 = tp_15m * vols_15
+        tp_diff_15 = np.diff(tp_15m)
+        pos_mf = np.where(tp_diff_15 > 0, raw_mf_15[1:], 0.0)
+        neg_mf = np.where(tp_diff_15 < 0, raw_mf_15[1:], 0.0)
+        pos_sum_14 = np.sum(pos_mf[-15:-1])
+        neg_sum_14 = np.sum(neg_mf[-15:-1])
+        mfr_15 = pos_sum_14 / (neg_sum_14 + 1e-9)
+        mfi_15m_val = float(100.0 - (100.0 / (1.0 + mfr_15)))
+
         # CVD Delta Acceleration & Taker Flow Impulsion
         ranges_15 = highs_15 - lows_15
         ranges_15[ranges_15 == 0] = 1e-8
@@ -1052,7 +1071,7 @@ class V14MultiSlotPortfolioEngine:
         ema12 = closes_5m.ewm(span=12, adjust=False).mean()
         ema26 = closes_5m.ewm(span=26, adjust=False).mean()
         ppo = ((ema12 - ema26) / ema26.replace(0, 1e-8)) * 100.0
-        sig_ppo = bool(ppo.iloc[-2] <= 0)
+        sig_ppo = bool(ppo.iloc[-2] <= 0 and ppo.iloc[-2] <= ppo.iloc[-3])
 
         # KST
         roc1 = closes_5m.diff(10) / closes_5m.shift(10).replace(0, 1e-8)
@@ -1060,7 +1079,7 @@ class V14MultiSlotPortfolioEngine:
         roc3 = closes_5m.diff(20) / closes_5m.shift(20).replace(0, 1e-8)
         roc4 = closes_5m.diff(30) / closes_5m.shift(30).replace(0, 1e-8)
         kst = (roc1.rolling(10).mean()*1.0) + (roc2.rolling(10).mean()*2.0) + (roc3.rolling(10).mean()*3.0) + (roc4.rolling(15).mean()*4.0)
-        sig_kst = bool(kst.iloc[-2] <= 0)
+        sig_kst = bool(kst.iloc[-2] <= 0 and kst.iloc[-2] <= kst.iloc[-3])
 
         # Fisher Transform
         med_5m = (h5 + l5) / 2.0
@@ -1070,6 +1089,36 @@ class V14MultiSlotPortfolioEngine:
         raw_v = max(-0.999, min(0.999, raw_v))
         ft_val = 0.5 * np.log((1.0 + raw_v) / (1.0 - raw_v))
         sig_ft = bool(ft_val >= 1.40 and c5[-2] < c5[-3])
+
+        min_l10_prev = np.min(l5[-12:-2])
+        max_h10_prev = np.max(h5[-12:-2])
+        raw_v_prev = 2.0 * ((med_5m[-3] - min_l10_prev) / (max_h10_prev - min_l10_prev + 1e-9) - 0.5)
+        raw_v_prev = max(-0.999, min(0.999, raw_v_prev))
+        ft_prev = 0.5 * np.log((1.0 + raw_v_prev) / (1.0 - raw_v_prev))
+
+        # 5m Fast Stochastic (9, 3) for MFI_STOCH
+        s_l9 = df_5m['low'].rolling(9).min()
+        s_h9 = df_5m['high'].rolling(9).max()
+        stoch_k_series = 100.0 * (closes_5m - s_l9) / (s_h9 - s_l9 + 1e-9)
+        stoch_d_series = stoch_k_series.rolling(3).mean()
+        stoch_k_5m = float(stoch_k_series.iloc[-2]) if len(stoch_k_series) >= 2 else 50.0
+        stoch_d_5m = float(stoch_d_series.iloc[-2]) if len(stoch_d_series) >= 2 else 50.0
+        sig_mfi_stoch = bool(mfi_15m_val >= 65.0 and stoch_k_5m <= stoch_d_5m and stoch_k_5m >= 50.0)
+
+        # 5m Stochastic RSI (14, 3, 3) for FT_STOCH
+        delta_5m = closes_5m.diff()
+        gain_5m = delta_5m.where(delta_5m > 0, 0.0).rolling(14).mean()
+        loss_5m = (-delta_5m.where(delta_5m < 0, 0.0)).rolling(14).mean()
+        rs_5m = gain_5m / (loss_5m + 1e-9)
+        rsi_5m = 100.0 - (100.0 / (1.0 + rs_5m))
+        rsi_min_14 = rsi_5m.rolling(14).min()
+        rsi_max_14 = rsi_5m.rolling(14).max()
+        stoch_rsi = 100.0 * (rsi_5m - rsi_min_14) / (rsi_max_14 - rsi_min_14 + 1e-9)
+        stoch_rsi_k = stoch_rsi.rolling(3).mean()
+        stoch_rsi_d = stoch_rsi_k.rolling(3).mean()
+        stoch_rsi_k_val = float(stoch_rsi_k.iloc[-2]) if len(stoch_rsi_k) >= 2 else 50.0
+        stoch_rsi_d_val = float(stoch_rsi_d.iloc[-2]) if len(stoch_rsi_d) >= 2 else 50.0
+        sig_ft_stoch = bool(((ft_val >= 1.20 and ft_val <= ft_prev) or (ft_val <= 0.0 and ft_prev > 0.0)) and (stoch_rsi_k_val <= stoch_rsi_d_val))
 
         # CMO + Vol Envelope
         diffs = np.diff(c5[-16:-1])
@@ -1143,11 +1192,16 @@ class V14MultiSlotPortfolioEngine:
         # Multi-Scale Wavelet Confluence
         sig_wavelet = bool((sig_dpo and sig_cmo_vol) or (sig_ft and sig_dpo) or (sig_ft and sig_cmo_vol))
 
-        # --- UPDATE PROXIMITY SPECTRUM FOR ALL 16 STRATEGIES ---
+        # --- UPDATE PROXIMITY SPECTRUM FOR ALL 22 STRATEGIES ---
         if len(df_5m) >= 45:
-            # FT Sniper
+            # FT Sniper & FT Stoch
             ft_prox = (ft_val / 1.50) * 100.0 if 'ft_val' in locals() else -20.0
             self.strategy_pool["FT_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, ft_prox)), 1)
+            ft_stoch_prox = ft_prox * 0.9 if ('stoch_rsi_k_val' in locals() and stoch_rsi_k_val <= stoch_rsi_d_val) else ft_prox * 0.5
+            self.strategy_pool["FT_STOCH"].proximity_pct = round(max(-100.0, min(120.0, ft_stoch_prox)), 1)
+            # MFI Stoch Confluence
+            mfi_prox = ((mfi_15m_val - 50.0) / 15.0) * 100.0 if 'mfi_15m_val' in locals() else -20.0
+            self.strategy_pool["MFI_STOCH"].proximity_pct = round(max(-100.0, min(120.0, mfi_prox)), 1)
             # CMO Sniper & CMO Volband
             cmo_prox = (cmo_val / 50.0) * 100.0 if 'cmo_val' in locals() else -20.0
             self.strategy_pool["CMO_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, cmo_prox)), 1)
@@ -1163,6 +1217,11 @@ class V14MultiSlotPortfolioEngine:
                 self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-50.0, min(95.0, (1.0 - lead_gap / 0.60) * 100.0)), 1)
             else:
                 self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-100.0, sine_curr * 100.0), 1)
+            # Carter Squeeze Breakout
+            self.strategy_pool["CARTER_SQZ"].proximity_pct = round(85.0 if is_squeezed else -30.0, 1)
+            # Momentum PPO Pulse & Trend KST
+            self.strategy_pool["MOM_PPO"].proximity_pct = round(max(-100.0, min(120.0, -float(ppo.iloc[-2]) * 150.0)), 1)
+            self.strategy_pool["TREND_KST"].proximity_pct = round(max(-100.0, min(120.0, -float(kst.iloc[-2]) * 100.0)), 1)
             # Fractal Wavelet Confluence
             if sig_fractal_wav:
                 self.strategy_pool["FRACTAL_WAV"].proximity_pct = 100.0
@@ -1187,6 +1246,9 @@ class V14MultiSlotPortfolioEngine:
             norm_vel = delta_velocity / mean_vol_15
             self.strategy_pool["CVD_ACCEL_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, -norm_accel * 120.0)), 1)
             self.strategy_pool["TAKER_DELTA_BURST"].proximity_pct = round(max(-100.0, min(120.0, (-norm_vel - norm_accel) * 60.0)), 1)
+            # Prop Shield VWAS Session
+            vwas_diff_pct = ((vwas_20ma.iloc[-2] - spread.iloc[-2]) / (vwas_20ma.iloc[-2] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-2]) else 0.0
+            self.strategy_pool["PROP_VWAS"].proximity_pct = round(max(-100.0, min(120.0, vwas_diff_pct)), 1)
             # Global CVD Divergence (30-bar swing high failure)
             if bar_high > prev_h_30:
                 cvd_ratio = curr_cvd_30 / (prev_cvd_30 + 1e-9) if prev_cvd_30 > 0 else 1.0
@@ -1200,7 +1262,6 @@ class V14MultiSlotPortfolioEngine:
             # Apex AVWAP Confluence Master
             vwap_4h_dist_pct = ((bar_high / (vwap_4h_val + 1e-9) - 1.0) * 100.0)
             prox_avwap = max(0.0, min(100.0, (1.0 - abs(vwap_4h_dist_pct) / 0.50) * 100.0))
-            vwas_diff_pct = ((vwas_20ma.iloc[-2] - spread.iloc[-2]) / (vwas_20ma.iloc[-2] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-2]) else 0.0
             if sig_apex_conf:
                 self.strategy_pool["APEX_CONF"].proximity_pct = 100.0
             else:
@@ -1245,32 +1306,49 @@ class V14MultiSlotPortfolioEngine:
 
         # All other strategies REQUIRE funnel_pass (anti-chop institutional filter)
         if funnel_pass:
+            # === Tier 1 Snipers (5x Dedicated Leverage | 5.0% Budget) ===
             if not self.strategy_pool["CVD_ACCEL_SNIPER"].in_position and sig_cvd_accel:
                 triggers.append("CVD_ACCEL_SNIPER")
             if not self.strategy_pool["TAKER_DELTA_BURST"].in_position and sig_taker_delta:
                 triggers.append("TAKER_DELTA_BURST")
+            if not self.strategy_pool["MFI_STOCH"].in_position and sig_mfi_stoch:
+                triggers.append("MFI_STOCH")
             if not self.strategy_pool["FT_SNIPER"].in_position and sig_ft:
                 triggers.append("FT_SNIPER")
             if not self.strategy_pool["CMO_SNIPER"].in_position and sig_cmo:
                 triggers.append("CMO_SNIPER")
+            if not self.strategy_pool["FT_STOCH"].in_position and sig_ft_stoch:
+                triggers.append("FT_STOCH")
             if not self.strategy_pool["HILBERT_CREST"].in_position and sig_hilbert:
                 triggers.append("HILBERT_CREST")
+
+            # === Tier 2 Swings (4x Dedicated Leverage | 4.0% Budget) ===
             if not self.strategy_pool["HYBRID_CMO_RIBBON"].in_position and (sig_cmo_vol and sig_ribbon):
                 triggers.append("HYBRID_CMO_RIBBON")
             if not self.strategy_pool["HYBRID_WAV_RIBBON"].in_position and (sig_wavelet and sig_ribbon):
                 triggers.append("HYBRID_WAV_RIBBON")
+            if not self.strategy_pool["CARTER_SQZ"].in_position and sig_sqz:
+                triggers.append("CARTER_SQZ")
             if not self.strategy_pool["ELDER_RAY"].in_position and sig_elder:
                 triggers.append("ELDER_RAY")
+            if not self.strategy_pool["MOM_PPO"].in_position and sig_ppo:
+                triggers.append("MOM_PPO")
             if not self.strategy_pool["GLOBAL_CVD"].in_position and sig_global_cvd:
                 triggers.append("GLOBAL_CVD")
             if not self.strategy_pool["FRACTAL_WAV"].in_position and sig_fractal_wav:
                 triggers.append("FRACTAL_WAV")
+
+            # === Tier 3 Runners (3x Dedicated Leverage | 3.5% Budget) ===
             if not self.strategy_pool["CYCLE_DPO"].in_position and sig_dpo:
                 triggers.append("CYCLE_DPO")
             if not self.strategy_pool["CMO_VOLBAND"].in_position and sig_cmo_vol:
                 triggers.append("CMO_VOLBAND")
             if not self.strategy_pool["WAVELET_OSC"].in_position and sig_wavelet:
                 triggers.append("WAVELET_OSC")
+            if not self.strategy_pool["TREND_KST"].in_position and sig_kst:
+                triggers.append("TREND_KST")
+            if not self.strategy_pool["PROP_VWAS"].in_position and sig_vwas:
+                triggers.append("PROP_VWAS")
             if not self.strategy_pool["APEX_CONF"].in_position and sig_apex_conf:
                 triggers.append("APEX_CONF")
 

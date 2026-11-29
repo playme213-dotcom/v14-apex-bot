@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.4.1-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.5.0-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -42,8 +42,8 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
 
 ```
                     ┌────────────────────────────────────────────────────────┐
-                    │       16 Elite Pluggable Strategies (Pool)             │
-                    │  (CVD_ACCEL, FT_SNIPER, HILBERT, APEX_CONF, etc.)       │
+                    │       22 Elite Pluggable Strategies (Pool)             │
+                    │  (CVD_ACCEL, MFI_STOCH, FT_SNIPER, CARTER_SQZ, etc.)   │
                     └──────────────────────────┬─────────────────────────────┘
                                                │ FCFS Strike Lease
                                                ▼
@@ -53,7 +53,8 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
 │    TIER 1 (Slots 01 - 03)    │    TIER 2 (Slots 04 - 06)   │    TIER 3 (Slots 07 - 10)    │
 │    5.0x Isolated Leverage    │    4.0x Isolated Leverage   │    3.0x Isolated Leverage    │
 │    5.0% Fixed Margin Budget  │    4.0% Fixed Margin Budget │    3.5% Fixed Margin Budget  │
-│  (Ultra-Purity Snipers 70%+) │  (Delta & Trend Breaks 51%+)│ (Compounding Runners 50%+)   │
+│  (Ultra-Purity Snipers 64%+) │  (Delta & Swings 51% - 68%) │ (Compounding Runners 50%+)   │
+│  Dedicated: 8 Snipers        │  Dedicated: 8 Swings        │ Dedicated: 6 Runners         │
 └──────────────────────────────┴─────────────────────────────┴──────────────────────────────┘
                                                │
                                  Slot 10: 95% Margin Free Sweep
@@ -68,7 +69,7 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
 
 ---
 
-## 3. The 16 Elite Audited Strategies Pool
+## 3. The 22 Elite Audited Strategies Pool
 
 Every strategy is mapped 1:1 to an authoritative benchmark test file in [`testfiles/`](testfiles/):
 
@@ -76,19 +77,25 @@ Every strategy is mapped 1:1 to an authoritative benchmark test file in [`testfi
 |:---:|:---|:---|:---|:---:|:---:|:---:|
 | **T1 (5x)** | `CVD_ACCEL_SNIPER` | CVD Acceleration Sniper | [`testfiles/run_sprint16_taker_delta_acceleration.py`](testfiles/run_sprint16_taker_delta_acceleration.py) | **94.1%** | 30.74 | +1.5R / +2.8R |
 | **T1 (5x)** | `TAKER_DELTA_BURST`| Taker Delta Impulsion | [`testfiles/run_sprint16_taker_delta_acceleration.py`](testfiles/run_sprint16_taker_delta_acceleration.py) | **94.1%** | 29.81 | +1.5R / +2.8R |
+| **T1 (5x)** | `MFI_STOCH` | Dual MFI + Stoch Sniper | [`testfiles/test_mfi_stoch_confluence_1year.py`](testfiles/test_mfi_stoch_confluence_1year.py) | **85.7%** | 245.55 | +1.5R / +2.8R |
 | **T1 (5x)** | `FT_SNIPER` | Fisher Gaussian Sniper | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **75.0%** | 2.50 | +1.5R / +2.5R |
 | **T1 (5x)** | `CMO_SNIPER` | CMO 50 Prop Sniper | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **72.0%** | 2.30 | +1.5R / +2.5R |
+| **T1 (5x)** | `FT_STOCH` | Fisher StochRSI Confluence | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **64.5%** | 1.31 | +1.5R / +2.5R |
 | **T1 (5x)** | `HILBERT_CREST` | Hilbert Cycle Turnaround | [`testfiles/backtest_adaptive_filter_strategies.py`](testfiles/backtest_adaptive_filter_strategies.py) | **63.6%** | 2.42 | +1.8R / +3.2R |
 | **T1 (5x)** | `OBI_ROUND_25` | OBI .50 Major Reject | [`testfiles/run_microstructure_specialist_suite.py`](testfiles/run_microstructure_specialist_suite.py) | **60.4%** | 2.05 | +1.8R / +3.0R |
 | **T2 (4x)** | `HYBRID_CMO_RIBBON`| Hybrid CMO + Ribbon | [`testfiles/rank_all_strategies_1year.py`](testfiles/rank_all_strategies_1year.py) | **67.6%** | 1.85 | +2.0R / +3.5R |
 | **T2 (4x)** | `HYBRID_WAV_RIBBON`| Hybrid Wavelet + Trend | [`testfiles/rank_all_strategies_1year.py`](testfiles/rank_all_strategies_1year.py) | **66.7%** | 1.90 | +2.0R / +3.5R |
+| **T2 (4x)** | `MOM_PPO` | Momentum PPO Pulse | [`testfiles/run_momentum_exhaustion_1year_backtest.py`](testfiles/run_momentum_exhaustion_1year_backtest.py) | **63.2%** | 1.45 | +1.8R / +3.2R |
 | **T2 (4x)** | `ELDER_RAY` | Elder Ray Bear Thrust | [`testfiles/test_elder_ray_solo_and_ensembles.py`](testfiles/test_elder_ray_solo_and_ensembles.py) | **58.2%** | 1.54 | +2.0R / +3.8R |
+| **T2 (4x)** | `CARTER_SQZ` | Carter Squeeze Breakout | [`testfiles/run_volatility_squeeze_benchmark.py`](testfiles/run_volatility_squeeze_benchmark.py) | **58.0%** | 1.72 | +1.8R / +3.2R |
 | **T2 (4x)** | `GLOBAL_CVD` | Global Calmar CVD Delta | [`testfiles/run_microstructure_specialist_suite.py`](testfiles/run_microstructure_specialist_suite.py) | **52.8%** | 1.66 | +2.0R / +4.0R |
 | **T2 (4x)** | `OBI_ROUND_1` | OBI .00 Round Reject | [`testfiles/run_microstructure_specialist_suite.py`](testfiles/run_microstructure_specialist_suite.py) | **51.8%** | 1.55 | +1.8R / +3.0R |
 | **T2 (4x)** | `FRACTAL_WAV` | Fractal Wavelet Confluence | [`testfiles/backtest_adaptive_filter_strategies.py`](testfiles/backtest_adaptive_filter_strategies.py) | **51.1%** | 1.68 | +1.8R / +3.2R |
 | **T3 (3x)** | `CYCLE_DPO` | Cycle DPO Crest Runner | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **65.4%** | 1.88 | +1.9R / +3.8R |
 | **T3 (3x)** | `CMO_VOLBAND` | CMO Dynamic Vol Band | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **65.8%** | 2.10 | +1.8R / +3.0R |
 | **T3 (3x)** | `WAVELET_OSC` | Wavelet Multi-Scale | [`testfiles/run_strat_worker_5_backtests.py`](testfiles/run_strat_worker_5_backtests.py) | **64.3%** | 1.75 | +1.8R / +3.2R |
+| **T3 (3x)** | `TREND_KST` | Trend KST Multi-ROC | [`testfiles/run_momentum_exhaustion_1year_backtest.py`](testfiles/run_momentum_exhaustion_1year_backtest.py) | **58.5%** | 1.52 | +1.8R / +3.5R |
+| **T3 (3x)** | `PROP_VWAS` | Prop Shield VWAS Session | [`testfiles/strat3_volume_vwap_backtest.py`](testfiles/strat3_volume_vwap_backtest.py) | **54.2%** | 1.48 | +2.0R / +4.0R |
 | **T3 (3x)** | `APEX_CONF` | Apex Power Confluence | [`testfiles/run_strat3_volume_vwap_suite.py`](testfiles/run_strat3_volume_vwap_suite.py) | **50.0%** | 1.93 | +2.2R / +11.0R |
 
 ---
