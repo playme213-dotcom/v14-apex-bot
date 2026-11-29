@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.6"
+ENGINE_VERSION = "v14.6.7"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1788,6 +1788,28 @@ class V14MultiSlotPortfolioEngine:
         try:
             raw_bytes = os.read(sys.stdin.fileno(), 1024)
             if not raw_bytes:
+                return
+
+            # Special terminal key codes for Ctrl+Shift+Number:
+            # Ctrl+Shift+2 / Ctrl+@ / Ctrl+Space -> sends 0x00 (NUL)
+            # Ctrl+Shift+6 / Ctrl+^ -> sends 0x1e (RS)
+            # Ctrl+Shift+4 / Ctrl+$ -> sends 0x1c (FS)
+            # Ctrl+Shift+5 / Ctrl+% -> sends 0x1d (GS)
+            if b" " in raw_bytes:
+                dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+2 (0x00 NUL) -> Closing Slot 2")
+                asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 2}))
+                return
+            if b"" in raw_bytes:
+                dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+6 (0x1e RS) -> Closing Slot 6")
+                asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 6}))
+                return
+            if b"" in raw_bytes:
+                dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+4 (0x1c FS) -> Closing Slot 4")
+                asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 4}))
+                return
+            if b"" in raw_bytes:
+                dash_logger.info("⌨️  [KEY TRIGGER] Ctrl+Shift+5 (0x1d GS) -> Closing Slot 5")
+                asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": 5}))
                 return
 
             # 1. CSI u & modifyOtherKeys escape sequences for closing individual slots 1-10
