@@ -22,6 +22,12 @@ import subprocess
 import getpass
 import threading
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+except Exception:
+    pass
+
 # Configuration
 CHECK_INTERVAL_SECONDS = 60
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -77,13 +83,16 @@ class BotSupervisor:
         self.process: subprocess.Popen = None
         self.stop_requested = False
         self.current_version = get_current_version()
+        
+        # Persist across supervisor re-execs in os.environ
+        os.environ["DRY_RUN"] = "false" if not dry_run else "true"
+        os.environ["LEVERAGE"] = "5"
+        os.environ["STATS_FILE"] = STATS_FILE
+        if not dry_run and api_key and api_secret:
+            os.environ["GATE_API_KEY"] = api_key
+            os.environ["GATE_API_SECRET"] = api_secret
+            
         self.env = os.environ.copy()
-        self.env["DRY_RUN"] = "false" if not dry_run else "true"
-        self.env["LEVERAGE"] = "5"
-        self.env["STATS_FILE"] = STATS_FILE
-        if not dry_run:
-            self.env["GATE_API_KEY"] = api_key
-            self.env["GATE_API_SECRET"] = api_secret
 
     def start_engine_process(self):
         """Starts the trading engine as a child subprocess."""
@@ -377,6 +386,9 @@ def main():
             print("API Key and Secret cannot be empty. Exiting.")
             sys.exit(1)
         dry_run = False
+        os.environ["DRY_RUN"] = "false"
+        os.environ["GATE_API_KEY"] = api_key
+        os.environ["GATE_API_SECRET"] = api_secret
         print("\nAPI credentials accepted securely in memory.")
         print("🛡️ Bot Rules Active: Strategy slots dynamically govern leverage (3x to 5x Isolated).")
         print("🔄 Persistent Auto-Updater: Actively monitoring for new versions every 60s.")
