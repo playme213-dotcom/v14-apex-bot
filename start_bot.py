@@ -138,7 +138,7 @@ class BotSupervisor:
             except Exception as e:
                 log_daemon(f"Error checking local update diff: {e}")
 
-        # 2. Check Git repository updates if within a git clone
+        # 2. Check Git repository updates
         git_dir = os.path.join(BASE_DIR, ".git")
         if not os.path.exists(git_dir):
             parent_git = os.path.join(os.path.dirname(BASE_DIR), "v14-apex-bot", ".git")
@@ -157,6 +157,18 @@ class BotSupervisor:
                     commits_behind = int(count_res.stdout.strip() or 0)
                     if commits_behind > 0:
                         return True, f"GitHub Remote ({commits_behind} new commit(s) on origin/main)"
+            except Exception:
+                pass
+        else:
+            # Fallback 3: No local .git folder? Query GitHub raw VERSION file over HTTP via urllib!
+            try:
+                import urllib.request
+                url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/VERSION"
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    remote_ver = resp.read().decode("utf-8").strip()
+                if remote_ver and remote_ver != self.current_version:
+                    return True, f"GitHub Direct HTTP ({remote_ver} > {self.current_version})"
             except Exception:
                 pass
 
@@ -184,6 +196,22 @@ class BotSupervisor:
                 log_daemon("Git pull and file synchronization complete!")
             except Exception as e:
                 log_daemon(f"Error during git pull: {e}")
+        elif "GitHub Direct HTTP" in update_source or ("GitHub" in update_source and not os.path.exists(git_dir)):
+            # Direct HTTP Download Fallback (No git binary required!)
+            import urllib.request
+            files_to_sync = ["VERSION", "start_bot.py", "v14_multislot_engine.py"]
+            base_url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
+            for fname in files_to_sync:
+                try:
+                    f_url = base_url + fname
+                    req = urllib.request.Request(f_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        content = resp.read()
+                    with open(os.path.join(BASE_DIR, fname), "wb") as f_out:
+                        f_out.write(content)
+                    log_daemon(f"📥 Successfully downloaded {fname} via direct HTTP!")
+                except Exception as e:
+                    log_daemon(f"Failed to download {fname} via HTTP: {e}")
 
         # If local nextgen file differs, copy it over
         if os.path.exists(NEXTGEN_PATH):
