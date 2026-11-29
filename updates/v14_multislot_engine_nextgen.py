@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.5.1"
+ENGINE_VERSION = "v14.6.0"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -870,6 +870,20 @@ class V14MultiSlotPortfolioEngine:
             await self.rearm_exchange_master_stop_loss()
             return
 
+        # 1b. Check Broker Macro Gate Status & Execution Panel Invalidation Exit
+        # User Rule: "broker can call close all base on macro gate status and execution panel"
+        # Condition: Macro Gate is FILTERED (e.g. Bullish Trend Flip or Price > 24H VWAP) AND Execution Panel is 0/4 (no bearish criteria met).
+        funnel_score = sum([self.funnel_candle_ok, self.funnel_sweep_ok, self.funnel_volume_ok, self.funnel_m15_ok])
+        if (cur_time - latest_entry_time >= 45.0) and (not self.macro_pass) and (funnel_score == 0):
+            reasons_str = ", ".join(self.macro_hold_reasons[:2]) if self.macro_hold_reasons else "Regime Invalidation"
+            dash_logger.info("")
+            dash_logger.info("**************************************************************************")
+            dash_logger.info(f"🚨 [BROKER CLOSE ALL TRIGGERED] Macro Gate FILTERED ({reasons_str}) & Execution Panel 0/4 (No Bearish Confluence)!")
+            dash_logger.info(f"   Broker liquidating all {len(occupied_slots)} active slots and flattening broker positions...")
+            dash_logger.info("**************************************************************************")
+            await self.close_all_broker_positions(reason="BROKER_MACRO_GATE_FUNNEL_FILTERED")
+            return
+
         # 2. Check Each Occupied Slot Independently
         need_master_rearm = False
         for s in list(occupied_slots):
@@ -1450,22 +1464,29 @@ class V14MultiSlotPortfolioEngine:
             chosen_strat_key = triggers[0]
             chosen_strat = self.strategy_pool[chosen_strat_key]
 
-            # Find free physical slot matching tier (or fallback to any free slot)
+            # Tier Waterfall Selection Rule (User Mandate):
+            # High tier if full slot can use lower tier, but lower tier cant use higher tier slot.
+            # If higher tier uses lower tier they need to follow the budget and leverage there.
+            # - Tier 1: checks Tier 1 (Slots 1-3), then Tier 2 (Slots 4-6), then Tier 3 (Slots 7-10).
+            # - Tier 2: checks Tier 2 (Slots 4-6), then Tier 3 (Slots 7-10). (Never Tier 1).
+            # - Tier 3: checks Tier 3 (Slots 7-10) only. (Never Tier 1 or Tier 2).
             target_slot = None
-            # 1. Exact tier match
-            free_in_tier = [s for s in self.slots.values() if not s.occupied and s.tier == chosen_strat.tier]
-            if free_in_tier:
-                target_slot = free_in_tier[0]
-            else:
-                # 2. Any free slot
-                free_slots = [s for s in self.slots.values() if not s.occupied]
-                if free_slots:
-                    target_slot = free_slots[0]
+            eligible_tiers = [t for t in [1, 2, 3] if t >= chosen_strat.tier]
+            for t in eligible_tiers:
+                free_in_tier = [s for s in self.slots.values() if not s.occupied and s.tier == t]
+                if free_in_tier:
+                    target_slot = free_in_tier[0]
+                    break
 
             if target_slot:
                 funnel_mode_str = "STRICT 4-4 (Full Lev Eligible)" if self.funnel_pass_strict else "RELAXED (1x Probe Only)"
-                dash_logger.info(f"🎯 [SOVEREIGN DISPATCH: {funnel_mode_str}] Leasing [SLOT-{target_slot.slot_no:02d} | T{target_slot.tier} {target_slot.max_lev:.0f}x] to Strategy [{chosen_strat_key}] (Weight: {chosen_strat.weight}, 1Y WR: {chosen_strat.win_rate}%).")
+                tier_note = ""
+                if target_slot.tier > chosen_strat.tier:
+                    tier_note = f" (Spillover from T{chosen_strat.tier} -> T{target_slot.tier} slot: using dedicated {target_slot.budget_pct*100:.1f}% budget @ {target_slot.max_lev:.0f}x lev)"
+                dash_logger.info(f"🎯 [SOVEREIGN DISPATCH: {funnel_mode_str}] Leasing [SLOT-{target_slot.slot_no:02d} | T{target_slot.tier} {target_slot.max_lev:.0f}x] to Strategy [{chosen_strat_key}] (Weight: {chosen_strat.weight}, 1Y WR: {chosen_strat.win_rate}%){tier_note}.")
                 asyncio.create_task(self.allocate_and_enter(target_slot.slot_no, chosen_strat_key, current_price, anchor_high, is_strict=self.funnel_pass_strict))
+            else:
+                dash_logger.info(f"⏳ [TIER GOVERNANCE] No eligible slot free for T{chosen_strat.tier} strategy [{chosen_strat_key}]. Higher tier slots are protected and lower tier slots are full.")
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
 

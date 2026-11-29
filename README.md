@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.5.1-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.6.0-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -60,6 +60,18 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
                                  Slot 10: 95% Margin Free Sweep
                                  (Active when 9 slots occupied)
 ```
+
+### Waterfall Tier Slot Allocation Rule
+- **Higher Tier Spillover**: If all slots for a higher tier strategy are occupied, it may spill down into an available lower tier slot:
+  - **Tier 1 Strategies**: Priority Tier 1 (Slots 1-3) -> Spillover Tier 2 (Slots 4-6) -> Spillover Tier 3 (Slots 7-10).
+  - **Tier 2 Strategies**: Priority Tier 2 (Slots 4-6) -> Spillover Tier 3 (Slots 7-10). Can **NEVER** use Tier 1 slots.
+  - **Tier 3 Strategies**: Priority Tier 3 (Slots 7-10) only. Can **NEVER** use Tier 1 or Tier 2 slots.
+- **Slot Law Compliance**: If a higher tier strategy spills into a lower tier slot, it strictly obeys that target slot's dedicated margin budget ($4.0\%$ or $3.5\%$) and leverage ($4.0\text{x}$ or $3.0\text{x}$).
+
+### Broker Master Close All (Macro Gate & Execution Panel Guard)
+- The Broker continuously monitors aggregate regime health:
+  - If **Macro Gate Status is `FILTERED`** (Bullish Trend Reversal or Price above 24H VWAP ceiling) **AND** the **Execution Panel drops to `0/4`** (all 4 short criteria inactive), the Broker automatically executes `close_all_broker_positions(reason="BROKER_MACRO_GATE_FUNNEL_FILTERED")`.
+  - All active slots are liquidated, Gate.io futures broker positions are flattened to $0.00$, master conditional stop-loss orders are cancelled, and full cash margin is preserved.
 
 ### Waiting List Queue & Strike Zone Verification
 - When all slots in a tier (or all 10 slots) are occupied, incoming valid signals are enqueued in the **Waiting List Queue**.
