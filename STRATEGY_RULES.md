@@ -1,0 +1,63 @@
+# V14 MULTI-SLOT TRADING ENGINE: STRATEGY GOVERNANCE & TEST FIDELITY RULES
+
+## 1. Core Mandate: The Test-First Principle
+**No strategy may be added, activated, or modified in the production engine (`v14_multislot_engine.py`) without a corresponding audited benchmark script residing in the `testfiles/` repository.**
+
+Before any trading signal is deployed to the live bot, it must:
+1. Originate from an audited backtest file inside `testfiles/`.
+2. Demonstrate documented positive expectancy, win rate $\ge 50\%$, and controlled drawdown on the 1-year SOL/USDT 1m continuous historical dataset.
+3. Maintain **1:1 exact mathematical fidelity** between the test file's numpy/pandas calculations and the live engine's real-time evaluation logic.
+
+---
+
+## 2. Strategy-to-Testfile Authority Mapping Matrix
+
+Every strategy registered in `strategy_pool` maps to an authoritative benchmark test script:
+
+| Strategy Key | Tier | Authoritative Test File in `testfiles/` | Primary Indicator Formula & Logic | Target Backtest Metrics |
+|---|---|---|---|---|
+| **`CVD_ACCEL_SNIPER`** | T1 (5x) | `run_sprint16_taker_delta_acceleration.py` | 15m 2nd derivative CVD acceleration $\le 0$ & 15m bar delta $\le 0$ | WR: 94.1% \| PF: 30.74 \| DD: -0.4% |
+| **`TAKER_DELTA_BURST`** | T1 (5x) | `run_sprint16_taker_delta_acceleration.py` | 15m delta $\le 0$, delta velocity $\le 0$, delta acceleration $\le 0$ | WR: 94.1% \| PF: 29.81 \| DD: -0.4% |
+| **`FT_SNIPER`** | T1 (5x) | `run_strat_worker_5_backtests.py` | 5m median Fisher Transform $\ge 1.40$ + bear close rollover | WR: 75.0% \| Net PnL: +162% \| DD: -6.9% |
+| **`CMO_SNIPER`** | T1 (5x) | `run_strat_worker_5_backtests.py` | 5m CMO(14) $\ge 45.0$ + bar momentum flip down ($\Delta c < 0$) | WR: 72.0% \| Net PnL: +126% \| DD: -6.9% |
+| **`HILBERT_CREST`** | T1 (5x) | `backtest_adaptive_filter_strategies.py` | Ehlers Hilbert Sine Wave & Lead Sine cross down (`lead < sine`, `sine > 0.15`) | WR: 63.6% \| PF: 2.42 \| DD: -7.9% |
+| **`OBI_ROUND_25`** | T1 (5x) | `run_microstructure_specialist_suite.py` | \$2.50 round level rejection + upper wick $\ge 1.2\times$ body + bear bar | WR: 60.4% \| PF: 2.05 \| DD: -12.2% |
+| **`HYBRID_CMO_RIBBON`**| T2 (4x) | `rank_all_strategies_1year.py` | CMO(14) $\ge 35$ rollover + 5m Triple EMA 8/13/21 downtrend alignment | WR: 67.6% \| Net PnL: +97% \| DD: -15.5% |
+| **`HYBRID_WAV_RIBBON`**| T2 (4x) | `rank_all_strategies_1year.py` | Multi-scale Wavelet confluence + 5m Triple EMA 8/13/21 breakdown | WR: 66.7% \| Net PnL: +205% \| DD: -16.2% |
+| **`ELDER_RAY`** | T2 (4x) | `test_elder_ray_solo_and_ensembles.py` | 15m Bear Power (`Low - EMA13`) slope turning downward | WR: 58.2% \| Net PnL: +75% \| DD: -18.4% |
+| **`GLOBAL_CVD`** | T2 (4x) | `run_microstructure_specialist_suite.py` | 30-bar swing high price test with CVD divergence ($< 70\%$ prior peak) | WR: 52.8% \| Net PnL: +174% \| DD: -22.3% |
+| **`OBI_ROUND_1`** | T2 (4x) | `run_microstructure_specialist_suite.py` | \$1.00 psychological round rejection + upper wick $\ge 1.1\times$ body | WR: 51.8% \| PF: 1.66 \| DD: -10.8% |
+| **`FRACTAL_WAV`** | T2 (4x) | `backtest_adaptive_filter_strategies.py` | 5-bar Bill Williams Fractal Band tap + Wavelet D2 turning breakdown | WR: 51.1% \| PF: 1.68 \| DD: -13.1% |
+| **`CYCLE_DPO`** | T3 (3x) | `run_strat_worker_5_backtests.py` | 5m DPO(20) shifted by 11 bars turning downward from positive cycle crest | WR: 65.4% \| Net PnL: +138% to +655% |
+| **`CMO_VOLBAND`** | T3 (3x) | `run_strat_worker_5_backtests.py` | CMO $\ge 35$ rejection at upper dynamic volatility envelope | WR: 65.8% \| Net PnL: +75% to +300% |
+| **`WAVELET_OSC`** | T3 (3x) | `run_strat_worker_5_backtests.py` | Multi-scale oscillator confluence between DPO, CMO Volband, and Fisher | WR: 64.3% \| Net PnL: +79% to +310% |
+| **`APEX_CONF`** | T3 (3x) | `run_strat3_volume_vwap_suite.py` | 4H Rolling Anchored VWAP retest + 15m VWAS contraction + CVD accel $\le 0$ | WR: 50.0% \| Net PnL: +127% \| Calmar: 5.39 |
+
+---
+
+## 3. Implementation Rules for Modifying or Adding Strategies
+
+### Rule 1: Closed Candle Validation (.iloc[-2])
+To prevent intra-tick false signals and repaint bias, all indicator signals must be evaluated on the **most recently closed bar** (`iloc[-2]`). Unclosed bars (`iloc[-1]`) are reserved strictly for ticker price monitoring and exit tracking.
+
+### Rule 2: Institutional Funnel Enforcement
+Except for self-contained microstructure round-number order book rejections (`OBI_ROUND_25`, `OBI_ROUND_1`), all strategies must pass the 6-layer institutional funnel before dispatching to a slot:
+1. **Regime Filter**: 1D EMA20 slope $\le +0.05\%$, 4H EMA20/50 alignment, 1H market structure.
+2. **24H VWAP Ceiling**: Current price $\le 24\text{H VWAP} \times 1.002$.
+3. **Liquidity Sweep**: 1m High sweeps $\ge 99.2\%$ of recent 60m peak.
+4. **Candlestick Rejection Geometry**: Upper wick $\ge 1.05\times$ body OR bear engulfing $> 55\%$.
+5. **Volume Expansion**: 1m volume $\ge 85\%$ of 20-period moving average.
+6. **15m Flow Outflow**: Bollinger %B $\le 0.95$ and Chaikin Money Flow $\le 0.08$.
+
+### Rule 3: Decoupled Sovereign Physical Slots
+Strategies must **never** manage account margin, isolated leverage, or order placement directly:
+- **Slots** manage the capital ($5.0\%$, $4.0\%$, or $3.5\%$ equity) and leverage ($5.0\text{x}$, $4.0\text{x}$, or $3.0\text{x}$).
+- **Strategies** are pluggable signal generators that lease available slots on a first-come, first-served basis.
+- When all 10 slots are occupied, candidate signals are placed in the Waiting List Queue and must re-verify that proximity is within $[0\%, 90\%]$ before leasing an opened slot.
+
+### Rule 4: Standardized Proximity Spectrum
+Every strategy must expose a normalized continuous proximity metric (`proximity_pct` between $-100.0\%$ and $+120.0\%$):
+- Negative values ($-100\%$ to $-1\%$): Strategy is far from trigger zone.
+- Zero to $+49\%$: Approaching trigger threshold.
+- $+50\%$ to $+90\%$: Active Strike Zone (valid for initial entry or waiting queue execution).
+- $> +90\%$: Exhausted / post-strike (denied from waiting queue entry).
