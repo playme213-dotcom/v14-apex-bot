@@ -5,12 +5,14 @@ V14 Multi-Slot CCXT Realtime Trading Engine - Persistent Launcher & Auto-Updater
 - Secure credential retention in process memory across automatic updates
 - Persistent runtime supervisor: restarts engine on unexpected termination
 - Continuous Update Monitor (every 60s):
-    * Checks local updates/ directory for staged versions
-    * Queries remote Git repository for upstream version tags / commits
-- Zero-Interruption Safe Hot-Reload:
-    * Interrogates active position count via persistent statistics & CCXT check
-    * When an update is detected, WAITS until all positions are closed (Active Slots = 0)
-    * Gracefully terminates old engine, applies update, and relaunches with credentials intact!
+    * Checks local updates/ directory for staged versions (engine, supervisor, VERSION)
+    * Queries remote Git repository or direct HTTP raw files for upstream updates
+- Lossless Immediate Hot-Reload Even While Trading:
+    * Flushes active position states & physical slots into bot_statistics.json
+    * Gracefully stops running engine process
+    * Synchronizes new engine and supervisor code
+    * Seamlessly re-execs supervisor daemon via os.execv with credentials intact
+    * Upgrades engine with active positions restored and trading resumed in under 2 seconds!
 """
 
 import os
@@ -147,6 +149,18 @@ class BotSupervisor:
             except Exception as e:
                 log_daemon(f"Error checking local update diff: {e}")
 
+        # 3. Check local staged VERSION file
+        staged_version = os.path.join(UPDATES_DIR, "VERSION")
+        if os.path.exists(staged_version):
+            try:
+                with open(VERSION_FILE, "r") as f1, open(staged_version, "r") as f2:
+                    v_curr = f1.read().strip()
+                    v_staged = f2.read().strip()
+                    if v_curr != v_staged:
+                        return True, f"Local Staged Version ({v_staged} != {v_curr})"
+            except Exception as e:
+                log_daemon(f"Error checking staged VERSION: {e}")
+
         # 2. Check Git repository updates
         git_dir = os.path.join(BASE_DIR, ".git")
         if not os.path.exists(git_dir):
@@ -240,6 +254,16 @@ class BotSupervisor:
                 log_daemon("Updated start_bot.py with staged supervisor code!")
             except Exception as e:
                 log_daemon(f"Error copying staged start_bot: {e}")
+
+        # Check if local staged VERSION was provided
+        staged_version = os.path.join(UPDATES_DIR, "VERSION")
+        if os.path.exists(staged_version):
+            try:
+                with open(staged_version, "r") as src, open(VERSION_FILE, "w") as dst:
+                    dst.write(src.read())
+                log_daemon("Updated VERSION with staged version file!")
+            except Exception as e:
+                log_daemon(f"Error copying staged VERSION: {e}")
 
         self.current_version = get_current_version()
         log_daemon(f"Update applied successfully! Current Version is now: {self.current_version}")

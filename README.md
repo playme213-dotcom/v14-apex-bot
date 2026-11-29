@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.6.1-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.6.2-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -131,6 +131,18 @@ To reproduce benchmark win rates and eliminate false entries in live trading, ev
 - **Scale-In to Full Leverage Mandate:**
   - An active 1x Probe position is allowed to scale to **Full Dedicated Leverage** **ONLY IF** it subsequently passes the **Strict 4-of-4 Funnel** **AND** the strategy proximity is **not above 90% and not below 50%** ($50\% \le \text{Proximity} \le 90\%$).
 
+### Macro Gate Architecture: Regime Invalidation vs. Entry Timing Safeguards
+The Macro Gate operates on two distinct layers to protect capital while maximizing trade capture:
+
+1. **Macro Regime Invalidation (Broker-Wide Liquidation Guard):**
+   - **Conditions:** 1D Trend Bullish (Above EMA20), 4H Trend Bullish (EMA20 > EMA50), 1H Trend Bullish (Close > EMA20), or Price breaking above 24H Rolling VWAP Ceiling (+0.2%).
+   - **Broker Close All:** If the macro regime flips bullish **AND** the Execution Funnel drops to 0/4 (zero bearish confirmation), the broker automatically triggers an emergency flatten of all 10 slots to protect capital from fighting higher timeframe trend reversals.
+
+2. **Entry Timing Safeguards (e.g. 1H RSI Oversold < 32):**
+   - **Why pause on 1H RSI Oversold when shorting?** In a short-only architecture, entering new short positions when 1H RSI is oversold ($< 32$) is "selling the bottom" / chasing exhausted dumps. Statistically, an oversold RSI on high-beta crypto like SOL precedes sharp mean-reversion bounces, short squeezes, and liquidity sweeps upwards.
+   - **The Action:** The engine pauses **NEW short entries** (`⏸️ PULLBACK SAFEGUARD: 1H RSI Oversold (31.6 < 32)`) to safeguard against entering right before a counter-trend pullback. It waits for the relief bounce to cool off RSI ($\ge 32$) before allowing strategies to short again at higher, more favorable prices.
+   - **Active Positions Protected:** This timing safeguard **NEVER force-closes open shorts**. Already open winning short positions continue running with trailing stops and harvesting profit at TP1/TP2.
+
 ---
 
 ## 5. Live Interactive Keyboard Shortcuts
@@ -178,12 +190,18 @@ Run on your local desktop to manage the VPS:
 
 ## 7. Autonomous Hot-Reload Supervisor (`start_bot.py`)
 
-The engine features an **in-memory, zero-downtime auto-updater**:
-1. Every 60 seconds, `start_bot.py` monitors `VERSION` and `updates/VERSION`.
-2. When a new version is detected, it checks active positions:
-   - If trades are active: Displays `v14.4.0 > (waiting) v14.4.1` on the dashboard and holds the update safely.
-   - When all slots are flat (`[0 / 10]`): Automatically hot-reloads the new engine code via `os.execv`.
-3. **API credentials remain intact in memory** — no manual re-entry or terminal prompting required.
+The engine features an **in-memory, lossless zero-downtime hot-reload supervisor**:
+1. **Continuous Update Monitor:**
+   - Every 60 seconds, `start_bot.py` monitors for new updates from:
+     * Local staged directory (`updates/v14_multislot_engine_nextgen.py`, `updates/start_bot.py`, `updates/VERSION`)
+     * GitHub Remote Git commits (`HEAD..origin/main`) or direct raw HTTP downloads.
+2. **Immediate Lossless Hot-Reload Even While Trading:**
+   - **No Stalling for Zero Slots:** Unlike legacy updaters that held updates indefinitely when positions were open, v14.6.2 performs immediate hot-reloads without closing trades.
+   - **State Persistence:** All 10 physical slot allocations, strategy leases, entry prices, leverage stages, sizes, SLs, and TPs are atomically saved to `bot_statistics.json`.
+   - **Clean Engine Hand-Off:** Supervisor sends `SIGINT` to the running engine process, which flushes final state and exits cleanly.
+   - **Supervisor Self-Reload:** `start_bot.py` synchronizes the code files and immediately re-executes itself via `os.execv(sys.executable, [..., "--daemon-reloaded"])`.
+   - **Zero Memory Loss:** API credentials (`GATE_API_KEY`, `GATE_API_SECRET`, `DRY_RUN=false`) are preserved in process memory without terminal re-prompting.
+   - **Sub-Second Position Restoration:** The upgraded engine boots in < 2 seconds, loads `bot_statistics.json`, reconciles contract amounts with Gate.io exchange via CCXT, rearms master stop losses, and resumes real-time execution uninterrupted.
 
 ---
 

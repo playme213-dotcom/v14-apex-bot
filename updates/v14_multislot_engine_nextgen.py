@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.1"
+ENGINE_VERSION = "v14.6.2"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -615,24 +615,28 @@ class V14MultiSlotPortfolioEngine:
                 vol_5m = df_5m["volume"]
                 self.rolling_vwap_24h = float((tp_5m * vol_5m).sum() / (vol_5m.sum() + 1e-9))
 
-            reasons = []
+            regime_reasons = []
             if not self.d1_valid:
-                reasons.append("1D Trend Bullish/Above EMA20")
+                regime_reasons.append("1D Trend Bullish/Above EMA20")
             if not self.h4_valid:
-                reasons.append("4H Trend Bullish/EMA20>EMA50")
+                regime_reasons.append("4H Trend Bullish/EMA20>EMA50")
             if not self.h1_valid:
-                reasons.append("1H Close > EMA20")
-            if adx_val < 18.0:
-                reasons.append(f"ADX Low ({adx_val:.1f} < 18)")
-            if rsi_val < 32.0:
-                reasons.append(f"1H RSI Oversold ({rsi_val:.1f} < 32)")
-            if self.macro_atr_1h < 0.20:
-                reasons.append(f"ATR Compressed (${self.macro_atr_1h:.2f})")
+                regime_reasons.append("1H Close > EMA20")
             if self.rolling_vwap_24h > 0 and self.current_price > (self.rolling_vwap_24h * 1.002):
-                reasons.append(f"Price > 24H VWAP (${self.rolling_vwap_24h:.2f})")
+                regime_reasons.append(f"Price > 24H VWAP (${self.rolling_vwap_24h:.2f})")
 
-            self.macro_hold_reasons = reasons
-            self.macro_pass = len(reasons) == 0
+            safeguard_reasons = []
+            if rsi_val < 32.0:
+                safeguard_reasons.append(f"1H RSI Oversold ({rsi_val:.1f} < 32) [Pullback Safeguard]")
+            if adx_val < 18.0:
+                safeguard_reasons.append(f"ADX Low ({adx_val:.1f} < 18)")
+            if self.macro_atr_1h < 0.20:
+                safeguard_reasons.append(f"ATR Compressed (${self.macro_atr_1h:.2f})")
+
+            self.macro_regime_invalidation_reasons = regime_reasons
+            self.macro_timing_safeguard_reasons = safeguard_reasons
+            self.macro_hold_reasons = regime_reasons + safeguard_reasons
+            self.macro_pass = len(self.macro_hold_reasons) == 0
         except Exception as e:
             logger.error(f"Error evaluating macro gates: {e}")
             self.macro_pass = False
@@ -667,7 +671,12 @@ class V14MultiSlotPortfolioEngine:
         sys.stdout.write("[2J[H")
         sys.stdout.flush()
         dash_logger.info(f"{C_BOLD}{C_CYAN}=== [SOVEREIGN 10-SLOT DASHBOARD] {time.strftime('%Y-%m-%d %H:%M:%S')} | Version: {self.engine_version}{update_notice}{C_CYAN} | Build Date: {self.file_date_str} ==={C_RESET}")
-        macro_status_str = f"{C_GREEN}🟢 OPEN (1D, 4H, 1H Bearish & VWAP Ceiling OK){C_RESET}" if self.macro_pass else f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
+        if self.macro_pass:
+            macro_status_str = f"{C_GREEN}🟢 OPEN (1D, 4H, 1H Bearish & VWAP Ceiling OK){C_RESET}"
+        elif getattr(self, "macro_timing_safeguard_reasons", []) and not getattr(self, "macro_regime_invalidation_reasons", []):
+            macro_status_str = f"{C_YELLOW}⏸️ PULLBACK SAFEGUARD: {', '.join(self.macro_timing_safeguard_reasons[:2])}{C_RESET}"
+        else:
+            macro_status_str = f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
         vwap_diff_pct = ((self.current_price / self.rolling_vwap_24h - 1.0) * 100.0) if self.rolling_vwap_24h > 0 else 0.0
         vwap_col = C_GREEN if vwap_diff_pct <= 0.2 else C_YELLOW
 
@@ -873,16 +882,19 @@ class V14MultiSlotPortfolioEngine:
 
         # 1b. Check Broker Macro Gate Status & Execution Panel Invalidation Exit
         # User Rule: "broker can call close all base on macro gate status and execution panel"
-        # Condition: Macro Gate is FILTERED (e.g. Bullish Trend Flip or Price > 24H VWAP) AND Execution Panel is 0/4 (no bearish criteria met).
+        # Condition: Macro Gate is in REGIME INVALIDATION (1D/4H/1H Bullish Flip or Price > 24H VWAP Ceiling)
+        # AND Execution Panel is 0/4 (no bearish criteria met).
+        # Note: 1H RSI Oversold is an ENTRY SAFEGUARD against pullbacks, NOT a regime invalidation to close shorts!
         funnel_score = sum([self.funnel_candle_ok, self.funnel_sweep_ok, self.funnel_volume_ok, self.funnel_m15_ok])
-        if (cur_time - latest_entry_time >= 45.0) and (not self.macro_pass) and (funnel_score == 0):
-            reasons_str = ", ".join(self.macro_hold_reasons[:2]) if self.macro_hold_reasons else "Regime Invalidation"
+        has_regime_invalidation = len(getattr(self, "macro_regime_invalidation_reasons", [])) > 0
+        if (cur_time - latest_entry_time >= 45.0) and has_regime_invalidation and (funnel_score == 0):
+            reasons_str = ", ".join(self.macro_regime_invalidation_reasons[:2])
             dash_logger.info("")
             dash_logger.info("**************************************************************************")
-            dash_logger.info(f"🚨 [BROKER CLOSE ALL TRIGGERED] Macro Gate FILTERED ({reasons_str}) & Execution Panel 0/4 (No Bearish Confluence)!")
+            dash_logger.info(f"🚨 [BROKER CLOSE ALL TRIGGERED] Macro Regime Invalidation ({reasons_str}) & Execution Panel 0/4!")
             dash_logger.info(f"   Broker liquidating all {len(occupied_slots)} active slots and flattening broker positions...")
             dash_logger.info("**************************************************************************")
-            await self.close_all_broker_positions(reason="BROKER_MACRO_GATE_FUNNEL_FILTERED")
+            await self.close_all_broker_positions(reason="BROKER_MACRO_REGIME_INVALIDATION")
             return
 
         # 2. Check Each Occupied Slot Independently
