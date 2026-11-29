@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.6.0"
+ENGINE_VERSION = "v14.6.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -67,7 +67,7 @@ DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 SETTLE = os.getenv("SETTLE", "usdt")
 BASE_LEVERAGE = 5.0
-MAX_PORTFOLIO_RISK_PCT = 0.450  # 45.0% Portfolio Sovereign Margin Ceiling (Supports all 10 slots + 95% sweep)
+MAX_PORTFOLIO_RISK_PCT = 1.00  # 100.0% Portfolio Sovereign Margin Ceiling (Supports all 10 slots @ 10% each)
 
 # Colors for Dashboard
 C_RESET = "\033[0m"
@@ -210,19 +210,19 @@ class V14MultiSlotPortfolioEngine:
         # 1. 10 FIXED SOVEREIGN PHYSICAL EXECUTION SLOTS (Holds Budget & Leverage)
         # ----------------------------------------------------------------------
         self.slots: Dict[int, PhysicalSlot] = {
-            # TIER 1 (5x Isolated | 5.0% Margin Budget): Slots 1, 2, 3
-            1: PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.050),
-            2: PhysicalSlot(slot_no=2, tier=1, max_lev=5.0, budget_pct=0.050),
-            3: PhysicalSlot(slot_no=3, tier=1, max_lev=5.0, budget_pct=0.050),
-            # TIER 2 (4x Isolated | 4.0% Margin Budget): Slots 4, 5, 6
-            4: PhysicalSlot(slot_no=4, tier=2, max_lev=4.0, budget_pct=0.040),
-            5: PhysicalSlot(slot_no=5, tier=2, max_lev=4.0, budget_pct=0.040),
-            6: PhysicalSlot(slot_no=6, tier=2, max_lev=4.0, budget_pct=0.040),
-            # TIER 3 (3x Isolated | 3.5% Margin Budget): Slots 7, 8, 9, 10
-            7: PhysicalSlot(slot_no=7, tier=3, max_lev=3.0, budget_pct=0.035),
-            8: PhysicalSlot(slot_no=8, tier=3, max_lev=3.0, budget_pct=0.035),
-            9: PhysicalSlot(slot_no=9, tier=3, max_lev=3.0, budget_pct=0.035),
-            10: PhysicalSlot(slot_no=10, tier=3, max_lev=3.0, budget_pct=0.035),
+            # TIER 1 (5x Isolated | 10.0% Margin Budget): Slots 1, 2, 3
+            1: PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.100),
+            2: PhysicalSlot(slot_no=2, tier=1, max_lev=5.0, budget_pct=0.100),
+            3: PhysicalSlot(slot_no=3, tier=1, max_lev=5.0, budget_pct=0.100),
+            # TIER 2 (4x Isolated | 10.0% Margin Budget): Slots 4, 5, 6
+            4: PhysicalSlot(slot_no=4, tier=2, max_lev=4.0, budget_pct=0.100),
+            5: PhysicalSlot(slot_no=5, tier=2, max_lev=4.0, budget_pct=0.100),
+            6: PhysicalSlot(slot_no=6, tier=2, max_lev=4.0, budget_pct=0.100),
+            # TIER 3 (3x Isolated | 10.0% Margin Budget): Slots 7, 8, 9, 10
+            7: PhysicalSlot(slot_no=7, tier=3, max_lev=3.0, budget_pct=0.100),
+            8: PhysicalSlot(slot_no=8, tier=3, max_lev=3.0, budget_pct=0.100),
+            9: PhysicalSlot(slot_no=9, tier=3, max_lev=3.0, budget_pct=0.100),
+            10: PhysicalSlot(slot_no=10, tier=3, max_lev=3.0, budget_pct=0.100),
         }
 
         # ----------------------------------------------------------------------
@@ -388,9 +388,9 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"🚀 V14 APEX MULTI-SLOT ENGINE ({self.engine_version}) LOADED!")
         dash_logger.info("   ARCHITECTURE: 10 Sovereign Sovereign Physical Slots (Fixed Budget & Leverage)")
         dash_logger.info(f"   POOL: {len(self.strategy_pool)} Elite Audited Strategies Leased on FCFS Strike")
-        dash_logger.info("   TIER 1 (Slots 1-3):  5.0x Isolated | 5.0% Fixed Margin Budget Share")
-        dash_logger.info("   TIER 2 (Slots 4-6):  4.0x Isolated | 4.0% Fixed Margin Budget Share")
-        dash_logger.info("   TIER 3 (Slots 7-10): 3.0x Isolated | 3.5% Fixed Margin Budget Share")
+        dash_logger.info("   TIER 1 (Slots 1-3):  5.0x Isolated | 10.0% Fixed Margin Budget Share")
+        dash_logger.info("   TIER 2 (Slots 4-6):  4.0x Isolated | 10.0% Fixed Margin Budget Share")
+        dash_logger.info("   TIER 3 (Slots 7-10): 3.0x Isolated | 10.0% Fixed Margin Budget Share")
         dash_logger.info("==========================================================================")
 
         # Ensure leverage and isolated margin on broker
@@ -694,7 +694,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Broker Master Position
         total_sol_contracts = round(sum(s.size for s in occupied_slots), 2)
-        total_used_margin = sum((s.size * s.entry_price) / s.max_lev for s in occupied_slots)
+        total_used_margin = sum((s.size * s.entry_price) / (1.0 if s.scale_stage == 1 else s.max_lev) for s in occupied_slots)
         avg_entry_price = (sum(s.entry_price * s.size for s in occupied_slots) / (total_sol_contracts + 1e-9)) if total_sol_contracts > 0 else 0.0
         upnl_usd = (avg_entry_price - self.current_price) * total_sol_contracts if total_sol_contracts > 0 else 0.0
         upnl_pct = (upnl_usd / (self.account_equity + 1e-9)) * 100.0
@@ -729,11 +729,12 @@ class V14MultiSlotPortfolioEngine:
                 strat = self.strategy_pool[s.active_strat_key]
                 elapsed = (now - s.entry_time) / 60.0
                 unrealized = (s.entry_price - self.current_price) * s.size
-                pnl_pct = ((s.entry_price - self.current_price) / s.entry_price) * s.max_lev * 100.0
+                effective_slot_lev = 1.0 if s.scale_stage == 1 else s.max_lev
+                pnl_pct = ((s.entry_price - self.current_price) / s.entry_price) * effective_slot_lev * 100.0
                 r_mult = (s.entry_price - self.current_price) / (s.sl_dist + 1e-9)
                 item_pnl_col = C_GREEN if unrealized >= 0 else C_RED
                 stage_str = f"{C_CYAN}1x PROBE{C_RESET}" if s.scale_stage == 1 else f"{C_BOLD}{C_MAGENTA}{s.max_lev:.0f}x FULL{C_RESET}"
-                investor_margin = (s.size * s.entry_price) / s.max_lev
+                investor_margin = (s.size * s.entry_price) / effective_slot_lev
                 margin_pct = (investor_margin / (self.account_equity + 1e-9)) * 100.0
                 tp1_status = f"{C_GREEN}HIT{C_RESET}" if s.tp1_hit else f"${s.tp1_price:.2f}"
 
@@ -1513,17 +1514,15 @@ class V14MultiSlotPortfolioEngine:
         if len(peer_occupied) == 9:
             remaining_margin = max(0.0, self.free_margin)
             if remaining_margin <= 0 or remaining_margin >= self.account_equity:
-                used_margin = sum((s.size * s.entry_price) / s.max_lev for s in peer_occupied)
+                used_margin = sum((s.size * s.entry_price) / (1.0 if s.scale_stage == 1 else s.max_lev) for s in peer_occupied)
                 remaining_margin = max(1.0, self.account_equity - used_margin)
             allocated_margin = round(remaining_margin * 0.95, 2)
         else:
             allocated_margin = round(self.account_equity * slot.budget_pct, 2)
 
-        max_safe_notional = allocated_margin * slot.max_lev * 0.90
-        risk_dollars = allocated_margin * 0.035
-        risk_based_qty = risk_dollars / (slot.sl_dist + 1e-9)
-        max_notional_qty = max_safe_notional / current_price
-        full_target_qty = round(min(risk_based_qty, max_notional_qty), 2)
+        usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
+        full_target_notional = round(usable_margin * slot.max_lev, 2)
+        full_target_qty = max(0.01, round(full_target_notional / (current_price + 1e-9), 2))
 
         additional_qty = round(full_target_qty - slot.size, 2)
         if additional_qty <= 0:
@@ -1572,7 +1571,7 @@ class V14MultiSlotPortfolioEngine:
         if is_10th_slot:
             remaining_margin = max(0.0, self.free_margin)
             if remaining_margin <= 0 or remaining_margin >= self.account_equity:
-                used_margin = sum((s.size * s.entry_price) / s.max_lev for s in self.slots.values() if s.occupied)
+                used_margin = sum((s.size * s.entry_price) / (1.0 if s.scale_stage == 1 else s.max_lev) for s in self.slots.values() if s.occupied)
                 remaining_margin = max(1.0, self.account_equity - used_margin)
             allocated_margin = round(remaining_margin * 0.95, 2)
             budget_share = allocated_margin / (self.account_equity + 1e-9)
@@ -1590,7 +1589,7 @@ class V14MultiSlotPortfolioEngine:
 
         # 2-Stage Sizing (User Rule):
         # Strict 4-4 can trigger full leverage (if not above 90 and not below 50: [50, 90]).
-        # Relaxed can trigger 1x probe only.
+        # Relaxed can trigger 1x probe only. Real 1x margin sizing (100% of slot budget).
         if is_strict and (50.0 <= strat.proximity_pct <= 90.0):
             effective_lev = slot.max_lev
             stage_num = 2
@@ -1598,7 +1597,7 @@ class V14MultiSlotPortfolioEngine:
         else:
             effective_lev = 1.0
             stage_num = 1
-            stage_name = "Stage 1 (1x Probe Only)"
+            stage_name = "Stage 1 (1x Real Sizing)"
 
         # Available margin safety check: Never exceed real free margin on exchange
         if not self.dry_run and self.free_margin < 2.0:
@@ -1606,11 +1605,8 @@ class V14MultiSlotPortfolioEngine:
             return
 
         usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
-        max_safe_notional = usable_margin * effective_lev * 0.90
-        risk_dollars = usable_margin * 0.035
-        risk_based_qty = risk_dollars / safe_sl_dist
-        max_notional_qty = max_safe_notional / current_price
-        target_qty = round(min(risk_based_qty, max_notional_qty), 2)
+        target_notional = round(usable_margin * effective_lev, 2)
+        target_qty = max(0.01, round(target_notional / (current_price + 1e-9), 2))
 
         if target_qty <= 0:
             return

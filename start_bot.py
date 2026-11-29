@@ -308,33 +308,24 @@ class BotSupervisor:
                             except Exception:
                                 pass
 
-                # If an update is pending, check if it is safe to hot-reload
+                # If an update is pending, perform immediate lossless hot-reload
                 if pending_update:
                     active_positions = read_active_positions_count()
-                    if active_positions > 0:
-                        log_daemon(
-                            f"⏳ [SAFE UPDATE HOLD] Active Slots: [{active_positions} / 10]. "
-                            f"Waiting for open trades to hit TP/close before hot-reloading..."
-                        )
-                    else:
-                        log_daemon("🛡️ [ZERO RISK WINDOW] All slots are FLAT (0 active positions). Initiating safe hot-reload...")
-                        # 1. Stop engine cleanly
-                        self.stop_engine_process()
-                        # 2. Apply updates from source
-                        self.apply_update(pending_update)
-                        pending_update = None
-                        # 3. Check if start_bot.py itself was upgraded during the update
-                        log_daemon("Checking if supervisor itself was updated...")
-                        # If start_bot.py was modified, re-exec self with existing environment variables
-                        try:
-                            # Re-execute Python process image cleanly preserving environment (API keys & dry-run)
-                            log_daemon("🔄 Restarting supervisor daemon to load new start_bot code...")
-                            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--daemon-reloaded"])
-                        except Exception as e:
-                            log_daemon(f"Direct execv failed ({e}), starting engine directly...")
-                            time.sleep(2)
-                            self.start_engine_process()
-                            log_daemon("✨ Hot-reload complete! Bot is now running the upgraded engine.")
+                    log_daemon(f"🚀 [LOSSLESS HOT-RELOAD] Update from {pending_update} detected! Active Slots: [{active_positions} / 10]. Performing hot-reload...")
+                    # 1. Stop engine cleanly (engine flushes active slots to bot_statistics.json)
+                    self.stop_engine_process()
+                    # 2. Apply updates from source
+                    self.apply_update(pending_update)
+                    pending_update = None
+                    # 3. Seamlessly re-exec supervisor daemon to load new start_bot code and launch upgraded engine
+                    try:
+                        log_daemon("🔄 Restarting supervisor daemon to load new start_bot code...")
+                        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--daemon-reloaded"])
+                    except Exception as e:
+                        log_daemon(f"Direct execv failed ({e}), starting engine directly...")
+                        time.sleep(2)
+                        self.start_engine_process()
+                        log_daemon("✨ Hot-reload complete! Bot is now running the upgraded engine.")
 
             except KeyboardInterrupt:
                 log_daemon("Supervisor received shutdown signal (Ctrl+C). Terminating engine...")
