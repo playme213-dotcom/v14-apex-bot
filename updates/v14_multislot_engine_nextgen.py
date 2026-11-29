@@ -1,7 +1,7 @@
 """
 V14 APEX MULTI-SLOT PORTFOLIO ENGINE (REAL-TIME CONCURRENT PRODUCTION)
 ================================================================================
-RELEASE: v14.5.0 (22 AUDITED STRATEGIES EXPANSION | SOVEREIGN MULTI-SLOT POOL)
+RELEASE: v14.5.1 (STRICT 4-4 FULL LEVERAGE & RELAXED 1x PROBE SCALE-IN ARCHITECTURE)
 ================================================================================
 Architecture Principles:
 1. FIXED SOVEREIGN PHYSICAL SLOTS (1 to 10):
@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.5.0"
+ENGINE_VERSION = "v14.5.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -280,6 +280,8 @@ class V14MultiSlotPortfolioEngine:
         self.funnel_sweep_ok = False
         self.funnel_volume_ok = False
         self.funnel_m15_ok = False
+        self.funnel_pass_strict = False
+        self.funnel_pass_relaxed = False
         self.total_realized_pnl = 0.0
         self.total_closed_trades = 0
         self.total_win_trades = 0
@@ -621,7 +623,14 @@ class V14MultiSlotPortfolioEngine:
         s_sym = f"{C_GREEN}🟢 Swept 60m High{C_RESET}" if self.funnel_sweep_ok else f"{C_GRAY}⚪ 60m Pullback Sweep{C_RESET}"
         v_sym = f"{C_GREEN}🟢 1m Vol Active{C_RESET}" if self.funnel_volume_ok else f"{C_GRAY}⚪ 1m Vol Confirm{C_RESET}"
         f_sym = f"{C_GREEN}🟢 15m Flow Outflow{C_RESET}" if self.funnel_m15_ok else f"{C_GRAY}⚪ 15m Flow CMF/BB{C_RESET}"
-        dash_logger.info(f"Execution Funnel: {c_sym} | {s_sym} | {v_sym} | {f_sym}")
+        funnel_score = sum([self.funnel_candle_ok, self.funnel_sweep_ok, self.funnel_volume_ok, self.funnel_m15_ok])
+        if funnel_score == 4:
+            funnel_tag = f" [{C_GREEN}4/4 STRICT FULL LEV{C_RESET}]"
+        elif funnel_score >= 2:
+            funnel_tag = f" [{C_CYAN}{funnel_score}/4 RELAXED 1x PROBE{C_RESET}]"
+        else:
+            funnel_tag = f" [{C_GRAY}{funnel_score}/4 PAUSED{C_RESET}]"
+        dash_logger.info(f"Execution Funnel{funnel_tag}: {c_sym} | {s_sym} | {v_sym} | {f_sym}")
 
         # Live Realized PnL & Cumulative WR
         bot_wr_str = f"{(self.total_win_trades / self.total_closed_trades * 100.0):.1f}%" if self.total_closed_trades > 0 else "0.0%"
@@ -977,8 +986,11 @@ class V14MultiSlotPortfolioEngine:
         m15_cmf_ok = bool(cmf_15m.iloc[-2] <= 0.08)
         self.funnel_m15_ok = bool(m15_pct_b_ok and m15_cmf_ok)
 
-        # Unified Institutional Funnel Gate
-        funnel_pass = bool(self.funnel_candle_ok and self.funnel_sweep_ok and self.funnel_volume_ok and self.funnel_m15_ok)
+        # Unified Institutional Funnel Gate: Strict (4/4) vs Relaxed (>= 2/4)
+        funnel_score = sum([self.funnel_candle_ok, self.funnel_sweep_ok, self.funnel_volume_ok, self.funnel_m15_ok])
+        self.funnel_pass_strict = bool(funnel_score == 4)
+        self.funnel_pass_relaxed = bool(funnel_score >= 2)
+        funnel_pass = bool(self.funnel_pass_strict or self.funnel_pass_relaxed)
 
         # -------------------------------------------------------------
         # 3. 1m MICROSTRUCTURE & 4H AVWAP (GLOBAL_CVD & APEX_CONF)
@@ -1286,17 +1298,15 @@ class V14MultiSlotPortfolioEngine:
         anchor_high = max(lookback_high, bar_high) if not pd.isna(lookback_high) else recent_15m_high
 
         # 1. Check Scale-In for Stage 1 Probes across active slots
+        # Mandatory Rule: "only if it pass strict allow full if not above 90 and not below 50"
         for s in self.slots.values():
             if s.occupied and s.scale_stage == 1 and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]
-                unrealized_dist = s.entry_price - current_price
-                current_r = unrealized_dist / (s.sl_dist + 1e-9)
-                momentum_confirmed = (50.0 <= strat.proximity_pct <= 95.0)
-                fast_spike_runner = (current_r >= 0.40 and current_price < s.entry_price)
-                if momentum_confirmed or fast_spike_runner:
+                if self.funnel_pass_strict and (50.0 <= strat.proximity_pct <= 90.0):
+                    dash_logger.info(f"🚀 [SCALE-IN TRIGGERED: SLOT-{s.slot_no:02d} | {strat.key}] Strict 4-4 confirmed & Proximity +{strat.proximity_pct:.0f}% in [50%, 90%]. Upgrading from 1x Probe to Full {s.max_lev:.0f}x Leverage!")
                     asyncio.create_task(self.scale_in_slot(s.slot_no, current_price, anchor_high))
 
-        # 2. Collect Valid Strategy Triggers (Institutuional Backtest Funnel Guarded)
+        # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
         triggers = []
         # Microstructure Round-Number sweeps (self-contained order-book sweeps)
         if not self.strategy_pool["OBI_ROUND_25"].in_position and sig_obi_25:
@@ -1304,8 +1314,8 @@ class V14MultiSlotPortfolioEngine:
         if not self.strategy_pool["OBI_ROUND_1"].in_position and sig_obi_1:
             triggers.append("OBI_ROUND_1")
 
-        # All other strategies REQUIRE funnel_pass (anti-chop institutional filter)
-        if funnel_pass:
+        # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4) passes
+        if self.funnel_pass_strict or self.funnel_pass_relaxed:
             # === Tier 1 Snipers (5x Dedicated Leverage | 5.0% Budget) ===
             if not self.strategy_pool["CVD_ACCEL_SNIPER"].in_position and sig_cvd_accel:
                 triggers.append("CVD_ACCEL_SNIPER")
@@ -1396,8 +1406,9 @@ class V14MultiSlotPortfolioEngine:
                     target_slot = free_slots[0]
 
             if target_slot:
-                dash_logger.info(f"🎯 [SOVEREIGN DISPATCH] Leasing [SLOT-{target_slot.slot_no:02d} | T{target_slot.tier} {target_slot.max_lev:.0f}x] to Strategy [{chosen_strat_key}] (Weight: {chosen_strat.weight}, 1Y WR: {chosen_strat.win_rate}%).")
-                asyncio.create_task(self.allocate_and_enter(target_slot.slot_no, chosen_strat_key, current_price, anchor_high))
+                funnel_mode_str = "STRICT 4-4 (Full Lev Eligible)" if self.funnel_pass_strict else "RELAXED (1x Probe Only)"
+                dash_logger.info(f"🎯 [SOVEREIGN DISPATCH: {funnel_mode_str}] Leasing [SLOT-{target_slot.slot_no:02d} | T{target_slot.tier} {target_slot.max_lev:.0f}x] to Strategy [{chosen_strat_key}] (Weight: {chosen_strat.weight}, 1Y WR: {chosen_strat.win_rate}%).")
+                asyncio.create_task(self.allocate_and_enter(target_slot.slot_no, chosen_strat_key, current_price, anchor_high, is_strict=self.funnel_pass_strict))
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
 
@@ -1408,6 +1419,15 @@ class V14MultiSlotPortfolioEngine:
             return
 
         strat = self.strategy_pool[slot.active_strat_key]
+
+        # Enforce Rule: "only if it pass strict allow full if not above 90 and not below 50"
+        if not self.funnel_pass_strict:
+            dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Waiting for Strict 4-4 Funnel confirmation.")
+            return
+        if not (50.0 <= strat.proximity_pct <= 90.0):
+            dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Proximity ({strat.proximity_pct:+.1f}%) outside [50%, 90%].")
+            return
+
         now = time.time()
 
         # 10th Slot 95% Margin Sweep Rule
@@ -1453,7 +1473,7 @@ class V14MultiSlotPortfolioEngine:
         slot.tp2_price = round(slot.entry_price - (strat.tp2_r * slot.sl_dist), 2)
         await self.rearm_exchange_master_stop_loss()
 
-    async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float, lookback_high: float):
+    async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float, lookback_high: float, is_strict: bool = False):
         """Leases physical slot to strategy, setting isolated position size by slot's budget & leverage."""
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
@@ -1489,15 +1509,17 @@ class V14MultiSlotPortfolioEngine:
         safe_sl_dist = round(min(raw_sl_dist, 3.0 * self.macro_atr_1h), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
 
-        # 2-Stage Sizing: 1x Probe (prox < 50%) vs Full Leverage (prox >= 50%)
-        if strat.proximity_pct < 50.0:
-            effective_lev = 1.0
-            stage_num = 1
-            stage_name = "Stage 1 (1x Probe)"
-        else:
+        # 2-Stage Sizing (User Rule):
+        # Strict 4-4 can trigger full leverage (if not above 90 and not below 50: [50, 90]).
+        # Relaxed can trigger 1x probe only.
+        if is_strict and (50.0 <= strat.proximity_pct <= 90.0):
             effective_lev = slot.max_lev
             stage_num = 2
-            stage_name = f"Stage 2 ({slot.max_lev:.0f}x Full Conviction)"
+            stage_name = f"Stage 2 ({slot.max_lev:.0f}x Full Dedicated Leverage)"
+        else:
+            effective_lev = 1.0
+            stage_num = 1
+            stage_name = "Stage 1 (1x Probe Only)"
 
         # Available margin safety check: Never exceed real free margin on exchange
         if not self.dry_run and self.free_margin < 2.0:

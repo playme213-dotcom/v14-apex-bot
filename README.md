@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.5.0-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.5.1-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -100,9 +100,9 @@ Every strategy is mapped 1:1 to an authoritative benchmark test file in [`testfi
 
 ---
 
-## 4. 6-Layer Institutional Anti-Chop Execution Funnel
+## 4. 6-Layer Institutional Anti-Chop Execution Funnel (Strict 4/4 vs Relaxed 1x Probe)
 
-To reproduce benchmark win rates and eliminate false entries in live trading, every signal (excluding standalone microstructure orderbook sweeps `OBI_ROUND`) must pass through the **6-Layer Execution Funnel**:
+To reproduce benchmark win rates and eliminate false entries in live trading, every signal (excluding standalone microstructure orderbook sweeps `OBI_ROUND`) passes through the **6-Layer Execution Funnel**:
 
 1. **Closed Candle Validation (`.iloc[-2]`):** All indicator signals are computed exclusively on completed bars to eliminate intra-tick false alarms and repainting bias.
 2. **HTF Macro Trend Gate:** 1D EMA20 slope must be downward or flat ($\le +0.05\%$), 4H EMAs in bearish distribution, and 1H market structure bearish.
@@ -110,6 +110,14 @@ To reproduce benchmark win rates and eliminate false entries in live trading, ev
 4. **60m Liquidity Pullback Sweep:** Bar High must test within $0.8\%$ of the rolling 60-minute peak ($\text{High} \ge 60\text{m Peak} \times 0.992$).
 5. **1m Candlestick Rejection Geometry:** Requires a confirmed upper rejection wick ($\ge 1.05\times$ candle body) OR bearish engulfing ($> 55\%$ candle range), backed by volume expansion ($\ge 85\%$ of 20MA).
 6. **15m Intermediate Flow Confluence:** Bollinger %B $\le 0.95$ and Chaikin Money Flow (CMF 20) $\le +0.08$.
+
+### Execution Funnel Modes & 2-Stage Leverage Law
+- **Strict 4-of-4 Confluence (`4/4 STRICT FULL LEV`):** All 4 layers (Candle Shape, 60m Sweep, 1m Volume, 15m Flow) confirmed green.
+  - Triggers **Full Dedicated Leverage** directly ($5\times$ T1, $4\times$ T2, $3\times$ T3) if strategy proximity is in the strike zone ($50\% \le \text{Proximity} \le 90\%$).
+- **Relaxed Confluence (`RELAXED 1x PROBE`):** $\ge 2$ of the 4 conditions green.
+  - Triggers **Stage 1 (1x Probe Only)** unleveraged scout position.
+- **Scale-In to Full Leverage Mandate:**
+  - An active 1x Probe position is allowed to scale to **Full Dedicated Leverage** **ONLY IF** it subsequently passes the **Strict 4-of-4 Funnel** **AND** the strategy proximity is **not above 90% and not below 50%** ($50\% \le \text{Proximity} \le 90\%$).
 
 ---
 
