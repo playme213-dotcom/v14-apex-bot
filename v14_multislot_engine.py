@@ -1181,8 +1181,14 @@ class V14MultiSlotPortfolioEngine:
             stage_num = 2
             stage_name = f"Stage 2 ({slot.max_lev:.0f}x Full Conviction)"
 
-        max_safe_notional = allocated_margin * effective_lev * 0.90
-        risk_dollars = allocated_margin * 0.035
+        # Available margin safety check: Never exceed real free margin on exchange
+        if not self.dry_run and self.free_margin < 2.0:
+            dash_logger.info(f"⏸️ [INSUFFICIENT FREE MARGIN] Free margin on exchange (${self.free_margin:.2f}) < $2.00 buffer. Holding [{strat_key}] for open trades to exit/TP.")
+            return
+
+        usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
+        max_safe_notional = usable_margin * effective_lev * 0.90
+        risk_dollars = usable_margin * 0.035
         risk_based_qty = risk_dollars / safe_sl_dist
         max_notional_qty = max_safe_notional / current_price
         target_qty = round(min(risk_based_qty, max_notional_qty), 2)
