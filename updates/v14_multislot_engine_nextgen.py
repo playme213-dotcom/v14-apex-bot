@@ -56,7 +56,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.7.1"
+ENGINE_VERSION = "v14.7.2"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -873,23 +873,6 @@ class V14MultiSlotPortfolioEngine:
             for s in list(occupied_slots):
                 await self.close_slot(s, reason="MASTER_SL")
             await self.rearm_exchange_master_stop_loss()
-            return
-
-        # 1b. Check Broker Macro Gate Status & Execution Panel Invalidation Exit
-        # User Rule: "broker can call close all base on macro gate status and execution panel"
-        # Condition: Macro Gate is in REGIME INVALIDATION (1D/4H/1H Bullish Flip or Price > 24H VWAP Ceiling)
-        # AND Execution Panel is 0/4 (no bearish criteria met).
-        # Note: 1H RSI Oversold is an ENTRY SAFEGUARD against pullbacks, NOT a regime invalidation to close shorts!
-        funnel_score = sum([self.funnel_candle_ok, self.funnel_sweep_ok, self.funnel_volume_ok, self.funnel_m15_ok])
-        has_regime_invalidation = len(getattr(self, "macro_regime_invalidation_reasons", [])) > 0
-        if (cur_time - latest_entry_time >= 45.0) and has_regime_invalidation and (funnel_score == 0):
-            reasons_str = ", ".join(self.macro_regime_invalidation_reasons[:2])
-            dash_logger.info("")
-            dash_logger.info("**************************************************************************")
-            dash_logger.info(f"🚨 [BROKER CLOSE ALL TRIGGERED] Macro Regime Invalidation ({reasons_str}) & Execution Panel 0/4!")
-            dash_logger.info(f"   Broker liquidating all {len(occupied_slots)} active slots and flattening broker positions...")
-            dash_logger.info("**************************************************************************")
-            await self.close_all_broker_positions(reason="BROKER_MACRO_REGIME_INVALIDATION")
             return
 
         # 2. Check Each Occupied Slot Independently
@@ -1718,7 +1701,7 @@ class V14MultiSlotPortfolioEngine:
                         live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
                         if live_contracts > 0:
                             dash_logger.info(f"🧹 [BROKER FLATTEN] Market closing {live_contracts} residual contracts on Gate.io...")
-                            await self.exchange.create_order(self.market, "market", "buy", round(live_contracts, 2), params={"reduceOnly": True})
+                            await self.exchange.create_order(self.market, "market", "buy", round(live_contracts, 1), params={"reduceOnly": True})
             except Exception as e:
                 logger.error(f"Error flattening broker contracts: {e}")
 
