@@ -1,7 +1,7 @@
 """
 V14 APEX MULTI-SLOT PORTFOLIO ENGINE (REAL-TIME CONCURRENT PRODUCTION)
 ================================================================================
-RELEASE: v14.3.3 | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
+RELEASE: v14.3.4 | SOVEREIGN DECOUPLED SLOT BUDGET & LEVERAGE ARCHITECTURE
 ================================================================================
 Architecture Principles:
 1. FIXED SOVEREIGN PHYSICAL SLOTS (1 to 10):
@@ -41,13 +41,20 @@ import numpy as np
 import pandas as pd
 import ccxt.pro as ccxtpro
 import ccxt
+import socket
+try:
+    import termios
+    import tty
+except ImportError:
+    termios = None
+    tty = None
 try:
     from dotenv import load_dotenv
     # load_dotenv()
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.3.3"
+ENGINE_VERSION = "v14.3.4"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -259,6 +266,11 @@ class V14MultiSlotPortfolioEngine:
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
         
+        # Manual Shortcut & IPC Control Setup
+        self.sock_path = "/tmp/v14_engine.sock"
+        self.cmd_server = None
+        self.orig_term_attr = None
+        
         try:
             self.file_path = os.path.abspath(__file__)
             mtime = os.path.getmtime(self.file_path)
@@ -337,6 +349,18 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info(f"🔧 Leverage calibrated to {self.base_leverage}x on Gate.io.")
             except Exception as e:
                 logger.warning(f"Could not calibrate leverage via API: {e}")
+
+        # Initialize Unix Socket Server for external control / tmux shortcuts
+        if os.path.exists(self.sock_path):
+            try:
+                os.remove(self.sock_path)
+            except Exception:
+                pass
+        try:
+            self.cmd_server = await asyncio.start_unix_server(self.handle_socket_client, path=self.sock_path)
+            dash_logger.info(f"🔌 [CONTROL IPC] Active on {self.sock_path}")
+        except Exception as e:
+            logger.warning(f"Could not bind control socket {self.sock_path}: {e}")
 
         await self.cleanup_all_exchange_triggers()
         await self.sync_existing_positions_on_startup()
@@ -581,6 +605,8 @@ class V14MultiSlotPortfolioEngine:
             q_strats = [item['strat'] for item in self.waiting_queue]
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
+        dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}Ctrl+Shift+[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}Ctrl+Shift+Backspace{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
@@ -1235,42 +1261,271 @@ class V14MultiSlotPortfolioEngine:
         strat.current_slot_no = slot.slot_no
         await self.rearm_exchange_master_stop_loss()
 
+    async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        """Handles incoming IPC control commands from cmd_close.py / tmux shortcuts."""
+        try:
+            line = await asyncio.wait_for(reader.readline(), timeout=3.0)
+            if line:
+                action_data = json.loads(line.decode("utf-8").strip())
+                resp = await self.process_control_action(action_data)
+                writer.write(json.dumps(resp).encode("utf-8") + b"\n")
+                await writer.drain()
+        except Exception as e:
+            logger.error(f"Error handling control socket client: {e}")
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def process_control_action(self, action_data: dict) -> dict:
+        """Executes manual trade close actions (slot 1-10 or full broker flatten)."""
+        action = action_data.get("action")
+        if action == "close_slot":
+            slot_no = action_data.get("slot")
+            if slot_no not in self.slots:
+                return {"status": "error", "message": f"Slot {slot_no} does not exist (valid 1-10)"}
+            slot = self.slots[slot_no]
+            if not slot.occupied or not slot.active_strat_key:
+                dash_logger.info(f"ℹ️  [SHORTCUT] Slot {slot_no} is already empty / STANDBY LIQUID.")
+                return {"status": "noop", "message": f"Slot {slot_no} is already empty"}
+            strat_key = slot.active_strat_key
+            dash_logger.info(f"⌨️  [SHORTCUT TRIGGERED] Closing [SLOT-{slot_no:02d} | {strat_key}] via shortcut...")
+            await self.close_slot(slot, reason=f"SHORTCUT_CLOSE_SLOT_{slot_no}")
+            await self.rearm_exchange_master_stop_loss()
+            return {"status": "ok", "message": f"Slot {slot_no} ({strat_key}) closed successfully"}
+
+        elif action == "close_broker":
+            dash_logger.info("🚨 [SHORTCUT TRIGGERED] Closing ALL slots & broker positions via shortcut...")
+            await self.close_all_broker_positions(reason="SHORTCUT_BROKER_CLOSE")
+            return {"status": "ok", "message": "All slots and broker positions closed successfully"}
+
+        return {"status": "error", "message": f"Unknown action {action}"}
+
+    async def close_all_broker_positions(self, reason: str = "MANUAL_BROKER_CLOSE"):
+        """Liquidates all active slots and eliminates any open broker contracts on Gate.io."""
+        dash_logger.info("")
+        dash_logger.info("**************************************************************************")
+        dash_logger.info("🛑 [EMERGENCY CLOSE ALL] Closing all active slots and broker positions...")
+        dash_logger.info("**************************************************************************")
+
+        # 1. Close all occupied physical slots
+        occupied_slots = [s for s in self.slots.values() if s.occupied]
+        for s in occupied_slots:
+            try:
+                await self.close_slot(s, reason=reason)
+            except Exception as e:
+                logger.error(f"Error closing slot {s.slot_no}: {e}")
+
+        # 2. Check for any remaining broker contracts (dust / manual / orphan)
+        if not self.dry_run:
+            try:
+                live_positions = await self.exchange.fetch_positions([self.market])
+                for p in live_positions:
+                    if p.get("symbol") == self.market:
+                        live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
+                        if live_contracts > 0:
+                            dash_logger.info(f"🧹 [BROKER FLATTEN] Market closing {live_contracts} residual contracts on Gate.io...")
+                            await self.exchange.create_order(self.market, "market", "buy", round(live_contracts, 2), params={"reduceOnly": True})
+            except Exception as e:
+                logger.error(f"Error flattening broker contracts: {e}")
+
+            # 3. Cancel any pending conditional/master stop orders
+            try:
+                if self.master_stop_order_id:
+                    await self.exchange.cancel_order(self.master_stop_order_id, self.market)
+                await self.exchange.cancel_all_orders(self.market)
+            except Exception as e:
+                logger.warning(f"Error cancelling orders during broker close: {e}")
+
+        self.master_stop_order_id = None
+        self.master_stop_price = 0.0
+        self.save_statistics()
+        dash_logger.info("✅ [EMERGENCY CLOSE ALL] All slots & broker positions successfully closed!")
+
+    async def check_cmd_file_queue(self):
+        """Polls file-based command queue for CLI / external triggers."""
+        cmd_file = "/root/v14-bot/cmd_trigger.txt"
+        if not os.path.exists(cmd_file):
+            return
+        try:
+            with open(cmd_file, "r") as f:
+                lines = f.readlines()
+            os.remove(cmd_file)
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                    await self.process_control_action(data)
+                except Exception:
+                    parts = line.lower().split()
+                    if len(parts) >= 2 and parts[0] == "close":
+                        if parts[1] == "broker":
+                            await self.process_control_action({"action": "close_broker"})
+                        elif parts[1].isdigit():
+                            await self.process_control_action({"action": "close_slot", "slot": int(parts[1])})
+        except Exception as e:
+            logger.error(f"Error checking command file queue: {e}")
+
+    def setup_stdin_listener(self):
+        """Sets up non-blocking terminal keyboard listener for Ctrl+Shift shortcuts."""
+        if not sys.stdin.isatty() or termios is None or tty is None:
+            return
+        try:
+            fd = sys.stdin.fileno()
+            self.orig_term_attr = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+            loop = asyncio.get_running_loop()
+            loop.add_reader(fd, self.on_stdin_data)
+            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening for Ctrl+Shift+1..0 / Backspace on stdin.")
+        except Exception as e:
+            logger.warning(f"Could not initialize raw stdin listener: {e}")
+
+    def cleanup_stdin_listener(self):
+        """Restores normal terminal canonical mode on exit."""
+        if self.orig_term_attr is not None and termios is not None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.remove_reader(sys.stdin.fileno())
+            except Exception:
+                pass
+            try:
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self.orig_term_attr)
+                self.orig_term_attr = None
+            except Exception:
+                pass
+
+    def on_stdin_data(self):
+        """Callback when raw key bytes arrive on stdin."""
+        try:
+            raw_bytes = os.read(sys.stdin.fileno(), 1024)
+            if not raw_bytes:
+                return
+
+            # Map of CSI u and xterm modifyOtherKeys escape sequences
+            CSI_MAP = {
+                b"[49;6u": ("close_slot", 1),
+                b"[50;6u": ("close_slot", 2),
+                b"[51;6u": ("close_slot", 3),
+                b"[52;6u": ("close_slot", 4),
+                b"[53;6u": ("close_slot", 5),
+                b"[54;6u": ("close_slot", 6),
+                b"[55;6u": ("close_slot", 7),
+                b"[56;6u": ("close_slot", 8),
+                b"[57;6u": ("close_slot", 9),
+                b"[48;6u": ("close_slot", 10),
+                b"[127;6u": ("close_broker", None),
+                b"[8;6u": ("close_broker", None),
+                b"[27;6;49~": ("close_slot", 1),
+                b"[27;6;50~": ("close_slot", 2),
+                b"[27;6;51~": ("close_slot", 3),
+                b"[27;6;52~": ("close_slot", 4),
+                b"[27;6;53~": ("close_slot", 5),
+                b"[27;6;54~": ("close_slot", 6),
+                b"[27;6;55~": ("close_slot", 7),
+                b"[27;6;56~": ("close_slot", 8),
+                b"[27;6;57~": ("close_slot", 9),
+                b"[27;6;48~": ("close_slot", 10),
+                b"[27;6;127~": ("close_broker", None),
+                b"[27;6;8~": ("close_broker", None),
+                b"[127;5u": ("close_broker", None),
+                b"[8;5u": ("close_broker", None),
+                b"": ("close_broker", None),
+                b"": ("close_broker", None),
+                b"": ("close_broker", None),
+            }
+
+            for seq, (act, target) in CSI_MAP.items():
+                if seq in raw_bytes:
+                    if act == "close_slot":
+                        asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": target}))
+                    else:
+                        asyncio.create_task(self.process_control_action({"action": "close_broker"}))
+                    return
+
+            # Shifted number symbols fallback (! to ), Shift+1..Shift+0
+            SHIFT_MAP = {
+                b"!": 1, b"@": 2, b"#": 3, b"$": 4, b"%": 5,
+                b"^": 6, b"&": 7, b"*": 8, b"(": 9, b")": 10
+            }
+            for sym, s_num in SHIFT_MAP.items():
+                if sym in raw_bytes:
+                    asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
+                    return
+
+            # Text command fallback (c1-c10, cb, close 1-10, close broker)
+            try:
+                text_in = raw_bytes.decode("utf-8", errors="ignore").strip().lower()
+                if text_in in ("cb", "close broker", "panic", "flat"):
+                    asyncio.create_task(self.process_control_action({"action": "close_broker"}))
+                elif text_in.startswith("c") and text_in[1:].isdigit():
+                    s_num = int(text_in[1:])
+                    if 1 <= s_num <= 10:
+                        asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
+                elif text_in.startswith("close ") and text_in[6:].isdigit():
+                    s_num = int(text_in[6:])
+                    if 1 <= s_num <= 10:
+                        asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
+            except Exception:
+                pass
+        except Exception as e:
+            logger.error(f"Error processing stdin keyboard input: {e}")
+
     async def run(self):
         dash_logger.info("Starting Multi-Timeframe WebSocket Feed on Gate.io...")
+        self.setup_stdin_listener()
         last_1m_poll = 0.0
 
-        while True:
-            try:
-                now = time.time()
-                # 1. Poll Multi-Timeframe Candlestick Data every 5s
-                if (now - last_1m_poll) >= 5.0:
-                    last_1m_poll = now
-                    ohlcv_1m = await self.exchange.fetch_ohlcv(self.market, "1m", limit=70)
-                    df_1m = pd.DataFrame(ohlcv_1m, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                    ohlcv_5m = await self.exchange.fetch_ohlcv(self.market, "5m", limit=60)
-                    df_5m = pd.DataFrame(ohlcv_5m, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                    ohlcv_15m = await self.exchange.fetch_ohlcv(self.market, "15m", limit=40)
-                    df_15m = pd.DataFrame(ohlcv_15m, columns=["timestamp", "open", "high", "low", "close", "volume"])
+        try:
+            while True:
+                try:
+                    await self.check_cmd_file_queue()
+                    now = time.time()
+                    # 1. Poll Multi-Timeframe Candlestick Data every 5s
+                    if (now - last_1m_poll) >= 5.0:
+                        last_1m_poll = now
+                        ohlcv_1m = await self.exchange.fetch_ohlcv(self.market, "1m", limit=70)
+                        df_1m = pd.DataFrame(ohlcv_1m, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                        ohlcv_5m = await self.exchange.fetch_ohlcv(self.market, "5m", limit=60)
+                        df_5m = pd.DataFrame(ohlcv_5m, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                        ohlcv_15m = await self.exchange.fetch_ohlcv(self.market, "15m", limit=40)
+                        df_15m = pd.DataFrame(ohlcv_15m, columns=["timestamp", "open", "high", "low", "close", "volume"])
 
-                    self.current_price = float(df_1m["close"].iloc[-1])
-                    await self.update_account_balance()
-                    await self.update_macro_gates()
-                    self.evaluate_and_route_signals(df_1m, df_5m, df_15m)
-                    await self.reconcile_active_order_status()
+                        self.current_price = float(df_1m["close"].iloc[-1])
+                        await self.update_account_balance()
+                        await self.update_macro_gates()
+                        self.evaluate_and_route_signals(df_1m, df_5m, df_15m)
+                        await self.reconcile_active_order_status()
 
-                # 2. WebSocket Real-Time Ticker for Tick Exits
-                ticker = await self.exchange.watch_ticker(self.market)
-                last_price = float(ticker.get("last", 0.0) or ticker.get("close", 0.0) or self.current_price)
-                if last_price > 0:
-                    self.current_price = last_price
+                    # 2. WebSocket Real-Time Ticker for Tick Exits
+                    ticker = await self.exchange.watch_ticker(self.market)
+                    last_price = float(ticker.get("last", 0.0) or ticker.get("close", 0.0) or self.current_price)
+                    if last_price > 0:
+                        self.current_price = last_price
 
-                await self.manage_slot_exits(self.current_price)
-                self.render_terminal_dashboard()
-                await asyncio.sleep(0.5)
+                    await self.manage_slot_exits(self.current_price)
+                    self.render_terminal_dashboard()
+                    await asyncio.sleep(0.5)
 
-            except Exception as e:
-                logger.error(f"Main loop error: {e}")
-                await asyncio.sleep(2.0)
+                except Exception as e:
+                    logger.error(f"Main loop error: {e}")
+                    await asyncio.sleep(2.0)
+        finally:
+            self.cleanup_stdin_listener()
+            if self.cmd_server:
+                try:
+                    self.cmd_server.close()
+                    await self.cmd_server.wait_closed()
+                except Exception:
+                    pass
+            if os.path.exists(self.sock_path):
+                try:
+                    os.remove(self.sock_path)
+                except Exception:
+                    pass
 
 
 async def main():
