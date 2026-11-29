@@ -634,7 +634,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Live Realized PnL & Cumulative WR
         bot_wr_str = f"{(self.total_win_trades / self.total_closed_trades * 100.0):.1f}%" if self.total_closed_trades > 0 else "0.0%"
-        pnl_col = C_GREEN if self.total_realized_pnl >= 0 else C_RED
+        realized_col = C_GREEN if self.total_realized_pnl >= 0 else C_RED
 
         # Broker Master Position
         total_sol_contracts = round(sum(s.size for s in occupied_slots), 2)
@@ -642,10 +642,11 @@ class V14MultiSlotPortfolioEngine:
         avg_entry_price = (sum(s.entry_price * s.size for s in occupied_slots) / (total_sol_contracts + 1e-9)) if total_sol_contracts > 0 else 0.0
         upnl_usd = (avg_entry_price - self.current_price) * total_sol_contracts if total_sol_contracts > 0 else 0.0
         upnl_pct = (upnl_usd / (self.account_equity + 1e-9)) * 100.0
+        upnl_col = C_GREEN if upnl_usd >= 0 else C_RED
 
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f} | Realized PnL: {pnl_col}${self.total_realized_pnl:+,.2f}{C_RESET} | "
-            f"UPnL: {pnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
+            f"Capital: ${self.account_equity:,.2f} | Realized PnL: {realized_col}${self.total_realized_pnl:+,.2f}{C_RESET} | "
+            f"UPnL: {upnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
         )
         dash_logger.info(
             f"Risk In Play: {C_YELLOW}{total_risk_in_play*100:.1f}%{C_RESET} / {MAX_PORTFOLIO_RISK_PCT*100:.1f}% Max | "
@@ -660,7 +661,7 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(
                 f"  🛡️  BROKER TOTAL POSITION: {C_BOLD}{total_sol_contracts:.2f} SOL (${total_sol_contracts*self.current_price:,.2f}){C_RESET} | "
                 f"Margin Used: ${total_used_margin:,.2f} ({(total_used_margin/(self.account_equity+1e-9))*100:.1f}% Equity) | "
-                f"Avg Entry: ${avg_entry_price:.2f} | Mark: ${self.current_price:.2f} | PnL: {pnl_col}{upnl_pct:+.2f}% (${upnl_usd:+,.2f}){C_RESET} | {C_RED}{sl_notice}{C_RESET}"
+                f"Avg Entry: ${avg_entry_price:.2f} | Mark: ${self.current_price:.2f} | PnL: {upnl_col}{upnl_pct:+.2f}% (${upnl_usd:+,.2f}){C_RESET} | {C_RED}{sl_notice}{C_RESET}"
             )
 
         # 10 PHYSICAL SLOTS LEDGER
