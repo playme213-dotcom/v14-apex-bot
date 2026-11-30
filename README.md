@@ -87,6 +87,29 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
 
 ## 3. The 22 Elite Audited Strategies Pool
 
+## Remote desktop access
+
+The desktop runs GNOME Remote Desktop on `127.0.0.1:3389`, and an auto-reconnecting
+reverse tunnel exposes it only on the Vultr host's loopback at `127.0.0.1:33890`.
+It is not published on the public internet.
+
+From a laptop or phone, copy the Vultr private key to the device, then run:
+
+```bash
+./remote_desktop.sh
+```
+
+Leave that open and connect an RDP client (Windows Remote Desktop, Microsoft
+Remote Desktop, or Remmina) to `127.0.0.1:13389`. The RDP username is `local-ai`;
+the password is stored on the desktop at `~/.config/local-ai-remote/rdp_password`.
+Open a terminal inside the remote desktop for local shell access.
+
+For a terminal-only session, use normal SSH to the Vultr host:
+
+```bash
+ssh -i /path/to/id_rsa_key root@45.76.202.148
+```
+
 Every strategy is mapped 1:1 to an authoritative benchmark test file in [`testfiles/`](testfiles/):
 
 | Tier | Strategy Key | Strategy Name | Benchmark Source Test File | 1Y Win Rate | Profit Factor | Targets |

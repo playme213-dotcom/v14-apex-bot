@@ -103,6 +103,8 @@ async def run(args) -> dict:
     engine_path = (ROOT / args.engine).resolve()
     cache_path = (ROOT / args.cache).resolve()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the validated bear-macro band reproducible when a cache is rebuilt.
+    os.environ["MACRO_EMA_MAX"] = str(args.macro_ema_max)
     cache = ensure_cache(csv, cache_path, args.build_cache, keys=RUNTIME_CACHE_KEYS)
     validate_cache(cache, cache_path, args.enable_long_bull)
 
@@ -558,6 +560,8 @@ def main():
                     help="Block short entries closer than this %% to the 24H VWAP (0 disables)")
     ap.add_argument("--short-adx-min", type=float, default=22.0)
     ap.add_argument("--short-adx-max", type=float, default=40.0)
+    ap.add_argument("--macro-ema-max", type=float, default=0.998,
+                    help="Bearish macro EMA band used when building the replay cache")
     ap.add_argument("--short-allowed-states", default="")
     ap.add_argument("--strategy-tier-overrides", default="",
                     help="Comma list like TREND_KST:1 to change a strategy's preferred slot tier")

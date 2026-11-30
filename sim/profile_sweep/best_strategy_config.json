@@ -81,21 +81,22 @@
       "FEE_PER_SIDE": 0.0005,
       "MAKER_FEE_PER_SIDE": 0.0002,
       "SLIPPAGE_BPS": 0.0
+      ,"MACRO_EMA_MAX": 0.998
     },
     "validated_metrics": {
       "start_equity": 1100.0,
-      "end_equity": 2887.04,
-      "return_pct": 162.46,
-      "closed_trades": 225,
-      "wins": 160,
-      "win_rate_pct": 71.11,
-      "gross_pnl": 2184.85,
-      "fees_paid": 397.81,
-      "profit_factor": 2.889,
-      "max_drawdown_pct": 10.65,
-      "peak_notional": 12421.79,
-      "peak_notional_utilization_pct": 103.99,
-      "peak_effective_leverage": 5.2
+      "end_equity": 2865.06,
+      "return_pct": 160.46,
+      "closed_trades": 226,
+      "wins": 164,
+      "win_rate_pct": 72.57,
+      "gross_pnl": 2161.97,
+      "fees_paid": 396.91,
+      "profit_factor": 3.106,
+      "max_drawdown_pct": 10.90,
+      "peak_notional": 12155.31,
+      "peak_notional_utilization_pct": 104.02,
+      "peak_effective_leverage": 5.201
     },
     "quarterly_returns_pct": {
       "Q1": 30.84,
@@ -110,16 +111,16 @@
       "max_drawdown_pct": 10.81
     },
     "strategy_attribution": {
-      "CVD_ACCEL_SNIPER": {"trades": 52, "pnl": 660.014, "wr": 75.0},
-      "TAKER_DELTA_BURST": {"trades": 45, "pnl": 441.573, "wr": 73.3333},
-      "CARTER_SQZ": {"trades": 29, "pnl": 403.424, "wr": 72.4138},
-      "PROP_VWAS": {"trades": 67, "pnl": 327.349, "wr": 74.6269},
-      "LONG_BULL": {"trades": 32, "pnl": 352.49, "wr": 53.125}
+      "CVD_ACCEL_SNIPER": {"trades": 57, "pnl": 720.169, "wr": 75.4386},
+      "TAKER_DELTA_BURST": {"trades": 48, "pnl": 370.606, "wr": 77.0833},
+      "CARTER_SQZ": {"trades": 29, "pnl": 394.915, "wr": 75.8621},
+      "PROP_VWAS": {"trades": 60, "pnl": 327.855, "wr": 75.0},
+      "LONG_BULL": {"trades": 32, "pnl": 348.421, "wr": 53.125}
     }
   },
   "replacement_sweep": {
     "method": "Replace the weakest winning-pool strategy (PROP_VWAS) with each of the 18 unused strategies, holding risk, filters, layout, and long overlay constant.",
-    "result": "No replacement beat the four-strategy incumbent (+162.46%). Best candidate was CYCLE_DPO at +122.79%.",
+    "result": "No replacement beat the four-strategy incumbent (+160.46%). Best candidate was CYCLE_DPO at +122.79%.",
     "best_candidates": [
       {"replacement": "CYCLE_DPO", "return_pct": 122.79, "win_rate_pct": 70.68, "profit_factor": 3.034, "max_drawdown_pct": 10.76},
       {"replacement": "HYBRID_CMO_RIBBON", "return_pct": 113.42, "win_rate_pct": 69.18, "profit_factor": 3.169, "max_drawdown_pct": 8.23},
@@ -152,7 +153,7 @@
     }
   ],
   "evidence": {
-    "defaults_replay_summary": "sim/results/fast_replay_summary_defaults_verified_v2.json",
+    "defaults_replay_summary": "sim/results/fast_replay_summary_defaults_hybrid_v3.json",
     "winning_sweep_summary": "sim/results/fast_replay_summary_sweep_0019_nokst_r225_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,PROP_VWAS_v1.0a22-40_ltp3.0s1.5_s225-90_L10.json",
     "replacement_sweep_results": "sim/profile_sweep/profiles.json",
     "catalog": "sim/profile_sweep/catalog.md",

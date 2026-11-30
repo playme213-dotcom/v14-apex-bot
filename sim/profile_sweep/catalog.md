@@ -7,7 +7,7 @@ Fees: Gate taker 0.05% per side, market orders. Long-only slot is fixed 1x.
 |---|---|---:|---:|---:|---:|---:|---:|
 | Conservative | CVD, TREND_KST | 2.00% / 6.0% | +104.85% | 66.23% | 2.530 | 7.65% | 67.9% |
 | Balanced | CVD, TAKER, CARTER, PROP | 2.00% / 6.0% | +158.98% | 71.11% | 2.941 | 10.08% | 104.0% |
-| **Growth (default)** | CVD, TAKER, CARTER, PROP | 2.25% / 6.5% | **+162.46%** | **71.11%** | **2.889** | **10.65%** | **104.0%** |
+| **Growth (default)** | CVD, TAKER, CARTER, PROP | 2.25% / 6.5% | **+160.46%** | **72.57%** | **3.106** | **10.90%** | **104.0%** |
 | Return-max | CVD, TAKER, CARTER, PROP, KST, CYCLE | 2.25% / 6.5% | +170.17% | 68.77% | 2.473 | 12.81% | 104.0% |
 | Broad | All 22 strategies | 2.00% / 6.0% | +114.32% | 67.00% | 2.151 | 17.09% | 100.8% |
 
@@ -21,6 +21,7 @@ Strategy keys:
 
 Shared settings: SLOT_LAYOUT=10, STAGE2_PROX_MIN=25, STAGE2_PROX_MAX=90,
 SHORT_MIN_VWAP_DIST_PCT=1.0, SHORT_ADX_MIN=22, SHORT_ADX_MAX=40,
+MACRO_EMA_MAX=0.998,
 LONG_BULL_TP_R=3.0, LONG_BULL_SL_ATR=1.5, LONG_REPLACE_SCORE_MARGIN=8.
 
 ## Default profile (saved in code)
@@ -29,14 +30,16 @@ The engine and `bot.py` now default to exactly the Growth pool. No environment
 overrides are required:
 
 ```bash
-python3 bot.py --equity 1100 --run-id defaults_verified_v2 \
+python3 bot.py --equity 1100 --run-id defaults_hybrid_v3 \
   --cache sim/cache/sol_1y_ai_base_v2.npz --quiet
 ```
 
-Verified result: `sim/results/fast_replay_summary_defaults_verified_v2.json`
-matches the winning sweep exactly (+162.46%, 71.11% WR, 2.889 PF, 10.65% DD,
-225 trades, $397.81 fees, $1,100 -> $2,887.04). The only code change needed was
-the engine `STAGE2_PROX_MIN` default changing from `50.0` to `25.0`.
+Verified result: `sim/results/fast_replay_summary_defaults_hybrid_v3.json`
+(+160.46%, 72.57% WR, 3.106 PF, 10.90% DD, 226 trades, $396.91 fees,
+$1,100 -> $2,865.06). This is the validated four-strategy pool and long overlay
+run against the historical `MACRO_EMA_MAX=0.998` bear band. The older
+`+162.46%` baseline used a macro state that a later cache rebuild had widened;
+it is no longer the reproducible default.
 
 Machine-readable canonical config: `sim/profile_sweep/best_strategy_config.json`.
 
@@ -54,7 +57,7 @@ overlay constant. **No replacement beat the four-strategy incumbent.**
 | TREND_KST | +116.89% | 66.96% | 2.412 | 10.13% |
 | HYBRID_CMO_RIBBON | +113.42% | 69.18% | 3.169 | 8.23% |
 | FT_SNIPER | +108.15% | 69.18% | 2.972 | 9.84% |
-| Incumbent (PROP_VWAS) | +162.46% | 71.11% | 2.889 | 10.65% |
+| Incumbent (PROP_VWAS) | +160.46% | 72.57% | 3.106 | 10.90% |
 
 Decision: keep `CVD_ACCEL_SNIPER`, `TAKER_DELTA_BURST`, `CARTER_SQZ`,
 `PROP_VWAS`, plus the fixed-1x `LONG_BULL` overlay. Full rows:
