@@ -180,6 +180,24 @@ def top_strategy_keys(limit: int = TOP_STRATEGY_LIMIT,
     return [key for _, key in ranked[:max(0, int(limit))] if key]
 
 
+def ensure_selection(limit: int = TOP_STRATEGY_LIMIT,
+                     catalog: Optional[Dict[str, Any]] = None) -> list[str]:
+    """Auto-activate the starred strategies when no selection is saved.
+
+    An existing selection is always respected. When the selection file is
+    empty, the top strategies by validated one-year portfolio PnL are copied
+    into ``strategies/`` and saved as the active set.
+    """
+    current = load_selection()
+    if current:
+        return current
+    keys = top_strategy_keys(limit, catalog)
+    if not keys:
+        return []
+    activate_selection(keys, remove_unselected=True)
+    return load_selection()
+
+
 def _download_text(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "vultr-strategy-pool/1"})
     with urllib.request.urlopen(request, timeout=20) as response:

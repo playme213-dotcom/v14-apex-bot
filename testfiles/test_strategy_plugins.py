@@ -71,6 +71,30 @@ def test_top_five_strategies_use_one_year_portfolio_attribution() -> None:
     assert len(pool.top_strategy_keys(0)) == 0
 
 
+def test_empty_selection_auto_activates_starred_strategies(tmp_path: Path,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    from live import strategy_pool
+    monkeypatch.setenv("STRATEGY_POOL_LOCAL_DIR", str(POOL_DIR))
+    monkeypatch.setattr(strategy_pool, "STRATEGY_DIR", tmp_path / "strategies")
+    monkeypatch.setattr(strategy_pool, "POOL_DIR", tmp_path)
+    monkeypatch.setattr(strategy_pool, "SELECTION_FILE", tmp_path / "selection.json")
+    expected = strategy_pool.top_strategy_keys(5)
+    keys = strategy_pool.ensure_selection()
+    assert set(keys) == set(expected)
+    assert set(strategy_pool.load_selection()) == set(expected)
+
+
+def test_existing_selection_is_not_replaced(tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    from live import strategy_pool
+    monkeypatch.setattr(strategy_pool, "POOL_DIR", tmp_path)
+    monkeypatch.setattr(strategy_pool, "SELECTION_FILE", tmp_path / "selection.json")
+    strategy_pool.save_selection(["CVD_ACCEL_SNIPER"])
+    monkeypatch.setattr(strategy_pool, "activate_selection",
+                        lambda *a, **k: pytest.fail("selection should be left alone"))
+    assert strategy_pool.ensure_selection() == ["CVD_ACCEL_SNIPER"]
+
+
 def test_duplicate_key_is_rejected(tmp_path: Path) -> None:
     source = next(iter(strategy_files(PLUGIN_DIR).values())).read_text()
     (tmp_path / "one.py").write_text(source)

@@ -277,6 +277,13 @@ def remove_strategy() -> None:
 
 def manage_strategy_pool() -> list[str]:
     pool = _strategy_pool_module()
+    if not pool.load_selection():
+        try:
+            auto = pool.ensure_selection()
+            if auto:
+                print(f"No strategy saved; auto-selected top {len(auto)}: {', '.join(auto)}")
+        except Exception as exc:
+            print(f"Could not auto-select top strategies: {exc}")
     while True:
         print_strategy_pool()
         print(" [S] Select / apply strategies")
