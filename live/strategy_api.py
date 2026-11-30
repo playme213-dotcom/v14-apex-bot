@@ -1,0 +1,93 @@
+"""Strategy plugin contract for the standalone slot engine.
+
+Strategies are signal generators only. They never size positions, touch
+leverage, place orders, or manage exits. The slot engine owns all of that.
+
+Live integrations call ``evaluate()`` on completed OHLCV frames. The full-year
+replay calls ``vectorize()`` once so the one-year test stays vectorized.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Protocol, Sequence
+
+import numpy as np
+import pandas as pd
+
+
+@dataclass(frozen=True)
+class StrategyMeta:
+    key: str
+    name: str
+    tier: int
+    weight: int
+    tp1_r: float = 1.6
+    tp2_r: float = 3.2
+    be_r: float = 0.9
+    sl_atr_mult: float = 1.0
+    trailing_start_r: float = 0.0
+    trailing_distance_r: float = 0.0
+    time_stop_min: float = 360.0
+    win_rate: float = 50.0
+    max_dd: float = 20.0
+    default_enabled: bool = False
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class Signal:
+    trigger: bool
+    proximity_pct: float
+    side: str = "short"
+
+
+class Strategy(Protocol):
+    META: StrategyMeta
+
+    def evaluate(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
+                 df_15m: pd.DataFrame, ctx: Mapping[str, Any]) -> Signal:
+        ...
+
+    def vectorize(self, df_1m: pd.DataFrame,
+                  shared_cache: Mapping[str, Any] | None = None) -> Mapping[str, np.ndarray]:
+        ...
+
+
+def completed(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop the still-forming last candle before strategy calculations."""
+    if len(df) < 2:
+        raise ValueError("at least two candles are required")
+    return df.iloc[:-1]
+
+
+def require_columns(df: pd.DataFrame, names: Sequence[str]) -> None:
+    missing = [n for n in names if n not in df.columns]
+    if missing:
+        raise ValueError(f"missing OHLCV columns: {missing}")
+
+
+def clip_proximity(value: float) -> float:
+    return float(np.clip(value, -100.0, 120.0))
+
+
+def latest_short_proximity(values: np.ndarray) -> float:
+    if len(values) == 0 or not np.isfinite(values[-1]):
+        return -100.0
+    return clip_proximity(float(values[-1]))
+
+
+def shared_vectors(key: str, df_1m: pd.DataFrame,
+                   shared_cache: Mapping[str, Any] | None):
+    """Return cached trigger/proximity arrays, building the cache at most once.
+
+    The replay passes a full feature cache through ``shared_cache``. Live or
+    ad-hoc callers can omit it; in that case a local cache is built for this
+    plugin only.
+    """
+    cache = shared_cache.get("_plugin_cache") if shared_cache else None
+    if not cache or "triggers" not in cache or "prox" not in cache:
+        from sim.feature_cache import build_feature_cache
+        cache = build_feature_cache(df_1m)
+    if key not in cache["triggers"] or key not in cache["prox"]:
+        raise KeyError(f"shared cache has no vectors for {key}")
+    return {"trigger": cache["triggers"][key], "proximity": cache["prox"][key]}

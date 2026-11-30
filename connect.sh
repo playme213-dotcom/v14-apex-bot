@@ -33,10 +33,47 @@ if [ -f "$KEY_PATH" ]; then
 fi
 
 SERVER="root@$SERVER_IP"
+APP_DIR="/root/v14-bot"
+DEPLOY_PATHS=(
+    "VERSION"
+    "start_bot.py"
+    "slot_engine.py"
+    "bot.py"
+    "for_improvement/v14_multislot_engine_nextgen.py"
+    "live"
+    "strategies"
+    "strategy_pool"
+    "pool"
+    "sim/feature_cache.py"
+    "sim/replay_market.py"
+    "sim/clock_patch.py"
+)
 
 # Function to fetch remote server version
 get_remote_version() {
     ssh -i "$KEY_PATH" -o ConnectTimeout=5 "$SERVER" "cat /root/v14-bot/VERSION 2>/dev/null || echo 'v14.1.0'" 2>/dev/null || echo "Unknown"
+}
+
+# Deploy the standalone slot-engine package. Credentials, stats, logs, and
+# exchange state are deliberately excluded from this stream.
+deploy_local_files() {
+    echo "   🚀 Synchronizing slot engine, strategies, and runtime support to $SERVER:$APP_DIR/..."
+    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs'"
+    tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' -czf - "${DEPLOY_PATHS[@]}" \
+        | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
+    ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py 2>/dev/null || true"
+    echo "   🔎 Validating deployed strategy pool..."
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py live/*.py strategies/*.py for_improvement/v14_multislot_engine_nextgen.py && ./venv/bin/python - <<'PYCHECK'
+from live.strategy_loader import discover_strategies
+from live import strategy_pool
+strategies = discover_strategies('strategies')
+print('Deployed strategies:', ', '.join(sorted(strategies)))
+print('Selected strategies:', ', '.join(strategy_pool.load_selection()) or '(all installed)')
+ok, keys, errors = strategy_pool.validate_selection(strategy_pool.load_selection() or None)
+if not ok:
+    raise SystemExit('; '.join(errors))
+print('Strategy folder check: PASSED')
+PYCHECK"
 }
 
 # Function to compare and auto-fetch latest updates before launching
@@ -44,20 +81,8 @@ auto_fetch_latest_bot() {
     echo "=========================================================================="
     echo " 🔄 [AUTO-SYNC] Version Check & Bot Synchronization: Local $CURRENT_VERSION"
     echo "=========================================================================="
-    
-    # 1. Check if git repo on server has updates
-    echo "   🌐 Checking GitHub / Local updates for new versions..."
-    
-    # Sync core files to server
-    echo "   🚀 Synchronizing engine, daemon, and version metadata to $SERVER:/root/v14-bot/..."
-    scp -i "$KEY_PATH" "$DIR/VERSION" "$DIR/start_bot.py" "$DIR/v14_multislot_engine.py" "$SERVER:/root/v14-bot/"
-    
-    # If updates folder exists, sync nextgen engine as well
-    if [ -d "$UPDATES_DIR" ]; then
-        scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
-    fi
-    
-    ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
+    echo "   🌐 Deploying validated local slot-engine package..."
+    deploy_local_files
     echo "   ✅ Synchronization complete! Server version is now: $(get_remote_version)"
     echo "=========================================================================="
 }
@@ -102,13 +127,9 @@ case "$ACTION" in
         ssh -i "$KEY_PATH" "$SERVER"
         ;;
     2)
-        echo "Comparing and deploying files to $SERVER:/root/v14-bot/..."
-        ssh -i "$KEY_PATH" "$SERVER" "mkdir -p /root/v14-bot/logs"
-        scp -i "$KEY_PATH" "$DIR/VERSION" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
-        if [ -d "$UPDATES_DIR" ]; then
-            scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
-        fi
-        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py && ls -la /root/v14-bot/"
+        echo "Comparing and deploying files to $SERVER:$APP_DIR/..."
+        deploy_local_files
+        ssh -i "$KEY_PATH" "$SERVER" "ls -la '$APP_DIR' | head -30"
         echo "Deployment complete! Verified version: $(get_remote_version)"
         ;;
     3)
@@ -124,10 +145,13 @@ case "$ACTION" in
                 rm -rf /root/v14-apex-bot
                 git clone $REPO_URL /root/v14-apex-bot
             fi
-            mkdir -p /root/v14-bot
-            cp /root/v14-apex-bot/*.py /root/v14-bot/ 2>/dev/null || true
-            cp /root/v14-apex-bot/VERSION /root/v14-bot/ 2>/dev/null || true
-            chmod +x /root/v14-bot/*.py 2>/dev/null || true
+            mkdir -p /root/v14-bot/logs
+            for item in VERSION start_bot.py slot_engine.py bot.py for_improvement live strategies strategy_pool pool sim; do
+                if [ -e "/root/v14-apex-bot/\$item" ]; then
+                    cp -a "/root/v14-apex-bot/\$item" /root/v14-bot/
+                fi
+            done
+            chmod +x /root/v14-bot/start_bot.py /root/v14-bot/slot_engine.py /root/v14-bot/bot.py 2>/dev/null || true
             echo "GitHub Sync Complete! Active Server Version: \$(cat /root/v14-bot/VERSION 2>/dev/null || echo 'Unknown')"
 REMOTE_GIT
         ;;
@@ -201,12 +225,8 @@ REMOTE_SETUP
             echo "✅ SAFE TO UPGRADE: Remote bot is currently FLAT (No active trades)."
         fi
         
-        echo "2) Deploying latest engine ($CURRENT_VERSION) -> $SERVER:/root/v14-bot/..."
-        scp -i "$KEY_PATH" "$DIR/VERSION" "$DIR/v14_multislot_engine.py" "$DIR/start_bot.py" "$SERVER:/root/v14-bot/"
-        if [ -d "$UPDATES_DIR" ]; then
-            scp -i "$KEY_PATH" -r "$UPDATES_DIR" "$SERVER:/root/v14-bot/"
-        fi
-        ssh -i "$KEY_PATH" "$SERVER" "chmod +x /root/v14-bot/*.py"
+        echo "2) Deploying validated slot engine ($CURRENT_VERSION) -> $SERVER:$APP_DIR/..."
+        deploy_local_files
         
         echo "3) Restarting bot inside tmux session 'v14bot'..."
         ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'

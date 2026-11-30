@@ -1,0 +1,449 @@
+{
+  "schema": "vultr.strategy_pool.v1",
+  "git_folder": "pool/strategies",
+  "updated_at": "2026-11-30",
+  "notes": "All engine strategies are listed. Entries with one-year attribution were isolated through the real slot engine; historical-benchmark entries retain legacy metadata. CVD_ACCEL_SNIPER and TAKER_DELTA_BURST share 97.2% of trigger bars; treat them as one risk cluster when sizing the portfolio.",
+  "strategies": [
+    {
+      "key": "CVD_ACCEL_SNIPER",
+      "name": "CVD Acceleration Sniper",
+      "file": "cvd_accel_sniper.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 95,
+      "description": "2nd Deriv CVD Accel (PF 30.74, DD -0.4%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cvd_accel_sniper.py",
+      "validation": {
+        "source": "sim/profile_sweep/best_strategy_config.json",
+        "period": "1 year",
+        "trades": 52,
+        "win_rate_pct": 75.0,
+        "portfolio_pnl_usd": 660.014
+      }
+    },
+    {
+      "key": "TAKER_DELTA_BURST",
+      "name": "Taker Delta Impulsion",
+      "file": "taker_delta_burst.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 92,
+      "description": "Seller Taker Impulsion (PF 29.81, DD -0.4%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/taker_delta_burst.py",
+      "validation": {
+        "source": "sim/profile_sweep/best_strategy_config.json",
+        "period": "1 year",
+        "trades": 45,
+        "win_rate_pct": 73.3333,
+        "portfolio_pnl_usd": 441.573
+      }
+    },
+    {
+      "key": "MFI_STOCH",
+      "name": "Dual MFI + Stoch Sniper",
+      "file": "mfi_stoch.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 90,
+      "description": "Dual Overbought Exhaustion (PF 245.5, DD -0.11%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/mfi_stoch.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 85.7,
+        "max_drawdown_pct": 0.1
+      }
+    },
+    {
+      "key": "FT_SNIPER",
+      "name": "Fisher Gaussian Sniper",
+      "file": "ft_sniper.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 88,
+      "description": "Gaussian Dist (+162% PnL, DD -6.9% at 1x)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/ft_sniper.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 75.0,
+        "max_drawdown_pct": 6.9
+      }
+    },
+    {
+      "key": "CMO_SNIPER",
+      "name": "CMO 50 Prop Sniper",
+      "file": "cmo_sniper.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 85,
+      "description": "Velocity Exhaust (+126% PnL, DD -6.9% at 1x)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cmo_sniper.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 72.0,
+        "max_drawdown_pct": 6.9
+      }
+    },
+    {
+      "key": "FT_STOCH",
+      "name": "Fisher StochRSI Confluence",
+      "file": "ft_stoch.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 83,
+      "description": "Gaussian StochRSI Confluence (PF 1.31)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/ft_stoch.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 64.5,
+        "max_drawdown_pct": 7.1
+      }
+    },
+    {
+      "key": "HILBERT_CREST",
+      "name": "Hilbert Cycle Turnaround",
+      "file": "hilbert_crest.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 82,
+      "description": "DSP Phase Crest (PF 2.42, DD -7.9%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/hilbert_crest.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 63.6,
+        "max_drawdown_pct": 7.9
+      }
+    },
+    {
+      "key": "OBI_ROUND_25",
+      "name": "OBI .50 Major Reject",
+      "file": "obi_round_25.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 78,
+      "description": "Microstructure .50 Sweep (PF 2.05)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/obi_round_25.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 60.4,
+        "max_drawdown_pct": 12.2
+      }
+    },
+    {
+      "key": "HYBRID_CMO_RIBBON",
+      "name": "Hybrid CMO + Ribbon",
+      "file": "hybrid_cmo_ribbon.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 75,
+      "description": "Velocity Trend Waterfall (+97% PnL)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/hybrid_cmo_ribbon.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 67.6,
+        "max_drawdown_pct": 15.5
+      }
+    },
+    {
+      "key": "HYBRID_WAV_RIBBON",
+      "name": "Hybrid Wavelet + Trend",
+      "file": "hybrid_wav_ribbon.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 72,
+      "description": "Wavelet Trend Confluence (+205% PnL)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/hybrid_wav_ribbon.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 66.7,
+        "max_drawdown_pct": 16.2
+      }
+    },
+    {
+      "key": "ELDER_RAY",
+      "name": "Elder Ray Bear Thrust",
+      "file": "elder_ray.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 68,
+      "description": "Bear Power Slope (+75% PnL, DD -18.4%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/elder_ray.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 58.2,
+        "max_drawdown_pct": 18.4
+      }
+    },
+    {
+      "key": "GLOBAL_CVD",
+      "name": "Global Calmar CVD Delta",
+      "file": "global_cvd.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 65,
+      "description": "30m CVD Divergence (+174% PnL, Calmar 7.8)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/global_cvd.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 52.8,
+        "max_drawdown_pct": 22.3
+      }
+    },
+    {
+      "key": "CARTER_SQZ",
+      "name": "Carter Squeeze Breakout",
+      "file": "carter_sqz.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 64,
+      "description": "Keltner BB Squeeze Release (PF 1.72)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/carter_sqz.py",
+      "validation": {
+        "source": "sim/profile_sweep/best_strategy_config.json",
+        "period": "1 year",
+        "trades": 29,
+        "win_rate_pct": 72.4138,
+        "portfolio_pnl_usd": 403.424
+      }
+    },
+    {
+      "key": "MOM_PPO",
+      "name": "Momentum PPO Pulse",
+      "file": "mom_ppo.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 63,
+      "description": "PPO 12/26 Bearish Cross (+145% PnL)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/mom_ppo.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 63.2,
+        "max_drawdown_pct": 15.8
+      }
+    },
+    {
+      "key": "OBI_ROUND_1",
+      "name": "OBI .00 Round Reject",
+      "file": "obi_round_1.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 62,
+      "description": "Psychological .00 Sweep (DD -10.8%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/obi_round_1.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 51.8,
+        "max_drawdown_pct": 10.8
+      }
+    },
+    {
+      "key": "FRACTAL_WAV",
+      "name": "Fractal Wavelet Confluence",
+      "file": "fractal_wav.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 60,
+      "description": "Fractal Band Reversal (PF 1.68, DD -13.1%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/fractal_wav.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 51.1,
+        "max_drawdown_pct": 13.1
+      }
+    },
+    {
+      "key": "CYCLE_DPO",
+      "name": "Cycle DPO Crest Runner",
+      "file": "cycle_dpo.py",
+      "tier": 3,
+      "tier_label": "3x",
+      "weight": 58,
+      "description": "Cyclic Displace (+138% to +655% PnL Champion)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cycle_dpo.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 65.4,
+        "max_drawdown_pct": 25.7
+      }
+    },
+    {
+      "key": "CMO_VOLBAND",
+      "name": "CMO Dynamic Vol Band",
+      "file": "cmo_volband.py",
+      "tier": 3,
+      "tier_label": "3x",
+      "weight": 56,
+      "description": "Vol Envelope (+75% to +300% PnL, Calmar 10.7)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cmo_volband.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 65.8,
+        "max_drawdown_pct": 12.0
+      }
+    },
+    {
+      "key": "WAVELET_OSC",
+      "name": "Wavelet Multi-Scale",
+      "file": "wavelet_osc.py",
+      "tier": 3,
+      "tier_label": "3x",
+      "weight": 54,
+      "description": "Multi-Spectral Fusion (+79% to +310% PnL)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/wavelet_osc.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 64.3,
+        "max_drawdown_pct": 16.6
+      }
+    },
+    {
+      "key": "TREND_KST",
+      "name": "Trend KST Multi-ROC",
+      "file": "trend_kst.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 52,
+      "description": "Know Sure Thing 4-ROC Runner (+120% PnL)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/trend_kst.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 58.5,
+        "max_drawdown_pct": 18.5
+      }
+    },
+    {
+      "key": "APEX_CONF",
+      "name": "Apex Power Confluence",
+      "file": "apex_conf.py",
+      "tier": 3,
+      "tier_label": "3x",
+      "weight": 50,
+      "description": "4H AVWAP + Volume Confluence (+127% PnL)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/apex_conf.py",
+      "validation": {
+        "source": "engine strategy metadata (benchmark, not revalidated this run)",
+        "period": "historical benchmark",
+        "win_rate_pct": 50.0,
+        "max_drawdown_pct": 23.5
+      }
+    },
+    {
+      "key": "PROP_VWAS",
+      "name": "Prop Shield VWAS Session",
+      "file": "prop_vwas.py",
+      "tier": 3,
+      "tier_label": "3x",
+      "weight": 48,
+      "description": "VWAS Spread Compression + OBV Flow",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/prop_vwas.py",
+      "validation": {
+        "source": "sim/profile_sweep/best_strategy_config.json",
+        "period": "1 year",
+        "trades": 67,
+        "win_rate_pct": 74.6269,
+        "portfolio_pnl_usd": 327.349,
+        "isolated_source": "sim/isolated_sweep/isolated_results.json",
+        "isolated_tier": 3,
+        "isolated_return_pct": 26.84,
+        "isolated_win_rate_pct": 72.46,
+        "isolated_profit_factor": 2.441,
+        "isolated_max_drawdown_pct": 5.25,
+        "isolated_trades": 69
+      }
+    },
+    {
+      "key": "VOL_SPIKE_FADE",
+      "name": "Volume Spike Fade",
+      "file": "vol_spike_fade.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 80,
+      "description": "1m climactic volume with an upper rejection wick (PF 7.03, DD 5.15%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/vol_spike_fade.py",
+      "validation": {
+        "source": "sim/results/fast_replay_summary_seq_iso_VOL_SPIKE_FADE_T2.json",
+        "period": "1 year",
+        "trades": 15,
+        "win_rate_pct": 80.0,
+        "portfolio_pnl_usd": 305.128,
+        "isolated_source": "sim/results/fast_replay_summary_seq_iso_VOL_SPIKE_FADE_T2.json",
+        "isolated_tier": 2,
+        "isolated_return_pct": 25.07,
+        "isolated_end_equity": 1375.79,
+        "isolated_win_rate_pct": 80.0,
+        "isolated_profit_factor": 7.026,
+        "isolated_max_drawdown_pct": 5.15,
+        "isolated_trades": 15,
+        "isolated_fees_usd": 29.34
+      }
+    },
+    {
+      "key": "BB_UPPER_REJECT",
+      "name": "Bollinger Upper Rejection",
+      "file": "bb_upper_reject.py",
+      "tier": 2,
+      "tier_label": "4x",
+      "weight": 66,
+      "description": "5m close rejects after trading above the upper Bollinger band (PF 2.72, DD 3.94%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/bb_upper_reject.py",
+      "validation": {
+        "source": "sim/results/fast_replay_summary_seq_iso_BB_UPPER_REJECT_T2.json",
+        "period": "1 year",
+        "trades": 12,
+        "win_rate_pct": 66.6667,
+        "portfolio_pnl_usd": 96.425,
+        "isolated_source": "sim/results/fast_replay_summary_seq_iso_BB_UPPER_REJECT_T2.json",
+        "isolated_tier": 2,
+        "isolated_return_pct": 7.69,
+        "isolated_end_equity": 1184.55,
+        "isolated_win_rate_pct": 66.67,
+        "isolated_profit_factor": 2.716,
+        "isolated_max_drawdown_pct": 3.94,
+        "isolated_trades": 12,
+        "isolated_fees_usd": 11.87
+      }
+    },
+    {
+      "key": "DONCHIAN_FAIL",
+      "name": "Donchian Breakout Failure",
+      "file": "donchian_fail.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 64,
+      "description": "5m takes out a 20-bar high then closes back inside (PF 2.66, DD 7.98%)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/donchian_fail.py",
+      "validation": {
+        "source": "sim/results/fast_replay_summary_seq_iso_DONCHIAN_FAIL_T1.json",
+        "period": "1 year",
+        "trades": 20,
+        "win_rate_pct": 70.0,
+        "portfolio_pnl_usd": 154.807,
+        "isolated_source": "sim/results/fast_replay_summary_seq_iso_DONCHIAN_FAIL_T1.json",
+        "isolated_tier": 1,
+        "isolated_return_pct": 11.71,
+        "isolated_end_equity": 1228.8,
+        "isolated_win_rate_pct": 70.0,
+        "isolated_profit_factor": 2.657,
+        "isolated_max_drawdown_pct": 7.98,
+        "isolated_trades": 20,
+        "isolated_fees_usd": 26.01
+      }
+    }
+  ]
+}

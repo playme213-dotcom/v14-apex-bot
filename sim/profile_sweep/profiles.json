@@ -1,0 +1,614 @@
+[
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0001_replace_PROP_with_FT_SNIPER_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,FT_SNIPER_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 106.7,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,FT_SNIPER",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 1,
+    "_name": "replace_PROP_with_FT_SNIPER"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0000_replace_PROP_with_MFI_STOCH_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,MFI_STOCH_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 107.3,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,MFI_STOCH",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 0,
+    "_name": "replace_PROP_with_MFI_STOCH"
+  },
+  {
+    "rank_score": 101.73,
+    "return_pct": 92.16,
+    "win_rate_pct": 67.57,
+    "profit_factor": 2.457,
+    "max_drawdown_pct": 10.91,
+    "closed_trades": 185,
+    "fees_paid": 278.11,
+    "peak_notional_utilization_pct": 91.68,
+    "run_id": "sweep_0005_replace_PROP_with_OBI_ROUND_25_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,OBI_ROUND_25_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 134.8,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,OBI_ROUND_25",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 5,
+    "_name": "replace_PROP_with_OBI_ROUND_25"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0002_replace_PROP_with_CMO_SNIPER_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,CMO_SNIPER_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 140.6,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,CMO_SNIPER",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 2,
+    "_name": "replace_PROP_with_CMO_SNIPER"
+  },
+  {
+    "rank_score": 119.16,
+    "return_pct": 103.91,
+    "win_rate_pct": 68.71,
+    "profit_factor": 2.878,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 163,
+    "fees_paid": 254.72,
+    "peak_notional_utilization_pct": 103.93,
+    "run_id": "sweep_0003_replace_PROP_with_FT_STOCH_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,FT_STOCH_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 145.0,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,FT_STOCH",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 3,
+    "_name": "replace_PROP_with_FT_STOCH"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0004_replace_PROP_with_HILBERT_CREST_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,HILBERT_CREST_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 149.1,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,HILBERT_CREST",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 4,
+    "_name": "replace_PROP_with_HILBERT_CREST"
+  },
+  {
+    "rank_score": 134.29,
+    "return_pct": 113.42,
+    "win_rate_pct": 69.18,
+    "profit_factor": 3.169,
+    "max_drawdown_pct": 8.23,
+    "closed_trades": 159,
+    "fees_paid": 258.01,
+    "peak_notional_utilization_pct": 103.97,
+    "run_id": "sweep_0006_replace_PROP_with_HYBRID_CMO_RIBBON_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,HYBRID_CMO_RIBBON_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 110.1,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,HYBRID_CMO_RIBBON",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 6,
+    "_name": "replace_PROP_with_HYBRID_CMO_RIBBON"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0007_replace_PROP_with_HYBRID_WAV_RIBBON_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,HYBRID_WAV_RIBBON_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 141.3,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,HYBRID_WAV_RIBBON",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 7,
+    "_name": "replace_PROP_with_HYBRID_WAV_RIBBON"
+  },
+  {
+    "rank_score": 132.86,
+    "return_pct": 120.67,
+    "win_rate_pct": 70.1,
+    "profit_factor": 2.677,
+    "max_drawdown_pct": 10.67,
+    "closed_trades": 204,
+    "fees_paid": 340.23,
+    "peak_notional_utilization_pct": 104.01,
+    "run_id": "sweep_0011_replace_PROP_with_OBI_ROUND_1_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,OBI_ROUND_1_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 115.0,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,OBI_ROUND_1",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 11,
+    "_name": "replace_PROP_with_OBI_ROUND_1"
+  },
+  {
+    "rank_score": 133.85,
+    "return_pct": 121.2,
+    "win_rate_pct": 70.09,
+    "profit_factor": 2.707,
+    "max_drawdown_pct": 10.56,
+    "closed_trades": 224,
+    "fees_paid": 336.7,
+    "peak_notional_utilization_pct": 103.14,
+    "run_id": "sweep_0008_replace_PROP_with_ELDER_RAY_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,ELDER_RAY_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 150.4,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,ELDER_RAY",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 8,
+    "_name": "replace_PROP_with_ELDER_RAY"
+  },
+  {
+    "rank_score": 116.43,
+    "return_pct": 109.86,
+    "win_rate_pct": 68.56,
+    "profit_factor": 2.476,
+    "max_drawdown_pct": 12.56,
+    "closed_trades": 229,
+    "fees_paid": 341.63,
+    "peak_notional_utilization_pct": 103.11,
+    "run_id": "sweep_0010_replace_PROP_with_MOM_PPO_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,MOM_PPO_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 141.1,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,MOM_PPO",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 10,
+    "_name": "replace_PROP_with_MOM_PPO"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0009_replace_PROP_with_GLOBAL_CVD_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,GLOBAL_CVD_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 149.5,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,GLOBAL_CVD",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 9,
+    "_name": "replace_PROP_with_GLOBAL_CVD"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0012_replace_PROP_with_FRACTAL_WAV_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,FRACTAL_WAV_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 118.8,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,FRACTAL_WAV",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 12,
+    "_name": "replace_PROP_with_FRACTAL_WAV"
+  },
+  {
+    "rank_score": 137.74,
+    "return_pct": 122.79,
+    "win_rate_pct": 70.68,
+    "profit_factor": 3.034,
+    "max_drawdown_pct": 10.76,
+    "closed_trades": 191,
+    "fees_paid": 292.93,
+    "peak_notional_utilization_pct": 103.95,
+    "run_id": "sweep_0013_replace_PROP_with_CYCLE_DPO_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,CYCLE_DPO_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 115.6,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,CYCLE_DPO",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 13,
+    "_name": "replace_PROP_with_CYCLE_DPO"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0014_replace_PROP_with_CMO_VOLBAND_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,CMO_VOLBAND_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 121.1,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,CMO_VOLBAND",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 14,
+    "_name": "replace_PROP_with_CMO_VOLBAND"
+  },
+  {
+    "rank_score": 127.57,
+    "return_pct": 116.89,
+    "win_rate_pct": 66.96,
+    "profit_factor": 2.412,
+    "max_drawdown_pct": 10.13,
+    "closed_trades": 227,
+    "fees_paid": 347.32,
+    "peak_notional_utilization_pct": 103.11,
+    "run_id": "sweep_0016_replace_PROP_with_TREND_KST_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,TREND_KST_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 104.0,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,TREND_KST",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 16,
+    "_name": "replace_PROP_with_TREND_KST"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0015_replace_PROP_with_WAVELET_OSC_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,WAVELET_OSC_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 114.5,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,WAVELET_OSC",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 15,
+    "_name": "replace_PROP_with_WAVELET_OSC"
+  },
+  {
+    "rank_score": 124.22,
+    "return_pct": 108.15,
+    "win_rate_pct": 69.18,
+    "profit_factor": 2.972,
+    "max_drawdown_pct": 9.84,
+    "closed_trades": 159,
+    "fees_paid": 255.75,
+    "peak_notional_utilization_pct": 103.99,
+    "run_id": "sweep_0017_replace_PROP_with_APEX_CONF_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,APEX_CONF_v1.0a22-40_ltp3.0s1.5_s225-90_L10",
+    "elapsed_secs": 117.5,
+    "_risk": {
+      "MAX_TRADE_RISK_PCT": "2.25",
+      "MAX_COMBINED_RISK_PCT": "6.5"
+    },
+    "_strategies": "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,APEX_CONF",
+    "_short_filter": {
+      "SHORT_MIN_VWAP_DIST_PCT": "1.0",
+      "SHORT_ADX_MIN": "22",
+      "SHORT_ADX_MAX": "40"
+    },
+    "_long_exit": {
+      "LONG_BULL_TP_R": "3.0",
+      "LONG_BULL_SL_ATR": "1.5"
+    },
+    "_stage2": {
+      "STAGE2_PROX_MIN": "25",
+      "STAGE2_PROX_MAX": "90"
+    },
+    "_layout": "10",
+    "_flags": {},
+    "_index": 17,
+    "_name": "replace_PROP_with_APEX_CONF"
+  }
+]

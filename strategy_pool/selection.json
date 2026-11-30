@@ -1,0 +1,15 @@
+{
+  "schema": "vultr.strategy_selection.v1",
+  "enabled": [
+    "BB_UPPER_REJECT",
+    "CMO_SNIPER",
+    "CVD_ACCEL_SNIPER",
+    "DONCHIAN_FAIL",
+    "HILBERT_CREST",
+    "HYBRID_CMO_RIBBON",
+    "HYBRID_WAV_RIBBON",
+    "OBI_ROUND_25",
+    "TAKER_DELTA_BURST",
+    "VOL_SPIKE_FADE"
+  ]
+}

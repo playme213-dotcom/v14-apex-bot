@@ -1,0 +1,28 @@
+[
+  {
+    "strategy": "PROP_VWAS",
+    "tier": 3,
+    "tier_label": "3x",
+    "run_id": "iso_PROP_VWAS_T3",
+    "error": null,
+    "return_pct": 26.84,
+    "end_equity": 1395.21,
+    "closed_trades": 69,
+    "wins": 50,
+    "win_rate_pct": 72.46,
+    "profit_factor": 2.441,
+    "max_drawdown_pct": 5.25,
+    "fees_paid": 72.51,
+    "gross_pnl": 367.722,
+    "peak_notional_utilization_pct": 35.63,
+    "strategy_trades": 69,
+    "strategy_win_rate_pct": 72.4638,
+    "strategy_pnl": 367.722,
+    "diagnostics": {
+      "raw_triggers": 186525,
+      "after_macro_and_short_filter": 17604,
+      "after_funnel": 15433,
+      "after_proximity": 14881
+    }
+  }
+]

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Tests for the standalone strategy API, loader, and pool selection."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from live.strategy_api import StrategyMeta
+from live.strategy_loader import discover_strategies, strategy_files
+
+
+PLUGIN_DIR = ROOT / "strategies"
+POOL_DIR = ROOT / "pool" / "strategies"
+KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
+EXPECTED = set(discover_strategies(PLUGIN_DIR))
+
+
+def test_loader_discovers_exactly_the_pool_and_skips_template() -> None:
+    found = discover_strategies(PLUGIN_DIR)
+    assert set(found) == EXPECTED
+    assert not any("TEMPLATE" in Path(str(s._source_file)).name for s in found.values())
+
+
+def test_strategy_files_are_inside_pool_folder() -> None:
+    files = strategy_files(PLUGIN_DIR)
+    assert set(files) == EXPECTED
+    for key, path in files.items():
+        assert path.parent.resolve() == PLUGIN_DIR.resolve()
+        assert path.suffix == ".py"
+
+
+def test_master_catalog_lists_all_strategies_and_supports_arbitrary_selection() -> None:
+    from live import strategy_pool as pool
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    entries = catalog["strategies"]
+    pool_files = {key: path for key, path in strategy_files(POOL_DIR).items()}
+    assert len(entries) == len(pool.master_keys()) == len(pool_files)
+    assert {entry["key"] for entry in entries} == set(pool_files)
+    chosen = [entries[index - 1]["key"] for index in (1, 2, 5, 7, 8, 9, 10)]
+    assert len(chosen) == len(set(chosen)) == 7
+    assert all(KEY_RE.match(key) for key in chosen)
+
+
+def test_every_master_strategy_has_a_link_and_metrics() -> None:
+    from live import strategy_pool as pool
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    for entry in catalog["strategies"]:
+        assert entry["source_url"].endswith(entry["file"])
+        assert entry["validation"]
+        assert "win_rate_pct" in entry["validation"]
+
+
+def test_duplicate_key_is_rejected(tmp_path: Path) -> None:
+    source = next(iter(strategy_files(PLUGIN_DIR).values())).read_text()
+    (tmp_path / "one.py").write_text(source)
+    (tmp_path / "two.py").write_text(source)
+    with pytest.raises(ValueError, match="duplicate strategy key"):
+        discover_strategies(tmp_path)
+
+
+def test_missing_meta_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "bad.py").write_text("class Bad:\n    def evaluate(self, a, b, c, ctx):\n        return None\n")
+    with pytest.raises(ValueError, match="missing META"):
+        discover_strategies(tmp_path)
+
+
+def test_invalid_tier_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "bad.py").write_text(
+        "from live.strategy_api import StrategyMeta\n"
+        "META = StrategyMeta(key='BAD_TIER', name='bad', tier=9, weight=1)\n"
+        "class Bad:\n"
+        "    META = META\n"
+        "    def evaluate(self, a, b, c, ctx):\n"
+        "        return None\n"
+        "    def vectorize(self, a, shared_cache=None):\n"
+        "        return {}\n"
+    )
+    with pytest.raises(ValueError, match="tier must be"):
+        discover_strategies(tmp_path)
+
+
+def test_pool_catalog_and_selection_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from live import strategy_pool
+    active = next(iter(EXPECTED))
+    monkeypatch.setattr(strategy_pool, "POOL_DIR", tmp_path)
+    monkeypatch.setattr(strategy_pool, "CATALOG_FILE", tmp_path / "catalog.json")
+    monkeypatch.setattr(strategy_pool, "SELECTION_FILE", tmp_path / "selection.json")
+    monkeypatch.setattr(strategy_pool, "STRATEGY_DIR", PLUGIN_DIR)
+    ok, keys, errors = strategy_pool.validate_selection([active])
+    assert ok, errors
+    assert keys == [active]
+    ok, keys, errors = strategy_pool.validate_selection(["NOT_INSTALLED"])
+    assert not ok
+    assert "NOT_INSTALLED" in errors[0]
+    strategy_pool.save_selection([active])
+    assert strategy_pool.load_selection() == [active]
+
+
+def test_plugin_vector_parity_with_builtin_cache() -> None:
+    pytest.importorskip("sim.feature_cache")
+    cache_path = ROOT / "sim" / "cache" / "sol_1y_ai_base_v2.npz"
+    csv = ROOT / "SOL_USDT_1m_1year.csv"
+    if not cache_path.exists() or not csv.exists():
+        pytest.skip("one-year cache/market not available")
+    from sim.feature_cache import build_feature_cache, load_cache
+    cached = load_cache(str(cache_path))
+    df = pd.read_csv(csv, usecols=["timestamp", "open", "high", "low", "close", "volume"])
+    df = df.sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+    full = build_feature_cache(df.iloc[:3000])
+    for key, plugin in discover_strategies(PLUGIN_DIR).items():
+        # Cache parity applies to the built-in cache-backed strategies. New
+        # standalone plugins compute their own vectors and are validated by
+        # isolated replay instead.
+        if key not in full["triggers"] or key not in full["prox"]:
+            continue
+        vectors = plugin.vectorize(df.iloc[:3000], shared_cache=full)
+        assert np.array_equal(np.asarray(vectors["trigger"], dtype=bool),
+                              np.asarray(full["triggers"][key], dtype=bool))
+        assert np.allclose(np.asarray(vectors["proximity"], dtype=float),
+                           np.asarray(full["prox"][key], dtype=float), equal_nan=True)
+
+
+def test_exit_preferences_are_loaded_into_profiles() -> None:
+    from live.slot_engine import PluginSlotEngine
+    engine = PluginSlotEngine()
+    for key, plugin in engine.plugin_strategies.items():
+        profile = engine.strategy_pool[key]
+        assert profile.tp1_r == plugin.META.tp1_r
+        assert profile.tp2_r == plugin.META.tp2_r
+        assert profile.be_r == plugin.META.be_r
+        assert profile.trailing_start_r == plugin.META.trailing_start_r
+
+
+
+def test_disabled_plugins_are_not_vectorized_or_dispatched(tmp_path: Path,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disabled plugin must not be calculated during replay."""
+    from live.slot_engine import PluginSlotEngine
+
+    (tmp_path / "enabled.py").write_text(
+        "import numpy as np\n"
+        "from live.strategy_api import StrategyMeta\n"
+        "META = StrategyMeta(key='TEST_ENABLED', name='enabled', tier=1, weight=50)\n"
+        "class Plugin:\n"
+        "    META = META\n"
+        "    def evaluate(self, a, b, c, ctx):\n"
+        "        return None\n"
+        "    def vectorize(self, a, shared_cache=None):\n"
+        "        n = len(a)\n"
+        "        return {'trigger': np.zeros(n, dtype=bool), 'proximity': np.full(n, -100.0)}\n"
+    )
+    (tmp_path / "disabled.py").write_text(
+        "from live.strategy_api import StrategyMeta\n"
+        "META = StrategyMeta(key='TEST_DISABLED', name='disabled', tier=1, weight=50)\n"
+        "class Plugin:\n"
+        "    META = META\n"
+        "    def evaluate(self, a, b, c, ctx):\n"
+        "        raise RuntimeError('disabled plugin evaluated')\n"
+        "    def vectorize(self, a, shared_cache=None):\n"
+        "        raise RuntimeError('disabled plugin vectorized')\n"
+    )
+    monkeypatch.setenv("ENABLED_STRATEGIES", "TEST_ENABLED")
+    monkeypatch.setenv("DISABLED_STRATEGIES", "TEST_DISABLED")
+    engine = PluginSlotEngine(str(tmp_path))
+    assert {"TEST_ENABLED", "TEST_DISABLED"} <= set(engine.plugin_strategies)
+    assert engine.strategy_pool["TEST_ENABLED"].enabled
+    assert not engine.strategy_pool["TEST_DISABLED"].enabled
+    df = pd.DataFrame({
+        "timestamp": np.arange(200, dtype=np.int64) * 60,
+        "open": np.full(200, 100.0), "high": np.full(200, 101.0),
+        "low": np.full(200, 99.0), "close": np.full(200, 100.0),
+        "volume": np.full(200, 10.0),
+    })
+    vectors = engine.vector_cache(df)
+    assert set(vectors) == {"TEST_ENABLED"}

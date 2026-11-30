@@ -1,0 +1,23 @@
+[
+  {
+    "strategy": "FT_SNIPER",
+    "tier": 1,
+    "tier_label": "5x",
+    "run_id": "iso_FT_SNIPER_T1",
+    "error": null,
+    "return_pct": 0.0,
+    "end_equity": 1100.0,
+    "closed_trades": 0,
+    "win_rate_pct": 0.0,
+    "profit_factor": null,
+    "max_drawdown_pct": 0.0,
+    "fees_paid": 0.0,
+    "gross_pnl": 0.0,
+    "entries_by_strategy": {},
+    "strategy_trades": null,
+    "strategy_win_rate_pct": null,
+    "strategy_pnl": null,
+    "peak_notional_utilization_pct": 0.0,
+    "elapsed_secs": 83.63
+  }
+]

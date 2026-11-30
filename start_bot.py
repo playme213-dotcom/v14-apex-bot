@@ -33,9 +33,11 @@ except Exception:
 # Configuration
 CHECK_INTERVAL_SECONDS = 60
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ENGINE_PATH = os.path.join(BASE_DIR, "v14_multislot_engine.py")
+ENGINE_PATH = os.path.join(BASE_DIR, "slot_engine.py")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 NEXTGEN_PATH = os.path.join(UPDATES_DIR, "v14_multislot_engine_nextgen.py")
+BASE_ENGINE_PATH = os.path.join(BASE_DIR, "for_improvement", "v14_multislot_engine_nextgen.py")
+STRATEGY_DIR = os.path.join(BASE_DIR, "strategies")
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 LOG_DIR = os.getenv("LOG_DIR", "/root/v14-bot/logs")
@@ -86,6 +88,249 @@ def read_active_positions_count() -> int:
     return 0
 
 
+def _strategy_pool_module():
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    from live import strategy_pool
+    return strategy_pool
+
+
+def _strategy_meta(key: str):
+    """Load exit geometry from the installed/pool plugin without importing it twice."""
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    from live.strategy_loader import discover_strategies
+    for folder in ("strategies", "pool/strategies", "pool/candidates"):
+        path = os.path.join(BASE_DIR, folder)
+        if not os.path.isdir(path):
+            continue
+        try:
+            strategy = discover_strategies(path).get(key)
+        except Exception:
+            strategy = None
+        if strategy is not None:
+            return strategy.META
+    return None
+
+
+def _strategy_detail(key: str, entry: dict) -> str:
+    validation = entry.get("validation", {})
+    wr = validation.get("win_rate_pct")
+    dd = validation.get("max_drawdown_pct")
+    if dd is None:
+        dd = validation.get("isolated_max_drawdown_pct")
+    meta = _strategy_meta(key)
+    tp1 = entry.get("tp1_r", getattr(meta, "tp1_r", None))
+    tp2 = entry.get("tp2_r", getattr(meta, "tp2_r", None))
+    be = entry.get("be_r", getattr(meta, "be_r", None))
+    parts = [f"WR={float(wr):.2f}%" if wr is not None else "WR=n/a"]
+    parts.append(f"DD={float(dd):.2f}%" if dd is not None else "DD=n/a")
+    if tp1 is not None and tp2 is not None:
+        parts.append(f"R=TP1 {float(tp1):g}R / TP2 {float(tp2):g}R")
+    if be is not None:
+        parts.append(f"BE {float(be):g}R")
+    ret = validation.get("isolated_return_pct")
+    if ret is not None:
+        parts.append(f"ret={float(ret):+.2f}%")
+    pf = validation.get("isolated_profit_factor")
+    if pf is not None:
+        parts.append(f"PF={float(pf):.3f}")
+    period = validation.get("period", "benchmark")
+    parts.append(f"({period})")
+    return " | ".join(parts)
+
+
+def print_strategy_pool() -> None:
+    pool = _strategy_pool_module()
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    installed = set(pool.installed_keys())
+    selected = set(pool.load_selection())
+    print("\n" + "=" * 110)
+    print(" STRATEGY POOL / MASTER CATALOG")
+    print(f" Mirror: {pool.master_catalog_path()}")
+    print("=" * 110)
+    if not catalog["strategies"]:
+        print(" No catalog entries. Use [F] Sync master pool or add a strategy file.")
+    for index, entry in enumerate(catalog["strategies"], 1):
+        key = entry["key"]
+        marks = []
+        if key in installed:
+            marks.append("active")
+        if key in selected or (not selected and key in installed):
+            marks.append("selected")
+        status = ",".join(marks) if marks else "available"
+        print(f" [{index:2d}] {key:20s} {status:18s} {_strategy_detail(key, entry)}")
+        print(f"      {entry.get('name', '')} | tier={entry.get('tier_label', '?')} | {entry.get('description', '')}")
+        link = pool.describe_link(key)
+        if link:
+            print(f"      link: {link}")
+    unknown = sorted(installed - set(catalog["_by_key"]))
+    for key in unknown:
+        print(f" [--] {key:20s} active (not in master catalog)")
+    print("-" * 110)
+    if selected:
+        print(" Pending selection:", ", ".join(sorted(selected)))
+    else:
+        print(" Pending selection: all installed strategies")
+    print("=" * 110)
+
+
+def select_strategies() -> None:
+    pool = _strategy_pool_module()
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    entries = catalog["strategies"]
+    if not entries:
+        print("Catalog is empty. Sync the master pool first.")
+        return
+    raw = input("Enter strategy numbers, e.g. 1,2,5,7,8,9,10 (blank cancels): ").strip()
+    if not raw:
+        return
+    chosen = []
+    rejected = []
+    for token in raw.replace(" ", "").split(","):
+        if not token:
+            continue
+        if not token.isdigit():
+            rejected.append(token)
+            continue
+        index = int(token)
+        if not 1 <= index <= len(entries):
+            rejected.append(token)
+            continue
+        chosen.append(entries[index - 1]["key"])
+    if rejected:
+        print("Invalid selection tokens:", ", ".join(rejected))
+    if len(set(chosen)) != len(chosen):
+        print("Duplicate numbers ignored.")
+    if not chosen:
+        print("No valid strategies selected.")
+        return
+    try:
+        copied = pool.activate_selection(chosen, remove_unselected=True)
+    except Exception as exc:
+        print(f"Could not stage selected strategies into {STRATEGY_DIR}: {exc}")
+        return
+    print("Copied to strategies/:", ", ".join(str(path.name) for path in copied))
+    print("Saved selection:", ", ".join(pool.load_selection()))
+
+
+def add_strategy() -> None:
+    pool = _strategy_pool_module()
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    entries = catalog["strategies"]
+    installed = set(pool.installed_keys())
+    available = [(i, entry) for i, entry in enumerate(entries, 1)
+                 if entry["key"] not in installed]
+    if not available:
+        print("Every catalog strategy is already active in strategies/.")
+        return
+    for index, entry in available:
+        print(f" [{index:2d}] {entry['key']:20s} {_strategy_detail(entry['key'], entry)}")
+        print(f"      {entry.get('name', '')} | tier={entry.get('tier_label', '?')}")
+        print(f"      link: {pool.describe_link(entry['key'])}")
+    raw = input("Strategy number to copy into strategies/ (blank cancels): ").strip()
+    if not raw:
+        return
+    if not raw.isdigit() or not 1 <= int(raw) <= len(entries):
+        print("Invalid strategy number.")
+        return
+    key = entries[int(raw) - 1]["key"]
+    try:
+        path = pool.install_strategy(key, force=False)
+        chosen = sorted(set(pool.load_selection()) | {key})
+        pool.activate_selection(chosen, remove_unselected=True)
+        print(f"Installed and applied {key} -> {path}")
+        print("Saved selection:", ", ".join(pool.load_selection()))
+    except Exception as exc:
+        print(f"Install failed for {key}: {exc}")
+
+
+def remove_strategy() -> None:
+    pool = _strategy_pool_module()
+    installed = pool.installed_keys()
+    if not installed:
+        print("No strategies are installed.")
+        return
+    for index, key in enumerate(installed, 1):
+        print(f" [{index:2d}] {key}")
+    raw = input("Strategy number to remove (blank cancels): ").strip()
+    if not raw:
+        return
+    if not raw.isdigit() or not 1 <= int(raw) <= len(installed):
+        print("Invalid strategy number.")
+        return
+    key = installed[int(raw) - 1]
+    confirm = input(f"Remove {key} from {STRATEGY_DIR}? type REMOVE: ").strip()
+    if confirm != "REMOVE":
+        print("Removal cancelled.")
+        return
+    path = pool.remove_strategy(key)
+    print(f"Removed {key} ({path})" if path else f"Could not remove {key}")
+
+
+def manage_strategy_pool() -> list[str]:
+    pool = _strategy_pool_module()
+    while True:
+        print_strategy_pool()
+        print(" [S] Select / apply strategies")
+        print(" [A] Add/download strategy (shows WR, DD, R)")
+        print(" [R] Remove strategy")
+        print(" [F] Sync master pool from Git (catalog + files)")
+        print(" [L] Set master catalog/strategy links")
+        print(" [D] Back to main menu")
+        action = input("Strategy pool action: ").strip().lower()
+        if action == "s":
+            select_strategies()
+        elif action == "a":
+            add_strategy()
+        elif action == "r":
+            remove_strategy()
+        elif action == "f":
+            try:
+                result = pool.sync_master_pool(download_strategies=True)
+                print(f"Master catalog: {result['catalog']} strategies")
+                print(f"Downloaded to pool/: {len(result['downloaded'])}")
+                for error in result["errors"]:
+                    print(f"  download error: {error}")
+            except Exception as exc:
+                print(f"Master pool sync failed: {exc}")
+        elif action == "l":
+            manifest = pool.load_master_manifest()
+            catalog_url = input(f"Catalog URL [{manifest['catalog_url']}]: ").strip()
+            strategy_base = input(f"Strategy base URL [{manifest['strategy_base_url']}]: ").strip()
+            try:
+                path = pool.configure_master(catalog_url or manifest["catalog_url"],
+                                             strategy_base or manifest["strategy_base_url"])
+                print(f"Saved master links -> {path}")
+            except Exception as exc:
+                print(f"Could not save master links: {exc}")
+        elif action in ("d", "", "q"):
+            break
+        else:
+            print("Unknown action.")
+
+
+def prepare_strategy_launch() -> bool:
+    """Validate the selected pool before the engine starts."""
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    from live import strategy_pool
+    selected = strategy_pool.load_selection()
+    ok, keys, errors = strategy_pool.validate_selection(selected or None)
+    if not ok:
+        print("\nCannot start slot engine:")
+        for error in errors:
+            print(f"  - {error}")
+        return False
+    if not keys:
+        print("\nCannot start slot engine: no installed and selected strategies.")
+        return False
+    os.environ["ENABLED_STRATEGIES"] = ",".join(keys)
+    print("\nSelected strategies:", ", ".join(keys))
+    print("Strategy folder check: PASSED")
+    return True
+
+
 class BotSupervisor:
     def __init__(self, dry_run: bool, api_key: str, api_secret: str):
         self.dry_run = dry_run
@@ -103,6 +348,11 @@ class BotSupervisor:
             os.environ["GATE_API_KEY"] = api_key
             os.environ["GATE_API_SECRET"] = api_secret
             
+        if "ENABLED_STRATEGIES" not in os.environ:
+            from live import strategy_pool
+            selected = strategy_pool.load_selection()
+            if selected:
+                os.environ["ENABLED_STRATEGIES"] = ",".join(selected)
         self.env = os.environ.copy()
 
     def start_engine_process(self):
@@ -152,7 +402,7 @@ class BotSupervisor:
         # 2. Check local staged engine updates
         if os.path.exists(NEXTGEN_PATH):
             try:
-                with open(ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
+                with open(BASE_ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
                     if f1.read() != f2.read():
                         return True, "Local Staged Engine (updates/v14_multislot_engine_nextgen.py)"
             except Exception as e:
@@ -252,9 +502,10 @@ class BotSupervisor:
         # If local nextgen file differs, copy it over
         if os.path.exists(NEXTGEN_PATH):
             try:
-                with open(NEXTGEN_PATH, "r") as f_src, open(ENGINE_PATH, "w") as f_dst:
+                os.makedirs(os.path.dirname(BASE_ENGINE_PATH), exist_ok=True)
+                with open(NEXTGEN_PATH, "r") as f_src, open(BASE_ENGINE_PATH, "w") as f_dst:
                     f_dst.write(f_src.read())
-                log_daemon(f"Copied {NEXTGEN_PATH} -> {ENGINE_PATH}")
+                log_daemon(f"Copied {NEXTGEN_PATH} -> {BASE_ENGINE_PATH}")
             except Exception as e:
                 log_daemon(f"Error copying nextgen engine: {e}")
 
@@ -374,9 +625,20 @@ class BotSupervisor:
                 time.sleep(5)
 
 
+def run_supervisor(dry_run: bool, api_key: str = "", api_secret: str = "") -> None:
+    if not prepare_strategy_launch():
+        return
+    if dry_run:
+        print("\nRunning in safe DRY RUN (Paper Trading) mode.")
+    supervisor = BotSupervisor(dry_run=dry_run, api_key=api_key, api_secret=api_secret)
+    supervisor.run()
+
+
 def main():
-    # If self-reloaded after an update, bypass prompt and resume seamlessly using environment credentials
+    # If self-reloaded after an update, bypass prompts and resume seamlessly.
     if "--daemon-reloaded" in sys.argv:
+        if not prepare_strategy_launch():
+            sys.exit(1)
         dry_run = os.getenv("DRY_RUN", "true").lower() in ("true", "1", "yes")
         api_key = os.getenv("GATE_API_KEY", "")
         api_secret = os.getenv("GATE_API_SECRET", "")
@@ -389,43 +651,49 @@ def main():
         supervisor.run()
         return
 
-    print("=" * 70)
-    print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE & AUTO-UPDATER")
-    print(f"                     Active Version: {get_current_version()}")
-    print("=" * 70)
+    while True:
+        print("=" * 70)
+        print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE & AUTO-UPDATER")
+        print(f"                     Active Version: {get_current_version()}")
+        pool = _strategy_pool_module()
+        selected = pool.load_selection() or pool.installed_keys()
+        print(f"   Selected strategies: {', '.join(selected) if selected else 'NONE'}")
+        print("=" * 70)
+        print(" [1] Manage strategies")
+        print(" [2] Paper trading (dry run)")
+        print(" [3] Live execution")
+        print(" [4] Exit")
+        choice = input("Select an option: ").strip()
 
-    mode = input("Select Execution Mode [1: DRY RUN (Paper), 2: LIVE EXECUTION]: ").strip()
-
-    dry_run = True
-    api_key = ""
-    api_secret = ""
-
-    if mode == "2":
-        print("\n[CAUTION] You selected LIVE EXECUTION with real funds!")
-        confirm = input("Are you sure? (type 'LIVE' to continue): ").strip()
-        if confirm != "LIVE":
-            print("Live trading cancelled. Exiting.")
-            sys.exit(0)
-        
-        api_key = input("\nEnter your Gate.io API Key: ").strip()
-        api_secret = getpass.getpass("Enter your Gate.io API Secret (hidden): ").strip()
-        
-        if not api_key or not api_secret:
-            print("API Key and Secret cannot be empty. Exiting.")
-            sys.exit(1)
-        dry_run = False
-        os.environ["DRY_RUN"] = "false"
-        os.environ["GATE_API_KEY"] = api_key
-        os.environ["GATE_API_SECRET"] = api_secret
-        print("\nAPI credentials accepted securely in memory.")
-        print("🛡️ Bot Rules Active: Strategy slots dynamically govern leverage (3x to 5x Isolated).")
-        print("🔄 Persistent Auto-Updater: Actively monitoring for new versions every 60s.")
-    else:
-        print("\nRunning in safe DRY RUN (Paper Trading) mode.")
-        dry_run = True
-
-    supervisor = BotSupervisor(dry_run=dry_run, api_key=api_key, api_secret=api_secret)
-    supervisor.run()
+        if choice == "1":
+            manage_strategy_pool()
+            continue
+        if choice == "2":
+            run_supervisor(dry_run=True)
+            return
+        if choice == "3":
+            print("\n[CAUTION] You selected LIVE EXECUTION with real funds!")
+            confirm = input("Are you sure? (type 'LIVE' to continue): ").strip()
+            if confirm != "LIVE":
+                print("Live trading cancelled. Returning to menu.")
+                continue
+            api_key = input("\nEnter your Gate.io API Key: ").strip()
+            api_secret = getpass.getpass("Enter your Gate.io API Secret (hidden): ").strip()
+            if not api_key or not api_secret:
+                print("API Key and Secret cannot be empty. Returning to menu.")
+                continue
+            os.environ["DRY_RUN"] = "false"
+            os.environ["GATE_API_KEY"] = api_key
+            os.environ["GATE_API_SECRET"] = api_secret
+            print("\nAPI credentials accepted securely in memory.")
+            print("🛡️ Bot Rules Active: Strategy slots dynamically govern leverage (3x to 5x Isolated).")
+            print("🔄 Persistent Auto-Updater: Actively monitoring for new versions every 60s.")
+            run_supervisor(dry_run=False, api_key=api_key, api_secret=api_secret)
+            return
+        if choice == "4":
+            print("Exiting.")
+            return
+        print("Unknown option. Please choose 1, 2, 3, or 4.")
 
 
 if __name__ == "__main__":

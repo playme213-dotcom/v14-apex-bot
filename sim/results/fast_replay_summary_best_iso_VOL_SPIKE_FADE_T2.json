@@ -1,0 +1,132 @@
+{
+  "engine": "/home/local-ai/Desktop/vultr/live/slot_engine.py",
+  "engine_version": "v14.8.1",
+  "csv": "/home/local-ai/Desktop/vultr/SOL_USDT_1m_1year.csv",
+  "bars_replayed": 524081,
+  "start": "2025-11-25 01:20:00+00:00",
+  "end": "2026-11-24 00:00:00+00:00",
+  "fee_per_side": 0.0005,
+  "maker_fee_per_side": 0.0002,
+  "fee_model": "gate_taker_market",
+  "slippage_bps": 0.0,
+  "start_equity": 1100.0,
+  "end_equity": 1375.79,
+  "return_pct": 25.07,
+  "closed_trades": 15,
+  "wins": 12,
+  "win_rate_pct": 80.0,
+  "fees_paid": 29.34,
+  "gross_pnl": 305.128,
+  "profit_factor": 7.026,
+  "max_drawdown_pct": 5.15,
+  "notional_monitor": {
+    "peak_notional": 3412.92,
+    "peak_notional_utilization_pct": 59.08,
+    "peak_effective_leverage": 2.954,
+    "peak_margin": 678.92,
+    "max_portfolio_notional_pct": 5.0,
+    "max_slot_notional_pct": 5.0,
+    "budget_rebalance_count": 0,
+    "budget_rebalance_trimmed_usd": 0.0,
+    "budget_reclaim_count": 0,
+    "budget_reclaim_freed_usd": 0.0
+  },
+  "entries_by_strategy": {
+    "VOL_SPIKE_FADE": 15
+  },
+  "entries_by_conviction": {
+    "RISKY": 0,
+    "BALANCED": 0,
+    "NORMAL": 15,
+    "HIGH": 0
+  },
+  "blocked_checks": {
+    "macro": 477235,
+    "prox": 6076,
+    "pacing": 0,
+    "cooldown": 0,
+    "no_slot": 0,
+    "risk": 0,
+    "vwap": 135,
+    "other": 0
+  },
+  "by_exit_reason": [
+    {
+      "reason": "SL",
+      "n": 11,
+      "pnl": 15.918
+    },
+    {
+      "reason": "TIME_STOP",
+      "n": 2,
+      "pnl": -4.455
+    },
+    {
+      "reason": "TP2",
+      "n": 2,
+      "pnl": 159.213
+    },
+    {
+      "reason": "market",
+      "n": 11,
+      "pnl": 134.452
+    }
+  ],
+  "by_strategy": [],
+  "by_strategy_exits": [
+    {
+      "strategy": "VOL_SPIKE_FADE",
+      "trades": 15,
+      "pnl": 305.128,
+      "wins": 12,
+      "wr": 80.0,
+      "avg_hold_min": 434.7333
+    }
+  ],
+  "monthly": [
+    {
+      "month": "2025-12",
+      "trades": 1,
+      "pnl": 17.836,
+      "wr": 100.0
+    },
+    {
+      "month": "2026-01",
+      "trades": 2,
+      "pnl": -11.597,
+      "wr": 50.0
+    },
+    {
+      "month": "2026-02",
+      "trades": 2,
+      "pnl": 104.275,
+      "wr": 100.0
+    },
+    {
+      "month": "2026-03",
+      "trades": 2,
+      "pnl": 37.059,
+      "wr": 100.0
+    },
+    {
+      "month": "2026-06",
+      "trades": 5,
+      "pnl": 122.316,
+      "wr": 80.0
+    },
+    {
+      "month": "2026-10",
+      "trades": 2,
+      "pnl": 12.861,
+      "wr": 50.0
+    },
+    {
+      "month": "2026-11",
+      "trades": 1,
+      "pnl": 22.378,
+      "wr": 100.0
+    }
+  ],
+  "elapsed_secs": 80.34,
+  "events_file": "/home/local-ai/Desktop/vultr/sim/results/fast_replay_events_best_iso_VOL_SPIKE_FADE_T2.jsonl"
+}

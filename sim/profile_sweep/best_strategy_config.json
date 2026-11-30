@@ -1,0 +1,168 @@
+{
+  "schema": "vultr.best_strategy_config.v1",
+  "generated_from": {
+    "engine": "for_improvement/v14_multislot_engine_nextgen.py",
+    "engine_version": "v14.8.1",
+    "cache": "sim/cache/sol_1y_ai_base_v2.npz",
+    "market": "SOL/USDT perpetual",
+    "bars": 524081,
+    "start": "2025-11-25 01:20:00+00:00",
+    "end": "2026-11-24 00:00:00+00:00"
+  },
+  "primary_profile": {
+    "name": "growth_default",
+    "status": "canonical_default",
+    "description": "Four-strategy short core plus fixed-1x long bull overlay. Best validated risk-adjusted full-year profile; all engine and runner defaults reproduce it without overrides.",
+    "strategies": {
+      "enabled": [
+        "CVD_ACCEL_SNIPER",
+        "TAKER_DELTA_BURST",
+        "CARTER_SQZ",
+        "PROP_VWAS",
+        "LONG_BULL"
+      ],
+      "disabled": [
+        "MFI_STOCH",
+        "FT_SNIPER",
+        "CMO_SNIPER",
+        "FT_STOCH",
+        "HILBERT_CREST",
+        "OBI_ROUND_25",
+        "HYBRID_CMO_RIBBON",
+        "HYBRID_WAV_RIBBON",
+        "ELDER_RAY",
+        "GLOBAL_CVD",
+        "MOM_PPO",
+        "OBI_ROUND_1",
+        "FRACTAL_WAV",
+        "CYCLE_DPO",
+        "CMO_VOLBAND",
+        "WAVELET_OSC",
+        "TREND_KST",
+        "APEX_CONF"
+      ]
+    },
+    "settings": {
+      "SLOT_LAYOUT": "10",
+      "CONVICTION_ROUTING": false,
+      "MAX_TRADE_RISK_PCT": 2.25,
+      "MAX_COMBINED_RISK_PCT": 6.5,
+      "STAGE2_ENABLED": true,
+      "STAGE2_PROX_MIN": 25.0,
+      "STAGE2_PROX_MAX": 90.0,
+      "SHORT_MIN_VWAP_DIST_PCT": 1.0,
+      "SHORT_ADX_MIN": 22.0,
+      "SHORT_ADX_MAX": 40.0,
+      "SHORT_ALLOWED_STATES": "",
+      "MAX_SL_ATR_MULT": 3.0,
+      "TIME_STOP_MINUTES": 360.0,
+      "SKIP_TP1_SMALL": true,
+      "TP1_R_MULT": 0.5,
+      "TP2_R_MULT": 2.0,
+      "BE_LOCK_R": 0.0,
+      "TP1_LOCK_R": 0.5,
+      "MAX_PORTFOLIO_NOTIONAL_PCT": 5.0,
+      "MAX_SLOT_NOTIONAL_PCT": 5.0,
+      "TIER_BUDGET_ENABLED": true,
+      "ENABLE_LONG_BULL": true,
+      "LONG_ONLY_1X_SLOT": true,
+      "LONG_BULL_BUDGET_PCT": 1.0,
+      "LONG_BULL_SL_ATR": 1.5,
+      "LONG_BULL_TP_R": 3.0,
+      "LONG_BULL_TIME_STOP_MIN": 720.0,
+      "LONG_BULL_MIN_HOLD_MIN": 120.0,
+      "LONG_BULL_REGIME_CONFIRM_BARS": 30,
+      "LONG_BULL_COOLDOWN_MIN": 5760.0,
+      "LONG_BULL_MIN_ADX": 25.0,
+      "LONG_BULL_SESSION_START_UTC": 6,
+      "LONG_BULL_SESSION_END_UTC": 12,
+      "LONG_CONVICTION_REPLACE": true,
+      "LONG_REPLACE_SCORE_MARGIN": 8.0,
+      "FEE_PER_SIDE": 0.0005,
+      "MAKER_FEE_PER_SIDE": 0.0002,
+      "SLIPPAGE_BPS": 0.0
+    },
+    "validated_metrics": {
+      "start_equity": 1100.0,
+      "end_equity": 2887.04,
+      "return_pct": 162.46,
+      "closed_trades": 225,
+      "wins": 160,
+      "win_rate_pct": 71.11,
+      "gross_pnl": 2184.85,
+      "fees_paid": 397.81,
+      "profit_factor": 2.889,
+      "max_drawdown_pct": 10.65,
+      "peak_notional": 12421.79,
+      "peak_notional_utilization_pct": 103.99,
+      "peak_effective_leverage": 5.2
+    },
+    "quarterly_returns_pct": {
+      "Q1": 30.84,
+      "Q2": 21.73,
+      "Q3": 38.53,
+      "Q4": 18.92
+    },
+    "slippage_stress_2bps": {
+      "return_pct": 141.4,
+      "win_rate_pct": 70.67,
+      "profit_factor": 2.677,
+      "max_drawdown_pct": 10.81
+    },
+    "strategy_attribution": {
+      "CVD_ACCEL_SNIPER": {"trades": 52, "pnl": 660.014, "wr": 75.0},
+      "TAKER_DELTA_BURST": {"trades": 45, "pnl": 441.573, "wr": 73.3333},
+      "CARTER_SQZ": {"trades": 29, "pnl": 403.424, "wr": 72.4138},
+      "PROP_VWAS": {"trades": 67, "pnl": 327.349, "wr": 74.6269},
+      "LONG_BULL": {"trades": 32, "pnl": 352.49, "wr": 53.125}
+    }
+  },
+  "replacement_sweep": {
+    "method": "Replace the weakest winning-pool strategy (PROP_VWAS) with each of the 18 unused strategies, holding risk, filters, layout, and long overlay constant.",
+    "result": "No replacement beat the four-strategy incumbent (+162.46%). Best candidate was CYCLE_DPO at +122.79%.",
+    "best_candidates": [
+      {"replacement": "CYCLE_DPO", "return_pct": 122.79, "win_rate_pct": 70.68, "profit_factor": 3.034, "max_drawdown_pct": 10.76},
+      {"replacement": "HYBRID_CMO_RIBBON", "return_pct": 113.42, "win_rate_pct": 69.18, "profit_factor": 3.169, "max_drawdown_pct": 8.23},
+      {"replacement": "ELDER_RAY", "return_pct": 121.2, "win_rate_pct": 70.09, "profit_factor": 2.707, "max_drawdown_pct": 10.56},
+      {"replacement": "OBI_ROUND_1", "return_pct": 120.67, "win_rate_pct": 70.1, "profit_factor": 2.677, "max_drawdown_pct": 10.67},
+      {"replacement": "TREND_KST", "return_pct": 116.89, "win_rate_pct": 66.96, "profit_factor": 2.412, "max_drawdown_pct": 10.13},
+      {"replacement": "FT_SNIPER", "return_pct": 108.15, "win_rate_pct": 69.18, "profit_factor": 2.972, "max_drawdown_pct": 9.84}
+    ],
+    "decision": "Keep CVD_ACCEL_SNIPER, TAKER_DELTA_BURST, CARTER_SQZ, PROP_VWAS, and LONG_BULL as the default."
+  },
+  "alternate_profiles": [
+    {
+      "name": "conservative",
+      "strategies": ["CVD_ACCEL_SNIPER", "TREND_KST", "LONG_BULL"],
+      "settings": {"MAX_TRADE_RISK_PCT": 2.0, "MAX_COMBINED_RISK_PCT": 6.0, "SLOT_LAYOUT": "10"},
+      "validated_metrics": {"return_pct": 104.85, "win_rate_pct": 66.23, "profit_factor": 2.53, "max_drawdown_pct": 7.65}
+    },
+    {
+      "name": "balanced",
+      "strategies": ["CVD_ACCEL_SNIPER", "TAKER_DELTA_BURST", "CARTER_SQZ", "PROP_VWAS", "LONG_BULL"],
+      "settings": {"MAX_TRADE_RISK_PCT": 2.0, "MAX_COMBINED_RISK_PCT": 6.0, "SLOT_LAYOUT": "10"},
+      "validated_metrics": {"return_pct": 158.98, "win_rate_pct": 71.11, "profit_factor": 2.941, "max_drawdown_pct": 10.08}
+    },
+    {
+      "name": "return_max",
+      "strategies": ["CVD_ACCEL_SNIPER", "TAKER_DELTA_BURST", "CARTER_SQZ", "PROP_VWAS", "TREND_KST", "CYCLE_DPO", "LONG_BULL"],
+      "settings": {"MAX_TRADE_RISK_PCT": 2.25, "MAX_COMBINED_RISK_PCT": 6.5, "SLOT_LAYOUT": "10"},
+      "validated_metrics": {"return_pct": 170.17, "win_rate_pct": 68.77, "profit_factor": 2.473, "max_drawdown_pct": 12.81},
+      "note": "Higher absolute return but worse PF and materially higher drawdown; not the default."
+    }
+  ],
+  "evidence": {
+    "defaults_replay_summary": "sim/results/fast_replay_summary_defaults_verified_v2.json",
+    "winning_sweep_summary": "sim/results/fast_replay_summary_sweep_0019_nokst_r225_r2.25x6.5_CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,CARTER_SQZ,PROP_VWAS_v1.0a22-40_ltp3.0s1.5_s225-90_L10.json",
+    "replacement_sweep_results": "sim/profile_sweep/profiles.json",
+    "catalog": "sim/profile_sweep/catalog.md",
+    "isolation_tests": "testfiles/test_long_short_isolation.py",
+    "quarterly_summaries": [
+      "sim/results/fast_replay_summary_growth_q1.json",
+      "sim/results/fast_replay_summary_growth_q2.json",
+      "sim/results/fast_replay_summary_growth_q3.json",
+      "sim/results/fast_replay_summary_growth_q4.json"
+    ],
+    "slippage_stress_summary": "sim/results/fast_replay_summary_final_growth_slip2.json"
+  }
+}

@@ -1,0 +1,114 @@
+"""Discover and validate strategy plugins from a directory.
+
+Only files in the configured plugin directory are imported. The repository
+root is deliberately not scanned because it contains standalone backtest
+scripts that execute work at import time.
+"""
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import os
+import re
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Dict, Optional
+
+from live.strategy_api import Signal, Strategy, StrategyMeta
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PLUGIN_DIR = ROOT / "strategies"
+KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
+
+
+def _load_module(path: Path) -> ModuleType:
+    module_name = f"slot_strategy_{path.stem.lower()}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _coerce_meta(module: ModuleType, path: Path) -> StrategyMeta:
+    raw = getattr(module, "META", None)
+    if raw is None:
+        raise ValueError(f"{path.name}: missing META")
+    if isinstance(raw, StrategyMeta):
+        meta = raw
+    else:
+        meta = StrategyMeta(**dict(raw))
+    if not KEY_RE.match(meta.key):
+        raise ValueError(f"{path.name}: invalid strategy key {meta.key!r}")
+    if meta.tier not in (1, 2, 3, 4):
+        raise ValueError(f"{path.name}: tier must be 1, 2, 3, or 4")
+    if meta.tier not in (1, 2, 3, 4):
+        raise ValueError(f"{path.name}: tier must be 1, 2, 3, or 4")
+    if meta.tp1_r <= 0 or meta.tp2_r <= 0 or meta.be_r < 0:
+        raise ValueError(f"{path.name}: invalid exit geometry")
+    if meta.tp1_r > meta.tp2_r:
+        raise ValueError(f"{path.name}: tp1_r must not exceed tp2_r")
+    if meta.sl_atr_mult <= 0 or meta.time_stop_min <= 0:
+        raise ValueError(f"{path.name}: sl_atr_mult and time_stop_min must be positive")
+    if (meta.trailing_start_r < 0 or meta.trailing_distance_r < 0 or
+            (meta.trailing_start_r > 0) != (meta.trailing_distance_r > 0)):
+        raise ValueError(f"{path.name}: trailing start and distance must both be set or both zero")
+    if not 0 <= meta.win_rate <= 100 or meta.max_dd < 0:
+        raise ValueError(f"{path.name}: invalid benchmark win_rate/max_dd")
+    return meta
+
+
+def _coerce_strategy(module: ModuleType, path: Path) -> Strategy:
+    candidates = []
+    for name, obj in vars(module).items():
+        if name.startswith("_"):
+            continue
+        if inspect.isclass(obj) and obj.__module__ == module.__name__:
+            if hasattr(obj, "evaluate") and hasattr(obj, "META"):
+                candidates.append(obj)
+    if candidates:
+        return candidates[0]()
+    if hasattr(module, "evaluate"):
+        return module  # type: ignore[return-value]
+    raise ValueError(f"{path.name}: missing strategy class or evaluate()")
+
+
+def discover_strategies(plugin_dir: Optional[Path | str] = None) -> Dict[str, Strategy]:
+    directory = Path(plugin_dir or os.getenv("STRATEGY_PLUGIN_DIRS", DEFAULT_PLUGIN_DIR))
+    if not directory.is_absolute():
+        directory = ROOT / directory
+    strategies: Dict[str, Strategy] = {}
+    if not directory.exists():
+        return strategies
+    for path in sorted(directory.glob("*.py")):
+        if path.name.startswith("_") or path.name == "__init__.py":
+            continue
+        module = _load_module(path)
+        meta = _coerce_meta(module, path)
+        if meta.key in strategies:
+            raise ValueError(f"duplicate strategy key {meta.key!r} in {path}")
+        strategy = _coerce_strategy(module, path)
+        strategy._source_file = str(path)  # type: ignore[attr-defined]
+        if not isinstance(getattr(strategy, "META", None), StrategyMeta):
+            strategy.META = meta  # type: ignore[attr-defined]
+        params = list(inspect.signature(strategy.evaluate).parameters)
+        if not params or params[-1] != "ctx":
+            raise ValueError(f"{path.name}: evaluate() must accept ctx")
+        if not hasattr(strategy, "vectorize"):
+            raise ValueError(f"{path.name}: missing vectorize() for replay parity")
+        strategies[meta.key] = strategy
+    return strategies
+
+
+def strategy_files(plugin_dir: Optional[Path | str] = None) -> Dict[str, Path]:
+    """Return the loadable strategy key -> file map without executing signals."""
+    directory = Path(plugin_dir or os.getenv("STRATEGY_PLUGIN_DIRS", DEFAULT_PLUGIN_DIR))
+    if not directory.is_absolute():
+        directory = ROOT / directory
+    if not directory.exists():
+        return {}
+    return {key: Path(strategy._source_file)  # type: ignore[attr-defined]
+            for key, strategy in discover_strategies(directory).items()}

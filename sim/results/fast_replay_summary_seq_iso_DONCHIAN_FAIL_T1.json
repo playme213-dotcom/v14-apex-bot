@@ -1,0 +1,132 @@
+{
+  "engine": "/home/local-ai/Desktop/vultr/live/slot_engine.py",
+  "engine_version": "v14.8.1",
+  "csv": "/home/local-ai/Desktop/vultr/SOL_USDT_1m_1year.csv",
+  "bars_replayed": 524081,
+  "start": "2025-11-25 01:20:00+00:00",
+  "end": "2026-11-24 00:00:00+00:00",
+  "fee_per_side": 0.0005,
+  "maker_fee_per_side": 0.0002,
+  "fee_model": "gate_taker_market",
+  "slippage_bps": 0.0,
+  "start_equity": 1100.0,
+  "end_equity": 1228.8,
+  "return_pct": 11.71,
+  "closed_trades": 20,
+  "wins": 14,
+  "win_rate_pct": 70.0,
+  "fees_paid": 26.01,
+  "gross_pnl": 154.807,
+  "profit_factor": 2.657,
+  "max_drawdown_pct": 7.98,
+  "notional_monitor": {
+    "peak_notional": 3549.77,
+    "peak_notional_utilization_pct": 66.02,
+    "peak_effective_leverage": 3.301,
+    "peak_margin": 705.38,
+    "max_portfolio_notional_pct": 5.0,
+    "max_slot_notional_pct": 5.0,
+    "budget_rebalance_count": 0,
+    "budget_rebalance_trimmed_usd": 0.0,
+    "budget_reclaim_count": 0,
+    "budget_reclaim_freed_usd": 0.0
+  },
+  "entries_by_strategy": {
+    "DONCHIAN_FAIL": 20
+  },
+  "entries_by_conviction": {
+    "RISKY": 0,
+    "BALANCED": 0,
+    "NORMAL": 0,
+    "HIGH": 20
+  },
+  "blocked_checks": {
+    "macro": 477235,
+    "prox": 6076,
+    "pacing": 0,
+    "cooldown": 0,
+    "no_slot": 0,
+    "risk": 0,
+    "vwap": 1363,
+    "other": 0
+  },
+  "by_exit_reason": [
+    {
+      "reason": "SL",
+      "n": 14,
+      "pnl": -27.059
+    },
+    {
+      "reason": "TIME_STOP",
+      "n": 4,
+      "pnl": -21.956
+    },
+    {
+      "reason": "TP2",
+      "n": 2,
+      "pnl": 104.683
+    },
+    {
+      "reason": "market",
+      "n": 13,
+      "pnl": 99.139
+    }
+  ],
+  "by_strategy": [],
+  "by_strategy_exits": [
+    {
+      "strategy": "DONCHIAN_FAIL",
+      "trades": 20,
+      "pnl": 154.807,
+      "wins": 14,
+      "wr": 70.0,
+      "avg_hold_min": 350.25
+    }
+  ],
+  "monthly": [
+    {
+      "month": "2025-12",
+      "trades": 3,
+      "pnl": -69.79,
+      "wr": 0.0
+    },
+    {
+      "month": "2026-02",
+      "trades": 1,
+      "pnl": 8.289,
+      "wr": 100.0
+    },
+    {
+      "month": "2026-03",
+      "trades": 1,
+      "pnl": -8.432,
+      "wr": 0.0
+    },
+    {
+      "month": "2026-06",
+      "trades": 6,
+      "pnl": 149.068,
+      "wr": 83.3333
+    },
+    {
+      "month": "2026-07",
+      "trades": 3,
+      "pnl": 22.015,
+      "wr": 100.0
+    },
+    {
+      "month": "2026-10",
+      "trades": 4,
+      "pnl": 53.238,
+      "wr": 100.0
+    },
+    {
+      "month": "2026-11",
+      "trades": 2,
+      "pnl": 0.419,
+      "wr": 50.0
+    }
+  ],
+  "elapsed_secs": 78.63,
+  "events_file": "/home/local-ai/Desktop/vultr/sim/results/fast_replay_events_seq_iso_DONCHIAN_FAIL_T1.jsonl"
+}

@@ -1,0 +1,61 @@
+# V14 Profile Catalog
+
+Full-year SOL/USDT replay, 1m data, 2025-11-25 to 2026-11-24, start equity $1,100.
+Fees: Gate taker 0.05% per side, market orders. Long-only slot is fixed 1x.
+
+| Profile | Strategy pool | Risk per trade / combined | Return | WR | PF | Max DD | Peak notional |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Conservative | CVD, TREND_KST | 2.00% / 6.0% | +104.85% | 66.23% | 2.530 | 7.65% | 67.9% |
+| Balanced | CVD, TAKER, CARTER, PROP | 2.00% / 6.0% | +158.98% | 71.11% | 2.941 | 10.08% | 104.0% |
+| **Growth (default)** | CVD, TAKER, CARTER, PROP | 2.25% / 6.5% | **+162.46%** | **71.11%** | **2.889** | **10.65%** | **104.0%** |
+| Return-max | CVD, TAKER, CARTER, PROP, KST, CYCLE | 2.25% / 6.5% | +170.17% | 68.77% | 2.473 | 12.81% | 104.0% |
+| Broad | All 22 strategies | 2.00% / 6.0% | +114.32% | 67.00% | 2.151 | 17.09% | 100.8% |
+
+Strategy keys:
+- CVD = CVD_ACCEL_SNIPER
+- TAKER = TAKER_DELTA_BURST
+- CARTER = CARTER_SQZ
+- PROP = PROP_VWAS
+- KST = TREND_KST
+- CYCLE = CYCLE_DPO
+
+Shared settings: SLOT_LAYOUT=10, STAGE2_PROX_MIN=25, STAGE2_PROX_MAX=90,
+SHORT_MIN_VWAP_DIST_PCT=1.0, SHORT_ADX_MIN=22, SHORT_ADX_MAX=40,
+LONG_BULL_TP_R=3.0, LONG_BULL_SL_ATR=1.5, LONG_REPLACE_SCORE_MARGIN=8.
+
+## Default profile (saved in code)
+
+The engine and `bot.py` now default to exactly the Growth pool. No environment
+overrides are required:
+
+```bash
+python3 bot.py --equity 1100 --run-id defaults_verified_v2 \
+  --cache sim/cache/sol_1y_ai_base_v2.npz --quiet
+```
+
+Verified result: `sim/results/fast_replay_summary_defaults_verified_v2.json`
+matches the winning sweep exactly (+162.46%, 71.11% WR, 2.889 PF, 10.65% DD,
+225 trades, $397.81 fees, $1,100 -> $2,887.04). The only code change needed was
+the engine `STAGE2_PROX_MIN` default changing from `50.0` to `25.0`.
+
+Machine-readable canonical config: `sim/profile_sweep/best_strategy_config.json`.
+
+## Replacement sweep
+
+All 18 unused strategies were tested as direct replacements for the weakest
+winning-pool strategy, `PROP_VWAS`, holding risk, filters, layout, and the long
+overlay constant. **No replacement beat the four-strategy incumbent.**
+
+| Replacement | Return | WR | PF | Max DD |
+|---|---:|---:|---:|---:|
+| CYCLE_DPO | +122.79% | 70.68% | 3.034 | 10.76% |
+| ELDER_RAY | +121.20% | 70.09% | 2.707 | 10.56% |
+| OBI_ROUND_1 | +120.67% | 70.10% | 2.677 | 10.67% |
+| TREND_KST | +116.89% | 66.96% | 2.412 | 10.13% |
+| HYBRID_CMO_RIBBON | +113.42% | 69.18% | 3.169 | 8.23% |
+| FT_SNIPER | +108.15% | 69.18% | 2.972 | 9.84% |
+| Incumbent (PROP_VWAS) | +162.46% | 71.11% | 2.889 | 10.65% |
+
+Decision: keep `CVD_ACCEL_SNIPER`, `TAKER_DELTA_BURST`, `CARTER_SQZ`,
+`PROP_VWAS`, plus the fixed-1x `LONG_BULL` overlay. Full rows:
+`sim/profile_sweep/profiles.json`.

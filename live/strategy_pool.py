@@ -1,0 +1,316 @@
+"""Strategy-pool catalog, master sync, installation, and launch selection.
+
+The remote master catalog is mirrored into ``pool/``. The user picks entries
+from that mirror; only the selected plugin files are copied into the active
+``strategies/`` folder. Launch then validates every selected key against
+``strategies/`` before starting ``slot_engine.py``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+STRATEGY_DIR = ROOT / "strategies"
+POOL_DIR = ROOT / "strategy_pool"
+CATALOG_FILE = POOL_DIR / "catalog.json"
+SELECTION_FILE = POOL_DIR / "selection.json"
+MASTER_MANIFEST = POOL_DIR / "master.json"
+MASTER_DIR = ROOT / "pool"
+MASTER_STRATEGY_DIR = MASTER_DIR / "strategies"
+MASTER_CATALOG = MASTER_DIR / "catalog.json"
+DEFAULT_RAW_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/"
+DEFAULT_CATALOG_URL = (
+    "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
+    "strategy_pool/catalog.json"
+)
+KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
+FILE_RE = re.compile(r"^[A-Za-z0-9_\-]+\.py$")
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+
+
+def load_catalog(path: Optional[Path | str] = None) -> Dict[str, Any]:
+    catalog = _read_json(Path(path) if path else CATALOG_FILE, {"strategies": []})
+    entries = {}
+    for raw in catalog.get("strategies", []):
+        key = str(raw.get("key", ""))
+        if not KEY_RE.match(key):
+            continue
+        filename = str(raw.get("file", ""))
+        if not FILE_RE.match(filename):
+            continue
+        entries[key] = dict(raw)
+    catalog["strategies"] = list(entries.values())
+    catalog["_by_key"] = entries
+    return catalog
+
+
+def load_master_manifest() -> Dict[str, Any]:
+    manifest = _read_json(MASTER_MANIFEST, {})
+    manifest.setdefault("catalog_url", os.getenv("STRATEGY_POOL_CATALOG_URL", DEFAULT_CATALOG_URL))
+    manifest.setdefault("strategy_base_url", os.getenv("STRATEGY_POOL_RAW_BASE", DEFAULT_RAW_BASE))
+    return manifest
+
+
+def master_catalog_path() -> Path:
+    """Prefer the synced mirror; fall back to the checked-in catalog."""
+    return MASTER_CATALOG if MASTER_CATALOG.exists() else CATALOG_FILE
+
+
+def configure_master(catalog_url: str, strategy_base_url: str) -> Path:
+    """Persist the master links used by subsequent syncs."""
+    if not catalog_url.strip() or not strategy_base_url.strip():
+        raise ValueError("both catalog and strategy base URLs are required")
+    POOL_DIR.mkdir(parents=True, exist_ok=True)
+    MASTER_MANIFEST.write_text(json.dumps({
+        "schema": "vultr.strategy_master.v1",
+        "catalog_url": catalog_url.strip(),
+        "strategy_base_url": strategy_base_url.strip(),
+    }, indent=2) + "\n", encoding="utf-8")
+    return MASTER_MANIFEST
+
+
+def strategy_source_url(entry: Dict[str, Any]) -> str:
+    source = str(entry.get("source_url", "")).strip()
+    if source:
+        return source
+    manifest = load_master_manifest()
+    base = str(manifest["strategy_base_url"]).rstrip("/") + "/"
+    return base + str(entry["file"])
+
+
+def catalog_entry(key: str) -> Optional[Dict[str, Any]]:
+    return load_catalog()["_by_key"].get(key)
+
+
+def installed_files() -> Dict[str, Path]:
+    if not STRATEGY_DIR.exists():
+        return {}
+    return {path.stem: path for path in sorted(STRATEGY_DIR.glob("*.py"))
+            if not path.name.startswith("_") and path.name != "__init__.py"}
+
+
+def installed_keys() -> list[str]:
+    """Discover validated keys without trusting filenames."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from live.strategy_loader import discover_strategies
+    return sorted(discover_strategies(STRATEGY_DIR))
+
+
+def master_keys() -> list[str]:
+    catalog = load_catalog(master_catalog_path())
+    return sorted(catalog["_by_key"])
+
+
+def load_selection() -> list[str]:
+    raw = _read_json(SELECTION_FILE, {})
+    values = raw.get("enabled", raw.get("strategies", [])) if isinstance(raw, dict) else raw
+    if isinstance(values, str):
+        values = values.split(",")
+    return sorted({str(x).strip() for x in values or [] if str(x).strip()})
+
+
+def save_selection(keys: Iterable[str]) -> list[str]:
+    selected = sorted({str(k).strip() for k in keys if str(k).strip()})
+    POOL_DIR.mkdir(parents=True, exist_ok=True)
+    SELECTION_FILE.write_text(
+        json.dumps({"schema": "vultr.strategy_selection.v1", "enabled": selected}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    return selected
+
+
+def effective_selection() -> list[str]:
+    selected = load_selection()
+    return selected if selected else installed_keys()
+
+
+def validate_selection(selected: Optional[Iterable[str]] = None) -> tuple[bool, list[str], list[str]]:
+    installed = installed_keys()
+    chosen = sorted(set(selected if selected is not None else effective_selection()))
+    missing = [key for key in chosen if key not in set(installed)]
+    errors = [f"selected strategy {key!r} is not installed in {STRATEGY_DIR}" for key in missing]
+    if not chosen:
+        errors.append("no strategy is selected")
+    return not errors, chosen, errors
+
+
+def _download_text(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "vultr-strategy-pool/1"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return response.read().decode("utf-8")
+
+
+def _validate_candidate(path: Path, expected_key: str) -> None:
+    from live.strategy_loader import discover_strategies
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir) / path.name
+        shutil.copyfile(path, temp_path)
+        found = discover_strategies(temp_dir)
+    if expected_key not in found:
+        raise ValueError(f"downloaded strategy does not expose key {expected_key!r}")
+
+
+def install_strategy(key: str, *, force: bool = False) -> Path:
+    """Copy one validated strategy from the local master pool into ``strategies/``."""
+    entry = load_catalog(master_catalog_path())["_by_key"].get(key)
+    if entry is None:
+        raise ValueError(f"strategy {key!r} is not in the catalog")
+    filename = entry["file"]
+    if not FILE_RE.match(filename):
+        raise ValueError(f"invalid pool filename {filename!r}")
+    STRATEGY_DIR.mkdir(parents=True, exist_ok=True)
+    target = STRATEGY_DIR / filename
+    if target.exists() and not force:
+        _validate_candidate(target, key)
+        return target
+
+    pooled = MASTER_STRATEGY_DIR / filename
+    local_dir = os.getenv("STRATEGY_POOL_LOCAL_DIR", "").strip()
+    if pooled.exists():
+        content = pooled.read_text(encoding="utf-8")
+    elif local_dir:
+        source = Path(local_dir) / filename
+        if not source.exists():
+            source = Path(local_dir) / "strategies" / filename
+        if not source.exists():
+            raise FileNotFoundError(f"local pool file not found: {source}")
+        content = source.read_text(encoding="utf-8")
+    else:
+        content = _download_text(strategy_source_url(entry))
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        candidate = Path(temp_dir) / filename
+        candidate.write_text(content, encoding="utf-8")
+        _validate_candidate(candidate, key)
+        shutil.copyfile(candidate, target)
+    return target
+
+
+def install_strategies(keys: Iterable[str], *, force: bool = False) -> list[Path]:
+    """Install all selected plugins; returns the copied active files."""
+    paths = []
+    for key in sorted(set(keys)):
+        paths.append(install_strategy(key, force=force))
+    return paths
+
+
+def activate_selection(keys: Iterable[str], *, remove_unselected: bool = True) -> list[Path]:
+    """Make ``strategies/`` contain exactly the selected plugin set.
+
+    Copies selected files from the local master pool, validates them, writes the
+    selection, and (by default) removes unselected loadable strategy files. The
+    template and other underscore-prefixed support files are never removed.
+    """
+    selected = sorted({str(key).strip() for key in keys if str(key).strip()})
+    if not selected:
+        raise ValueError("selection cannot be empty")
+    paths = install_strategies(selected, force=True)
+    ok, validated, errors = validate_selection(selected)
+    if not ok:
+        raise ValueError("; ".join(errors))
+    if remove_unselected:
+        keep_files = {path.name for path in paths}
+        for path in list(STRATEGY_DIR.glob("*.py")):
+            if path.name.startswith("_") or path.name == "__init__.py":
+                continue
+            if path.name not in keep_files:
+                path.unlink()
+    save_selection(validated)
+    if set(validated) != set(selected):
+        raise ValueError("activated set does not match the requested selection")
+    return paths
+
+
+def remove_strategy(key: str) -> Optional[Path]:
+    from live.strategy_loader import discover_strategies
+    strategies = discover_strategies(STRATEGY_DIR) if STRATEGY_DIR.exists() else {}
+    strategy = strategies.get(key)
+    path = Path(strategy._source_file) if strategy is not None else None
+    if path is None or not path.exists():
+        return None
+    path.unlink()
+    save_selection([k for k in load_selection() if k != key])
+    return path
+
+
+def sync_master_pool(*, download_strategies: bool = True) -> dict[str, Any]:
+    """Pull the master catalog and plugin files into the local ``pool/`` mirror."""
+    manifest = load_master_manifest()
+    catalog_url = os.getenv("STRATEGY_POOL_CATALOG_URL") or str(manifest["catalog_url"])
+    strategy_base = os.getenv("STRATEGY_POOL_RAW_BASE") or str(manifest["strategy_base_url"])
+    payload = _download_text(catalog_url)
+    parsed = json.loads(payload)
+    if not isinstance(parsed.get("strategies"), list):
+        raise ValueError("remote catalog has no strategies list")
+    entries = []
+    for raw in parsed["strategies"]:
+        if not isinstance(raw, dict):
+            continue
+        key = str(raw.get("key", ""))
+        filename = str(raw.get("file", ""))
+        if not KEY_RE.match(key) or not FILE_RE.match(filename):
+            continue
+        entry = dict(raw)
+        entry.setdefault("source_url", strategy_base.rstrip("/") + "/" + filename)
+        entries.append(entry)
+    parsed["strategies"] = entries
+    MASTER_DIR.mkdir(parents=True, exist_ok=True)
+    MASTER_STRATEGY_DIR.mkdir(parents=True, exist_ok=True)
+    MASTER_CATALOG.write_text(json.dumps(parsed, indent=2) + "\n", encoding="utf-8")
+    downloaded = []
+    errors = []
+    if download_strategies:
+        for entry in entries:
+            target = MASTER_STRATEGY_DIR / entry["file"]
+            try:
+                content = _download_text(strategy_source_url(entry))
+                target.write_text(content, encoding="utf-8")
+                _validate_candidate(target, entry["key"])
+                downloaded.append(entry["key"])
+            except Exception as exc:
+                errors.append(f"{entry['key']}: {exc}")
+    return {"catalog": len(entries), "downloaded": downloaded, "errors": errors}
+
+
+def refresh_catalog_from_git() -> int:
+    """Backward-compatible alias for syncing the master catalog."""
+    return int(sync_master_pool(download_strategies=False)["catalog"])
+
+
+def describe(key: str) -> str:
+    entry = load_catalog(master_catalog_path())["_by_key"].get(key) or catalog_entry(key) or {}
+    metrics = entry.get("validation", {})
+    parts = [f"{key}", f"tier={entry.get('tier_label', '?')}"]
+    if metrics.get("win_rate_pct") is not None:
+        parts.append(f"WR={float(metrics['win_rate_pct']):.2f}%")
+    if metrics.get("isolated_return_pct") is not None:
+        parts.append(f"isolated={float(metrics['isolated_return_pct']):.2f}%")
+        parts.append(f"PF={float(metrics.get('isolated_profit_factor', 0)):.3f}")
+        parts.append(f"DD={float(metrics.get('isolated_max_drawdown_pct', 0)):.2f}%")
+        parts.append(f"trades={metrics.get('isolated_trades', '?')}")
+    elif metrics.get("trades") is not None:
+        parts.append(f"trades={metrics['trades']}")
+        if metrics.get("portfolio_pnl_usd") is not None:
+            parts.append(f"poolPnL=${float(metrics['portfolio_pnl_usd']):,.2f}")
+    return " | ".join(parts)
+
+
+def describe_link(key: str) -> str:
+    entry = load_catalog(master_catalog_path())["_by_key"].get(key) or {}
+    return strategy_source_url(entry) if entry else ""
