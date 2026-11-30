@@ -171,12 +171,14 @@ Operators can manually close individual slots or trigger an emergency broker-wid
 > Shortcuts operate via Unix domain socket `/tmp/v14_engine.sock`, raw terminal stdin listener (Backspace / B / X / 1-0), and tmux key bindings in `~/.tmux.conf`. You can also run `python3 cmd_close.py broker` from any shell.
 
 ### Live Strategy Menu (while the engine is running)
-Press `Ctrl+b` then `G` to open the live strategy menu in a tmux popup, or run:
+Press `G` in the engine terminal to open the built-in strategy manager. From tmux, press `Ctrl+b` then `G` to open the same live pool in a popup, or run:
 ```bash
 python3 cmd_strategies.py
 ```
-- Toggle any registered strategy on or off without restarting the engine.
-- Sort by `[W]` win rate, `[D]` drawdown, or `[R]` reward/risk; `[F]` refreshes.
+- Numbered rows toggle strategies on or off without restarting the engine.
+- `[A]` enables all strategies and `[X]` disables all; strategies with open positions stay enabled.
+- Sort by `[W]` win rate, `[D]` drawdown, or `[R]` reward/risk; `[F]` refreshes and `[Q]` returns.
+- The dashboard hides disabled strategies; the manager shows the complete pool so they can be re-enabled.
 - A strategy with an open slot cannot be disabled until that slot is closed.
 - Toggles are saved to `bot_statistics.json` and survive a restart.
 

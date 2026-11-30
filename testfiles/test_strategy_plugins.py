@@ -309,3 +309,61 @@ def test_live_strategy_list_exposes_sort_metrics(monkeypatch: pytest.MonkeyPatch
     cvd = rows["CVD_ACCEL_SNIPER"]
     assert {"win_rate", "max_dd", "tp1_r", "tp2_r", "be_r"} <= set(cvd)
     assert cvd["tp1_r"] < cvd["tp2_r"]
+
+
+def test_live_strategy_menu_lists_disabled_rows_and_supports_bulk_toggle(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    first, second = "CVD_ACCEL_SNIPER", "TAKER_DELTA_BURST"
+    rows = {row["key"]: row for row in engine.strategy_menu_rows(enabled_only=True)}
+    assert {first, second} == set(rows)
+    result = asyncio.run(engine.process_control_action({"action": "strategy_disable_all"}))
+    assert result["status"] == "ok"
+    assert not engine.strategy_pool[first].enabled
+    assert not engine.strategy_pool[second].enabled
+    result = asyncio.run(engine.process_control_action({"action": "strategy_enable_all"}))
+    assert result["status"] == "ok"
+    assert engine.strategy_pool[first].enabled
+    assert engine.strategy_pool[second].enabled
+    listed = asyncio.run(engine.process_control_action({"action": "strategy_list_all"}))
+    assert len(listed["strategies"]) == len(engine.strategy_pool)
+
+
+def test_bulk_disable_keeps_open_strategies_enabled(monkeypatch: pytest.MonkeyPatch,
+                                                    tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.strategy_pool["CVD_ACCEL_SNIPER"].current_slot_no = 1
+    result = asyncio.run(engine.process_control_action({"action": "strategy_disable_all"}))
+    assert result["status"] == "ok"
+    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].enabled
+    assert not engine.strategy_pool["TAKER_DELTA_BURST"].enabled
+    assert "CVD_ACCEL_SNIPER" in result["blocked"]
+
+
+def test_catalog_rows_keep_detail_columns_aligned() -> None:
+    from live import strategy_pool as pool
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    plugins = discover_strategies(POOL_DIR)
+    lines = [pool.catalog_row(
+        entry, number=index, status="active,selected", starred=index == 1,
+        detail=pool.catalog_metrics(entry, plugins.get(entry["key"]).META
+                                    if plugins.get(entry["key"]) else None))
+        for index, entry in enumerate(catalog["strategies"], 1)]
+    columns = {line.index("WR=") for line in lines}
+    assert len(columns) == 1
+    assert all(line.rstrip() == line for line in lines)
+
+
+def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixture,
+                                                 monkeypatch: pytest.MonkeyPatch,
+                                                 tmp_path: Path) -> None:
+    import logging
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    caplog.set_level(logging.INFO, logger="v14_dashboard")
+    engine.render_strategy_menu("w")
+    output = "\n".join(record.getMessage() for record in caplog.records)
+    assert "LIVE STRATEGY MANAGEMENT" in output
+    assert "Enabled: 2/" in output
+    assert "MFI_STOCH" in output

@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
@@ -150,6 +151,112 @@ def sort_catalog(entries: Iterable[Dict[str, Any]], sort_key: str = "",
         return (0, order, str(entry.get("key", "")))
 
     return sorted(items, key=key)
+
+
+@dataclass(frozen=True)
+class CatalogColumnWidths:
+    number: int = 3
+    marker: int = 1
+    key: int = 20
+    status: int = 16
+    name: int = 26
+    tier: int = 3
+    win_rate: int = 6
+    drawdown: int = 7
+    reward: int = 15
+    extra: int = 12
+
+
+def catalog_row(entry: Dict[str, Any], *, number: Optional[int] = None,
+                status: str = "", starred: bool = False,
+                detail: Optional[Dict[str, Any]] = None,
+                widths: Optional[CatalogColumnWidths] = None) -> str:
+    """Render one catalog entry with stable columns.
+
+    ANSI color codes are deliberately left out here. The caller colors whole
+    rows, not individual fields, so invisible escape sequences cannot disturb
+    alignment.
+    """
+    w = widths or CatalogColumnWidths()
+    metrics = detail if detail is not None else catalog_metrics(entry)
+    prefix = (f"[{number:>{w.number}d}]" if number is not None
+              else " " * (w.number + 2))
+    marker = "★" if starred else " "
+    key = str(entry.get("key", ""))[:w.key]
+    status_field = status[:w.status]
+    name = str(entry.get("name", ""))[:w.name]
+    tier = str(entry.get("tier_label", "?"))[:w.tier]
+    win_rate = format_optional(metrics.get("win_rate"), ".1f", "%")
+    drawdown = format_optional(metrics.get("drawdown"), ".2f", "%")
+    reward = format_reward(metrics.get("tp1_r"), metrics.get("tp2_r"))
+    extra = format_metrics_extra(metrics)
+    return (
+        f"{prefix} {marker} {key:<{w.key}} {status_field:<{w.status}} "
+        f"{name:<{w.name}} {tier:>{w.tier}} "
+        f"WR={win_rate:>{w.win_rate}} DD={drawdown:>{w.drawdown}} "
+        f"R={reward:<{w.reward}} {extra:<{w.extra}}"
+    ).rstrip()
+
+
+def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
+    """Collect the display metrics for one strategy in one consistent shape."""
+    validation = entry.get("validation", {})
+    win_rate = validation.get("win_rate_pct")
+    if win_rate is None:
+        win_rate = validation.get("isolated_win_rate_pct")
+    drawdown = validation.get("isolated_max_drawdown_pct")
+    if drawdown is None:
+        drawdown = validation.get("max_drawdown_pct")
+    tp1_r = entry.get("tp1_r", getattr(meta, "tp1_r", None))
+    tp2_r = entry.get("tp2_r", getattr(meta, "tp2_r", None))
+    be_r = entry.get("be_r", getattr(meta, "be_r", None))
+    return {
+        "win_rate": None if win_rate is None else float(win_rate),
+        "drawdown": None if drawdown is None else float(drawdown),
+        "tp1_r": None if tp1_r is None else float(tp1_r),
+        "tp2_r": None if tp2_r is None else float(tp2_r),
+        "be_r": None if be_r is None else float(be_r),
+        "return_pct": validation.get("isolated_return_pct"),
+        "profit_factor": validation.get("isolated_profit_factor"),
+    }
+
+
+def catalog_profile_metrics(entry: Dict[str, Any], fallback: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
+    """Return catalog metrics suitable for initializing live strategy profiles.
+
+    Missing benchmark values must not turn into zero drawdown. Fall back to the
+    plugin defaults in that case so the dashboard never overstates safety.
+    """
+    metrics = catalog_metrics(entry)
+    defaults = fallback or {}
+    win_rate = metrics.get("win_rate")
+    drawdown = metrics.get("drawdown")
+    if win_rate is None:
+        win_rate = float(defaults.get("win_rate", 50.0))
+    if drawdown is None:
+        drawdown = float(defaults.get("max_dd", 20.0))
+    return {"win_rate": float(win_rate), "max_dd": float(drawdown)}
+
+
+def format_optional(value: Any, precision: str = ".1f", suffix: str = "") -> str:
+    if value is None:
+        return "n/a"
+    return f"{float(value):{precision}}{suffix}"
+
+
+def format_reward(tp1_r: Any, tp2_r: Any) -> str:
+    if tp1_r is None or tp2_r is None:
+        return "n/a"
+    return f"{float(tp1_r):g}/{float(tp2_r):g}"
+
+
+def format_metrics_extra(metrics: Dict[str, Any]) -> str:
+    parts = []
+    if metrics.get("return_pct") is not None:
+        parts.append(f"ret={float(metrics['return_pct']):+.2f}%")
+    if metrics.get("profit_factor") is not None:
+        parts.append(f"PF={float(metrics['profit_factor']):.3f}")
+    return " ".join(parts)
 
 
 def catalog_entry(key: str) -> Optional[Dict[str, Any]]:

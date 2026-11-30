@@ -114,30 +114,17 @@ def _strategy_meta(key: str):
 
 
 def _strategy_detail(key: str, entry: dict) -> str:
-    validation = entry.get("validation", {})
-    wr = validation.get("win_rate_pct")
-    dd = validation.get("max_drawdown_pct")
-    if dd is None:
-        dd = validation.get("isolated_max_drawdown_pct")
     meta = _strategy_meta(key)
-    tp1 = entry.get("tp1_r", getattr(meta, "tp1_r", None))
-    tp2 = entry.get("tp2_r", getattr(meta, "tp2_r", None))
-    be = entry.get("be_r", getattr(meta, "be_r", None))
-    parts = [f"WR={float(wr):.2f}%" if wr is not None else "WR=n/a"]
-    parts.append(f"DD={float(dd):.2f}%" if dd is not None else "DD=n/a")
-    if tp1 is not None and tp2 is not None:
-        parts.append(f"R=TP1 {float(tp1):g}R / TP2 {float(tp2):g}R")
-    if be is not None:
-        parts.append(f"BE {float(be):g}R")
-    ret = validation.get("isolated_return_pct")
-    if ret is not None:
-        parts.append(f"ret={float(ret):+.2f}%")
-    pf = validation.get("isolated_profit_factor")
-    if pf is not None:
-        parts.append(f"PF={float(pf):.3f}")
-    period = validation.get("period", "benchmark")
-    parts.append(f"({period})")
-    return " | ".join(parts)
+    pool = _strategy_pool_module()
+    metrics = pool.catalog_metrics(entry, meta)
+    parts = [f"WR={pool.format_optional(metrics['win_rate'], '.1f', '%')}",
+             f"DD={pool.format_optional(metrics['drawdown'], '.2f', '%')}",
+             f"R={pool.format_reward(metrics['tp1_r'], metrics['tp2_r'])}",
+             f"BE={pool.format_optional(metrics['be_r'], 'g', 'R')}"]
+    extra = pool.format_metrics_extra(metrics)
+    if extra:
+        parts.append(extra)
+    return " ".join(parts)
 
 
 def print_strategy_pool(sort_key: str = "") -> None:
@@ -164,11 +151,9 @@ def print_strategy_pool(sort_key: str = "") -> None:
         if key in selected or (not selected and key in installed):
             marks.append("selected")
         status = ",".join(marks) if marks else "available"
-        star = "★" if key in top_keys else " "
-        name = entry.get("name", "")
-        tier = entry.get("tier_label", "?")
-        print(f" [{index:2d}] {star} {key:20s} {status:10s} {name} ({tier}) | "
-              f"{_strategy_detail(key, entry)}")
+        print(pool.catalog_row(entry, number=index, status=status,
+                               starred=key in top_keys,
+                               detail=pool.catalog_metrics(entry, _strategy_meta(key))))
     unknown = sorted(installed - set(catalog["_by_key"]))
     for key in unknown:
         print(f" [--] {key:20s} active (not in master catalog)")
@@ -234,10 +219,9 @@ def add_strategy(sort_key: str = "") -> None:
         return
     print("Legend: ★ = top 5 by validated one-year portfolio PnL")
     for index, entry in available:
-        star = "★" if entry["key"] in top_keys else " "
-        print(f" [{index:2d}] {star} {entry['key']:20s} "
-              f"{entry.get('name', '')} ({entry.get('tier_label', '?')}) | "
-              f"{_strategy_detail(entry['key'], entry)}")
+        print(pool.catalog_row(entry, number=index,
+                               starred=entry["key"] in top_keys,
+                               detail=pool.catalog_metrics(entry, _strategy_meta(entry["key"]))))
     raw = input("Strategy number to copy into strategies/ (blank cancels): ").strip()
     if not raw:
         return

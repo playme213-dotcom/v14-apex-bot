@@ -943,6 +943,30 @@ class V14MultiSlotPortfolioEngine:
     def short_entry_filter_ok(self, price: float) -> bool:
         return self.short_vwap_filter_ok(price) and self.short_quality_filter_ok()
 
+    def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
+        """Explain the non-signal filters that can block an otherwise valid strike."""
+        if self.rolling_vwap_24h > 0 and SHORT_MIN_VWAP_DIST_PCT > 0:
+            required = self.rolling_vwap_24h * (1.0 - SHORT_MIN_VWAP_DIST_PCT / 100.0)
+            if float(price) > required:
+                return {
+                    "ok": False,
+                    "reason": f"price must be <= ${required:.2f} ({SHORT_MIN_VWAP_DIST_PCT:.1f}% below VWAP)",
+                }
+        if self.macro_adx_1h < SHORT_ADX_MIN:
+            return {"ok": False, "reason": f"1H ADX {self.macro_adx_1h:.1f} < {SHORT_ADX_MIN:.0f}"}
+        if self.macro_adx_1h > SHORT_ADX_MAX:
+            return {"ok": False, "reason": f"1H ADX {self.macro_adx_1h:.1f} > {SHORT_ADX_MAX:.0f}"}
+        if SHORT_ALLOWED_STATES and int(self.market_state) not in SHORT_ALLOWED_STATES:
+            return {"ok": False, "reason": f"market state {self.market_state} not allowed"}
+        return {"ok": True, "reason": "PASS"}
+
+    @staticmethod
+    def _visible_pad(text: str, width: int) -> str:
+        """Pad terminal text by visible length while preserving ANSI colors."""
+        import re
+        visible = re.sub(r"\x1b\[[0-9;]*m", "", str(text))
+        return str(text) + " " * max(0, width - len(visible))
+
     def conviction_for_signal(self, strat_key: str, price: float,
                               strict: bool = False, relaxed: bool = False) -> str:
         strat = self.strategy_pool[strat_key]
@@ -1489,9 +1513,12 @@ class V14MultiSlotPortfolioEngine:
             macro_status_str = f"{C_YELLOW}⏸️ FILTERED: {', '.join(self.macro_hold_reasons[:2])}{C_RESET}"
         vwap_diff_pct = ((self.current_price / self.rolling_vwap_24h - 1.0) * 100.0) if self.rolling_vwap_24h > 0 else 0.0
         vwap_col = C_GREEN if vwap_diff_pct <= 0.2 else C_YELLOW
+        entry_gate = self.short_entry_gate_status(self.current_price)
+        entry_gate_str = f"{C_GREEN}PASS{C_RESET}" if entry_gate["ok"] else f"{C_RED}BLOCK: {entry_gate['reason']}{C_RESET}"
 
         dash_logger.info(f"Asset: {self.market} | Price: ${self.current_price:.2f} | 24H VWAP: {vwap_col}${self.rolling_vwap_24h:.2f} ({vwap_diff_pct:+.2f}%){C_RESET} | 1H ATR: ${self.macro_atr_1h:.2f}")
         dash_logger.info(f"Macro Gate Status: {macro_status_str}")
+        dash_logger.info(f"Short Entry Gate: {entry_gate_str} | ADX 1H: {self.macro_adx_1h:.1f} (band {SHORT_ADX_MIN:.0f}-{SHORT_ADX_MAX:.0f})")
 
         # Execution Funnel
         c_sym = f"{C_GREEN}🟢 Rejection Pin/Engulf{C_RESET}" if self.funnel_candle_ok else f"{C_GRAY}⚪ Candle Shape{C_RESET}"
@@ -1613,12 +1640,14 @@ class V14MultiSlotPortfolioEngine:
 
         # STRATEGY POOL PROXIMITY & SPECTRUM
         dash_logger.info(f"{C_BOLD}{C_BLUE}--------------------- [STRATEGY POOL SPECTRUM & WAITING] -------------------{C_RESET}")
-        for key, strat in self.strategy_pool.items():
+        active_pool = [(key, strat) for key, strat in self.strategy_pool.items()
+                       if strat.enabled]
+        enabled_count = len(active_pool)
+        disabled_count = len(self.strategy_pool) - enabled_count
+        for key, strat in active_pool:
             if strat.in_position:
                 continue
-            if not strat.enabled:
-                safety_tag = f" {C_RED}[🚫 DISABLED]{C_RESET}"
-            elif strat.is_paused:
+            if strat.is_paused:
                 rem_h = max(0.1, (strat.paused_until - now) / 3600.0)
                 safety_tag = f" {C_YELLOW}[⏸️ PAUSED {rem_h:.1f}h]{C_RESET}"
             elif strat.reduced:
@@ -1636,21 +1665,29 @@ class V14MultiSlotPortfolioEngine:
             live_wr_str = f"{C_GREEN}Live WR: {strat.live_win_rate:.0f}% ({strat.live_win_trades}/{strat.live_closed_trades}){C_RESET}" if strat.live_closed_trades > 0 else f"{C_GRAY}Live WR: 0.0% (0/0){C_RESET}"
             wr_col = C_GREEN if strat.win_rate >= 60.0 else (C_CYAN if strat.win_rate >= 50.0 else C_WHITE)
             tier_tag = f"[T{strat.tier} Pool]"
+            tier_col = self._visible_pad(f"{C_GRAY}{tier_tag}{C_RESET}", 10)
+            key_col = self._visible_pad(f"[{key}]", 20)
+            name_col = self._visible_pad(strat.name, 25)
+            safety_col = self._visible_pad(safety_tag.strip(), 14)
+            prox_col = self._visible_pad(prox_str, 28)
             dash_logger.info(
-                f"  ⚪ {C_GRAY}{tier_tag:<10}{C_RESET} [{key:<17}] {strat.name:<24}{safety_tag} | {prox_str:<32} | "
-                f"{live_wr_str} | 1Y: {wr_col}WR {strat.win_rate:.1f}%{C_RESET} (DD -{strat.max_dd:.1f}%) | Targets: +{strat.tp1_r}R/+{strat.tp2_r}R"
+                f"  ⚪ {tier_col} {key_col} {name_col} {safety_col} | "
+                f"{prox_col} | {live_wr_str} | 1Y: {wr_col}WR {strat.win_rate:.1f}%{C_RESET} "
+                f"(DD -{strat.max_dd:.1f}%) | Targets: +{strat.tp1_r}R/+{strat.tp2_r}R"
             )
+        if disabled_count:
+            dash_logger.info(f"  {C_GRAY}🚫 {disabled_count} disabled strategies hidden | Press [G] to manage the live pool{C_RESET}")
 
         if self.waiting_queue:
             q_strats = [item['strat'] for item in self.waiting_queue]
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
-        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)  |  Strategy Menu: {C_CYAN}{C_BOLD}[G]{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
-        dash_logger.info(f"   Slots: {len(self.slots)} Sovereign Physical Slots | Pool: {len(self.strategy_pool)} High-WR Strategies | Max Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
+        dash_logger.info(f"   Slots: {len(self.slots)} Sovereign Physical Slots | Pool: {enabled_count}/{len(self.strategy_pool)} enabled | Max Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
         dash_logger.info("==========================================================================")
 
     async def arm_slot_exchange_stop(self, slot: PhysicalSlot):
@@ -3479,6 +3516,12 @@ class V14MultiSlotPortfolioEngine:
             # 'b' or 'B' -> Close Broker
             # 'x' or 'X' -> Close Broker (Emergency Exit)
             # 'k' or 'K' -> Close Broker (Kill)
+            # 'g' or 'G' -> Open the live strategy menu (never a close action)
+            if raw_bytes in (b"g", b"G"):
+                opener = getattr(self, "open_strategy_menu", None)
+                if opener is not None:
+                    opener()
+                return
             if raw_bytes in (b"b", b"B", b"x", b"X", b"k", b"K"):
                 dash_logger.info(f"⌨️  [KEY TRIGGER] Broker Close Single-Key: '{raw_bytes.decode('utf-8', errors='ignore')}'")
                 asyncio.create_task(self.process_control_action({"action": "close_broker"}))

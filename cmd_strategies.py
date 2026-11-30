@@ -38,7 +38,7 @@ def send(action: str, **payload) -> dict:
 
 
 def rows() -> list[dict]:
-    response = send("strategy_list")
+    response = send("strategy_list_all")
     if response.get("status") != "ok":
         print(f"\nCannot load live strategies: {response.get('message', response)}\n")
         return []
@@ -49,7 +49,9 @@ def render(strategies: list[dict], sort_key: str = "") -> None:
     label = SORTS[sort_key][0] if sort_key in SORTS else "default"
     print("\n" + "=" * 96)
     print(" LIVE STRATEGY MENU")
-    print(f" Sort: {label:18s} [W] Win rate  [D] Drawdown  [R] Reward/Risk  [F] Refresh  [Q] Close")
+    enabled = sum(1 for row in strategies if row.get("enabled"))
+    print(f" Enabled: {enabled}/{len(strategies)} | Sort: {label}")
+    print(" [W] Win rate  [D] Drawdown  [R] Reward/Risk  [F] Refresh  [A] All on  [X] All off  [Q] Close")
     print("=" * 96)
     if not strategies:
         print(" No live strategies registered.")
@@ -70,7 +72,7 @@ def main() -> int:
             selected = rows()
         ordered = sorted(selected, key=SORTS[sort_key][1]) if sort_key else selected
         render(ordered, sort_key)
-        raw = input("Toggle by number | [W] WR [D] DD [R] R/R [F] Refresh [Q] Close: ").strip().lower()
+        raw = input("Toggle by number | [W] WR [D] DD [R] R/R [A] All on [X] All off [F] Refresh [Q] Close: ").strip().lower()
         if not raw:
             selected = []
             continue
@@ -81,6 +83,16 @@ def main() -> int:
             continue
         if raw in SORTS:
             sort_key = raw
+            continue
+        if raw in ("a", "all"):
+            response = send("strategy_enable_all")
+            print(f"\n{response.get('message', response)}\n")
+            selected = []
+            continue
+        if raw in ("x", "all off"):
+            response = send("strategy_disable_all")
+            print(f"\n{response.get('message', response)}\n")
+            selected = []
             continue
         if not raw.isdigit() or not 1 <= int(raw) <= len(ordered):
             print("Invalid strategy number.")

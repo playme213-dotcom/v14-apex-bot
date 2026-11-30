@@ -84,6 +84,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._install_plugin_pool()
 
     def _install_plugin_pool(self) -> None:
+        from live import strategy_pool as catalog
         profile_cls = type(next(iter(self.strategy_pool.values())))
         # The base engine evaluates all built-in keys before the plugin hook.
         # Keep those profiles registered as disabled placeholders so a selected
@@ -93,6 +94,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             profile.enabled = False
         for key, plugin in self.plugin_strategies.items():
             base_pool[key] = _profile_from_plugin(plugin.META, profile_cls)
+            entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
+            if entry:
+                metrics = catalog.catalog_profile_metrics(entry, {
+                    "win_rate": plugin.META.win_rate,
+                    "max_dd": plugin.META.max_dd,
+                })
+                base_pool[key].win_rate = metrics["win_rate"]
+                base_pool[key].max_dd = metrics["max_dd"]
+                if entry.get("name"):
+                    base_pool[key].name = str(entry["name"])
         self.strategy_pool = base_pool
         for key, tier in self._tier_overrides().items():
             if key in self.strategy_pool:
@@ -211,6 +222,151 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 out.append(key)
         return out
 
+    # ------------------------------------------------------------------
+    # Live strategy management overlay
+    # ------------------------------------------------------------------
+    def strategy_menu_rows(self, sort_key: str = "", enabled_only: bool = False) -> list[dict]:
+        rows = []
+        for key, strat in self.strategy_pool.items():
+            if enabled_only and not strat.enabled:
+                continue
+            rows.append({
+                "key": key,
+                "name": strat.name,
+                "enabled": bool(strat.enabled),
+                "in_position": bool(strat.in_position),
+                "tier": int(strat.tier),
+                "tp1_r": float(strat.tp1_r),
+                "tp2_r": float(strat.tp2_r),
+                "be_r": float(strat.be_r),
+                "win_rate": float(strat.win_rate),
+                "max_dd": float(strat.max_dd),
+            })
+        if sort_key == "w":
+            rows.sort(key=lambda row: (-row["win_rate"], row["key"]))
+        elif sort_key == "d":
+            rows.sort(key=lambda row: (row["max_dd"], row["key"]))
+        elif sort_key == "r":
+            rows.sort(key=lambda row: (-row["tp2_r"], -row["tp1_r"], row["key"]))
+        else:
+            rows.sort(key=lambda row: (not row["enabled"], row["key"]))
+        return rows
+
+    def render_strategy_menu(self, sort_key: str = "") -> None:
+        """Compact one-line strategy manager shown while the engine runs."""
+        from live.strategy_pool import format_reward
+        dash_logger = ENGINE.dash_logger
+        C_BOLD = ENGINE.C_BOLD
+        C_CYAN = ENGINE.C_CYAN
+        C_GREEN = ENGINE.C_GREEN
+        C_RED = ENGINE.C_RED
+        C_YELLOW = ENGINE.C_YELLOW
+        C_RESET = ENGINE.C_RESET
+        rows = self.strategy_menu_rows(sort_key)
+        enabled = sum(1 for row in rows if row["enabled"])
+        label = {"w": "Win rate", "d": "Drawdown", "r": "TP2 reward/risk"}.get(sort_key, "default")
+        dash_logger.info("")
+        dash_logger.info(f"{C_BOLD}{C_CYAN}==================== [LIVE STRATEGY MANAGEMENT] ===================={C_RESET}")
+        dash_logger.info(f" Enabled: {enabled}/{len(rows)} | Sort: {label}")
+        dash_logger.info(f" [W] Win rate  [D] Drawdown  [R] Reward/Risk  [F] Refresh  [Q] Back")
+        dash_logger.info("-" * 88)
+        for index, row in enumerate(rows, 1):
+            state = f"{C_GREEN}ON {C_RESET}" if row["enabled"] else f"{C_RED}OFF{C_RESET}"
+            open_tag = f"{C_YELLOW}OPEN{C_RESET}" if row["in_position"] else "    "
+            reward = format_reward(row["tp1_r"], row["tp2_r"])
+            dash_logger.info(
+                f" [{index:2d}] {state} {row['key']:<20} T{row['tier']} "
+                f"WR={row['win_rate']:5.1f}% DD={row['max_dd']:5.1f}% "
+                f"R={reward:<9} {open_tag}"
+            )
+        dash_logger.info("-" * 88)
+        dash_logger.info(" Number: toggle ON/OFF | A: enable all | X: disable all | Q: back to dashboard")
+        dash_logger.info("=" * 88)
+
+    async def toggle_strategy(self, key: str, enabled: bool) -> dict:
+        return await self.process_control_action({
+            "action": "strategy_enable" if enabled else "strategy_disable",
+            "strategy": key,
+        })
+
+    async def _toggle_strategy_from_menu(self, key: str, enabled: bool) -> None:
+        dash_logger = ENGINE.dash_logger
+        try:
+            result = await self.toggle_strategy(key, enabled)
+            if result.get("message"):
+                dash_logger.info(result["message"])
+        except Exception as exc:
+            dash_logger.info(f"Strategy change failed: {exc}")
+        self._strategy_menu_refresh = True
+
+    async def set_all_strategies(self, enabled: bool) -> dict:
+        dash_logger = ENGINE.dash_logger
+        changed = []
+        blocked = []
+        for key, strat in self.strategy_pool.items():
+            if strat.enabled == enabled:
+                continue
+            if not enabled and strat.in_position:
+                blocked.append(key)
+                continue
+            strat.enabled = enabled
+            if enabled:
+                strat.reduced = False
+            changed.append(key)
+        if changed:
+            self.save_statistics()
+        state = "ENABLED" if enabled else "DISABLED"
+        for key in changed:
+            dash_logger.info(f"⚙️  [LIVE STRATEGY] {key} -> {state}")
+        message = f"{len(changed)} strategies {state.lower()}"
+        if blocked:
+            message += f"; kept {len(blocked)} with open positions: {', '.join(blocked)}"
+        self._strategy_menu_refresh = True
+        return {"status": "ok", "message": message, "changed": changed, "blocked": blocked}
+
+    def _handle_strategy_menu_input(self, raw: str) -> bool:
+        """Consume input while the strategy overlay is open."""
+        dash_logger = ENGINE.dash_logger
+        command = raw.strip().lower()
+        if not command:
+            self._strategy_menu_refresh = True
+            return True
+        if command in ("q", "b", "back", "exit"):
+            self._strategy_menu_open = False
+            dash_logger.info("↩️  [LIVE STRATEGY] Returned to dashboard")
+            return True
+        if command in ("w", "d", "r"):
+            self._strategy_menu_sort = command
+            return True
+        if command in ("a", "all", "enable all"):
+            asyncio.create_task(self.set_all_strategies(True))
+            return True
+        if command in ("x", "all off", "disable all"):
+            asyncio.create_task(self.set_all_strategies(False))
+            return True
+        if command in ("f", "refresh"):
+            return True
+        rows = self.strategy_menu_rows(getattr(self, "_strategy_menu_sort", ""))
+        if command.isdigit() and 1 <= int(command) <= len(rows):
+            row = rows[int(command) - 1]
+            asyncio.create_task(self._toggle_strategy_from_menu(
+                row["key"], not row["enabled"]))
+            return True
+        return True
+
+    def open_strategy_menu(self) -> None:
+        self._strategy_menu_open = True
+        self._strategy_menu_sort = getattr(self, "_strategy_menu_sort", "")
+        self._strategy_menu_refresh = True
+
+    def render_strategy_overlay(self) -> None:
+        if not getattr(self, "_strategy_menu_refresh", False):
+            return
+        self._strategy_menu_refresh = False
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
+        self.render_strategy_menu(getattr(self, "_strategy_menu_sort", ""))
+
     def vector_cache(self, df_1m: pd.DataFrame,
                      shared_cache: Mapping[str, Any] | None = None) -> Dict[str, Dict[str, Any]]:
         """Build plugin vectors once, sharing a feature cache across plugins."""
@@ -228,6 +384,40 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             out[key] = dict(plugin.vectorize(df_1m, shared_cache=shared))
         return out
+
+    def on_stdin_data(self) -> None:
+        """Route terminal input to the strategy overlay while it is open."""
+        if not getattr(self, "_strategy_menu_open", False):
+            return super().on_stdin_data()
+        try:
+            raw_bytes = os.read(sys.stdin.fileno(), 1024)
+            if not raw_bytes:
+                return
+            text = raw_bytes.decode("utf-8", errors="ignore")
+            if "\x1b" in text:
+                self._handle_strategy_menu_input("q")
+                return
+            self._handle_strategy_menu_input(text)
+        except Exception as exc:
+            ENGINE.logger.error("Error handling strategy menu input: %s", exc)
+
+    def render_terminal_dashboard(self) -> None:
+        """Keep the strategy overlay visible instead of repainting the dashboard."""
+        if getattr(self, "_strategy_menu_open", False):
+            self.render_strategy_overlay()
+            return
+        super().render_terminal_dashboard()
+
+    async def process_control_action(self, action_data: dict) -> dict:
+        """Add bulk live toggles used by the strategy overlay and socket menu."""
+        action = action_data.get("action")
+        if action in ("strategy_enable_all", "strategy_disable_all"):
+            return await self.set_all_strategies(action == "strategy_enable_all")
+        if action == "strategy_list_all":
+            return {"status": "ok",
+                    "strategies": self.strategy_menu_rows(
+                        str(action_data.get("sort", "")).lower())}
+        return await super().process_control_action(action_data)
 
 
 V14MultiSlotPortfolioEngine = PluginSlotEngine
