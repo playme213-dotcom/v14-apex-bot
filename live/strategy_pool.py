@@ -33,6 +33,7 @@ DEFAULT_CATALOG_URL = (
 )
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_\-]+\.py$")
+TOP_STRATEGY_LIMIT = 5
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -148,6 +149,35 @@ def validate_selection(selected: Optional[Iterable[str]] = None) -> tuple[bool, 
     if not chosen:
         errors.append("no strategy is selected")
     return not errors, chosen, errors
+
+
+def top_strategy_keys(limit: int = TOP_STRATEGY_LIMIT,
+                      catalog: Optional[Dict[str, Any]] = None) -> list[str]:
+    """Return the leading strategies by validated one-year portfolio PnL.
+
+    Only entries with measured portfolio attribution are eligible. Isolated
+    return, profit factor, win rate, and trade count break ties so the ranking
+    stays deterministic when PnL is equal.
+    """
+    source = catalog or load_catalog(master_catalog_path())
+    ranked = []
+    for entry in source.get("strategies", []):
+        validation = entry.get("validation", {})
+        pnl = validation.get("portfolio_pnl_usd")
+        if pnl is None:
+            continue
+        score = (
+            float(pnl),
+            float(validation.get("isolated_return_pct") or 0.0),
+            float(validation.get("isolated_profit_factor") or 0.0),
+            float(validation.get("isolated_win_rate_pct")
+                  or validation.get("win_rate_pct") or 0.0),
+            int(validation.get("isolated_trades") or validation.get("trades") or 0),
+            str(entry.get("key", "")),
+        )
+        ranked.append((score, str(entry.get("key", ""))))
+    ranked.sort(reverse=True)
+    return [key for _, key in ranked[:max(0, int(limit))] if key]
 
 
 def _download_text(url: str) -> str:

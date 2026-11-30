@@ -145,9 +145,11 @@ def print_strategy_pool() -> None:
     catalog = pool.load_catalog(pool.master_catalog_path())
     installed = set(pool.installed_keys())
     selected = set(pool.load_selection())
+    top_keys = set(pool.top_strategy_keys(5, catalog))
     print("\n" + "=" * 110)
     print(" STRATEGY POOL / MASTER CATALOG")
     print(f" Mirror: {pool.master_catalog_path()}")
+    print(" Legend: ★ = top 5 by validated one-year portfolio PnL")
     print("=" * 110)
     if not catalog["strategies"]:
         print(" No catalog entries. Use [F] Sync master pool or add a strategy file.")
@@ -159,11 +161,11 @@ def print_strategy_pool() -> None:
         if key in selected or (not selected and key in installed):
             marks.append("selected")
         status = ",".join(marks) if marks else "available"
-        print(f" [{index:2d}] {key:20s} {status:18s} {_strategy_detail(key, entry)}")
-        print(f"      {entry.get('name', '')} | tier={entry.get('tier_label', '?')} | {entry.get('description', '')}")
-        link = pool.describe_link(key)
-        if link:
-            print(f"      link: {link}")
+        star = "★" if key in top_keys else " "
+        name = entry.get("name", "")
+        tier = entry.get("tier_label", "?")
+        print(f" [{index:2d}] {star} {key:20s} {status:10s} {name} ({tier}) | "
+              f"{_strategy_detail(key, entry)}")
     unknown = sorted(installed - set(catalog["_by_key"]))
     for key in unknown:
         print(f" [--] {key:20s} active (not in master catalog)")
@@ -172,6 +174,8 @@ def print_strategy_pool() -> None:
         print(" Pending selection:", ", ".join(sorted(selected)))
     else:
         print(" Pending selection: all installed strategies")
+    if top_keys:
+        print(" Top 5:", ", ".join(pool.top_strategy_keys(5, catalog)))
     print("=" * 110)
 
 
@@ -219,15 +223,18 @@ def add_strategy() -> None:
     catalog = pool.load_catalog(pool.master_catalog_path())
     entries = catalog["strategies"]
     installed = set(pool.installed_keys())
+    top_keys = set(pool.top_strategy_keys(5, catalog))
     available = [(i, entry) for i, entry in enumerate(entries, 1)
                  if entry["key"] not in installed]
     if not available:
         print("Every catalog strategy is already active in strategies/.")
         return
+    print("Legend: ★ = top 5 by validated one-year portfolio PnL")
     for index, entry in available:
-        print(f" [{index:2d}] {entry['key']:20s} {_strategy_detail(entry['key'], entry)}")
-        print(f"      {entry.get('name', '')} | tier={entry.get('tier_label', '?')}")
-        print(f"      link: {pool.describe_link(entry['key'])}")
+        star = "★" if entry["key"] in top_keys else " "
+        print(f" [{index:2d}] {star} {entry['key']:20s} "
+              f"{entry.get('name', '')} ({entry.get('tier_label', '?')}) | "
+              f"{_strategy_detail(entry['key'], entry)}")
     raw = input("Strategy number to copy into strategies/ (blank cancels): ").strip()
     if not raw:
         return

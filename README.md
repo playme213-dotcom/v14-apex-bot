@@ -62,6 +62,10 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
 ```
 
 ### Waterfall Tier Slot Allocation Rule
+- **Strategy Tier is the Baseline**: Each strategy keeps its catalog tier as its preferred slot class. Conviction is an override, not a replacement: it caps leverage and reroutes only when the preferred tier is full.
+  - **HIGH conviction** may use the strategy's tier or, if full, the nearest lower tier.
+  - **NORMAL conviction** may not use a HIGH-only 5x slot.
+  - **RISKY conviction** is limited to 3x or lower slots.
 - **Higher Tier Spillover**: If all slots for a higher tier strategy are occupied, it may spill down into an available lower tier slot:
   - **Tier 1 Strategies**: Priority Tier 1 (Slots 1-3) -> Spillover Tier 2 (Slots 4-6) -> Spillover Tier 3 (Slots 7-10).
   - **Tier 2 Strategies**: Priority Tier 2 (Slots 4-6) -> Spillover Tier 3 (Slots 7-10). Can **NEVER** use Tier 1 slots.

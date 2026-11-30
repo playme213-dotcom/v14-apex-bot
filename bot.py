@@ -365,8 +365,7 @@ async def run(args) -> dict:
                         p = float(prox[key][i])
                         if p > 90.0 or p < 0.0:
                             continue
-                        strat_tier = strat.tier
-                        if not engine.tier_has_free_slot(strat_tier):
+                        if not engine.has_free_short_slot():
                             preempt = engine.select_preempting_slot(
                                 key, close_px, strict=strict, relaxed=relaxed)
                             if preempt is not None:

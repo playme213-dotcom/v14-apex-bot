@@ -581,7 +581,9 @@ def build_feature_cache(df: pd.DataFrame) -> dict:
     out["prox"] = {
         "FT_SNIPER": ft_prox,
         "FT_STOCH": np.clip(np.where(a5["stochrsi_k"] <= a5["stochrsi_d"], ft_prox * 0.9, ft_prox * 0.5), -100, 120),
-        "MFI_STOCH": np.clip((a15["mfi"] - 50.0) / 15.0 * 100.0, -100, 120),
+        # MFI >= 65 is the entry threshold. Keep the scale so that threshold
+        # maps to 90, the engine's maximum eligible proximity, not 120.
+        "MFI_STOCH": np.clip((a15["mfi"] - 50.0) / 15.0 * 90.0, -100, 90),
         "CMO_SNIPER": np.clip(a5["cmo"] / 50.0 * 100.0, -100, 120),
         "CMO_VOLBAND": np.clip(a5["cmo"] / 35.0 * 100.0, -100, 120),
         "CYCLE_DPO": -a5["dpo"] * 60.0,

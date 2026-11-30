@@ -959,10 +959,12 @@ class V14MultiSlotPortfolioEngine:
 
     def select_conviction_slot(self, strat_key: str, price: float,
                                strict: bool = False, relaxed: bool = False) -> Optional[PhysicalSlot]:
-        """Broker policy: signal -> conviction -> first free matching slot.
+        """Broker policy: keep the strategy's tier unless conviction overrides it.
 
-        HIGH uses 5x slots, NORMAL uses 4x slots, and RISKY uses 3x slots.
-        If the requested tier is full, only lower-leverage slots may be used.
+        The strategy tier remains the preferred slot class. Conviction acts as
+        an override: it caps the leverage the signal may use (RISKY cannot take
+        a 5x slot), and lets a signal fall back to the nearest permitted tier
+        when its preferred tier is unavailable.
         """
         # Every dispatch computes conviction so same-tier preemption can work
         # even when slot routing remains on the legacy layout.
@@ -982,15 +984,23 @@ class V14MultiSlotPortfolioEngine:
             return None
         conviction = self.conviction_for_signal(strat_key, price, strict, relaxed)
         rank = CONVICTION_RANK[conviction]
-        candidates = sorted(
-            (s for s in self.slots.values()
-             if not s.occupied and not s.reserved_for
-             and not self.is_long_slot(s)
-             and CONVICTION_RANK.get(s.conviction, 0) <= rank
-             ),
-            key=lambda s: (-s.max_lev, s.slot_no),
-        )
-        return candidates[0] if candidates else None
+        strat = self.strategy_pool[strat_key]
+        allowed = [
+            s for s in self.slots.values()
+            if not s.occupied and not s.reserved_for
+            and not self.is_long_slot(s)
+            and CONVICTION_RANK.get(s.conviction, 0) <= rank
+        ]
+        if not allowed:
+            return None
+        preferred = [s for s in allowed if s.tier == strat.tier]
+        if preferred:
+            return sorted(preferred, key=lambda s: (-s.max_lev, s.slot_no))[0]
+        base_lev = {1: 5.0, 2: 4.0, 3: 3.0, 4: 1.0}.get(strat.tier, 1.0)
+        return sorted(
+            allowed,
+            key=lambda s: (abs(s.max_lev - base_lev), -s.max_lev, s.slot_no),
+        )[0]
 
     def _effective_slot_leverage(self, slot: PhysicalSlot, is_strict: bool) -> float:
         if CONVICTION_ROUTING:
@@ -1028,6 +1038,11 @@ class V14MultiSlotPortfolioEngine:
     def tier_has_free_slot(self, tier: int) -> bool:
         return any(not s.occupied and not s.reserved_for
                    and not self.is_long_slot(s) and s.tier == tier
+                   for s in self.slots.values())
+
+    def has_free_short_slot(self) -> bool:
+        """Any short slot is free, regardless of its fixed leverage tier."""
+        return any(not s.occupied and not s.reserved_for and not self.is_long_slot(s)
                    for s in self.slots.values())
 
     async def preempt_slot(self, slot: PhysicalSlot, reason: str = "CONVICTION_PREEMPT") -> None:
@@ -2327,8 +2342,8 @@ class V14MultiSlotPortfolioEngine:
             ft_stoch_prox = ft_prox * 0.9 if ('stoch_rsi_k_val' in locals() and stoch_rsi_k_val <= stoch_rsi_d_val) else ft_prox * 0.5
             self.strategy_pool["FT_STOCH"].proximity_pct = round(max(-100.0, min(120.0, ft_stoch_prox)), 1)
             # MFI Stoch Confluence
-            mfi_prox = ((mfi_15m_val - 50.0) / 15.0) * 100.0 if 'mfi_15m_val' in locals() else -20.0
-            self.strategy_pool["MFI_STOCH"].proximity_pct = round(max(-100.0, min(120.0, mfi_prox)), 1)
+            mfi_prox = ((mfi_15m_val - 50.0) / 15.0) * 90.0 if 'mfi_15m_val' in locals() else -20.0
+            self.strategy_pool["MFI_STOCH"].proximity_pct = round(max(-100.0, min(90.0, mfi_prox)), 1)
             # CMO Sniper & CMO Volband
             cmo_prox = (cmo_val / 50.0) * 100.0 if 'cmo_val' in locals() else -20.0
             self.strategy_pool["CMO_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, cmo_prox)), 1)
@@ -2547,7 +2562,7 @@ class V14MultiSlotPortfolioEngine:
                 if not self.short_entry_filter_ok(current_price):
                     continue
 
-                if not self.tier_has_free_slot(chosen_strat.tier):
+                if not self.has_free_short_slot():
                     preempt_slot = self.select_preempting_slot(
                         chosen_strat_key, current_price,
                         strict=self.funnel_pass_strict, relaxed=self.funnel_pass_relaxed,

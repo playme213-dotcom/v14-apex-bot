@@ -59,6 +59,18 @@ def test_every_master_strategy_has_a_link_and_metrics() -> None:
         assert "win_rate_pct" in entry["validation"]
 
 
+def test_top_five_strategies_use_one_year_portfolio_attribution() -> None:
+    from live import strategy_pool as pool
+    assert pool.top_strategy_keys(5) == [
+        "CVD_ACCEL_SNIPER",
+        "TAKER_DELTA_BURST",
+        "CARTER_SQZ",
+        "PROP_VWAS",
+        "VOL_SPIKE_FADE",
+    ]
+    assert len(pool.top_strategy_keys(0)) == 0
+
+
 def test_duplicate_key_is_rejected(tmp_path: Path) -> None:
     source = next(iter(strategy_files(PLUGIN_DIR).values())).read_text()
     (tmp_path / "one.py").write_text(source)
