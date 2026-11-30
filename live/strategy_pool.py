@@ -26,7 +26,10 @@ MASTER_MANIFEST = POOL_DIR / "master.json"
 MASTER_DIR = ROOT / "pool"
 MASTER_STRATEGY_DIR = MASTER_DIR / "strategies"
 MASTER_CATALOG = MASTER_DIR / "catalog.json"
-DEFAULT_RAW_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/"
+DEFAULT_RAW_BASE = (
+    "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
+    "pool/strategies/"
+)
 DEFAULT_CATALOG_URL = (
     "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
     "strategy_pool/catalog.json"
@@ -34,6 +37,11 @@ DEFAULT_CATALOG_URL = (
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_\-]+\.py$")
 TOP_STRATEGY_LIMIT = 5
+CATALOG_SORTS = {
+    "w": "Win rate",
+    "d": "Drawdown",
+    "r": "TP2 reward/risk",
+}
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -53,7 +61,10 @@ def load_catalog(path: Optional[Path | str] = None) -> Dict[str, Any]:
         filename = str(raw.get("file", ""))
         if not FILE_RE.match(filename):
             continue
-        entries[key] = dict(raw)
+        entry = dict(raw)
+        if entry.get("source_url"):
+            entry["source_url"] = canonical_strategy_url(str(entry["source_url"]))
+        entries[key] = entry
     catalog["strategies"] = list(entries.values())
     catalog["_by_key"] = entries
     return catalog
@@ -87,10 +98,58 @@ def configure_master(catalog_url: str, strategy_base_url: str) -> Path:
 def strategy_source_url(entry: Dict[str, Any]) -> str:
     source = str(entry.get("source_url", "")).strip()
     if source:
-        return source
+        return canonical_strategy_url(source)
     manifest = load_master_manifest()
-    base = str(manifest["strategy_base_url"]).rstrip("/") + "/"
+    base = canonical_strategy_url(
+        str(manifest["strategy_base_url"]).rstrip("/") + "/")
     return base + str(entry["file"])
+
+
+def canonical_strategy_url(url: str) -> str:
+    """Map the legacy ``main/strategies`` path to the full pool folder."""
+    return url.strip().replace("/main/strategies/", "/main/pool/strategies/")
+
+
+def strategy_source_urls(entry: Dict[str, Any]) -> list[str]:
+    """Return the canonical download URL, then its legacy fallback if needed."""
+    canonical = strategy_source_url(entry)
+    legacy = canonical.replace("/main/pool/strategies/", "/main/strategies/")
+    return [canonical] if legacy == canonical else [canonical, legacy]
+
+
+def sort_catalog(entries: Iterable[Dict[str, Any]], sort_key: str = "",
+                 meta_lookup: Optional[Any] = None) -> list[Dict[str, Any]]:
+    """Sort catalog entries by WR, DD, or R/R; missing metrics go last."""
+    items = list(entries)
+    if sort_key not in CATALOG_SORTS:
+        return items
+
+    def metric(entry: Dict[str, Any]) -> Optional[float]:
+        validation = entry.get("validation", {})
+        if sort_key == "w":
+            value = validation.get("win_rate_pct")
+            if value is None:
+                value = validation.get("isolated_win_rate_pct")
+            return None if value is None else float(value)
+        if sort_key == "d":
+            value = validation.get("isolated_max_drawdown_pct")
+            if value is None:
+                value = validation.get("max_drawdown_pct")
+            return None if value is None else float(value)
+        value = entry.get("tp2_r")
+        if value is None and meta_lookup is not None:
+            meta = meta_lookup(str(entry.get("key", "")))
+            value = getattr(meta, "tp2_r", None)
+        return None if value is None else float(value)
+
+    def key(entry: Dict[str, Any]):
+        value = metric(entry)
+        if value is None:
+            return (1, 0.0, str(entry.get("key", "")))
+        order = value if sort_key == "d" else -value
+        return (0, order, str(entry.get("key", "")))
+
+    return sorted(items, key=key)
 
 
 def catalog_entry(key: str) -> Optional[Dict[str, Any]]:
@@ -204,6 +263,16 @@ def _download_text(url: str) -> str:
         return response.read().decode("utf-8")
 
 
+def _download_strategy_text(entry: Dict[str, Any]) -> str:
+    errors = []
+    for url in strategy_source_urls(entry):
+        try:
+            return _download_text(url)
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+    raise OSError("; ".join(errors))
+
+
 def _validate_candidate(path: Path, expected_key: str) -> None:
     from live.strategy_loader import discover_strategies
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -240,7 +309,7 @@ def install_strategy(key: str, *, force: bool = False) -> Path:
             raise FileNotFoundError(f"local pool file not found: {source}")
         content = source.read_text(encoding="utf-8")
     else:
-        content = _download_text(strategy_source_url(entry))
+        content = _download_strategy_text(entry)
 
     with tempfile.TemporaryDirectory() as temp_dir:
         candidate = Path(temp_dir) / filename
@@ -315,7 +384,8 @@ def sync_master_pool(*, download_strategies: bool = True) -> dict[str, Any]:
         if not KEY_RE.match(key) or not FILE_RE.match(filename):
             continue
         entry = dict(raw)
-        entry.setdefault("source_url", strategy_base.rstrip("/") + "/" + filename)
+        entry["source_url"] = canonical_strategy_url(
+            str(entry.get("source_url") or strategy_base.rstrip("/") + "/" + filename))
         entries.append(entry)
     parsed["strategies"] = entries
     MASTER_DIR.mkdir(parents=True, exist_ok=True)
@@ -327,7 +397,7 @@ def sync_master_pool(*, download_strategies: bool = True) -> dict[str, Any]:
         for entry in entries:
             target = MASTER_STRATEGY_DIR / entry["file"]
             try:
-                content = _download_text(strategy_source_url(entry))
+                content = _download_strategy_text(entry)
                 target.write_text(content, encoding="utf-8")
                 _validate_candidate(target, entry["key"])
                 downloaded.append(entry["key"])

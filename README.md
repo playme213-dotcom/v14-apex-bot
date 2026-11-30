@@ -180,6 +180,13 @@ python3 cmd_strategies.py
 - A strategy with an open slot cannot be disabled until that slot is closed.
 - Toggles are saved to `bot_statistics.json` and survive a restart.
 
+### Strategy Pool Management
+Choose `[1] Manage strategies` from `start_bot.py` for the catalog view. Each strategy is shown on one line with its tier, WR, DD, and R targets.
+- `[W]`, `[D]`, and `[R]` sort the catalog by win rate, drawdown, or TP2 reward/risk.
+- `[S]` selects by the currently displayed numbers, `[A]` adds a pool strategy, and `[X]` removes one.
+- `[F]` syncs the master catalog and downloads from `pool/strategies/`; legacy `strategies/` source links are normalized automatically.
+- `[B]` returns to the main menu.
+
 ---
 
 ## 6. Remote Server Details & Deployment

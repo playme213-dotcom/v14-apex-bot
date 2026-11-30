@@ -54,9 +54,56 @@ def test_every_master_strategy_has_a_link_and_metrics() -> None:
     from live import strategy_pool as pool
     catalog = pool.load_catalog(pool.master_catalog_path())
     for entry in catalog["strategies"]:
-        assert entry["source_url"].endswith(entry["file"])
+        assert entry["source_url"].endswith("pool/strategies/" + entry["file"])
         assert entry["validation"]
         assert "win_rate_pct" in entry["validation"]
+
+
+def test_legacy_source_url_is_normalized_and_kept_as_fallback() -> None:
+    from live import strategy_pool as pool
+    legacy = ("https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/"
+              "main/strategies/carter_sqz.py")
+    entry = {"key": "CARTER_SQZ", "file": "carter_sqz.py", "source_url": legacy}
+    assert pool.strategy_source_url(entry).endswith(
+        "/main/pool/strategies/carter_sqz.py")
+    assert pool.strategy_source_urls(entry) == [
+        pool.strategy_source_url(entry),
+        legacy,
+    ]
+
+
+def test_strategy_download_falls_back_to_legacy_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    from live import strategy_pool as pool
+    entry = {"key": "CARTER_SQZ", "file": "carter_sqz.py",
+             "source_url": "https://example.test/main/strategies/carter_sqz.py"}
+    requested = []
+
+    def fake_download(url: str) -> str:
+        requested.append(url)
+        if "/main/pool/strategies/" in url:
+            raise OSError("404")
+        return "strategy source"
+
+    monkeypatch.setattr(pool, "_download_text", fake_download)
+    assert pool._download_strategy_text(entry) == "strategy source"
+    assert [url.rsplit("/main/", 1)[-1] for url in requested] == [
+        "pool/strategies/carter_sqz.py",
+        "strategies/carter_sqz.py",
+    ]
+
+
+def test_catalog_sorts_by_win_rate_drawdown_and_reward_risk() -> None:
+    from live import strategy_pool as pool
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    by_wr = pool.sort_catalog(catalog["strategies"], "w")
+    assert by_wr[0]["key"] == "MFI_STOCH"
+    by_dd = pool.sort_catalog(catalog["strategies"], "d")
+    assert by_dd[0]["key"] == "MFI_STOCH"
+    plugins = discover_strategies(POOL_DIR)
+    by_r = pool.sort_catalog(catalog["strategies"], "r",
+                             lambda key: plugins[key].META)
+    assert by_r[0]["key"] == "APEX_CONF"
+    assert len(by_r) == len(catalog["strategies"])
 
 
 def test_top_five_strategies_use_one_year_portfolio_attribution() -> None:

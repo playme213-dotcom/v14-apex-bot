@@ -12,7 +12,7 @@
       "tier_label": "5x",
       "weight": 95,
       "description": "2nd Deriv CVD Accel (PF 30.74, DD -0.4%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cvd_accel_sniper.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/cvd_accel_sniper.py",
       "validation": {
         "source": "sim/profile_sweep/best_strategy_config.json",
         "period": "1 year",
@@ -29,7 +29,7 @@
       "tier_label": "5x",
       "weight": 92,
       "description": "Seller Taker Impulsion (PF 29.81, DD -0.4%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/taker_delta_burst.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/taker_delta_burst.py",
       "validation": {
         "source": "sim/profile_sweep/best_strategy_config.json",
         "period": "1 year",
@@ -46,7 +46,7 @@
       "tier_label": "5x",
       "weight": 90,
       "description": "Dual Overbought Exhaustion (PF 245.5, DD -0.11%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/mfi_stoch.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/mfi_stoch.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -62,7 +62,7 @@
       "tier_label": "5x",
       "weight": 88,
       "description": "Gaussian Dist (+162% PnL, DD -6.9% at 1x)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/ft_sniper.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/ft_sniper.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -78,7 +78,7 @@
       "tier_label": "5x",
       "weight": 85,
       "description": "Velocity Exhaust (+126% PnL, DD -6.9% at 1x)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cmo_sniper.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/cmo_sniper.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -94,7 +94,7 @@
       "tier_label": "5x",
       "weight": 83,
       "description": "Gaussian StochRSI Confluence (PF 1.31)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/ft_stoch.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/ft_stoch.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -110,7 +110,7 @@
       "tier_label": "5x",
       "weight": 82,
       "description": "DSP Phase Crest (PF 2.42, DD -7.9%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/hilbert_crest.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/hilbert_crest.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -126,7 +126,7 @@
       "tier_label": "5x",
       "weight": 78,
       "description": "Microstructure .50 Sweep (PF 2.05)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/obi_round_25.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/obi_round_25.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -142,7 +142,7 @@
       "tier_label": "4x",
       "weight": 75,
       "description": "Velocity Trend Waterfall (+97% PnL)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/hybrid_cmo_ribbon.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/hybrid_cmo_ribbon.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -158,7 +158,7 @@
       "tier_label": "4x",
       "weight": 72,
       "description": "Wavelet Trend Confluence (+205% PnL)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/hybrid_wav_ribbon.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/hybrid_wav_ribbon.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -174,7 +174,7 @@
       "tier_label": "4x",
       "weight": 68,
       "description": "Bear Power Slope (+75% PnL, DD -18.4%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/elder_ray.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/elder_ray.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -190,7 +190,7 @@
       "tier_label": "4x",
       "weight": 65,
       "description": "30m CVD Divergence (+174% PnL, Calmar 7.8)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/global_cvd.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/global_cvd.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -206,7 +206,7 @@
       "tier_label": "4x",
       "weight": 64,
       "description": "Keltner BB Squeeze Release (PF 1.72)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/carter_sqz.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/carter_sqz.py",
       "validation": {
         "source": "sim/profile_sweep/best_strategy_config.json",
         "period": "1 year",
@@ -223,7 +223,7 @@
       "tier_label": "4x",
       "weight": 63,
       "description": "PPO 12/26 Bearish Cross (+145% PnL)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/mom_ppo.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/mom_ppo.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -239,7 +239,7 @@
       "tier_label": "4x",
       "weight": 62,
       "description": "Psychological .00 Sweep (DD -10.8%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/obi_round_1.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/obi_round_1.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -255,7 +255,7 @@
       "tier_label": "4x",
       "weight": 60,
       "description": "Fractal Band Reversal (PF 1.68, DD -13.1%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/fractal_wav.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/fractal_wav.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -271,7 +271,7 @@
       "tier_label": "3x",
       "weight": 58,
       "description": "Cyclic Displace (+138% to +655% PnL Champion)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cycle_dpo.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/cycle_dpo.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -287,7 +287,7 @@
       "tier_label": "3x",
       "weight": 56,
       "description": "Vol Envelope (+75% to +300% PnL, Calmar 10.7)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/cmo_volband.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/cmo_volband.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -303,7 +303,7 @@
       "tier_label": "3x",
       "weight": 54,
       "description": "Multi-Spectral Fusion (+79% to +310% PnL)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/wavelet_osc.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/wavelet_osc.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -319,7 +319,7 @@
       "tier_label": "4x",
       "weight": 52,
       "description": "Know Sure Thing 4-ROC Runner (+120% PnL)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/trend_kst.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/trend_kst.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -335,7 +335,7 @@
       "tier_label": "3x",
       "weight": 50,
       "description": "4H AVWAP + Volume Confluence (+127% PnL)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/apex_conf.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/apex_conf.py",
       "validation": {
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
@@ -351,7 +351,7 @@
       "tier_label": "3x",
       "weight": 48,
       "description": "VWAS Spread Compression + OBV Flow",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/prop_vwas.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/prop_vwas.py",
       "validation": {
         "source": "sim/profile_sweep/best_strategy_config.json",
         "period": "1 year",
@@ -375,7 +375,7 @@
       "tier_label": "4x",
       "weight": 80,
       "description": "1m climactic volume with an upper rejection wick (PF 7.03, DD 5.15%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/vol_spike_fade.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/vol_spike_fade.py",
       "validation": {
         "source": "sim/results/fast_replay_summary_seq_iso_VOL_SPIKE_FADE_T2.json",
         "period": "1 year",
@@ -401,7 +401,7 @@
       "tier_label": "4x",
       "weight": 66,
       "description": "5m close rejects after trading above the upper Bollinger band (PF 2.72, DD 3.94%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/bb_upper_reject.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/bb_upper_reject.py",
       "validation": {
         "source": "sim/results/fast_replay_summary_seq_iso_BB_UPPER_REJECT_T2.json",
         "period": "1 year",
@@ -427,7 +427,7 @@
       "tier_label": "5x",
       "weight": 64,
       "description": "5m takes out a 20-bar high then closes back inside (PF 2.66, DD 7.98%)",
-      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategies/donchian_fail.py",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/donchian_fail.py",
       "validation": {
         "source": "sim/results/fast_replay_summary_seq_iso_DONCHIAN_FAIL_T1.json",
         "period": "1 year",

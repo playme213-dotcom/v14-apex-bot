@@ -140,20 +140,23 @@ def _strategy_detail(key: str, entry: dict) -> str:
     return " | ".join(parts)
 
 
-def print_strategy_pool() -> None:
+def print_strategy_pool(sort_key: str = "") -> None:
     pool = _strategy_pool_module()
     catalog = pool.load_catalog(pool.master_catalog_path())
     installed = set(pool.installed_keys())
     selected = set(pool.load_selection())
     top_keys = set(pool.top_strategy_keys(5, catalog))
+    entries = pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta)
+    sort_label = pool.CATALOG_SORTS.get(sort_key, "default")
     print("\n" + "=" * 110)
     print(" STRATEGY POOL / MASTER CATALOG")
     print(f" Mirror: {pool.master_catalog_path()}")
     print(" Legend: ★ = top 5 by validated one-year portfolio PnL")
+    print(f" Sort: {sort_label}  [W] Win rate  [D] Drawdown  [R] Reward/Risk")
     print("=" * 110)
-    if not catalog["strategies"]:
+    if not entries:
         print(" No catalog entries. Use [F] Sync master pool or add a strategy file.")
-    for index, entry in enumerate(catalog["strategies"], 1):
+    for index, entry in enumerate(entries, 1):
         key = entry["key"]
         marks = []
         if key in installed:
@@ -179,10 +182,10 @@ def print_strategy_pool() -> None:
     print("=" * 110)
 
 
-def select_strategies() -> None:
+def select_strategies(sort_key: str = "") -> None:
     pool = _strategy_pool_module()
     catalog = pool.load_catalog(pool.master_catalog_path())
-    entries = catalog["strategies"]
+    entries = pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta)
     if not entries:
         print("Catalog is empty. Sync the master pool first.")
         return
@@ -218,10 +221,10 @@ def select_strategies() -> None:
     print("Saved selection:", ", ".join(pool.load_selection()))
 
 
-def add_strategy() -> None:
+def add_strategy(sort_key: str = "") -> None:
     pool = _strategy_pool_module()
     catalog = pool.load_catalog(pool.master_catalog_path())
-    entries = catalog["strategies"]
+    entries = pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta)
     installed = set(pool.installed_keys())
     top_keys = set(pool.top_strategy_keys(5, catalog))
     available = [(i, entry) for i, entry in enumerate(entries, 1)
@@ -277,6 +280,7 @@ def remove_strategy() -> None:
 
 def manage_strategy_pool() -> list[str]:
     pool = _strategy_pool_module()
+    sort_key = ""
     if not pool.load_selection():
         try:
             auto = pool.ensure_selection()
@@ -285,20 +289,18 @@ def manage_strategy_pool() -> list[str]:
         except Exception as exc:
             print(f"Could not auto-select top strategies: {exc}")
     while True:
-        print_strategy_pool()
-        print(" [S] Select / apply strategies")
-        print(" [A] Add/download strategy (shows WR, DD, R)")
-        print(" [R] Remove strategy")
-        print(" [F] Sync master pool from Git (catalog + files)")
-        print(" [L] Set master catalog/strategy links")
-        print(" [D] Back to main menu")
+        print_strategy_pool(sort_key)
+        print(" [S] Select  [A] Add  [X] Remove  [F] Sync  [L] Links  "
+              "[W] WR  [D] DD  [R] R/R  [B] Back")
         action = input("Strategy pool action: ").strip().lower()
         if action == "s":
-            select_strategies()
+            select_strategies(sort_key)
         elif action == "a":
-            add_strategy()
-        elif action == "r":
+            add_strategy(sort_key)
+        elif action == "x":
             remove_strategy()
+        elif action in pool.CATALOG_SORTS:
+            sort_key = action
         elif action == "f":
             try:
                 result = pool.sync_master_pool(download_strategies=True)
@@ -318,7 +320,7 @@ def manage_strategy_pool() -> list[str]:
                 print(f"Saved master links -> {path}")
             except Exception as exc:
                 print(f"Could not save master links: {exc}")
-        elif action in ("d", "", "q"):
+        elif action in ("b", "", "q"):
             break
         else:
             print("Unknown action.")
