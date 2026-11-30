@@ -13,6 +13,7 @@ Replay one year through the same engine:
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -76,6 +77,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if not self.plugin_strategies:
             raise RuntimeError("no strategy plugins discovered")
         super().__init__()
+        stats_path = os.getenv("STATS_FILE")
+        if stats_path:
+            self.stats_file = stats_path
+            self.load_statistics()
         self._install_plugin_pool()
 
     def _install_plugin_pool(self) -> None:
@@ -97,14 +102,28 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if enabled is not None:
             disabled = (set(self.plugin_strategies) - enabled) | disabled
         reduced = _env_set("REDUCED_STRATEGIES") or set()
+        saved_states = self._saved_strategy_states()
         for key, plugin in self.plugin_strategies.items():
             meta = plugin.META
             profile = self.strategy_pool[key]
             profile.enabled = meta.default_enabled if enabled is None else key in enabled
             if key in disabled:
                 profile.enabled = False
+            if key in saved_states:
+                profile.enabled = saved_states[key]
             if key in reduced:
                 profile.reduced = True
+
+    def _saved_strategy_states(self) -> Dict[str, bool]:
+        """Read the last saved live on/off state, if the stats file exists."""
+        try:
+            with open(getattr(self, "stats_file", None)
+                      or os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")) as f:
+                strategies = json.load(f).get("strategies", {})
+            return {key: bool(value["enabled"]) for key, value in strategies.items()
+                    if "enabled" in value}
+        except Exception:
+            return {}
 
     @staticmethod
     def _tier_overrides() -> Dict[str, int]:
@@ -123,6 +142,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         for key, plugin in self.plugin_strategies.items():
             if self.strategy_pool[key].enabled:
                 yield key, plugin
+
+    def _refresh_plugin_strategies(self) -> None:
+        """Pick up strategy files added after the engine started."""
+        refreshed = discover_strategies()
+        for key, plugin in refreshed.items():
+            if key in self.plugin_strategies:
+                continue
+            self.plugin_strategies[key] = plugin
+            profile_cls = type(next(iter(self.strategy_pool.values())))
+            meta = plugin.META
+            self.strategy_pool[key] = _profile_from_plugin(meta, profile_cls)
+            self.strategy_pool[key].enabled = False
+            dash_logger = ENGINE.dash_logger
+            dash_logger.info(f"🧩 [LIVE STRATEGY POOL] Registered {key}; enable it with the [G] shortcut.")
+
+    async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self._refresh_plugin_strategies()
+        await super().handle_socket_client(reader, writer)
 
     def _plugin_context(self, df_1m: pd.DataFrame, current_price: float,
                         lookback_high: float, strict: bool, relaxed: bool,

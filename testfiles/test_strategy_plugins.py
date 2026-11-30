@@ -218,3 +218,47 @@ def test_disabled_plugins_are_not_vectorized_or_dispatched(tmp_path: Path,
     })
     vectors = engine.vector_cache(df)
     assert set(vectors) == {"TEST_ENABLED"}
+
+
+def _live_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from live.slot_engine import PluginSlotEngine
+    stats = tmp_path / "bot_statistics.json"
+    monkeypatch.setenv("STATS_FILE", str(stats))
+    monkeypatch.setenv("ENABLED_STRATEGIES", "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST")
+    return PluginSlotEngine(), stats
+
+
+def test_live_strategy_toggle_rejects_open_position(monkeypatch: pytest.MonkeyPatch,
+                                                    tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.strategy_pool["CVD_ACCEL_SNIPER"].current_slot_no = 1
+    result = asyncio.run(engine.process_control_action(
+        {"action": "strategy_disable", "strategy": "CVD_ACCEL_SNIPER"}))
+    assert result["status"] == "error"
+    assert "open position" in result["message"]
+    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].enabled
+
+
+def test_live_strategy_toggle_survives_restart(monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    import asyncio
+    engine, stats = _live_engine(monkeypatch, tmp_path)
+    result = asyncio.run(engine.process_control_action(
+        {"action": "strategy_disable", "strategy": "CVD_ACCEL_SNIPER"}))
+    assert result["status"] == "ok"
+    assert stats.exists()
+    restarted, _ = _live_engine(monkeypatch, tmp_path)
+    assert not restarted.strategy_pool["CVD_ACCEL_SNIPER"].enabled
+    assert restarted.strategy_pool["TAKER_DELTA_BURST"].enabled
+
+
+def test_live_strategy_list_exposes_sort_metrics(monkeypatch: pytest.MonkeyPatch,
+                                                 tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    result = asyncio.run(engine.process_control_action({"action": "strategy_list"}))
+    rows = {row["key"]: row for row in result["strategies"]}
+    cvd = rows["CVD_ACCEL_SNIPER"]
+    assert {"win_rate", "max_dd", "tp1_r", "tp2_r", "be_r"} <= set(cvd)
+    assert cvd["tp1_r"] < cvd["tp2_r"]

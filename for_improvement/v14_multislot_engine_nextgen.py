@@ -1073,6 +1073,8 @@ class V14MultiSlotPortfolioEngine:
                     strat.live_realized_pnl = float(strat_stats[key].get("realized_pnl", 0.0))
                     strat.consec_losses = int(strat_stats[key].get("consec_losses", 0))
                     strat.paused_until = float(strat_stats[key].get("paused_until", 0.0))
+                    if "enabled" in strat_stats[key]:
+                        strat.enabled = bool(strat_stats[key]["enabled"])
             restored_slots_count = len(self._saved_active_slots)
             dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL ({restored_slots_count} active slots tracked, Today PnL: ${self.daily_realized_pnl:+.2f})")
         except Exception as e:
@@ -3200,6 +3202,42 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info("✨ [SHORTCUT TRIGGERED] Resetting all bot & strategy statistics...")
             await self.clear_statistics()
             return {"status": "ok", "message": "All bot and strategy statistics reset to zero successfully"}
+
+        elif action in ("strategy_list", "list_strategies"):
+            rows = []
+            for key, strat in self.strategy_pool.items():
+                rows.append({
+                    "key": key,
+                    "name": strat.name,
+                    "enabled": bool(strat.enabled),
+                    "in_position": bool(strat.in_position),
+                    "tier": int(strat.tier),
+                    "tp1_r": float(strat.tp1_r),
+                    "tp2_r": float(strat.tp2_r),
+                    "be_r": float(strat.be_r),
+                    "win_rate": float(strat.win_rate),
+                    "max_dd": float(strat.max_dd),
+                })
+            rows.sort(key=lambda r: (not r["enabled"], r["key"]))
+            return {"status": "ok", "strategies": rows}
+
+        elif action in ("strategy_enable", "enable_strategy", "strategy_disable", "disable_strategy"):
+            key = str(action_data.get("strategy", "")).strip().upper()
+            strat = self.strategy_pool.get(key)
+            if strat is None:
+                return {"status": "error", "message": f"Unknown strategy {key!r}"}
+            enable = action in ("strategy_enable", "enable_strategy")
+            if not enable and strat.in_position:
+                return {"status": "error",
+                        "message": f"{key} has an open position; close the slot before disabling it"}
+            strat.enabled = enable
+            if enable:
+                strat.reduced = False
+            self.save_statistics()
+            state = "ENABLED" if enable else "DISABLED"
+            dash_logger.info(f"⚙️  [LIVE STRATEGY] {key} -> {state}")
+            return {"status": "ok", "message": f"{key} is now {state}",
+                    "strategy": key, "enabled": enable}
 
         return {"status": "error", "message": f"Unknown action {action}"}
 
