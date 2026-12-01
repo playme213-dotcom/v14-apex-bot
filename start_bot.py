@@ -910,6 +910,19 @@ def main():
         supervisor.run()
         return
 
+    # Unattended restart: when .env holds real credentials and AUTO_LIVE is
+    # enabled, resume live trading instead of blocking on the menu.
+    auto_live = os.getenv("AUTO_LIVE", "false").lower() in ("true", "1", "yes")
+    if auto_live:
+        auto_key = os.getenv("GATE_API_KEY", "")
+        auto_secret = os.getenv("GATE_API_SECRET", "")
+        if auto_key and auto_secret:
+            print("   [AUTO_LIVE] Credentials found in .env; resuming live execution.")
+            os.environ["DRY_RUN"] = "false"
+            run_supervisor(dry_run=False, api_key=auto_key, api_secret=auto_secret)
+            return
+        print("   [AUTO_LIVE] Enabled but GATE_API_KEY/GATE_API_SECRET missing; showing menu.")
+
     while True:
         print("=" * 70)
         print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE & AUTO-UPDATER")
