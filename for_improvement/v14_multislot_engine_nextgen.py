@@ -97,6 +97,9 @@ POSITION_RECONCILE_SECS = 15.0
 LOSS_STREAK_PAUSE_N = int(os.getenv("LOSS_STREAK_PAUSE_N", "3"))                  # pause strategy after N straight losses
 LOSS_STREAK_PAUSE_HOURS = float(os.getenv("LOSS_STREAK_PAUSE_HOURS", "24"))
 DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", "4.0")) / 100.0    # halt new entries for the UTC day
+MIN_FREE_MARGIN_USD = float(os.getenv("MIN_FREE_MARGIN_USD", "2.0"))              # never spend the last $2 of free margin
+ENTRY_MARGIN_BUFFER_PCT = float(os.getenv("ENTRY_MARGIN_BUFFER_PCT", "5.0"))      # keep 5% of required margin unused
+ENTRY_REJECT_BACKOFF_SECS = float(os.getenv("ENTRY_REJECT_BACKOFF_SECS", "300"))  # skip a strategy after a broker reject
 CONFIRM_WINDOW_SECS = 3.0                                                         # keyboard: press twice to confirm
 
 # ----------------------------------------------------------------------
@@ -364,6 +367,8 @@ class StrategyProfile:
     time_stop_min: float = 360.0
     trailing_start_r: float = 0.0
     trailing_distance_r: float = 0.0
+    last_margin_reject_time: float = 0.0   # backoff after a broker margin rejection
+    last_margin_reject_msg: str = ""      # last rejection reason, for the dashboard
 
     @property
     def is_paused(self) -> bool:
@@ -669,6 +674,25 @@ class V14MultiSlotPortfolioEngine:
     def current_portfolio_margin(self) -> float:
         """Margin reserved on Gate's fixed-5x market for all live exposure."""
         return self.current_portfolio_entry_notional() / self.base_leverage
+
+    def affordable_margin(self, requested: float) -> float:
+        """Cap a slot budget by the free margin Gate will actually lend."""
+        return max(0.0, min(float(requested),
+                            float(self.free_margin) - MIN_FREE_MARGIN_USD))
+
+    def _record_entry_rejection(self, slot: "PhysicalSlot", strat: "StrategyProfile",
+                                err_text: str) -> None:
+        """Surface a broker rejection and back the strategy off instead of retrying."""
+        strat.last_margin_reject_time = time.time()
+        strat.last_margin_reject_msg = err_text
+        dash_logger.info(
+            f"❌ [ENTRY REJECTED: SLOT-{slot.slot_no:02d} | {strat.key}] Gate.io refused the order: {err_text}"
+        )
+        if ENTRY_REJECT_BACKOFF_SECS > 0:
+            dash_logger.info(
+                f"   ⏸️  [{strat.key}] Backing off {ENTRY_REJECT_BACKOFF_SECS/60.0:.0f}m before retrying this entry."
+            )
+        self.save_statistics()
 
     def portfolio_notional_limit(self) -> float:
         return max(0.0, float(self.account_equity) * self.max_portfolio_notional_pct)
@@ -1101,6 +1125,8 @@ class V14MultiSlotPortfolioEngine:
                     strat.live_realized_pnl = float(strat_stats[key].get("realized_pnl", 0.0))
                     strat.consec_losses = int(strat_stats[key].get("consec_losses", 0))
                     strat.paused_until = float(strat_stats[key].get("paused_until", 0.0))
+                    strat.last_margin_reject_time = float(strat_stats[key].get("last_margin_reject_time", 0.0))
+                    strat.last_margin_reject_msg = str(strat_stats[key].get("last_margin_reject_msg", ""))
                     if "enabled" in strat_stats[key]:
                         strat.enabled = bool(strat_stats[key]["enabled"])
             restored_slots_count = len(self._saved_active_slots)
@@ -1121,6 +1147,8 @@ class V14MultiSlotPortfolioEngine:
                     "realized_pnl": round(strat.live_realized_pnl, 2),
                     "consec_losses": strat.consec_losses,
                     "paused_until": strat.paused_until,
+                    "last_margin_reject_time": strat.last_margin_reject_time,
+                    "last_margin_reject_msg": strat.last_margin_reject_msg,
                     "enabled": strat.enabled,
                     "reduced": strat.reduced,
                 }
@@ -2894,7 +2922,8 @@ class V14MultiSlotPortfolioEngine:
         # Dedicated Slot Margin Budget (10.0% fixed per slot)
         allocated_margin = round(self.account_equity * slot.budget_pct, 2)
 
-        usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
+        usable_margin = (allocated_margin if self.dry_run
+                         else self.affordable_margin(allocated_margin))
         full_target_notional = round(usable_margin * slot.max_lev, 2)
         full_target_qty = max(0.1, round(full_target_notional / (current_price + 1e-9), 1))
 
@@ -2972,6 +3001,15 @@ class V14MultiSlotPortfolioEngine:
             rem_pause = max(0.0, strat.paused_until - now)
             dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
             return
+        if ENTRY_REJECT_BACKOFF_SECS > 0 and strat.last_margin_reject_time > 0:
+            reject_age = now - strat.last_margin_reject_time
+            if reject_age < ENTRY_REJECT_BACKOFF_SECS:
+                rem_backoff = ENTRY_REJECT_BACKOFF_SECS - reject_age
+                dash_logger.info(
+                    f"⏸️  [{strat_key}] Entry Blocked: MARGIN REJECT BACKOFF "
+                    f"({rem_backoff/60.0:.1f}m remaining) | last: {strat.last_margin_reject_msg or 'broker rejection'}"
+                )
+                return
 
         # 2. Daily Loss Limit Check
         current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
@@ -3045,7 +3083,8 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"⏸️ [INSUFFICIENT FREE MARGIN] Free margin on exchange (${self.free_margin:.2f}) < $2.00 buffer. Holding [{strat_key}] for open trades to exit/TP.")
             return
 
-        usable_margin = allocated_margin if self.dry_run else min(allocated_margin, max(0.0, self.free_margin - 1.0))
+        usable_margin = (allocated_margin if self.dry_run
+                         else self.affordable_margin(allocated_margin))
         target_notional = round(usable_margin * effective_lev, 2)
 
         # Tier budget allocator. A tier owns the capacity of all its slots and
@@ -3172,9 +3211,35 @@ class V14MultiSlotPortfolioEngine:
                 f"portfolio cap ${self.portfolio_notional_limit():,.2f})."
             )
         target_notional = round(target_qty * current_price, 2)
-        # 1x margin computed using 5x leverage of the market (self.base_leverage)
+        # Gate posts margin at the market's fixed leverage, so every fill needs
+        # notional / base_leverage of collateral regardless of the slot tier.
         effective_margin_lev = self.base_leverage if stage_num == 1 else effective_lev
+        required_margin = round(target_notional / self.base_leverage, 2)
         margin_required = round(target_notional / effective_margin_lev, 2)
+        margin_budget = round(max(0.0, self.free_margin - MIN_FREE_MARGIN_USD), 2)
+        if not self.dry_run:
+            buffer_mult = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
+            needed_with_buffer = round(required_margin * buffer_mult, 2)
+            if needed_with_buffer > margin_budget:
+                affordable_qty = round(max(0.0, np.floor(
+                    margin_budget / buffer_mult * self.base_leverage
+                    / (current_price + 1e-9) * 10.0) / 10.0), 1)
+                if affordable_qty < max(MIN_ENTRY_QTY, 0.1):
+                    dash_logger.info(
+                        f"🛑 [{strat_key}] Entry Blocked: INSUFFICIENT FREE MARGIN. "
+                        f"Need ${needed_with_buffer:,.2f} (${required_margin:,.2f} +"
+                        f"{ENTRY_MARGIN_BUFFER_PCT:.0f}% buffer) for {target_qty:.1f} SOL, "
+                        f"free ${self.free_margin:,.2f} (budget ${margin_budget:,.2f})."
+                    )
+                    return
+                dash_logger.info(
+                    f"🛡️  [MARGIN CAP: {strat_key}] Downsizing {target_qty:.1f} -> {affordable_qty:.1f} SOL "
+                    f"(needs ${needed_with_buffer:,.2f}, free ${self.free_margin:,.2f})."
+                )
+                target_qty = affordable_qty
+                target_notional = round(target_qty * current_price, 2)
+                required_margin = round(target_notional / self.base_leverage, 2)
+                margin_required = round(target_notional / effective_margin_lev, 2)
 
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
@@ -3190,7 +3255,8 @@ class V14MultiSlotPortfolioEngine:
                 order = await self.exchange.create_order(self.market, "market", "sell", target_qty, params={"reduceOnly": False})
                 order_id = order.get("id")
             except Exception as e:
-                logger.error(f"Error executing entry order for [SLOT-{slot.slot_no:02d} | {strat_key}]: {e}")
+                err_text = str(e).replace("\n", " ")[:160]
+                self._record_entry_rejection(slot, strat, err_text)
                 return
 
         # Occupy physical slot
