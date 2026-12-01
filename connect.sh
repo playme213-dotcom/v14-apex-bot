@@ -55,6 +55,25 @@ fi
 chmod 600 "$KEY_PATH" 2>/dev/null || true
 SSH_PUB_PATH="${KEY_PATH}.pub"
 
+# Resolve a usable public-key file for this PC's private key.
+resolve_public_key() {
+    PUBLIC_KEY_FILE="$SSH_PUB_PATH"
+    if [ -f "$PUBLIC_KEY_FILE" ]; then
+        return 0
+    fi
+    if [ -f "${KEY_PATH}.pub" ]; then
+        PUBLIC_KEY_FILE="${KEY_PATH}.pub"
+        return 0
+    fi
+    DERIVED_PUB=$(mktemp)
+    if ssh-keygen -y -f "$KEY_PATH" > "$DERIVED_PUB" 2>/dev/null; then
+        PUBLIC_KEY_FILE="$DERIVED_PUB"
+        return 0
+    fi
+    echo "❌ Could not find or derive a public key for $KEY_PATH"
+    return 1
+}
+
 SERVER="root@$SERVER_IP"
 APP_DIR="/root/v14-bot"
 DEPLOY_PATHS=(
@@ -129,6 +148,7 @@ echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-syncs & runs with aut
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
 echo "   6) Safe Hot-Reload Update: Select Option [8] (Waits for 0 open positions)"
 echo "   7) New PC Login Setup:    Select Option [10] to authorize this PC's key"
+echo "   8) No SSH/Console Only:   Select Option [12] for Vultr console guide"
 echo "--------------------------------------------------------------------------"
 echo "   🎯 Active Target Server: $SERVER"
 echo "   🔑 Using SSH key: $KEY_PATH"
@@ -149,8 +169,9 @@ echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruptio
 echo "9) 🧪 Run 1-Sample Test Trade (\$1 Verification) on Server"
 echo "10) 🔑 Show This PC's SSH Public Key / Server Authorization"
 echo "11) 🔑 Install This PC's Key Using the Vultr Root Password"
+echo "12) 🖥️  Install This PC's Key Through the Vultr Web Console"
 echo "=========================================================================="
-read -p "Select action [1-11, default: 1]: " ACTION
+read -p "Select action [1-12, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -279,15 +300,8 @@ RESTART_BOT
         ssh -t -i "$KEY_PATH" "$SERVER" "cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/test_1usd_trade.py"
         ;;
     10)
-        if [ ! -f "$SSH_PUB_PATH" ]; then
-            DERIVED_PUB=$(mktemp)
-            if ssh-keygen -y -f "$KEY_PATH" > "$DERIVED_PUB" 2>/dev/null; then
-                SSH_PUB_PATH="$DERIVED_PUB"
-            else
-                echo "❌ Could not find or derive a public key for $KEY_PATH"
-                exit 1
-            fi
-        fi
+        resolve_public_key || exit 1
+        SSH_PUB_PATH="$PUBLIC_KEY_FILE"
         echo "=========================================================================="
         echo "        🔑 SSH KEY FOR THIS PC — AUTHORIZE IT ON THE VULTR SERVER        "
         echo "=========================================================================="
@@ -313,15 +327,7 @@ RESTART_BOT
         echo "=========================================================================="
         ;;
     11)
-        PUBLIC_KEY_FILE="$SSH_PUB_PATH"
-        if [ ! -f "$PUBLIC_KEY_FILE" ] && [ -f "${KEY_PATH}.pub" ]; then
-            PUBLIC_KEY_FILE="${KEY_PATH}.pub"
-        fi
-        if [ ! -f "$PUBLIC_KEY_FILE" ]; then
-            echo "❌ No public key file found for $KEY_PATH"
-            echo "   Run option [10] first to show/derive this PC's public key."
-            exit 1
-        fi
+        resolve_public_key || exit 1
         echo "=========================================================================="
         echo "   🔑 INSTALL THIS PC'S KEY VIA ROOT PASSWORD (ONE-TIME BOOTSTRAP)      "
         echo "=========================================================================="
@@ -344,6 +350,51 @@ RESTART_BOT
             echo "   ✅ Key installed. This PC can now connect with ./connect.sh option [1]."
         else
             echo "   ⚠️  Key login still failed. Check the password and try again."
+        fi
+        echo "=========================================================================="
+        ;;
+    12)
+        resolve_public_key || exit 1
+        PUB_KEY_TEXT=$(cat "$PUBLIC_KEY_FILE")
+        echo "=========================================================================="
+        echo "   🖥️  INSTALL THIS PC'S KEY THROUGH THE VULTR WEB CONSOLE            "
+        echo "=========================================================================="
+        echo "Use this when you have no working SSH key AND the root password is"
+        echo "unknown or password login is disabled. The Vultr console bypasses SSH."
+        echo ""
+        echo "STEP 1 — On this PC, generate the key (skip if it already exists):"
+        echo "   ssh-keygen -t ed25519"
+        echo "   Your key is at: $KEY_PATH"
+        echo ""
+        echo "STEP 2 — Open the Vultr console:"
+        echo "   https://my.vultr.com  ->  Products  ->  $SERVER_IP"
+        echo "   Click the monitor icon (View Console)."
+        echo ""
+        echo "STEP 3 — Log in as root at the console prompt."
+        echo "   Vultr shows the root password on the server Overview page."
+        echo "   If it is unknown, use Settings -> Reset Root Password, then reboot."
+        echo ""
+        echo "STEP 4 — Paste this single command into the console and press Enter:"
+        echo ""
+        echo "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$PUB_KEY_TEXT' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && echo KEY-INSTALLED"
+        echo ""
+        echo "   Expected output: KEY-INSTALLED"
+        echo ""
+        echo "STEP 5 — Back on this PC, test the key:"
+        echo "   ./connect.sh  ->  option [1]"
+        echo ""
+        echo "Public key being installed:"
+        printf '%s\n' "$PUB_KEY_TEXT"
+        echo ""
+        echo "NOTE: Vultr's dashboard 'SSH Keys' page only applies to NEWLY created"
+        echo "servers. For an existing server use this console method."
+        echo "=========================================================================="
+        read -r -p "Press Enter to run the login test now (or Ctrl+C to stop): " _
+        echo "   🔎 Testing key-based login..."
+        if ssh -i "$KEY_PATH" -o BatchMode=yes -o ConnectTimeout=8 "$SERVER" 'echo KEY-LOGIN-OK'; then
+            echo "   ✅ Key works. This PC can now connect with ./connect.sh option [1]."
+        else
+            echo "   ⚠️  Login still failed. Confirm the STEP 4 output said KEY-INSTALLED."
         fi
         echo "=========================================================================="
         ;;
