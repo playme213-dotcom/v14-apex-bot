@@ -23,14 +23,37 @@ else
     SERVER_IP="$DEFAULT_IP"
 fi
 
-KEY_PATH="$DIR/id_rsa_key"
-if [ ! -f "$KEY_PATH" ]; then
-    KEY_PATH="$DIR/id_rsa"
+# SSH key resolution. Prefer the repo-local key, then this PC's own key.
+# A fresh PC gets its own ed25519 identity instead of copying a private key
+# between machines.
+KEY_PATH=""
+DEFAULT_SSH_KEY="$HOME/.ssh/id_ed25519"
+for candidate in "$DIR/id_rsa_key" "$DIR/id_rsa" \
+                 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_rsa" "$HOME/.ssh/id_ecdsa"; do
+    if [ -f "$candidate" ]; then
+        KEY_PATH="$candidate"
+        break
+    fi
+done
+
+if [ -z "$KEY_PATH" ]; then
+    echo "🔑 No SSH key found on this PC. Generating a new ed25519 key..."
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    if ssh-keygen -q -t ed25519 -N "" -C "v14-bot@$(hostname)" -f "$DEFAULT_SSH_KEY"; then
+        KEY_PATH="$DEFAULT_SSH_KEY"
+        echo "   ✅ Created: $KEY_PATH"
+        echo "   ⚠️  This key is not authorized on the server yet."
+        echo "   👉 Run ./connect.sh and choose option [10] for authorization steps,"
+        echo "      or use a PC that already has access to append the public key."
+    else
+        echo "   ❌ Could not generate an SSH key. Install OpenSSH client and retry."
+        exit 1
+    fi
 fi
 
-if [ -f "$KEY_PATH" ]; then
-    chmod 600 "$KEY_PATH" 2>/dev/null || true
-fi
+chmod 600 "$KEY_PATH" 2>/dev/null || true
+SSH_PUB_PATH="${KEY_PATH}.pub"
 
 SERVER="root@$SERVER_IP"
 APP_DIR="/root/v14-bot"
@@ -54,7 +77,9 @@ DEPLOY_PATHS=(
 
 # Function to fetch remote server version
 get_remote_version() {
-    ssh -i "$KEY_PATH" -o ConnectTimeout=5 "$SERVER" "cat /root/v14-bot/VERSION 2>/dev/null || echo 'v14.1.0'" 2>/dev/null || echo "Unknown"
+    ssh -i "$KEY_PATH" -o BatchMode=yes -o PasswordAuthentication=no \
+        -o ConnectTimeout=5 "$SERVER" \
+        "cat /root/v14-bot/VERSION 2>/dev/null || echo 'v14.1.0'" 2>/dev/null || echo "Unknown"
 }
 
 # Deploy the standalone slot-engine package. Credentials, stats, logs, and
@@ -103,8 +128,10 @@ echo "   3) Pull Latest Git:       Select Option [3] (Fetches latest commit/vers
 echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-syncs & runs with auto-updater)"
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
 echo "   6) Safe Hot-Reload Update: Select Option [8] (Waits for 0 open positions)"
+echo "   7) New PC Login Setup:    Select Option [10] to authorize this PC's key"
 echo "--------------------------------------------------------------------------"
 echo "   🎯 Active Target Server: $SERVER"
+echo "   🔑 Using SSH key: $KEY_PATH"
 
 # Quick check if updates are ready locally
 if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
@@ -119,9 +146,10 @@ echo "5) 🚀 Launch Bot in Tmux Session (Auto-fetches latest bot first)"
 echo "6) Attach to Running Bot Tmux Dashboard"
 echo "7) Change / Configure Custom Vultr Server IP"
 echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruption)"
-echo "9) 🧪 Run 1-Sample Test Trade ($1 Verification) on Server"
+echo "9) 🧪 Run 1-Sample Test Trade (\$1 Verification) on Server"
+echo "10) 🔑 Show This PC's SSH Public Key / Server Authorization"
 echo "=========================================================================="
-read -p "Select action [1-9, default: 1]: " ACTION
+read -p "Select action [1-10, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -248,6 +276,40 @@ RESTART_BOT
         scp -i "$KEY_PATH" "$DIR/test_1usd_trade.py" "$SERVER:/root/v14-bot/test_1usd_trade.py"
         echo "🧪 Running 1-sample test trade on server..."
         ssh -t -i "$KEY_PATH" "$SERVER" "cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/test_1usd_trade.py"
+        ;;
+    10)
+        if [ ! -f "$SSH_PUB_PATH" ]; then
+            DERIVED_PUB=$(mktemp)
+            if ssh-keygen -y -f "$KEY_PATH" > "$DERIVED_PUB" 2>/dev/null; then
+                SSH_PUB_PATH="$DERIVED_PUB"
+            else
+                echo "❌ Could not find or derive a public key for $KEY_PATH"
+                exit 1
+            fi
+        fi
+        echo "=========================================================================="
+        echo "        🔑 SSH KEY FOR THIS PC — AUTHORIZE IT ON THE VULTR SERVER        "
+        echo "=========================================================================="
+        echo "Private key: $KEY_PATH"
+        echo "Public key : $SSH_PUB_PATH"
+        PUB_KEY_TEXT=$(cat "$SSH_PUB_PATH")
+        echo ""
+        echo "--- Public key (safe to share with the server) ---"
+        printf '%s\n' "$PUB_KEY_TEXT"
+        echo "--- End public key ---"
+        echo ""
+        echo "OPTION A — authorize from a PC that already has access:"
+        echo "  ssh -i /path/to/working/key root@$SERVER_IP \\"
+        echo "    \"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$PUB_KEY_TEXT' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys\""
+        echo ""
+        echo "OPTION B — paste it on the server console:"
+        echo "  1. Log into the Vultr web console for $SERVER_IP"
+        echo "  2. Run: mkdir -p ~/.ssh && chmod 700 ~/.ssh"
+        echo "  3. Run: echo '<public key above>' >> ~/.ssh/authorized_keys"
+        echo "  4. Run: chmod 600 ~/.ssh/authorized_keys"
+        echo ""
+        echo "Then test from this PC with: ./connect.sh  ->  option [1]"
+        echo "=========================================================================="
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."
