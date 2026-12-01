@@ -24,5 +24,4 @@ sim/__pycache__/
 testing_strategies/__pycache__/
 bot_statistics.json
 
-# Local migration archives (SQLite/export bundles stay out of Git)
-archive/
+# Migration archives are explicitly reviewed before being committed.
