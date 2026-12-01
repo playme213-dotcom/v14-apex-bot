@@ -127,11 +127,47 @@ def _strategy_detail(key: str, entry: dict) -> str:
     return " ".join(parts)
 
 
-def read_single_key() -> str:
-    """Read one keypress without requiring Enter.
+_PENDING_KEY = ""
 
-    Falls back to a line read when stdin is not a TTY (pipes, tests, CI).
+
+_TTY_STATE = {"fd": None, "attrs": None}
+
+
+def _enter_cbreak() -> None:
+    """Keep the terminal in cbreak mode for the whole menu session.
+
+    Restoring termios between keypresses flushes typeahead, which silently
+    drops the second digit of inputs like ``12``.
     """
+    if _TTY_STATE["fd"] is not None or not sys.stdin.isatty():
+        return
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    attrs = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    _TTY_STATE["fd"] = fd
+    _TTY_STATE["attrs"] = attrs
+
+
+def _exit_cbreak() -> None:
+    if _TTY_STATE["fd"] is None:
+        return
+    try:
+        import termios
+        termios.tcsetattr(_TTY_STATE["fd"], termios.TCSADRAIN, _TTY_STATE["attrs"])
+    except Exception:
+        pass
+    _TTY_STATE["fd"] = None
+    _TTY_STATE["attrs"] = None
+
+
+def read_single_key() -> str:
+    """Read one keypress without requiring Enter."""
+    global _PENDING_KEY
+    if _PENDING_KEY:
+        ch, _PENDING_KEY = _PENDING_KEY, ""
+        return ch
     if not sys.stdin.isatty():
         try:
             return sys.stdin.readline().strip().lower()
@@ -144,30 +180,49 @@ def read_single_key() -> str:
             msvcrt.getwch()
             return ""
         return ch.lower()
-    import termios
-    import tty
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    try:
-        tty.setcbreak(fd)
-        ch = sys.stdin.read(1)
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    _enter_cbreak()
+    raw = os.read(sys.stdin.fileno(), 1)
+    if not raw:
+        return ""
+    ch = raw.decode("utf-8", errors="ignore")
     if ch == "\x1b":
         return "q"
     return ch.lower()
 
 
 def key_ready(timeout: float = 0.35) -> bool:
-    """True when another keypress is already waiting within ``timeout``."""
+    """True when another byte is waiting on stdin within ``timeout``."""
     if not sys.stdin.isatty():
         return False
     try:
         import select
-        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        ready, _, _ = select.select([sys.stdin.fileno()], [], [], max(0.0, timeout))
         return bool(ready)
     except Exception:
         return False
+
+
+def read_row_number(first: str = "", max_wait: float = 0.4,
+                    max_digits: int = 2) -> str:
+    """Read a row number, waiting briefly for a second digit.
+
+    ``first`` is a digit the caller already consumed; without it the loop
+    would drop the first key and read the next one as the row.
+    """
+    if not sys.stdin.isatty():
+        return (first or sys.stdin.readline().strip().lower())
+    if not first:
+        first = read_single_key()
+    if not first.isdigit() or first == "0" or max_digits < 2:
+        return first
+    if not key_ready(max_wait):
+        return first
+    second = read_single_key()
+    if second.isdigit():
+        return first + second
+    global _PENDING_KEY
+    _PENDING_KEY = second
+    return first
 
 
 def _strategy_rows(sort_key: str = "") -> list[dict]:
@@ -240,7 +295,7 @@ def _apply_toggle(key: str, enable: bool) -> None:
         print(f"Could not apply selection: {exc}")
         return
     state = "ENABLED" if enable else "DISABLED"
-    print(f"⚙️  {key} -> {state}")
+    print(f"⚙️  {key} -> {state}", flush=True)
 
 
 def toggle_strategy_by_number(rows: list[dict], number: int) -> None:
@@ -268,16 +323,33 @@ def set_all_strategies(enabled: bool) -> None:
     print(f"⚙️  All {len(keys)} strategies ENABLED")
 
 
+def _pause(message: str = "Press any key to continue...") -> None:
+    print(message, flush=True)
+    try:
+        read_single_key()
+    except Exception:
+        pass
+
+
 def sync_master_pool() -> None:
+    """Download the master catalog and every strategy file into pool/."""
     pool = _strategy_pool_module()
+    print("Syncing master pool (catalog + all strategy files)...", flush=True)
     try:
         result = pool.sync_master_pool(download_strategies=True)
-        print(f"Master catalog: {result['catalog']} strategies")
-        print(f"Downloaded to pool/: {len(result['downloaded'])}")
-        for error in result["errors"]:
-            print(f"  download error: {error}")
     except Exception as exc:
-        print(f"Master pool sync failed: {exc}")
+        print(f"❌ Master pool sync failed: {exc}")
+        _pause()
+        return
+    print(f"✅ Master catalog: {result['catalog']} strategies", flush=True)
+    print(f"✅ Downloaded to pool/: {len(result['downloaded'])}", flush=True)
+    if result["errors"]:
+        print(f"⚠️  {len(result['errors'])} downloads failed:")
+        for error in result["errors"][:10]:
+            print(f"   - {error}")
+    else:
+        print("All strategy files are up to date.")
+    _pause()
 
 
 def add_strategy(sort_key: str = "") -> None:
@@ -327,18 +399,30 @@ def manage_strategy_pool() -> list[str]:
         except Exception as exc:
             print(f"Could not auto-select top strategies: {exc}")
     sort_inputs = {"s": "w", "l": "d", "t": "r"}
-    digits = ""
+    # Enter cbreak before the first render: input typed while the menu is
+    # drawing must not be line-buffered or the first digit is lost.
+    _enter_cbreak()
+    try:
+        return _strategy_menu_loop(pool, sort_key, sort_inputs)
+    finally:
+        _exit_cbreak()
+
+
+def _strategy_menu_loop(pool, sort_key: str, sort_inputs: dict) -> list[str]:
+    # Flush typeahead left over from launch before drawing the first menu.
+    if sys.stdin.isatty():
+        try:
+            import termios
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+        except Exception:
+            pass
     while True:
         render_strategy_menu(sort_key)
         action = read_single_key()
         if action.isdigit():
-            # Wait briefly for a second digit so rows 10-25 work, while a
-            # single digit still toggles instantly once that wait expires.
-            if action != "0" and key_ready(0.35):
-                extra = read_single_key()
-                if extra.isdigit():
-                    action += extra
-            toggle_strategy_by_number(_strategy_rows(sort_key), int(action))
+            action = read_row_number(action) if len(action) == 1 else action
+            if action.isdigit():
+                toggle_strategy_by_number(_strategy_rows(sort_key), int(action))
             continue
         if action in sort_inputs:
             sort_key = sort_inputs[action]
