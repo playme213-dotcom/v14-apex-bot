@@ -405,3 +405,7 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     assert "LIVE STRATEGY MANAGEMENT" in output
     assert "Enabled: 2/" in output
     assert "MFI_STOCH" in output
+    engine._strategy_menu_refresh = False
+    engine._handle_strategy_menu_input("r")
+    assert engine._strategy_menu_sort == "r"
+    assert engine._strategy_menu_refresh
