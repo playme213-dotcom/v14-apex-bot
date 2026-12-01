@@ -1,11 +1,11 @@
 ---
 description: Mandatory 1:1 fidelity rule between trading strategies and their authoritative benchmark test files in testfiles/
-globs: ["**/v14_multislot_engine*.py", "**/testfiles/*.py"]
+globs: ["**/slot_engine.py", "**/v14_multislot_engine_nextgen.py", "**/testfiles/*.py"]
 ---
 
 # STRATEGY TEST FIDELITY MANDATE
 
-When implementing, modifying, tuning, or refactoring any trading strategy in `v14_multislot_engine.py`:
+When implementing, modifying, tuning, or refactoring any trading strategy in `live/slot_engine.py` or `for_improvement/v14_multislot_engine_nextgen.py`:
 
 1. **Mandatory Benchmark Test File Association**:
    Every strategy MUST have an authoritative standalone benchmark test file located inside the `testfiles/` folder (e.g., `run_strat_worker_5_backtests.py`, `run_microstructure_specialist_suite.py`, `backtest_adaptive_filter_strategies.py`, `run_strat3_volume_vwap_suite.py`, etc.).

@@ -2545,10 +2545,6 @@ class V14MultiSlotPortfolioEngine:
         if not self.macro_pass:
             return
 
-        # Disabled strategies must not contribute signals, waiting-list items,
-        # or preemption candidates. The dispatcher below relies on this list.
-        triggers = [k for k in triggers if self.strategy_pool[k].enabled]
-
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
         anchor_high = max(lookback_high, bar_high) if not pd.isna(lookback_high) else recent_15m_high
 
@@ -2630,6 +2626,10 @@ class V14MultiSlotPortfolioEngine:
                                          current_price, lookback_high,
                                          self.funnel_pass_strict,
                                          self.funnel_pass_relaxed)
+
+        # Disabled strategies must not contribute signals, waiting-list items,
+        # or preemption candidates. The dispatcher below relies on this list.
+        triggers = [k for k in triggers if self.strategy_pool[k].enabled]
 
         now = time.time()
         occupied_count = len([s for s in self.slots.values() if s.occupied])

@@ -726,7 +726,12 @@ class BotSupervisor:
         elif "GitHub Direct HTTP" in update_source or ("GitHub" in update_source and not os.path.exists(git_dir)):
             # Direct HTTP Download Fallback (No git binary required!)
             import urllib.request
-            files_to_sync = ["VERSION", "start_bot.py", "v14_multislot_engine.py"]
+            files_to_sync = [
+                "VERSION",
+                "start_bot.py",
+                "slot_engine.py",
+                "for_improvement/v14_multislot_engine_nextgen.py",
+            ]
             base_url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
             for fname in files_to_sync:
                 try:
@@ -734,7 +739,9 @@ class BotSupervisor:
                     req = urllib.request.Request(f_url, headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(req, timeout=10) as resp:
                         content = resp.read()
-                    with open(os.path.join(BASE_DIR, fname), "wb") as f_out:
+                    target = os.path.join(BASE_DIR, fname)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with open(target, "wb") as f_out:
                         f_out.write(content)
                     log_daemon(f"📥 Successfully downloaded {fname} via direct HTTP!")
                 except Exception as e:

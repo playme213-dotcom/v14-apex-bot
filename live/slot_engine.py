@@ -1,8 +1,8 @@
 """Standalone multi-slot engine driven by strategy plugins.
 
 The slot engine owns capital, leverage, margin budgets, stop-loss placement,
-take-profits, breakeven, trailing stops, and dispatch. Files in
-``live/strategies`` only produce signals and optional preferred exit geometry.
+take-profits, breakeven, trailing stops, and dispatch. Files in ``strategies``
+only produce signals and optional preferred exit geometry.
 
 Run live:
     python3 slot_engine.py
@@ -101,6 +101,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     """Validated slot engine with a plugin-owned strategy pool."""
 
     def __init__(self, plugin_dir: Optional[str] = None):
+        self.plugin_dir = Path(plugin_dir).resolve() if plugin_dir else None
         self.plugin_strategies = discover_strategies(plugin_dir)
         if not self.plugin_strategies:
             raise RuntimeError("no strategy plugins discovered")
@@ -285,7 +286,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _refresh_plugin_strategies(self) -> None:
         """Pick up strategy files added after the engine started."""
-        refreshed = discover_strategies()
+        refreshed = discover_strategies(self.plugin_dir)
         for key, plugin in refreshed.items():
             if key in self.plugin_strategies:
                 continue

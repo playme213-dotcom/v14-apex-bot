@@ -1,12 +1,12 @@
 # AUTHORITATIVE STRATEGY TEST BENCHMARK REPOSITORY
 
-This folder contains the complete, standalone, historical benchmark scripts used to validate every strategy deployed in `v14_multislot_engine.py`, alongside the comprehensive 394-test suite from the `v21` research archive.
+This folder contains the complete, standalone, historical benchmark scripts used to validate every strategy deployed in `live/slot_engine.py`, alongside the comprehensive 394-test suite from the `v21` research archive.
 
 ---
 
 ## 1. Primary Mapping for the 16 Production Strategies
 
-Every live strategy in `v14_multislot_engine.py` is directly linked to its primary test benchmark file in this directory:
+Every live strategy in `live/slot_engine.py` is directly linked to its primary test benchmark file in this directory:
 
 | Strategy Key | Tier | Primary Benchmark Test File | Core Indicators & Logic | Target Backtest Metrics |
 |---|---|---|---|---|

@@ -14,3 +14,15 @@ __pycache__/
 venv/
 *.log
 logs/
+
+# Generated simulation artifacts
+sim/cache/
+sim/results/
+sim/state/
+sim/logs/
+sim/__pycache__/
+testing_strategies/__pycache__/
+bot_statistics.json
+
+# Local migration archives (SQLite/export bundles stay out of Git)
+archive/
