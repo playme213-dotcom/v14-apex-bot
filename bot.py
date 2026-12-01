@@ -517,7 +517,7 @@ async def run(args) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--engine", default="for_improvement/v14_multislot_engine_nextgen.py")
+    ap.add_argument("--engine", default="for_improvement/slot_engine.py")
     ap.add_argument("--csv", default="SOL_USDT_1m_1year.csv")
     ap.add_argument("--cache", default="sim/cache/sol_1y_v14_features.npz")
     ap.add_argument("--build-cache", action="store_true")

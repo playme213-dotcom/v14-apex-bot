@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE_ENGINE = ROOT / "for_improvement" / "v14_multislot_engine_nextgen.py"
+BASE_ENGINE = ROOT / "for_improvement" / "slot_engine.py"
 
 # Full-year replay through this plugin engine validated this hold, risk and
 # exit geometry against the canonical four-strategy core:

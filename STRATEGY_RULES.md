@@ -1,7 +1,7 @@
 # V14 MULTI-SLOT TRADING ENGINE: STRATEGY GOVERNANCE & TEST FIDELITY RULES
 
 ## 1. Core Mandate: The Test-First Principle
-**No strategy may be added, activated, or modified in the production engine (`live/slot_engine.py` and `for_improvement/v14_multislot_engine_nextgen.py`) without a corresponding audited benchmark script residing in the `testfiles/` repository.**
+**No strategy may be added, activated, or modified in the production engine (`live/slot_engine.py` and `for_improvement/slot_engine.py`) without a corresponding audited benchmark script residing in the `testfiles/` repository.**
 
 Before any trading signal is deployed to the live bot, it must:
 1. Originate from an audited backtest file inside `testfiles/`.

@@ -42,7 +42,7 @@ from simulator import ReplayClock, SimulatedExchange  # noqa: E402
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
 
-BASE_ENGINE = ROOT / "for_improvement" / "v14_multislot_engine_nextgen.py"
+BASE_ENGINE = ROOT / "for_improvement" / "slot_engine.py"
 DEFAULT_STRATEGY_DIR = ROOT / "testing_strategies"
 DEFAULT_CSV = ROOT / "SOL_USDT_1m_1year.csv"
 DEFAULT_CACHE = ROOT / "sim" / "cache" / "offline_testing_features.npz"

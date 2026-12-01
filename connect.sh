@@ -86,7 +86,7 @@ DEPLOY_PATHS=(
     "cmd_close.py"
     "cmd_strategies.py"
     ".tmux.conf"
-    "for_improvement/v14_multislot_engine_nextgen.py"
+    "for_improvement/slot_engine.py"
     "live"
     "strategies"
     "strategy_pool"
@@ -129,7 +129,7 @@ deploy_local_files() {
         if [ -f \".deploy_stage/\$f\" ]; then cp -a \".deploy_stage/\$f\" \"\$f\"; fi; done; rm -rf .deploy_stage; echo '   ♻️  restored live selection & stats'"
     ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py 2>/dev/null || true"
     echo "   🔎 Validating deployed strategy pool..."
-    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py live/*.py strategies/*.py for_improvement/v14_multislot_engine_nextgen.py && ./venv/bin/python - <<'PYCHECK'
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py live/*.py strategies/*.py for_improvement/slot_engine.py && ./venv/bin/python - <<'PYCHECK'
 from live.strategy_loader import discover_strategies
 from live import strategy_pool
 strategies = discover_strategies('strategies')
@@ -173,7 +173,7 @@ echo "   🎯 Active Target Server: $SERVER"
 echo "   🔑 Using SSH key: $KEY_PATH"
 
 # Quick check if updates are ready locally
-if [ -f "$UPDATES_DIR/v14_multislot_engine_nextgen.py" ]; then
+if [ -f "$UPDATES_DIR/slot_engine.py" ]; then
     echo "   ✨ Staged Next-Gen Engine: READY in updates/ ($CURRENT_VERSION)"
 fi
 echo "=========================================================================="

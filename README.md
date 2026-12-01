@@ -14,7 +14,7 @@
 > ### 🛡️ THE MANDATORY 1:1 TEST-FILE FIDELITY LAW
 > **The live trading engine MUST use an exact 1:1 mathematical, structural, and parameter mirror of its authoritative test file in [`testfiles/`](testfiles/).**
 > 
-> - **Zero Approximations:** Under no circumstances may an indicator, rolling lookback period, threshold, or formula be simplified, approximated, or guessed in `live/slot_engine.py` or its base engine `for_improvement/v14_multislot_engine_nextgen.py`.
+> - **Zero Approximations:** Under no circumstances may an indicator, rolling lookback period, threshold, or formula be simplified, approximated, or guessed in `live/slot_engine.py` or its base engine `for_improvement/slot_engine.py`.
 > - **Authoritative Test Mapping:** Every strategy in the bot directly maps to a standalone benchmark script in [`testfiles/`](testfiles/) (e.g., `run_sprint16_taker_delta_acceleration.py`, `run_strat_worker_5_backtests.py`, `backtest_adaptive_filter_strategies.py`, `run_microstructure_specialist_suite.py`, `run_strat3_volume_vwap_suite.py`).
 > - **Test-First Requirement:** Any new strategy or logic modification MUST first be written, backtested, and proven on the 1-year historical dataset inside `testfiles/` before any code is introduced into the live trading engine.
 
@@ -253,7 +253,7 @@ Run on your local desktop to manage the VPS:
 The engine features an **in-memory, lossless zero-downtime hot-reload supervisor**:
 1. **Continuous Update Monitor:**
    - Every 60 seconds, `start_bot.py` monitors for new updates from:
-     * Local staged directory (`updates/v14_multislot_engine_nextgen.py`, `updates/start_bot.py`, `updates/VERSION`)
+     * Local staged directory (`updates/slot_engine.py`, `updates/start_bot.py`, `updates/VERSION`)
      * GitHub Remote Git commits (`HEAD..origin/main`) or direct raw HTTP downloads.
 2. **Immediate Lossless Hot-Reload Even While Trading:**
    - **No Stalling for Zero Slots:** Unlike legacy updaters that held updates indefinitely when positions were open, v14.6.2 performs immediate hot-reloads without closing trades.
@@ -270,7 +270,7 @@ The engine features an **in-memory, lossless zero-downtime hot-reload supervisor
 Mandatory repository rules are codified in [`STRATEGY_RULES.md`](STRATEGY_RULES.md) and [`.gemini/rules/strategy_test_fidelity.md`](.gemini/rules/strategy_test_fidelity.md):
 
 ### 1. The 1:1 Test File Implementation Mandate
-- **Exact Mathematical Matching:** Indicator algorithms in `live/slot_engine.py` and `for_improvement/v14_multislot_engine_nextgen.py` must duplicate the mathematical expressions in the test file line-for-line (e.g., Ehlers Hilbert Sine Wave crossover, Bill Williams Fractal Chaos Bands, 30-bar rolling CVD divergence, 4H Anchored Rolling VWAP, and Gaussian Fisher Transform).
+- **Exact Mathematical Matching:** Indicator algorithms in `live/slot_engine.py` and `for_improvement/slot_engine.py` must duplicate the mathematical expressions in the test file line-for-line (e.g., Ehlers Hilbert Sine Wave crossover, Bill Williams Fractal Chaos Bands, 30-bar rolling CVD divergence, 4H Anchored Rolling VWAP, and Gaussian Fisher Transform).
 - **Zero Anti-Lookahead Compromise:** All strategy triggers must evaluate on closed bars (`.iloc[-2]`), exactly mimicking how `shift(1)` was used in the backtests.
 - **No Untested Approximations:** If a strategy requires tuning or parameter adjustment, the change **MUST** be made in the corresponding file inside `testfiles/` first, verified via backtest simulation, and only then mirrored into the live engine.
 

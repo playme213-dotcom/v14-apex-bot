@@ -1,7 +1,7 @@
 {
   "schema": "vultr.best_strategy_config.v1",
   "generated_from": {
-    "engine": "for_improvement/v14_multislot_engine_nextgen.py",
+    "engine": "for_improvement/slot_engine.py",
     "engine_version": "v14.8.1",
     "cache": "sim/cache/sol_1y_ai_base_v2.npz",
     "market": "SOL/USDT perpetual",

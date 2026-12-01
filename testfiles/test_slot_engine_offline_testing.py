@@ -41,6 +41,11 @@ def test_runner_does_not_import_slot_engine(monkeypatch: pytest.MonkeyPatch) -> 
     assert "live.slot_engine" not in sys.modules
 
 
+def test_for_improvement_has_only_slot_engine() -> None:
+    files = sorted(p.name for p in (ROOT / "for_improvement").glob("*.py"))
+    assert files == ["slot_engine.py"]
+
+
 def test_offline_engine_only_enables_selected_test_folder(tmp_path: Path) -> None:
     (tmp_path / "alpha.py").write_text(
         "from live.strategy_api import StrategyMeta, Signal\n"

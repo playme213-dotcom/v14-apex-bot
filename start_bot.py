@@ -35,8 +35,8 @@ CHECK_INTERVAL_SECONDS = 60
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PATH = os.path.join(BASE_DIR, "slot_engine.py")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
-NEXTGEN_PATH = os.path.join(UPDATES_DIR, "v14_multislot_engine_nextgen.py")
-BASE_ENGINE_PATH = os.path.join(BASE_DIR, "for_improvement", "v14_multislot_engine_nextgen.py")
+NEXTGEN_PATH = os.path.join(UPDATES_DIR, "slot_engine.py")
+BASE_ENGINE_PATH = os.path.join(BASE_DIR, "for_improvement", "slot_engine.py")
 STRATEGY_DIR = os.path.join(BASE_DIR, "strategies")
 STATS_FILE = os.getenv("STATS_FILE", os.path.join(BASE_DIR, "bot_statistics.json"))
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
@@ -626,7 +626,7 @@ class BotSupervisor:
     def check_for_updates(self) -> tuple[bool, str]:
         """
         Checks for available updates:
-        1. Local updates/v14_multislot_engine_nextgen.py having newer timestamp or differing content
+        1. Local updates/slot_engine.py having newer timestamp or differing content
         2. Git remote repository having new commits or updated VERSION
         Returns (has_update: bool, source_description: str)
         """
@@ -645,7 +645,7 @@ class BotSupervisor:
             try:
                 with open(BASE_ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
                     if f1.read() != f2.read():
-                        return True, "Local Staged Engine (updates/v14_multislot_engine_nextgen.py)"
+                        return True, "Local Staged Engine (updates/slot_engine.py)"
             except Exception as e:
                 log_daemon(f"Error checking local update diff: {e}")
 
@@ -730,7 +730,7 @@ class BotSupervisor:
                 "VERSION",
                 "start_bot.py",
                 "slot_engine.py",
-                "for_improvement/v14_multislot_engine_nextgen.py",
+                "for_improvement/slot_engine.py",
             ]
             base_url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
             for fname in files_to_sync:
