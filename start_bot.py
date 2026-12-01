@@ -231,6 +231,9 @@ def _strategy_rows(sort_key: str = "") -> list[dict]:
     catalog = pool.load_catalog(pool.master_catalog_path())
     installed = set(pool.installed_keys())
     selected = set(pool.load_selection())
+    # An empty selection means "all installed" UNLESS the user explicitly
+    # disabled everything; otherwise V would instantly look like enable-all.
+    all_off = pool.selection_is_all_off()
     rows = []
     for entry in pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta):
         key = entry["key"]
@@ -238,7 +241,8 @@ def _strategy_rows(sort_key: str = "") -> list[dict]:
             "key": key,
             "entry": entry,
             "active": key in installed,
-            "enabled": key in selected or (not selected and key in installed),
+            "enabled": (not all_off
+                        and (key in selected or (not selected and key in installed))),
             "detail": pool.catalog_metrics(entry, _strategy_meta(key)),
         })
     return rows
@@ -320,8 +324,10 @@ def render_strategy_menu(sort_key: str = "") -> None:
 
 def _apply_toggle(key: str, enable: bool) -> None:
     pool = _strategy_pool_module()
+    all_off = pool.selection_is_all_off()
     chosen = set(pool.load_selection())
-    if not chosen:
+    if not chosen and not all_off:
+        # Empty selection with no all-off flag means "every installed strategy".
         chosen = set(pool.installed_keys())
     if enable:
         try:
@@ -332,8 +338,15 @@ def _apply_toggle(key: str, enable: bool) -> None:
         chosen.add(key)
     else:
         chosen.discard(key)
-    if not chosen and not enable:
-        print("At least one strategy must stay enabled; use Q to leave.")
+    if not chosen:
+        # Turning the last one off keeps an explicit all-off state so the
+        # engine does not fall back to running everything.
+        try:
+            pool.save_selection([], all_off=True)
+        except Exception as exc:
+            print(f"Could not apply selection: {exc}")
+            return
+        print(f"⚙️  {key} -> DISABLED (all strategies now off)", flush=True)
         return
     try:
         pool.activate_selection(chosen, remove_unselected=not enable)

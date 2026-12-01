@@ -518,3 +518,18 @@ def test_all_off_selection_is_explicit_and_blocks_launch(
     pool.save_selection(["CVD_ACCEL_SNIPER"])
     assert not pool.selection_is_all_off()
     assert pool.load_selection() == ["CVD_ACCEL_SNIPER"]
+
+
+def test_menu_rows_respect_all_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """After disable-all the menu must show OFF, not fall back to all-on."""
+    import start_bot
+    from live import strategy_pool as pool
+    monkeypatch.setattr(pool, "SELECTION_FILE", tmp_path / "selection.json")
+    monkeypatch.setattr(pool, "POOL_DIR", tmp_path)
+    pool.save_selection([], all_off=True)
+    rows = start_bot._strategy_rows("")
+    assert rows
+    assert not any(row["enabled"] for row in rows)
+    pool.save_selection(["CVD_ACCEL_SNIPER"])
+    assert any(row["enabled"] for row in start_bot._strategy_rows("")
+               if row["key"] == "CVD_ACCEL_SNIPER")
