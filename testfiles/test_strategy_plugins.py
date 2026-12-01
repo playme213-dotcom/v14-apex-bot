@@ -499,3 +499,22 @@ def test_menu_number_toggles_and_keeps_two_digit_rows(
         before = engine.strategy_pool[target].enabled
         asyncio.run(press_and_wait("20"))
         assert engine.strategy_pool[target].enabled is not before
+
+
+def test_all_off_selection_is_explicit_and_blocks_launch(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Disable-all must persist as a real state, not "use everything"."""
+    from live import strategy_pool as pool
+    selection_file = tmp_path / "selection.json"
+    monkeypatch.setattr(pool, "SELECTION_FILE", selection_file)
+    monkeypatch.setattr(pool, "POOL_DIR", tmp_path)
+    pool.save_selection([], all_off=True)
+    assert pool.selection_is_all_off()
+    assert pool.load_selection() == []
+    assert pool.effective_selection() == []
+    ok, keys, errors = pool.validate_selection()
+    assert not ok and keys == []
+    assert any("disabled" in error for error in errors)
+    pool.save_selection(["CVD_ACCEL_SNIPER"])
+    assert not pool.selection_is_all_off()
+    assert pool.load_selection() == ["CVD_ACCEL_SNIPER"]

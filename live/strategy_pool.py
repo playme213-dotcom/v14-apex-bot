@@ -291,24 +291,38 @@ def load_selection() -> list[str]:
     return sorted({str(x).strip() for x in values or [] if str(x).strip()})
 
 
-def save_selection(keys: Iterable[str]) -> list[str]:
+def save_selection(keys: Iterable[str], *, all_off: bool = False) -> list[str]:
+    """Persist the active set.
+
+    An empty ``enabled`` list normally means "use every installed strategy",
+    so an explicit disable-all is recorded with ``all_off`` instead.
+    """
     selected = sorted({str(k).strip() for k in keys if str(k).strip()})
     POOL_DIR.mkdir(parents=True, exist_ok=True)
-    SELECTION_FILE.write_text(
-        json.dumps({"schema": "vultr.strategy_selection.v1", "enabled": selected}, indent=2)
-        + "\n",
-        encoding="utf-8",
-    )
+    payload = {"schema": "vultr.strategy_selection.v1", "enabled": selected}
+    if all_off:
+        payload["all_off"] = True
+    SELECTION_FILE.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return selected
 
 
+def selection_is_all_off() -> bool:
+    """True when the user explicitly disabled every strategy."""
+    raw = _read_json(SELECTION_FILE, {})
+    return bool(isinstance(raw, dict) and raw.get("all_off"))
+
+
 def effective_selection() -> list[str]:
+    if selection_is_all_off():
+        return []
     selected = load_selection()
     return selected if selected else installed_keys()
 
 
 def validate_selection(selected: Optional[Iterable[str]] = None) -> tuple[bool, list[str], list[str]]:
     installed = installed_keys()
+    if selected is None and selection_is_all_off():
+        return False, [], ["all strategies are disabled; enable at least one to launch"]
     chosen = sorted(set(selected if selected is not None else effective_selection()))
     missing = [key for key in chosen if key not in set(installed)]
     errors = [f"selected strategy {key!r} is not installed in {STRATEGY_DIR}" for key in missing]

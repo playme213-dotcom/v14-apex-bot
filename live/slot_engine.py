@@ -121,9 +121,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         enabled = _env_set("ENABLED_STRATEGIES")
         if enabled is None:
             from live import strategy_pool as catalog
-            selected = {key for key in catalog.load_selection()
-                        if key in self.plugin_strategies}
-            enabled = selected or None
+            if catalog.selection_is_all_off():
+                enabled = set()
+            else:
+                selected = {key for key in catalog.load_selection()
+                            if key in self.plugin_strategies}
+                enabled = selected or None
         if enabled is None:
             return None
         return set(enabled) & set(self.plugin_strategies)
@@ -186,10 +189,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # The launcher writes strategy_pool/selection.json. Honour it when it
         # contains installed plugins so a validated subset actually runs.
         if enabled is None:
-            selected = {key for key in catalog.load_selection()
-                        if key in self.plugin_strategies}
-            if selected:
-                enabled = selected
+            if catalog.selection_is_all_off():
+                enabled = set()
+            else:
+                selected = {key for key in catalog.load_selection()
+                            if key in self.plugin_strategies}
+                if selected:
+                    enabled = selected
         if enabled is not None:
             launch_selected = set(enabled) & set(self.plugin_strategies)
         # Remember the scope the user launched with, independent of live

@@ -353,13 +353,19 @@ def toggle_strategy_by_number(rows: list[dict], number: int) -> None:
 
 
 def set_all_strategies(enabled: bool) -> None:
+    """Enable every catalog strategy, or persist an explicit all-off state."""
     pool = _strategy_pool_module()
-    if enabled:
-        keys = [row["key"] for row in _strategy_rows("")]
-    else:
-        keys = []
+    if not enabled:
+        try:
+            pool.save_selection([], all_off=True)
+        except Exception as exc:
+            print(f"Could not disable strategies: {exc}")
+            return
+        print("⚙️  All strategies DISABLED (launch will ask you to enable one).")
+        return
+    keys = [row["key"] for row in _strategy_rows("")]
     if not keys:
-        print("Disable-all is not allowed; keep at least one strategy.")
+        print("Catalog is empty; sync the master pool first.")
         return
     try:
         pool.activate_selection(keys, remove_unselected=True)
@@ -399,15 +405,23 @@ def sync_master_pool() -> None:
 
 
 def add_strategy(sort_key: str = "") -> None:
+    """List the full catalog and enable a chosen strategy.
+
+    "Add file" copies the strategy plugin into strategies/ and turns it on;
+    it is the same as pressing that row's number, but lets you browse them.
+    """
     pool = _strategy_pool_module()
-    rows = [row for row in _strategy_rows(sort_key) if not row["active"]]
+    rows = _strategy_rows(sort_key)
     if not rows:
-        print("Every catalog strategy is already active in strategies/.")
+        print("Catalog is empty; sync the master pool first.")
         return
-    print("Strategies not yet copied into strategies/:")
+    print("Full catalog (active = file already in strategies/):")
+    print(f" {'#':>3}  {'STATE':<4} {'FILE':<4} {'KEY':<20} NAME")
     for index, row in enumerate(rows, 1):
-        print(f" [{index:2d}] {row['key']:<20} {str(row['entry'].get('name', ''))[:30]}")
-    raw = input("Number to copy (blank cancels): ").strip()
+        state = "ON  " if row["enabled"] else ("file" if row["active"] else "off ")
+        print(f" [{index:2d}] {state:<4} {'yes' if row['active'] else 'no':<4} "
+              f"{row['key']:<20} {str(row['entry'].get('name', ''))[:30]}")
+    raw = input("Number to add/enable (blank cancels): ").strip()
     if not raw.isdigit() or not 1 <= int(raw) <= len(rows):
         return
     _apply_toggle(rows[int(raw) - 1]["key"], True)
@@ -477,7 +491,7 @@ def _strategy_menu_loop(pool, sort_key: str, sort_inputs: dict) -> list[str]:
         elif action == "e":
             set_all_strategies(True)
         elif action == "v":
-            print("Disable-all would leave no strategies; toggle rows individually with numbers.")
+            set_all_strategies(False)
         elif action == "a":
             add_strategy(sort_key)
         elif action == "x":
@@ -494,6 +508,10 @@ def prepare_strategy_launch() -> bool:
     if BASE_DIR not in sys.path:
         sys.path.insert(0, BASE_DIR)
     from live import strategy_pool
+    if strategy_pool.selection_is_all_off():
+        print("\nCannot start slot engine: all strategies are disabled.")
+        print("Open [1] Manage strategies and enable at least one.")
+        return False
     selected = strategy_pool.load_selection()
     # A selection can drift from strategies/ after a manual remove, a partial
     # sync, or a fresh checkout. Restore missing picks from the master pool so
