@@ -1723,7 +1723,7 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
-        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)  |  Strategy Menu: {C_CYAN}{C_BOLD}[G]{C_RESET}")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0, -]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)  |  Strategy Menu: {C_CYAN}{C_BOLD}[G]{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
@@ -3259,7 +3259,7 @@ class V14MultiSlotPortfolioEngine:
         if action == "close_slot":
             slot_no = action_data.get("slot")
             if slot_no not in self.slots:
-                return {"status": "error", "message": f"Slot {slot_no} does not exist (valid 1-10)"}
+                return {"status": "error", "message": f"Slot {slot_no} does not exist (valid 1-{len(self.slots)})"}
             slot = self.slots[slot_no]
             if not slot.occupied or not slot.active_strat_key:
                 dash_logger.info(f"ℹ️  [SHORTCUT] Slot {slot_no} is already empty / STANDBY LIQUID.")
@@ -3449,7 +3449,7 @@ class V14MultiSlotPortfolioEngine:
             tty.setcbreak(fd)
             loop = asyncio.get_running_loop()
             loop.add_reader(fd, self.on_stdin_data)
-            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-0: Close Slot | B/X x2: Close Broker | R x2/Ctrl+R: Clear Stats).")
+            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-0: Close Slots 1-10, -: Close Slot 11 | B/X x2: Close Broker | R x2/Ctrl+R: Clear Stats).")
         except Exception as e:
             logger.warning(f"Could not initialize raw stdin listener: {e}")
 
@@ -3586,10 +3586,12 @@ class V14MultiSlotPortfolioEngine:
                     asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                     return
 
-            # 5. Direct number keys (1-9, 0) for instant slot close
+            # 5. Direct number keys (1-9, 0) for instant slot close, plus
+            #    "-" for the 11th (long-only) slot.
             DIRECT_NUM_MAP = {
                 b"1": 1, b"2": 2, b"3": 3, b"4": 4, b"5": 5,
-                b"6": 6, b"7": 7, b"8": 8, b"9": 9, b"0": 10
+                b"6": 6, b"7": 7, b"8": 8, b"9": 9, b"0": 10,
+                b"-": 11, b"[": 11
             }
             if raw_bytes in DIRECT_NUM_MAP:
                 s_num = DIRECT_NUM_MAP[raw_bytes]
@@ -3609,12 +3611,12 @@ class V14MultiSlotPortfolioEngine:
                     asyncio.create_task(self.process_control_action({"action": "close_broker"}))
                 elif text_in.startswith("c") and text_in[1:].isdigit():
                     s_num = int(text_in[1:])
-                    if 1 <= s_num <= 10:
+                    if 1 <= s_num <= 11:
                         dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Slot Close: Slot {s_num}")
                         asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                 elif text_in.startswith("close ") and text_in[6:].isdigit():
                     s_num = int(text_in[6:])
-                    if 1 <= s_num <= 10:
+                    if 1 <= s_num <= 11:
                         dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Slot Close: Slot {s_num}")
                         asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
             except Exception:
