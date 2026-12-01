@@ -267,6 +267,44 @@ def test_disabled_plugins_are_not_vectorized_or_dispatched(tmp_path: Path,
     assert set(vectors) == {"TEST_ENABLED"}
 
 
+def test_saved_selection_controls_the_plugin_pool(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """A saved strategy_pool/selection.json must drive the engine's pool."""
+    from live import strategy_pool
+    from live.slot_engine import PluginSlotEngine
+
+    for name, key in (("one", "TEST_SELECT_ONE"), ("two", "TEST_SELECT_TWO")):
+        (tmp_path / f"{name}.py").write_text(
+            "import numpy as np\n"
+            "from live.strategy_api import StrategyMeta\n"
+            f"META = StrategyMeta(key='{key}', name='{name}', tier=1, weight=50,\n"
+            "                    default_enabled=True)\n"
+            "class Plugin:\n"
+            "    META = META\n"
+            "    def evaluate(self, a, b, c, ctx):\n"
+            "        return None\n"
+            "    def vectorize(self, a, shared_cache=None):\n"
+            "        n = len(a)\n"
+            "        return {'trigger': np.zeros(n, dtype=bool),\n"
+            "                'proximity': np.full(n, -100.0)}\n"
+        )
+    monkeypatch.delenv("ENABLED_STRATEGIES", raising=False)
+    monkeypatch.delenv("DISABLED_STRATEGIES", raising=False)
+    original_selection = strategy_pool.load_selection()
+    original_file = strategy_pool.SELECTION_FILE.read_text(encoding="utf-8") \
+        if strategy_pool.SELECTION_FILE.exists() else None
+    strategy_pool.save_selection(["TEST_SELECT_TWO"])
+    try:
+        engine = PluginSlotEngine(str(tmp_path))
+    finally:
+        if original_file is None:
+            strategy_pool.SELECTION_FILE.unlink(missing_ok=True)
+        else:
+            strategy_pool.SELECTION_FILE.write_text(original_file, encoding="utf-8")
+    assert not engine.strategy_pool["TEST_SELECT_ONE"].enabled
+    assert engine.strategy_pool["TEST_SELECT_TWO"].enabled
+
+
 def _live_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from live.slot_engine import PluginSlotEngine
     stats = tmp_path / "bot_statistics.json"

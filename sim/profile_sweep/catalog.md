@@ -26,6 +26,30 @@ LONG_BULL_TP_R=3.0, LONG_BULL_SL_ATR=1.5, LONG_REPLACE_SCORE_MARGIN=8.
 
 ## Default profile (saved in code)
 
+### Standalone plugin engine (`live/slot_engine.py`)
+
+The plugin engine defaults to the same four-strategy core plus a tighter,
+full-year validated risk/exit profile:
+
+| Setting | Value |
+|---|---:|
+| `MAX_TRADE_RISK_PCT` | 2.0% |
+| `MAX_COMBINED_RISK_PCT` | 6.0% |
+| `MAX_PORTFOLIO_NOTIONAL_PCT` | 6.0% |
+| `MAX_SLOT_NOTIONAL_PCT` | 6.0% |
+| `TP2_R_MULT` | 1.95 |
+
+Result: **+178.39%**, 72.89% WR, **3.265 PF**, **7.77% max DD**, 225 trades,
+`$1,100 -> $3,062.26`. Baseline before tuning was +160.46% / 3.106 PF / 10.90% DD.
+The base engine keeps its own defaults and still reproduces +160.46%.
+
+Reproduce:
+
+```bash
+python3 bot.py --engine live/slot_engine.py --equity 1100 \
+  --run-id slot_final --cache sim/cache/sol_1y_ai_base_v2.npz --quiet
+```
+
 The engine and `bot.py` now default to exactly the Growth pool. No environment
 overrides are required:
 

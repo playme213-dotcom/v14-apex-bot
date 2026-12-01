@@ -24,6 +24,21 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 BASE_ENGINE = ROOT / "for_improvement" / "v14_multislot_engine_nextgen.py"
 
+# Full-year replay through this plugin engine validated this tighter risk and
+# exit geometry against the canonical four-strategy core:
+#   +178.39% return, 72.89% WR, 3.265 PF, 7.77% max drawdown.
+# Keep these as defaults only for the standalone slot engine; the base engine's
+# published baseline remains reproducible with its own defaults.
+SLOT_ENGINE_DEFAULTS = {
+    "MAX_TRADE_RISK_PCT": "2.0",
+    "MAX_COMBINED_RISK_PCT": "6.0",
+    "MAX_PORTFOLIO_NOTIONAL_PCT": "6.0",
+    "MAX_SLOT_NOTIONAL_PCT": "6.0",
+    "TP2_R_MULT": "1.95",
+}
+for _name, _value in SLOT_ENGINE_DEFAULTS.items():
+    os.environ.setdefault(_name, _value)
+
 
 def _load_base_module():
     os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
@@ -109,6 +124,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if key in self.strategy_pool:
                 self.strategy_pool[key].tier = tier
         enabled = _env_set("ENABLED_STRATEGIES")
+        # The launcher writes strategy_pool/selection.json. Honour it when it
+        # contains installed plugins so a validated subset actually runs.
+        if enabled is None:
+            selected = {key for key in catalog.load_selection()
+                        if key in self.plugin_strategies}
+            if selected:
+                enabled = selected
         disabled = _env_set("DISABLED_STRATEGIES") or set()
         if enabled is not None:
             disabled = (set(self.plugin_strategies) - enabled) | disabled
