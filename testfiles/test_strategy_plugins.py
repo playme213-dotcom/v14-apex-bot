@@ -420,7 +420,80 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     assert "MFI_STOCH" in output
     engine._strategy_menu_refresh = False
     caplog.clear()
-    engine._handle_strategy_menu_input("r")
+    engine._handle_strategy_menu_input("t")
     assert engine._strategy_menu_sort == "r"
     rendered = "\n".join(record.getMessage() for record in caplog.records)
     assert "Sort: TP2 reward/risk" in rendered
+
+
+def test_launch_selection_overrides_stale_saved_toggles(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Selecting strategies in start_bot must win over an old stats file."""
+    import shutil
+    from live.slot_engine import PluginSlotEngine
+    from live import strategy_pool as catalog
+    # Clip a temporary strategies/ folder so the test never touches the repo.
+    strategy_dir = tmp_path / "strategies"
+    strategy_dir.mkdir()
+    monkeypatch.setattr(catalog, "STRATEGY_DIR", strategy_dir)
+    monkeypatch.setenv("STRATEGY_PLUGIN_DIRS", str(strategy_dir))
+    for entry in catalog.load_catalog(catalog.master_catalog_path())["strategies"]:
+        shutil.copy(catalog.MASTER_STRATEGY_DIR / entry["file"], strategy_dir / entry["file"])
+    stats = tmp_path / "bot_statistics.json"
+    stats.write_text(json.dumps({
+        "strategies": {
+            "CVD_ACCEL_SNIPER": {"enabled": True},
+            "TAKER_DELTA_BURST": {"enabled": True},
+            "MFI_STOCH": {"enabled": False},
+        },
+        "strategy_selection": ["CVD_ACCEL_SNIPER", "TAKER_DELTA_BURST"],
+    }))
+    monkeypatch.setenv("STATS_FILE", str(stats))
+    monkeypatch.setenv("ENABLED_STRATEGIES",
+                       "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,MFI_STOCH,FT_SNIPER")
+    monkeypatch.delenv("DISABLED_STRATEGIES", raising=False)
+    engine = PluginSlotEngine()
+    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].enabled
+    assert engine.strategy_pool["TAKER_DELTA_BURST"].enabled
+    assert engine.strategy_pool["MFI_STOCH"].enabled
+    assert engine.strategy_pool["FT_SNIPER"].enabled
+    assert not engine.strategy_pool["CARTER_SQZ"].enabled
+
+
+def test_saved_toggles_kept_when_selection_is_unchanged(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    from live.slot_engine import PluginSlotEngine
+    stats = tmp_path / "bot_statistics.json"
+    monkeypatch.setenv("STATS_FILE", str(stats))
+    monkeypatch.setenv("ENABLED_STRATEGIES", "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST")
+    monkeypatch.delenv("DISABLED_STRATEGIES", raising=False)
+    engine = PluginSlotEngine()
+    asyncio.run(engine.process_control_action(
+        {"action": "strategy_disable", "strategy": "CVD_ACCEL_SNIPER"}))
+    restarted = PluginSlotEngine()
+    assert not restarted.strategy_pool["CVD_ACCEL_SNIPER"].enabled
+    assert restarted.strategy_pool["TAKER_DELTA_BURST"].enabled
+
+
+def test_menu_number_toggles_and_keeps_two_digit_rows(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.open_strategy_menu()
+    rows = engine.strategy_menu_rows("")
+    first = rows[0]["key"]
+    was = engine.strategy_pool[first].enabled
+
+    async def press_and_wait(text: str) -> None:
+        engine._handle_strategy_menu_input(text)
+        await asyncio.sleep(0.5)
+
+    asyncio.run(press_and_wait("1"))
+    assert engine.strategy_pool[first].enabled is not was
+
+    if len(rows) >= 20:
+        target = rows[19]["key"]
+        before = engine.strategy_pool[target].enabled
+        asyncio.run(press_and_wait("20"))
+        assert engine.strategy_pool[target].enabled is not before

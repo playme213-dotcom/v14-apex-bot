@@ -209,8 +209,12 @@ def _parse_tier_overrides(raw: str) -> Dict[str, int]:
             continue
     return out
 
-DISABLED_STRATEGIES = set(filter(None, os.getenv("DISABLED_STRATEGIES", DEFAULT_DISABLED_STRATS).split(",")))
-REDUCED_STRATEGIES = set(filter(None, os.getenv("REDUCED_STRATEGIES", DEFAULT_REDUCED_STRATS).split(",")))
+def _env_set_here(name: str) -> set[str]:
+    return {item.strip() for item in os.getenv(name, "").split(",") if item.strip()}
+
+
+DISABLED_STRATEGIES = _env_set_here("DISABLED_STRATEGIES")
+REDUCED_STRATEGIES = _env_set_here("REDUCED_STRATEGIES")
 # Manual exits are the user's decision, so they never count toward a strategy's losing streak.
 MANUAL_EXIT_PREFIXES = ("SHORTCUT", "MANUAL")
 
@@ -1120,6 +1124,12 @@ class V14MultiSlotPortfolioEngine:
                     "enabled": strat.enabled,
                     "reduced": strat.reduced,
                 }
+            # Remember the launch scope these on/off states belong to, so a
+            # changed selection is not overridden by stale live toggles.
+            scope = getattr(self, "_selection_scope", None)
+            selection = (sorted(scope) if scope is not None
+                         else sorted(key for key, value in strat_dict.items()
+                                     if value.get("enabled")))
             occupied_slots = [s for s in self.slots.values() if s.occupied]
             slots_data = {}
             for s in occupied_slots:
@@ -1162,6 +1172,7 @@ class V14MultiSlotPortfolioEngine:
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
                 "active_slots_count": len(occupied_slots),
                 "active_slots": slots_data,
+                "strategy_selection": selection,
                 "strategies": strat_dict,
             }
             tmp_file = f"{self.stats_file}.tmp"
@@ -1609,6 +1620,35 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"{C_BOLD}{C_CYAN}--------------------- [{len(self.slots)} PHYSICAL SLOTS STATUS] ---------------------{C_RESET}")
         for slot_no in sorted(self.slots):
             s = self.slots[slot_no]
+            if self.is_long_slot(s):
+                slot_badge = f"[SLOT-{s.slot_no:02d} | LONG ONLY 1x]"
+                if self.long_bull_active and self.long_bull_slot_no == s.slot_no:
+                    entry_notional = self.long_bull_size * self.long_bull_entry
+                    slot_notional = self.long_bull_size * self.current_price
+                    investor_margin = entry_notional / self.base_leverage
+                    margin_pct = (investor_margin / (self.account_equity + 1e-9)) * 100.0
+                    exposure_pct = (slot_notional / (self.account_equity + 1e-9)) * 100.0
+                    unrealized = (self.current_price - self.long_bull_entry) * self.long_bull_size
+                    pnl_pct = ((self.current_price / self.long_bull_entry - 1.0) * 100.0
+                               if self.long_bull_entry > 0 else 0.0)
+                    sl_dist = max(self.long_bull_entry - self.long_bull_sl, 1e-9)
+                    r_mult = (self.current_price - self.long_bull_entry) / sl_dist
+                    item_pnl_col = C_GREEN if unrealized >= 0 else C_RED
+                    elapsed = (now - self.long_bull_entry_time) / 60.0
+                    dash_logger.info(
+                        f"  🟢 {C_MAGENTA}{slot_badge}{C_RESET} -> [LONG_BULL] {C_BOLD}Fixed 1x Long Overlay{C_RESET} | "
+                        f"Share: {self.long_bull_size:.2f} SOL | Notional: ${slot_notional:,.2f} ({exposure_pct:.1f}% Equity) | "
+                        f"Margin: ${investor_margin:,.2f} ({margin_pct:.1f}%) | "
+                        f"PnL(Notional): {item_pnl_col}{pnl_pct:+.2f}% (${unrealized:+.2f}, {r_mult:+.2f}R){C_RESET} | "
+                        f"SL: {C_RED}${self.long_bull_sl:.2f}{C_RESET} | TP: {C_GREEN}${self.long_bull_tp:.2f}{C_RESET} | Age: {elapsed:.1f}m"
+                    )
+                else:
+                    dash_logger.info(
+                        f"  ⚪ {C_GRAY}{slot_badge}{C_RESET} -> {C_GRAY}STANDBY LIQUID "
+                        f"(Reserved for LONG ONLY | Budget: {s.budget_pct*100:.1f}% @ 1x | "
+                        f"TP {LONG_BULL_TP_R:.1f}R){C_RESET}"
+                    )
+                continue
             slot_badge = f"[SLOT-{s.slot_no:02d} | {s.conviction} {s.max_lev:.0f}x]"
             if s.occupied and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]

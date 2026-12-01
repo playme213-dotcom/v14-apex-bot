@@ -38,9 +38,9 @@ UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 NEXTGEN_PATH = os.path.join(UPDATES_DIR, "v14_multislot_engine_nextgen.py")
 BASE_ENGINE_PATH = os.path.join(BASE_DIR, "for_improvement", "v14_multislot_engine_nextgen.py")
 STRATEGY_DIR = os.path.join(BASE_DIR, "strategies")
-STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
+STATS_FILE = os.getenv("STATS_FILE", os.path.join(BASE_DIR, "bot_statistics.json"))
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
-LOG_DIR = os.getenv("LOG_DIR", "/root/v14-bot/logs")
+LOG_DIR = os.getenv("LOG_DIR", os.path.join(BASE_DIR, "logs"))
 
 os.makedirs(LOG_DIR, exist_ok=True)
 DAEMON_LOG = os.path.join(LOG_DIR, "autoupdate_daemon.log")
@@ -316,6 +316,17 @@ def prepare_strategy_launch() -> bool:
         sys.path.insert(0, BASE_DIR)
     from live import strategy_pool
     selected = strategy_pool.load_selection()
+    # A selection can drift from strategies/ after a manual remove, a partial
+    # sync, or a fresh checkout. Restore missing picks from the master pool so
+    # the strategies chosen in start_bot are the ones that actually run.
+    installed = set(strategy_pool.installed_keys())
+    missing = [key for key in (selected or []) if key not in installed]
+    if missing:
+        try:
+            strategy_pool.install_strategies(missing, force=True)
+            print("Restored selected strategies:", ", ".join(missing))
+        except Exception as exc:
+            print(f"Could not restore selected strategies {missing}: {exc}")
     ok, keys, errors = strategy_pool.validate_selection(selected or None)
     if not ok:
         print("\nCannot start slot engine:")
@@ -634,6 +645,44 @@ def run_supervisor(dry_run: bool, api_key: str = "", api_secret: str = "") -> No
     supervisor.run()
 
 
+def run_local() -> None:
+    """Run the slot engine on this PC without Vultr or the remote updater."""
+    if not prepare_strategy_launch():
+        return
+    mode = input("Run local [P]aper or [L]ive (live needs Gate credentials): ").strip().lower()
+    dry_run = mode != "l"
+    api_key = api_secret = ""
+    if not dry_run:
+        print("\n[CAUTION] LIVE EXECUTION with real funds on this PC!")
+        if input("Type 'LIVE' to continue: ").strip() != "LIVE":
+            print("Live trading cancelled.")
+            return
+        api_key = input("Enter your Gate.io API Key: ").strip()
+        api_secret = getpass.getpass("Enter your Gate.io API Secret (hidden): ").strip()
+        if not api_key or not api_secret:
+            print("API Key and Secret cannot be empty.")
+            return
+        os.environ["GATE_API_KEY"] = api_key
+        os.environ["GATE_API_SECRET"] = api_secret
+    os.environ["DRY_RUN"] = "false" if not dry_run else "true"
+    os.environ["STATS_FILE"] = STATS_FILE
+    print(f"\nStarting local slot engine ({'DRY RUN' if dry_run else 'LIVE'}).")
+    print("No Vultr server or remote updater is used. Ctrl+C stops the bot.")
+    env = os.environ.copy()
+    cmd = [sys.executable, ENGINE_PATH]
+    try:
+        proc = subprocess.Popen(cmd, env=env, cwd=BASE_DIR)
+        proc.wait()
+    except KeyboardInterrupt:
+        print("\nStopping local engine...")
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
 def main():
     # If self-reloaded after an update, bypass prompts and resume seamlessly.
     if "--daemon-reloaded" in sys.argv:
@@ -662,7 +711,8 @@ def main():
         print(" [1] Manage strategies")
         print(" [2] Paper trading (dry run)")
         print(" [3] Live execution")
-        print(" [4] Exit")
+        print(" [4] Run locally (this PC, no Vultr needed)")
+        print(" [5] Exit")
         choice = input("Select an option: ").strip()
 
         if choice == "1":
@@ -670,6 +720,9 @@ def main():
             continue
         if choice == "2":
             run_supervisor(dry_run=True)
+            return
+        if choice == "4":
+            run_local()
             return
         if choice == "3":
             print("\n[CAUTION] You selected LIVE EXECUTION with real funds!")
@@ -690,10 +743,10 @@ def main():
             print("🔄 Persistent Auto-Updater: Actively monitoring for new versions every 60s.")
             run_supervisor(dry_run=False, api_key=api_key, api_secret=api_secret)
             return
-        if choice == "4":
+        if choice == "5":
             print("Exiting.")
             return
-        print("Unknown option. Please choose 1, 2, 3, or 4.")
+        print("Unknown option. Please choose 1, 2, 3, 4, or 5.")
 
 
 if __name__ == "__main__":

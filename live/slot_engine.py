@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import sys
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
@@ -104,11 +105,53 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if not self.plugin_strategies:
             raise RuntimeError("no strategy plugins discovered")
         super().__init__()
+        self._strategy_menu_digits = ""
+        self._strategy_menu_digit_handle = None
+        self._strategy_menu_digit_delay = 0.35
+        self._install_plugin_pool()
+        self._selection_scope = self._launch_selection()
         stats_path = os.getenv("STATS_FILE")
         if stats_path:
             self.stats_file = stats_path
             self.load_statistics()
-        self._install_plugin_pool()
+            self._enforce_launch_selection()
+
+    def _launch_selection(self) -> Optional[set[str]]:
+        """The plugin set the launcher asked to run, or None when unconstrained."""
+        enabled = _env_set("ENABLED_STRATEGIES")
+        if enabled is None:
+            from live import strategy_pool as catalog
+            selected = {key for key in catalog.load_selection()
+                        if key in self.plugin_strategies}
+            enabled = selected or None
+        if enabled is None:
+            return None
+        return set(enabled) & set(self.plugin_strategies)
+
+    def _enforce_launch_selection(self) -> None:
+        """Make an explicit launch selection beat stale saved live toggles.
+
+        load_statistics() restores every saved on/off flag, which would let an
+        old stats file override the strategies picked in start_bot. Re-apply
+        the launcher's selection here unless the stats were saved for exactly
+        the same selection (then the user's live toggles are intentional).
+        """
+        launch_selected = self._launch_selection()
+        if launch_selected is None:
+            return
+        saved_selection = self._saved_strategy_selection()
+        if saved_selection == launch_selected:
+            # Keep the user's live on/off toggles, but never let non-plugin
+            # placeholder profiles run.
+            for key, profile in self.strategy_pool.items():
+                if key not in self.plugin_strategies:
+                    profile.enabled = False
+            return
+        # A different selection was launched: the launcher's choice wins over
+        # stale toggles. Members of the new selection start enabled; everything
+        # else, including base-engine placeholders, stays off.
+        for key, profile in self.strategy_pool.items():
+            profile.enabled = key in launch_selected
 
     def _install_plugin_pool(self) -> None:
         from live import strategy_pool as catalog
@@ -136,6 +179,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if key in self.strategy_pool:
                 self.strategy_pool[key].tier = tier
         enabled = _env_set("ENABLED_STRATEGIES")
+        # An explicit launch selection is authoritative for which strategies may
+        # run. The stats file only remembers live on/off toggles; it must not
+        # resurrect symbols the launcher did not select.
+        launch_selected = None
         # The launcher writes strategy_pool/selection.json. Honour it when it
         # contains installed plugins so a validated subset actually runs.
         if enabled is None:
@@ -143,11 +190,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         if key in self.plugin_strategies}
             if selected:
                 enabled = selected
+        if enabled is not None:
+            launch_selected = set(enabled) & set(self.plugin_strategies)
+        # Remember the scope the user launched with, independent of live
+        # on/off toggles, so restarts can tell "same pool" from "new pool".
+        self._selection_scope = launch_selected
         disabled = _env_set("DISABLED_STRATEGIES") or set()
         if enabled is not None:
             disabled = (set(self.plugin_strategies) - enabled) | disabled
         reduced = _env_set("REDUCED_STRATEGIES") or set()
         saved_states = self._saved_strategy_states()
+        saved_selection = self._saved_strategy_selection()
+        # Live on/off toggles are only meaningful for the selection they were
+        # saved under. A different launch selection must win over old stats.
+        reuse_saved_states = (launch_selected is None
+                              or (saved_selection is not None
+                                  and saved_selection == launch_selected))
         for key, plugin in self.plugin_strategies.items():
             meta = plugin.META
             profile = self.strategy_pool[key]
@@ -155,7 +213,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if key in disabled:
                 profile.enabled = False
             if key in saved_states:
-                profile.enabled = saved_states[key]
+                if reuse_saved_states:
+                    profile.enabled = saved_states[key]
             if key in reduced:
                 profile.reduced = True
 
@@ -169,6 +228,36 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     if "enabled" in value}
         except Exception:
             return {}
+
+    def _saved_strategy_selection(self) -> Optional[set[str]]:
+        """Return the selection the saved on/off states were recorded under."""
+        try:
+            with open(getattr(self, "stats_file", None)
+                      or os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")) as f:
+                saved = json.load(f).get("strategy_selection")
+            if not saved:
+                return None
+            return {str(key).strip() for key in saved if str(key).strip()}
+        except Exception:
+            return None
+
+    def _saved_states_apply(self) -> bool:
+        """True when saved on/off flags belong to this launch's selection."""
+        scope = getattr(self, "_selection_scope", None)
+        if scope is None:
+            return True
+        saved_scope = self._saved_strategy_selection()
+        return saved_scope is not None and saved_scope == set(scope)
+
+    def load_statistics(self) -> None:
+        """Load stats, but never let stale toggles override launch selection."""
+        before = {key: profile.enabled for key, profile in self.strategy_pool.items()}
+        super().load_statistics()
+        if self._saved_states_apply():
+            return
+        for key, profile in self.strategy_pool.items():
+            if key in before:
+                profile.enabled = before[key]
 
     @staticmethod
     def _tier_overrides() -> Dict[str, int]:
@@ -302,7 +391,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         dash_logger.info("")
         dash_logger.info(f"{C_BOLD}{C_CYAN}==================== [LIVE STRATEGY MANAGEMENT] ===================={C_RESET}")
         dash_logger.info(f" Enabled: {enabled}/{len(rows)} | Sort: {label}")
-        dash_logger.info(f" [W] Win rate  [D] Drawdown  [R] Reward/Risk  [F] Refresh  [Q] Back")
+        dash_logger.info(f" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [F] Refresh  [Q] Back")
         dash_logger.info("-" * 88)
         for index, row in enumerate(rows, 1):
             state = f"{C_GREEN}ON {C_RESET}" if row["enabled"] else f"{C_RED}OFF{C_RESET}"
@@ -314,7 +403,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 f"R={reward:<9} {open_tag}"
             )
         dash_logger.info("-" * 88)
-        dash_logger.info(" Number: toggle ON/OFF | A: enable all | X: disable all | Q: back to dashboard")
+        dash_logger.info(" Number: toggle ON/OFF | E: enable all | V: disable all | Q: back to dashboard")
         dash_logger.info("=" * 88)
 
     async def toggle_strategy(self, key: str, enabled: bool) -> dict:
@@ -366,33 +455,81 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._strategy_menu_refresh = True
             return True
         if command in ("q", "b", "back", "exit"):
+            self._cancel_strategy_menu_digits()
             self._strategy_menu_open = False
             dash_logger.info("↩️  [LIVE STRATEGY] Returned to dashboard")
             return True
-        if command in ("w", "d", "r"):
-            self._strategy_menu_sort = command
+        sort_keys = {"s": "w", "l": "d", "t": "r"}
+        if command in sort_keys:
+            self._cancel_strategy_menu_digits()
+            self._strategy_menu_sort = sort_keys[command]
             self._strategy_menu_refresh = True
             self.render_strategy_overlay()
             return True
-        if command in ("a", "all", "enable all"):
+        if command in ("e", "all", "enable all"):
+            self._cancel_strategy_menu_digits()
             asyncio.create_task(self.set_all_strategies(True))
             return True
-        if command in ("x", "all off", "disable all"):
+        if command in ("v", "all off", "disable all"):
+            self._cancel_strategy_menu_digits()
             asyncio.create_task(self.set_all_strategies(False))
             return True
         if command in ("f", "refresh"):
+            self._cancel_strategy_menu_digits()
             self._strategy_menu_refresh = True
             self.render_strategy_overlay()
             return True
-        rows = self.strategy_menu_rows(getattr(self, "_strategy_menu_sort", ""))
-        if command.isdigit() and 1 <= int(command) <= len(rows):
-            row = rows[int(command) - 1]
-            asyncio.create_task(self._toggle_strategy_from_menu(
-                row["key"], not row["enabled"]))
+        if command.isdigit():
+            self._queue_strategy_menu_digit(command)
             return True
         return True
 
+    def _queue_strategy_menu_digit(self, digits: str) -> None:
+        """Buffer row digits briefly so two-digit rows such as 25 work."""
+        self._cancel_strategy_menu_digits()
+        pending = (getattr(self, "_strategy_menu_digits", "") + digits)[-2:]
+        self._strategy_menu_digits = pending
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._flush_strategy_menu_digits()
+            return
+        self._strategy_menu_digit_handle = loop.call_later(
+            float(getattr(self, "_strategy_menu_digit_delay", 0.35)),
+            self._flush_strategy_menu_digits,
+        )
+
+    def _cancel_strategy_menu_digits(self) -> None:
+        handle = getattr(self, "_strategy_menu_digit_handle", None)
+        if handle is not None:
+            handle.cancel()
+        self._strategy_menu_digit_handle = None
+
+    def _flush_strategy_menu_digits(self) -> None:
+        digits = getattr(self, "_strategy_menu_digits", "")
+        self._strategy_menu_digits = ""
+        self._strategy_menu_digit_handle = None
+        if not digits.isdigit():
+            return
+        rows = self.strategy_menu_rows(getattr(self, "_strategy_menu_sort", ""))
+        number = int(digits)
+        if not 1 <= number <= len(rows):
+            ENGINE.dash_logger.info(
+                f"⚠️  [LIVE STRATEGY] Row {number} does not exist; choose 1-{len(rows)}")
+            self._strategy_menu_refresh = True
+            self.render_strategy_overlay()
+            return
+        row = rows[number - 1]
+        coro = self._toggle_strategy_from_menu(row["key"], not row["enabled"])
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+            return
+        asyncio.create_task(coro)
+
     def open_strategy_menu(self) -> None:
+        self._cancel_strategy_menu_digits()
         self._strategy_menu_open = True
         self._strategy_menu_sort = getattr(self, "_strategy_menu_sort", "")
         self._strategy_menu_refresh = True
