@@ -17,11 +17,26 @@ sys.path.insert(0, str(ROOT))
 from live.strategy_api import StrategyMeta
 from live.strategy_loader import discover_strategies, strategy_files
 
+from start_bot import _selection_baseline  # noqa: E402
+
 
 PLUGIN_DIR = ROOT / "strategies"
 POOL_DIR = ROOT / "pool" / "strategies"
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 EXPECTED = set(discover_strategies(PLUGIN_DIR))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_selection_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Never let a test mutate the repo's real strategy_pool/selection.json.
+
+    The live engine now persists [G] toggles into that file, so any engine test
+    that flips a strategy would otherwise rewrite the checked-in default.
+    """
+    from live import strategy_pool as pool
+    sandbox = tmp_path / "selection.json"
+    monkeypatch.setattr(pool, "SELECTION_FILE", sandbox)
+    monkeypatch.setattr(pool, "POOL_DIR", tmp_path)
 
 
 def test_loader_discovers_exactly_the_pool_and_skips_template() -> None:
@@ -533,3 +548,37 @@ def test_menu_rows_respect_all_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     pool.save_selection(["CVD_ACCEL_SNIPER"])
     assert any(row["enabled"] for row in start_bot._strategy_rows("")
                if row["key"] == "CVD_ACCEL_SNIPER")
+
+
+def test_toggle_off_keeps_the_rest_of_the_pool(monkeypatch, tmp_path) -> None:
+    """Turning one strategy off must not shrink a 16-key pool to 4 files."""
+    from live import strategy_pool as pool
+
+    monkeypatch.setattr(pool, "load_selection", lambda: ["A_ONE", "B_TWO", "C_THREE"])
+    monkeypatch.setattr(pool, "selection_is_all_off", lambda: False)
+    assert _selection_baseline(pool) == {"A_ONE", "B_TWO", "C_THREE"}
+
+
+def test_selection_baseline_prefers_installed_when_unset(monkeypatch) -> None:
+    from live import strategy_pool as pool
+
+    monkeypatch.setattr(pool, "load_selection", lambda: [])
+    monkeypatch.setattr(pool, "selection_is_all_off", lambda: False)
+    monkeypatch.setattr(pool, "installed_keys", lambda: ["X_INSTALLED"])
+    assert _selection_baseline(pool) == {"X_INSTALLED"}
+
+
+def test_selection_baseline_is_empty_when_all_off(monkeypatch) -> None:
+    from live import strategy_pool as pool
+
+    monkeypatch.setattr(pool, "load_selection", lambda: [])
+    monkeypatch.setattr(pool, "selection_is_all_off", lambda: True)
+    assert _selection_baseline(pool) == set()
+
+
+def test_deploy_preserves_live_selection() -> None:
+    """connect.sh must never ship the repo's selection.json over the server's."""
+    text = (ROOT / "connect.sh").read_text(encoding="utf-8")
+    assert "--exclude='strategy_pool/selection.json'" in text
+    assert 'PRESERVE_PATHS=(' in text
+    assert "strategy_pool/selection.json" in text.split("PRESERVE_PATHS=(", 1)[1]

@@ -322,13 +322,27 @@ def render_strategy_menu(sort_key: str = "") -> None:
     print("=" * 96)
 
 
+def _selection_baseline(pool) -> set[str]:
+    """Current pool to toggle against, never silently shrinking it.
+
+    selection.json wins. When it is empty, fall back to the already-installed
+    plugins and then to the full catalog, so toggling one strategy off cannot
+    discard the rest of the configured pool.
+    """
+    chosen = set(pool.load_selection())
+    if chosen or pool.selection_is_all_off():
+        return chosen
+    chosen = set(pool.installed_keys())
+    if chosen:
+        return chosen
+    catalog = pool.load_catalog(pool.master_catalog_path())
+    return {entry["key"] for entry in catalog.get("strategies", [])}
+
+
 def _apply_toggle(key: str, enable: bool) -> None:
     pool = _strategy_pool_module()
     all_off = pool.selection_is_all_off()
-    chosen = set(pool.load_selection())
-    if not chosen and not all_off:
-        # Empty selection with no all-off flag means "every installed strategy".
-        chosen = set(pool.installed_keys())
+    chosen = set() if all_off else _selection_baseline(pool)
     if enable:
         try:
             pool.install_strategy(key, force=False)
@@ -349,7 +363,13 @@ def _apply_toggle(key: str, enable: bool) -> None:
         print(f"⚙️  {key} -> DISABLED (all strategies now off)", flush=True)
         return
     try:
-        pool.activate_selection(chosen, remove_unselected=not enable)
+        if enable:
+            pool.activate_selection(chosen, remove_unselected=False)
+        else:
+            # Keep the remaining files installed so re-enabling later is instant
+            # and a hot update does not lose the rest of the pool.
+            pool.install_strategy(key, force=False)
+            pool.save_selection(chosen)
     except Exception as exc:
         print(f"Could not apply selection: {exc}")
         return
@@ -381,7 +401,7 @@ def set_all_strategies(enabled: bool) -> None:
         print("Catalog is empty; sync the master pool first.")
         return
     try:
-        pool.activate_selection(keys, remove_unselected=True)
+        pool.activate_selection(keys, remove_unselected=False)
     except Exception as exc:
         print(f"Could not update strategies: {exc}")
         return

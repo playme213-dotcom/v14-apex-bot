@@ -96,6 +96,14 @@ DEPLOY_PATHS=(
     "sim/clock_patch.py"
 )
 
+# Live state that must survive a hot update. These are deployed around, never
+# over: the server keeps whatever pool the user configured on that machine.
+PRESERVE_PATHS=(
+    "strategy_pool/selection.json"
+    "bot_statistics.json"
+    ".env"
+)
+
 # Function to fetch remote server version
 get_remote_version() {
     ssh -i "$KEY_PATH" -o BatchMode=yes -o PasswordAuthentication=no \
@@ -107,9 +115,18 @@ get_remote_version() {
 # exchange state are deliberately excluded from this stream.
 deploy_local_files() {
     echo "   🚀 Synchronizing slot engine, strategies, and runtime support to $SERVER:$APP_DIR/..."
-    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs'"
-    tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' -czf - "${DEPLOY_PATHS[@]}" \
+    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs' '$APP_DIR/.deploy_stage'"
+    # Snapshot the live pool & stats BEFORE any code swap, so the restart keeps
+    # the same strategies and win/loss history.
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
+        if [ -f \"\$f\" ]; then mkdir -p \".deploy_stage/\$(dirname \$f)\"; \
+        cp -a \"\$f\" \".deploy_stage/\$f\"; fi; done; echo '   📦 preserved live selection & stats'"
+    tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' \
+        --exclude='strategy_pool/selection.json' --exclude='bot_statistics.json' --exclude='.env' \
+        -czf - "${DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
+        if [ -f \".deploy_stage/\$f\" ]; then cp -a \".deploy_stage/\$f\" \"\$f\"; fi; done; rm -rf .deploy_stage; echo '   ♻️  restored live selection & stats'"
     ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py 2>/dev/null || true"
     echo "   🔎 Validating deployed strategy pool..."
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py live/*.py strategies/*.py for_improvement/v14_multislot_engine_nextgen.py && ./venv/bin/python - <<'PYCHECK'
@@ -202,11 +219,21 @@ case "$ACTION" in
                 git clone $REPO_URL /root/v14-apex-bot
             fi
             mkdir -p /root/v14-bot/logs
+            KEEP_SEL=""
+            if [ -f /root/v14-bot/strategy_pool/selection.json ]; then
+                KEEP_SEL=$(mktemp)
+                cp -a /root/v14-bot/strategy_pool/selection.json "\$KEEP_SEL"
+            fi
             for item in VERSION start_bot.py slot_engine.py bot.py for_improvement live strategies strategy_pool pool sim; do
                 if [ -e "/root/v14-apex-bot/\$item" ]; then
                     cp -a "/root/v14-apex-bot/\$item" /root/v14-bot/
                 fi
             done
+            if [ -n "\$KEEP_SEL" ] && [ -f "\$KEEP_SEL" ]; then
+                cp -a "\$KEEP_SEL" /root/v14-bot/strategy_pool/selection.json
+                rm -f "\$KEEP_SEL"
+                echo "Preserved live strategy selection.json"
+            fi
             chmod +x /root/v14-bot/start_bot.py /root/v14-bot/slot_engine.py /root/v14-bot/bot.py 2>/dev/null || true
             echo "GitHub Sync Complete! Active Server Version: \$(cat /root/v14-bot/VERSION 2>/dev/null || echo 'Unknown')"
 REMOTE_GIT

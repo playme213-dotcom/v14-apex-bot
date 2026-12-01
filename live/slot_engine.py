@@ -438,7 +438,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 dash_logger.info(result["message"])
         except Exception as exc:
             dash_logger.info(f"Strategy change failed: {exc}")
+        else:
+            self._persist_live_selection()
         self._strategy_menu_refresh = True
+
+    def _persist_live_selection(self) -> None:
+        """Write live on/off state back to selection.json.
+
+        selection.json is the single source of truth across restarts and hot
+        updates. Without this write, a toggle made from the [G] menu only
+        lived in bot_statistics.json and was lost on the next deploy.
+        """
+        from live import strategy_pool as catalog
+        dash_logger = ENGINE.dash_logger
+        try:
+            enabled_keys = sorted(key for key, strat in self.strategy_pool.items()
+                                  if getattr(strat, "enabled", False))
+            if not enabled_keys:
+                catalog.save_selection([], all_off=True)
+                dash_logger.info("⚙️  [POOL SAVED] All strategies OFF; the next start stays idle.")
+                return
+            catalog.save_selection(enabled_keys)
+            dash_logger.info(
+                f"⚙️  [POOL SAVED] {len(enabled_keys)} strategies persisted for the next start."
+            )
+        except Exception as exc:
+            dash_logger.info(f"Could not persist strategy pool: {exc}")
 
     async def set_all_strategies(self, enabled: bool) -> dict:
         dash_logger = ENGINE.dash_logger
@@ -456,6 +481,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             changed.append(key)
         if changed:
             self.save_statistics()
+            self._persist_live_selection()
         state = "ENABLED" if enabled else "DISABLED"
         for key in changed:
             dash_logger.info(f"⚙️  [LIVE STRATEGY] {key} -> {state}")
