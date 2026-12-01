@@ -24,16 +24,17 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 BASE_ENGINE = ROOT / "for_improvement" / "v14_multislot_engine_nextgen.py"
 
-# Full-year replay through this plugin engine validated this tighter risk and
+# Full-year replay through this plugin engine validated this hold, risk and
 # exit geometry against the canonical four-strategy core:
-#   +178.39% return, 72.89% WR, 3.265 PF, 7.77% max drawdown.
+#   +213.72% return, 73.09% WR, 3.428 PF, 9.72% max drawdown.
 # Keep these as defaults only for the standalone slot engine; the base engine's
 # published baseline remains reproducible with its own defaults.
 SLOT_ENGINE_DEFAULTS = {
-    "MAX_TRADE_RISK_PCT": "2.0",
-    "MAX_COMBINED_RISK_PCT": "6.0",
+    "MAX_TRADE_RISK_PCT": "1.75",
+    "MAX_COMBINED_RISK_PCT": "5.5",
     "MAX_PORTFOLIO_NOTIONAL_PCT": "6.0",
     "MAX_SLOT_NOTIONAL_PCT": "6.0",
+    "SLOT_TIME_STOP_MIN": "660",
     "TP2_R_MULT": "1.95",
 }
 for _name, _value in SLOT_ENGINE_DEFAULTS.items():
@@ -65,6 +66,10 @@ def _env_set(name: str) -> Optional[set[str]]:
 
 
 def _profile_from_plugin(meta: StrategyMeta, base_profile):
+    trailing_start = _env_float("SLOT_TRAILING_START_R", meta.trailing_start_r)
+    trailing_distance = _env_float("SLOT_TRAILING_DISTANCE_R", meta.trailing_distance_r)
+    if trailing_start <= 0 or trailing_distance <= 0:
+        trailing_start = trailing_distance = 0.0
     profile = base_profile(
         key=meta.key,
         name=meta.name,
@@ -78,10 +83,17 @@ def _profile_from_plugin(meta: StrategyMeta, base_profile):
         domain=meta.description,
     )
     profile.sl_atr_cap = meta.sl_atr_mult
-    profile.time_stop_min = meta.time_stop_min
-    profile.trailing_start_r = meta.trailing_start_r
-    profile.trailing_distance_r = meta.trailing_distance_r
+    profile.time_stop_min = _env_float("SLOT_TIME_STOP_MIN", meta.time_stop_min)
+    profile.trailing_start_r = trailing_start
+    profile.trailing_distance_r = trailing_distance
     return profile
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return float(default)
 
 
 class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):

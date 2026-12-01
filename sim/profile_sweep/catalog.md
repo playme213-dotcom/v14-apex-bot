@@ -29,18 +29,21 @@ LONG_BULL_TP_R=3.0, LONG_BULL_SL_ATR=1.5, LONG_REPLACE_SCORE_MARGIN=8.
 ### Standalone plugin engine (`live/slot_engine.py`)
 
 The plugin engine defaults to the same four-strategy core plus a tighter,
-full-year validated risk/exit profile:
+full-year validated hold/risk/exit profile:
 
 | Setting | Value |
 |---|---:|
-| `MAX_TRADE_RISK_PCT` | 2.0% |
-| `MAX_COMBINED_RISK_PCT` | 6.0% |
+| `MAX_TRADE_RISK_PCT` | 1.75% |
+| `MAX_COMBINED_RISK_PCT` | 5.5% |
 | `MAX_PORTFOLIO_NOTIONAL_PCT` | 6.0% |
 | `MAX_SLOT_NOTIONAL_PCT` | 6.0% |
+| `SLOT_TIME_STOP_MIN` | 660 |
 | `TP2_R_MULT` | 1.95 |
 
-Result: **+178.39%**, 72.89% WR, **3.265 PF**, **7.77% max DD**, 225 trades,
-`$1,100 -> $3,062.26`. Baseline before tuning was +160.46% / 3.106 PF / 10.90% DD.
+Result: **+213.72%**, 73.09% WR, **3.428 PF**, **9.72% max DD**, 223 trades,
+`$1,100 -> $3,450.88`. Baseline before tuning was +160.46% / 3.106 PF / 10.90% DD.
+The previous slot profile was +178.39% / 3.265 PF / 7.77% DD; longer holds
+trade roughly two points of drawdown for a materially higher return.
 The base engine keeps its own defaults and still reproduces +160.46%.
 
 Reproduce:

@@ -305,6 +305,19 @@ def test_saved_selection_controls_the_plugin_pool(tmp_path: Path,
     assert engine.strategy_pool["TEST_SELECT_TWO"].enabled
 
 
+def test_plugin_exit_metadata_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    from live.slot_engine import PluginSlotEngine
+
+    monkeypatch.setenv("SLOT_TIME_STOP_MIN", "660")
+    monkeypatch.setenv("SLOT_TRAILING_START_R", "2.5")
+    monkeypatch.setenv("SLOT_TRAILING_DISTANCE_R", "0.75")
+    engine = PluginSlotEngine()
+    profile = engine.strategy_pool["CVD_ACCEL_SNIPER"]
+    assert profile.time_stop_min == 660
+    assert profile.trailing_start_r == 2.5
+    assert profile.trailing_distance_r == 0.75
+
+
 def _live_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from live.slot_engine import PluginSlotEngine
     stats = tmp_path / "bot_statistics.json"
