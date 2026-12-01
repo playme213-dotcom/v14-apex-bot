@@ -65,11 +65,13 @@ resolve_public_key() {
         PUBLIC_KEY_FILE="${KEY_PATH}.pub"
         return 0
     fi
-    DERIVED_PUB=$(mktemp)
+    # ssh-copy-id requires a filename ending in .pub, so derive into one.
+    DERIVED_PUB=$(mktemp "${TMPDIR:-/tmp}/v14_pubkey.XXXXXX.pub")
     if ssh-keygen -y -f "$KEY_PATH" > "$DERIVED_PUB" 2>/dev/null; then
         PUBLIC_KEY_FILE="$DERIVED_PUB"
         return 0
     fi
+    rm -f "$DERIVED_PUB"
     echo "❌ Could not find or derive a public key for $KEY_PATH"
     return 1
 }
@@ -328,6 +330,7 @@ RESTART_BOT
         ;;
     11)
         resolve_public_key || exit 1
+        PUB_KEY_TEXT=$(cat "$PUBLIC_KEY_FILE")
         echo "=========================================================================="
         echo "   🔑 INSTALL THIS PC'S KEY VIA ROOT PASSWORD (ONE-TIME BOOTSTRAP)      "
         echo "=========================================================================="
@@ -338,10 +341,16 @@ RESTART_BOT
         echo "The password is used only for this login and is not stored."
         echo "After this, ./connect.sh uses the key and never asks again."
         echo "=========================================================================="
+        COPIED=0
         if command -v ssh-copy-id >/dev/null 2>&1; then
-            ssh-copy-id -i "$PUBLIC_KEY_FILE" "$SERVER"
-        else
-            cat "$PUBLIC_KEY_FILE" | ssh "$SERVER" \
+            if ssh-copy-id -f -i "$PUBLIC_KEY_FILE" "$SERVER"; then
+                COPIED=1
+            else
+                echo "   ⚠️  ssh-copy-id failed; retrying with a direct append..."
+            fi
+        fi
+        if [ "$COPIED" -eq 0 ]; then
+            printf '%s\n' "$PUB_KEY_TEXT" | ssh "$SERVER" \
                 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
         fi
         echo ""
