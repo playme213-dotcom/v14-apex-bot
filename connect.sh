@@ -148,8 +148,9 @@ echo "7) Change / Configure Custom Vultr Server IP"
 echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruption)"
 echo "9) 🧪 Run 1-Sample Test Trade (\$1 Verification) on Server"
 echo "10) 🔑 Show This PC's SSH Public Key / Server Authorization"
+echo "11) 🔑 Install This PC's Key Using the Vultr Root Password"
 echo "=========================================================================="
-read -p "Select action [1-10, default: 1]: " ACTION
+read -p "Select action [1-11, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -309,6 +310,41 @@ RESTART_BOT
         echo "  4. Run: chmod 600 ~/.ssh/authorized_keys"
         echo ""
         echo "Then test from this PC with: ./connect.sh  ->  option [1]"
+        echo "=========================================================================="
+        ;;
+    11)
+        PUBLIC_KEY_FILE="$SSH_PUB_PATH"
+        if [ ! -f "$PUBLIC_KEY_FILE" ] && [ -f "${KEY_PATH}.pub" ]; then
+            PUBLIC_KEY_FILE="${KEY_PATH}.pub"
+        fi
+        if [ ! -f "$PUBLIC_KEY_FILE" ]; then
+            echo "❌ No public key file found for $KEY_PATH"
+            echo "   Run option [10] first to show/derive this PC's public key."
+            exit 1
+        fi
+        echo "=========================================================================="
+        echo "   🔑 INSTALL THIS PC'S KEY VIA ROOT PASSWORD (ONE-TIME BOOTSTRAP)      "
+        echo "=========================================================================="
+        echo "This uploads the public key below to $SERVER:"
+        echo "$(cat "$PUBLIC_KEY_FILE")"
+        echo ""
+        echo "You will be asked for the Vultr server's root password."
+        echo "The password is used only for this login and is not stored."
+        echo "After this, ./connect.sh uses the key and never asks again."
+        echo "=========================================================================="
+        if command -v ssh-copy-id >/dev/null 2>&1; then
+            ssh-copy-id -i "$PUBLIC_KEY_FILE" "$SERVER"
+        else
+            cat "$PUBLIC_KEY_FILE" | ssh "$SERVER" \
+                'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
+        fi
+        echo ""
+        echo "   🔎 Testing key-based login..."
+        if ssh -i "$KEY_PATH" -o BatchMode=yes -o ConnectTimeout=8 "$SERVER" 'echo KEY-LOGIN-OK'; then
+            echo "   ✅ Key installed. This PC can now connect with ./connect.sh option [1]."
+        else
+            echo "   ⚠️  Key login still failed. Check the password and try again."
+        fi
         echo "=========================================================================="
         ;;
     *)
