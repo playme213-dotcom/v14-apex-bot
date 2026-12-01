@@ -390,17 +390,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         label = {"w": "Win rate", "d": "Drawdown", "r": "TP2 reward/risk"}.get(sort_key, "default")
         dash_logger.info("")
         dash_logger.info(f"{C_BOLD}{C_CYAN}==================== [LIVE STRATEGY MANAGEMENT] ===================={C_RESET}")
-        dash_logger.info(f" Enabled: {enabled}/{len(rows)} | Sort: {label}")
+        count_col = C_GREEN if enabled else C_RED
+        dash_logger.info(f" Enabled: {count_col}{enabled}/{len(rows)}{C_RESET} | Sort: {label}")
         dash_logger.info(f" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [F] Refresh  [Q] Back")
         dash_logger.info("-" * 88)
+        def color_by(value: float, good: float, warn: float, *, invert: bool = False) -> str:
+            if invert:
+                return C_GREEN if value <= good else (C_YELLOW if value <= warn else C_RED)
+            return C_GREEN if value >= good else (C_YELLOW if value >= warn else C_RED)
+
         for index, row in enumerate(rows, 1):
-            state = f"{C_GREEN}ON {C_RESET}" if row["enabled"] else f"{C_RED}OFF{C_RESET}"
+            state = f"{C_BOLD}{C_GREEN}ON {C_RESET}" if row["enabled"] else f"{C_RED}OFF{C_RESET}"
             open_tag = f"{C_YELLOW}OPEN{C_RESET}" if row["in_position"] else "    "
             reward = format_reward(row["tp1_r"], row["tp2_r"])
+            wr_text = f"{row['win_rate']:5.1f}%"
+            dd_text = f"{row['max_dd']:5.1f}%"
+            wr_col = color_by(row["win_rate"], 70.0, 55.0)
+            dd_col = color_by(row["max_dd"], 5.0, 15.0, invert=True)
+            rr_col = color_by(float(row["tp2_r"] or 0.0), 3.0, 2.0)
+            # Color only the value (already padded) so columns stay aligned.
             dash_logger.info(
                 f" [{index:2d}] {state} {row['key']:<20} T{row['tier']} "
-                f"WR={row['win_rate']:5.1f}% DD={row['max_dd']:5.1f}% "
-                f"R={reward:<9} {open_tag}"
+                f"WR={wr_col}{wr_text}{C_RESET} DD={dd_col}{dd_text}{C_RESET} "
+                f"R={rr_col}{reward:<9}{C_RESET} {open_tag}"
             )
         dash_logger.info("-" * 88)
         dash_logger.info(" Number: toggle ON/OFF | E: enable all | V: disable all | Q: back to dashboard")

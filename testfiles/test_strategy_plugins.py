@@ -415,14 +415,16 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     caplog.set_level(logging.INFO, logger="v14_dashboard")
     engine.render_strategy_menu("w")
     output = "\n".join(record.getMessage() for record in caplog.records)
-    assert "LIVE STRATEGY MANAGEMENT" in output
-    assert "Enabled: 2/" in output
-    assert "MFI_STOCH" in output
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", output)
+    assert "LIVE STRATEGY MANAGEMENT" in plain
+    assert "Enabled: 2/" in plain
+    assert "MFI_STOCH" in plain
     engine._strategy_menu_refresh = False
     caplog.clear()
     engine._handle_strategy_menu_input("t")
     assert engine._strategy_menu_sort == "r"
-    rendered = "\n".join(record.getMessage() for record in caplog.records)
+    rendered = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", "\n".join(
+        record.getMessage() for record in caplog.records))
     assert "Sort: TP2 reward/risk" in rendered
 
 

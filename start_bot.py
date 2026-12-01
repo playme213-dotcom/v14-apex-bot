@@ -244,6 +244,40 @@ def _strategy_rows(sort_key: str = "") -> list[dict]:
     return rows
 
 
+C_RESET = "\033[0m"
+C_BOLD = "\033[1m"
+C_DIM = "\033[2m"
+C_GREEN = "\033[32m"
+C_YELLOW = "\033[33m"
+C_RED = "\033[31m"
+C_CYAN = "\033[36m"
+C_MAGENTA = "\033[35m"
+
+
+def _color_enabled() -> bool:
+    return (sys.stdout.isatty()
+            and not os.getenv("NO_COLOR")
+            and os.getenv("TERM", "") != "dumb")
+
+
+def _paint(text: str, color: str) -> str:
+    """Colorize text without changing its visible width."""
+    return f"{color}{text}{C_RESET}" if _color_enabled() else text
+
+
+def _color_by(value, good, warn, *, invert: bool = False) -> str:
+    """Pick a color from thresholds; ``invert`` is for lower-is-better metrics."""
+    if value is None:
+        return C_DIM
+    if invert:
+        if value <= good:
+            return C_GREEN
+        return C_YELLOW if value <= warn else C_RED
+    if value >= good:
+        return C_GREEN
+    return C_YELLOW if value >= warn else C_RED
+
+
 def render_strategy_menu(sort_key: str = "") -> None:
     """Compact strategy manager mirroring the live slot engine's [G] menu."""
     pool = _strategy_pool_module()
@@ -252,23 +286,35 @@ def render_strategy_menu(sort_key: str = "") -> None:
     label = pool.CATALOG_SORTS.get(sort_key, "default")
     print("\033[2J\033[H", end="")
     print("=" * 96)
-    print(" STRATEGY MANAGEMENT (LAUNCH POOL)")
-    print(f" Enabled: {enabled}/{len(rows)} | Sort: {label}")
-    print(" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [W] Reset sort  [F] Sync  [Q] Back")
+    print(f" {C_BOLD}STRATEGY MANAGEMENT (LAUNCH POOL){C_RESET}" if _color_enabled()
+          else " STRATEGY MANAGEMENT (LAUNCH POOL)")
+    count_col = C_GREEN if enabled else C_RED
+    print(f" Enabled: {_paint(f'{enabled}/{len(rows)}', count_col)} | Sort: {label}")
+    print(f" {C_CYAN}[S]{C_RESET} Win rate  {C_CYAN}[L]{C_RESET} Drawdown  "
+          f"{C_CYAN}[T]{C_RESET} Reward/Risk  {C_CYAN}[W]{C_RESET} Reset sort  "
+          f"{C_CYAN}[F]{C_RESET} Sync  {C_CYAN}[Q]{C_RESET} Back")
     print("-" * 96)
     for index, row in enumerate(rows, 1):
         entry = row["entry"]
-        state = "ON " if row["enabled"] else "OFF"
+        # Pad before coloring so escape codes never shift the columns.
+        state_text = "ON " if row["enabled"] else "OFF"
+        state = _paint(state_text, f"{C_BOLD}{C_GREEN}" if row["enabled"] else f"{C_DIM}{C_RED}")
         name = str(entry.get("name", ""))[:24]
         detail = row["detail"]
         reward = pool.format_reward(detail.get("tp1_r"), detail.get("tp2_r"))
         wr = pool.format_optional(detail.get("win_rate"), ".1f", "%")
         dd = pool.format_optional(detail.get("drawdown"), ".1f", "%")
+        wr_col = _color_by(detail.get("win_rate"), 70.0, 55.0)
+        dd_col = _color_by(detail.get("drawdown"), 5.0, 15.0, invert=True)
+        rr_val = detail.get("tp2_r")
+        rr_col = _color_by(float(rr_val) if rr_val is not None else None, 3.0, 2.0)
         print(f" [{index:2d}] {state} {row['key']:<20} {str(entry.get('tier_label', '?')):>2} "
-              f"WR={wr:>5} DD={dd:>5} R={reward:<9} {name}")
+              f"WR={_paint(f'{wr:>5}', wr_col)} DD={_paint(f'{dd:>5}', dd_col)} "
+              f"R={_paint(f'{reward:<9}', rr_col)} {name}")
     print("-" * 96)
-    print(" Number: toggle ON/OFF (no Enter) | E: enable all | V: disable all | "
-          "A: add file | X: remove file | Q: back")
+    print(f" Number: toggle ON/OFF (no Enter) | {C_CYAN}E{C_RESET}: enable all | "
+          f"{C_CYAN}V{C_RESET}: disable all | {C_CYAN}A{C_RESET}: add file | "
+          f"{C_CYAN}X{C_RESET}: remove file | {C_CYAN}Q{C_RESET}: back")
     print("=" * 96)
 
 
