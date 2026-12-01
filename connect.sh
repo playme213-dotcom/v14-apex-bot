@@ -172,8 +172,9 @@ echo "9) 🧪 Run 1-Sample Test Trade (\$1 Verification) on Server"
 echo "10) 🔑 Show This PC's SSH Public Key / Server Authorization"
 echo "11) 🔑 Install This PC's Key Using the Vultr Root Password"
 echo "12) 🖥️  Install This PC's Key Through the Vultr Web Console"
+echo "13) 💻 Run Bot Locally on This PC (No Vultr Needed)"
 echo "=========================================================================="
-read -p "Select action [1-12, default: 1]: " ACTION
+read -p "Select action [1-13, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -406,6 +407,31 @@ RESTART_BOT
             echo "   ⚠️  Login still failed. Confirm the STEP 4 output said KEY-INSTALLED."
         fi
         echo "=========================================================================="
+        ;;
+    13)
+        echo "=========================================================================="
+        echo "        💻 RUN BOT LOCALLY ON THIS PC (NO VULTR SERVER NEEDED)          "
+        echo "=========================================================================="
+        cd "$DIR"
+        if [ -x "$DIR/venv/bin/python" ]; then
+            PYTHON_BIN="$DIR/venv/bin/python"
+        elif command -v python3 >/dev/null 2>&1; then
+            PYTHON_BIN="$(command -v python3)"
+        else
+            echo "❌ Python 3 is required. Install it and retry."
+            exit 1
+        fi
+        echo "Python: $PYTHON_BIN"
+        "$PYTHON_BIN" - <<'PYCHECK' || { echo "❌ Missing Python packages. Run: $PYTHON_BIN -m pip install pandas numpy ccxt"; echo "   (python-dotenv and websockets are optional)"; exit 1; }
+import importlib.util
+missing = [m for m in ("pandas", "numpy", "ccxt", "ccxt.pro")
+           if importlib.util.find_spec(m) is None]
+raise SystemExit(0 if not missing else 1)
+PYCHECK
+        echo "Starting start_bot.py — choose Paper or Live inside the menu."
+        echo "No Vultr server, SSH key, or remote updater is used here."
+        echo "=========================================================================="
+        exec "$PYTHON_BIN" "$DIR/start_bot.py"
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."
