@@ -360,6 +360,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if command in ("w", "d", "r"):
             self._strategy_menu_sort = command
             self._strategy_menu_refresh = True
+            self.render_strategy_overlay()
             return True
         if command in ("a", "all", "enable all"):
             asyncio.create_task(self.set_all_strategies(True))
@@ -369,6 +370,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return True
         if command in ("f", "refresh"):
             self._strategy_menu_refresh = True
+            self.render_strategy_overlay()
             return True
         rows = self.strategy_menu_rows(getattr(self, "_strategy_menu_sort", ""))
         if command.isdigit() and 1 <= int(command) <= len(rows):

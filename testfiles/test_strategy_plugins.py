@@ -406,6 +406,8 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     assert "Enabled: 2/" in output
     assert "MFI_STOCH" in output
     engine._strategy_menu_refresh = False
+    caplog.clear()
     engine._handle_strategy_menu_input("r")
     assert engine._strategy_menu_sort == "r"
-    assert engine._strategy_menu_refresh
+    rendered = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Sort: TP2 reward/risk" in rendered
