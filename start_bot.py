@@ -127,116 +127,172 @@ def _strategy_detail(key: str, entry: dict) -> str:
     return " ".join(parts)
 
 
-def print_strategy_pool(sort_key: str = "") -> None:
+def read_single_key() -> str:
+    """Read one keypress without requiring Enter.
+
+    Falls back to a line read when stdin is not a TTY (pipes, tests, CI).
+    """
+    if not sys.stdin.isatty():
+        try:
+            return sys.stdin.readline().strip().lower()
+        except Exception:
+            return ""
+    if os.name == "nt":
+        import msvcrt
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):
+            msvcrt.getwch()
+            return ""
+        return ch.lower()
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        ch = sys.stdin.read(1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    if ch == "\x1b":
+        return "q"
+    return ch.lower()
+
+
+def key_ready(timeout: float = 0.35) -> bool:
+    """True when another keypress is already waiting within ``timeout``."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        import select
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        return bool(ready)
+    except Exception:
+        return False
+
+
+def _strategy_rows(sort_key: str = "") -> list[dict]:
+    """Catalog rows annotated with selected/active state for the toggle menu."""
     pool = _strategy_pool_module()
     catalog = pool.load_catalog(pool.master_catalog_path())
     installed = set(pool.installed_keys())
     selected = set(pool.load_selection())
-    top_keys = set(pool.top_strategy_keys(5, catalog))
-    entries = pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta)
-    sort_label = pool.CATALOG_SORTS.get(sort_key, "default")
-    print("\n" + "=" * 110)
-    print(" STRATEGY POOL / MASTER CATALOG")
-    print(f" Mirror: {pool.master_catalog_path()}")
-    print(" Legend: ★ = top 5 by validated one-year portfolio PnL")
-    print(f" Sort: {sort_label}  [W] Win rate  [D] Drawdown  [R] Reward/Risk")
-    print("=" * 110)
-    if not entries:
-        print(" No catalog entries. Use [F] Sync master pool or add a strategy file.")
-    for index, entry in enumerate(entries, 1):
+    rows = []
+    for entry in pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta):
         key = entry["key"]
-        marks = []
-        if key in installed:
-            marks.append("active")
-        if key in selected or (not selected and key in installed):
-            marks.append("selected")
-        status = ",".join(marks) if marks else "available"
-        print(pool.catalog_row(entry, number=index, status=status,
-                               starred=key in top_keys,
-                               detail=pool.catalog_metrics(entry, _strategy_meta(key))))
-    unknown = sorted(installed - set(catalog["_by_key"]))
-    for key in unknown:
-        print(f" [--] {key:20s} active (not in master catalog)")
-    print("-" * 110)
-    if selected:
-        print(" Pending selection:", ", ".join(sorted(selected)))
-    else:
-        print(" Pending selection: all installed strategies")
-    if top_keys:
-        print(" Top 5:", ", ".join(pool.top_strategy_keys(5, catalog)))
-    print("=" * 110)
+        rows.append({
+            "key": key,
+            "entry": entry,
+            "active": key in installed,
+            "enabled": key in selected or (not selected and key in installed),
+            "detail": pool.catalog_metrics(entry, _strategy_meta(key)),
+        })
+    return rows
 
 
-def select_strategies(sort_key: str = "") -> None:
+def render_strategy_menu(sort_key: str = "") -> None:
+    """Compact strategy manager mirroring the live slot engine's [G] menu."""
     pool = _strategy_pool_module()
-    catalog = pool.load_catalog(pool.master_catalog_path())
-    entries = pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta)
-    if not entries:
-        print("Catalog is empty. Sync the master pool first.")
-        return
-    raw = input("Enter strategy numbers, e.g. 1,2,5,7,8,9,10 (blank cancels): ").strip()
-    if not raw:
-        return
-    chosen = []
-    rejected = []
-    for token in raw.replace(" ", "").split(","):
-        if not token:
-            continue
-        if not token.isdigit():
-            rejected.append(token)
-            continue
-        index = int(token)
-        if not 1 <= index <= len(entries):
-            rejected.append(token)
-            continue
-        chosen.append(entries[index - 1]["key"])
-    if rejected:
-        print("Invalid selection tokens:", ", ".join(rejected))
-    if len(set(chosen)) != len(chosen):
-        print("Duplicate numbers ignored.")
+    rows = _strategy_rows(sort_key)
+    enabled = sum(1 for row in rows if row["enabled"])
+    label = pool.CATALOG_SORTS.get(sort_key, "default")
+    print("\033[2J\033[H", end="")
+    print("=" * 96)
+    print(" STRATEGY MANAGEMENT (LAUNCH POOL)")
+    print(f" Enabled: {enabled}/{len(rows)} | Sort: {label}")
+    print(" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [W] Reset sort  [F] Sync  [Q] Back")
+    print("-" * 96)
+    for index, row in enumerate(rows, 1):
+        entry = row["entry"]
+        state = "ON " if row["enabled"] else "OFF"
+        name = str(entry.get("name", ""))[:24]
+        detail = row["detail"]
+        reward = pool.format_reward(detail.get("tp1_r"), detail.get("tp2_r"))
+        wr = pool.format_optional(detail.get("win_rate"), ".1f", "%")
+        dd = pool.format_optional(detail.get("drawdown"), ".1f", "%")
+        print(f" [{index:2d}] {state} {row['key']:<20} {str(entry.get('tier_label', '?')):>2} "
+              f"WR={wr:>5} DD={dd:>5} R={reward:<9} {name}")
+    print("-" * 96)
+    print(" Number: toggle ON/OFF (no Enter) | E: enable all | V: disable all | "
+          "A: add file | X: remove file | Q: back")
+    print("=" * 96)
+
+
+def _apply_toggle(key: str, enable: bool) -> None:
+    pool = _strategy_pool_module()
+    chosen = set(pool.load_selection())
     if not chosen:
-        print("No valid strategies selected.")
+        chosen = set(pool.installed_keys())
+    if enable:
+        try:
+            pool.install_strategy(key, force=False)
+        except Exception as exc:
+            print(f"Could not install {key}: {exc}")
+            return
+        chosen.add(key)
+    else:
+        chosen.discard(key)
+    if not chosen and not enable:
+        print("At least one strategy must stay enabled; use Q to leave.")
         return
     try:
-        copied = pool.activate_selection(chosen, remove_unselected=True)
+        pool.activate_selection(chosen, remove_unselected=not enable)
     except Exception as exc:
-        print(f"Could not stage selected strategies into {STRATEGY_DIR}: {exc}")
+        print(f"Could not apply selection: {exc}")
         return
-    print("Copied to strategies/:", ", ".join(str(path.name) for path in copied))
-    print("Saved selection:", ", ".join(pool.load_selection()))
+    state = "ENABLED" if enable else "DISABLED"
+    print(f"⚙️  {key} -> {state}")
+
+
+def toggle_strategy_by_number(rows: list[dict], number: int) -> None:
+    if not 1 <= number <= len(rows):
+        print(f"No row {number}; choose 1-{len(rows)}")
+        return
+    row = rows[number - 1]
+    _apply_toggle(row["key"], not row["enabled"])
+
+
+def set_all_strategies(enabled: bool) -> None:
+    pool = _strategy_pool_module()
+    if enabled:
+        keys = [row["key"] for row in _strategy_rows("")]
+    else:
+        keys = []
+    if not keys:
+        print("Disable-all is not allowed; keep at least one strategy.")
+        return
+    try:
+        pool.activate_selection(keys, remove_unselected=True)
+    except Exception as exc:
+        print(f"Could not update strategies: {exc}")
+        return
+    print(f"⚙️  All {len(keys)} strategies ENABLED")
+
+
+def sync_master_pool() -> None:
+    pool = _strategy_pool_module()
+    try:
+        result = pool.sync_master_pool(download_strategies=True)
+        print(f"Master catalog: {result['catalog']} strategies")
+        print(f"Downloaded to pool/: {len(result['downloaded'])}")
+        for error in result["errors"]:
+            print(f"  download error: {error}")
+    except Exception as exc:
+        print(f"Master pool sync failed: {exc}")
 
 
 def add_strategy(sort_key: str = "") -> None:
     pool = _strategy_pool_module()
-    catalog = pool.load_catalog(pool.master_catalog_path())
-    entries = pool.sort_catalog(catalog["strategies"], sort_key, _strategy_meta)
-    installed = set(pool.installed_keys())
-    top_keys = set(pool.top_strategy_keys(5, catalog))
-    available = [(i, entry) for i, entry in enumerate(entries, 1)
-                 if entry["key"] not in installed]
-    if not available:
+    rows = [row for row in _strategy_rows(sort_key) if not row["active"]]
+    if not rows:
         print("Every catalog strategy is already active in strategies/.")
         return
-    print("Legend: ★ = top 5 by validated one-year portfolio PnL")
-    for index, entry in available:
-        print(pool.catalog_row(entry, number=index,
-                               starred=entry["key"] in top_keys,
-                               detail=pool.catalog_metrics(entry, _strategy_meta(entry["key"]))))
-    raw = input("Strategy number to copy into strategies/ (blank cancels): ").strip()
-    if not raw:
+    print("Strategies not yet copied into strategies/:")
+    for index, row in enumerate(rows, 1):
+        print(f" [{index:2d}] {row['key']:<20} {str(row['entry'].get('name', ''))[:30]}")
+    raw = input("Number to copy (blank cancels): ").strip()
+    if not raw.isdigit() or not 1 <= int(raw) <= len(rows):
         return
-    if not raw.isdigit() or not 1 <= int(raw) <= len(entries):
-        print("Invalid strategy number.")
-        return
-    key = entries[int(raw) - 1]["key"]
-    try:
-        path = pool.install_strategy(key, force=False)
-        chosen = sorted(set(pool.load_selection()) | {key})
-        pool.activate_selection(chosen, remove_unselected=True)
-        print(f"Installed and applied {key} -> {path}")
-        print("Saved selection:", ", ".join(pool.load_selection()))
-    except Exception as exc:
-        print(f"Install failed for {key}: {exc}")
+    _apply_toggle(rows[int(raw) - 1]["key"], True)
 
 
 def remove_strategy() -> None:
@@ -247,14 +303,11 @@ def remove_strategy() -> None:
         return
     for index, key in enumerate(installed, 1):
         print(f" [{index:2d}] {key}")
-    raw = input("Strategy number to remove (blank cancels): ").strip()
-    if not raw:
-        return
+    raw = input("Number to remove (blank cancels): ").strip()
     if not raw.isdigit() or not 1 <= int(raw) <= len(installed):
-        print("Invalid strategy number.")
         return
     key = installed[int(raw) - 1]
-    confirm = input(f"Remove {key} from {STRATEGY_DIR}? type REMOVE: ").strip()
+    confirm = input(f"Remove {key}? type REMOVE: ").strip()
     if confirm != "REMOVE":
         print("Removal cancelled.")
         return
@@ -263,6 +316,7 @@ def remove_strategy() -> None:
 
 
 def manage_strategy_pool() -> list[str]:
+    """Single-key strategy manager: press a row number to toggle instantly."""
     pool = _strategy_pool_module()
     sort_key = ""
     if not pool.load_selection():
@@ -272,42 +326,37 @@ def manage_strategy_pool() -> list[str]:
                 print(f"No strategy saved; auto-selected top {len(auto)}: {', '.join(auto)}")
         except Exception as exc:
             print(f"Could not auto-select top strategies: {exc}")
+    sort_inputs = {"s": "w", "l": "d", "t": "r"}
+    digits = ""
     while True:
-        print_strategy_pool(sort_key)
-        print(" [S] Select  [A] Add  [X] Remove  [F] Sync  [L] Links  "
-              "[W] WR  [D] DD  [R] R/R  [B] Back")
-        action = input("Strategy pool action: ").strip().lower()
-        if action == "s":
-            select_strategies(sort_key)
+        render_strategy_menu(sort_key)
+        action = read_single_key()
+        if action.isdigit():
+            # Wait briefly for a second digit so rows 10-25 work, while a
+            # single digit still toggles instantly once that wait expires.
+            if action != "0" and key_ready(0.35):
+                extra = read_single_key()
+                if extra.isdigit():
+                    action += extra
+            toggle_strategy_by_number(_strategy_rows(sort_key), int(action))
+            continue
+        if action in sort_inputs:
+            sort_key = sort_inputs[action]
+        elif action == "w":
+            sort_key = ""
+        elif action == "e":
+            set_all_strategies(True)
+        elif action == "v":
+            print("Disable-all would leave no strategies; toggle rows individually with numbers.")
         elif action == "a":
             add_strategy(sort_key)
         elif action == "x":
             remove_strategy()
-        elif action in pool.CATALOG_SORTS:
-            sort_key = action
         elif action == "f":
-            try:
-                result = pool.sync_master_pool(download_strategies=True)
-                print(f"Master catalog: {result['catalog']} strategies")
-                print(f"Downloaded to pool/: {len(result['downloaded'])}")
-                for error in result["errors"]:
-                    print(f"  download error: {error}")
-            except Exception as exc:
-                print(f"Master pool sync failed: {exc}")
-        elif action == "l":
-            manifest = pool.load_master_manifest()
-            catalog_url = input(f"Catalog URL [{manifest['catalog_url']}]: ").strip()
-            strategy_base = input(f"Strategy base URL [{manifest['strategy_base_url']}]: ").strip()
-            try:
-                path = pool.configure_master(catalog_url or manifest["catalog_url"],
-                                             strategy_base or manifest["strategy_base_url"])
-                print(f"Saved master links -> {path}")
-            except Exception as exc:
-                print(f"Could not save master links: {exc}")
-        elif action in ("b", "", "q"):
+            sync_master_pool()
+        elif action in ("q", "b", ""):
             break
-        else:
-            print("Unknown action.")
+    return pool.load_selection()
 
 
 def prepare_strategy_launch() -> bool:
