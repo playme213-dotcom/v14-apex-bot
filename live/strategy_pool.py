@@ -246,7 +246,11 @@ def catalog_profile_metrics(entry: Dict[str, Any], fallback: Optional[Dict[str, 
         win_rate = float(defaults.get("win_rate", 50.0))
     if drawdown is None:
         drawdown = float(defaults.get("max_dd", 20.0))
-    return {"win_rate": float(win_rate), "max_dd": float(drawdown)}
+    return {
+        "win_rate": float(win_rate),
+        "max_dd": float(drawdown),
+        "annual_trades": metrics.get("annual_trades"),
+    }
 
 
 def format_optional(value: Any, precision: str = ".1f", suffix: str = "") -> str:

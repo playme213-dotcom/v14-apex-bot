@@ -415,6 +415,7 @@ class StrategyProfile:
     max_dd: float              # 1-Year Benchmark Max DD (%)
     domain: str = ""           # Strategy mathematical domain
     timeframe: str = "5m"      # Locked analysis timeframe declared by the plugin
+    annual_trades: Optional[int] = None  # Measured one-year signal frequency
 
     
     # Runtime Proximity & Signal Tracking
@@ -1904,7 +1905,8 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(
                 f"  ⚪ {tier_col} {key_col} {name_col} {safety_col} | "
                 f"{prox_col} | {live_wr_str} | 1Y: {wr_col}WR {strat.win_rate:.1f}%{C_RESET} "
-                f"(DD -{strat.max_dd:.1f}%) | Targets: +{strat.tp1_r}R/+{strat.tp2_r}R"
+                f"(DD -{strat.max_dd:.1f}%) | Freq: {strat.annual_trades if strat.annual_trades is not None else 'n/a'} "
+                f"| Targets: +{strat.tp1_r}R/+{strat.tp2_r}R"
             )
         if disabled_count:
             dash_logger.info(f"  {C_GRAY}🚫 {disabled_count} disabled strategies hidden | Press [G] to manage the live pool{C_RESET}")

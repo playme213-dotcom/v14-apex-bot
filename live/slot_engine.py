@@ -177,6 +177,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 })
                 base_pool[key].win_rate = metrics["win_rate"]
                 base_pool[key].max_dd = metrics["max_dd"]
+                base_pool[key].annual_trades = metrics.get("annual_trades")
                 if entry.get("name"):
                     base_pool[key].name = str(entry["name"])
         self.strategy_pool = base_pool

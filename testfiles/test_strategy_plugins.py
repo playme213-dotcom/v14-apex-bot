@@ -467,6 +467,20 @@ def test_live_strategy_menu_lists_disabled_rows_and_supports_bulk_toggle(
     assert len(listed["strategies"]) == len(engine.strategy_pool)
 
 
+def test_dashboard_pool_row_shows_catalog_frequency(
+        caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path) -> None:
+    import logging
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].annual_trades == 142
+    caplog.set_level(logging.INFO, logger="v14_dashboard")
+    engine.render_terminal_dashboard()
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", "\n".join(
+        record.getMessage() for record in caplog.records))
+    cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
+    assert "Freq: 142" in cvd_row
+
+
 def test_bulk_disable_keeps_open_strategies_enabled(monkeypatch: pytest.MonkeyPatch,
                                                     tmp_path: Path) -> None:
     import asyncio
