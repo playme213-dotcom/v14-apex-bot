@@ -17,7 +17,13 @@ logs/
 
 # Generated simulation artifacts
 sim/cache/
-sim/results/
+sim/results/*
+!sim/results/TF_base_test/
+sim/results/TF_base_test/*
+!sim/results/TF_base_test/offline_summary_mtf_v1_*.json
+!sim/results/TF_base_test/offline_summary_mtf_v2_BB_KDJ_TREND_CONFLUENCE_*.json
+!sim/results/TF_base_test/TF_base_test_summary*.json
+!sim/results/TF_base_test/TF_base_test_summary*.md
 sim/state/
 sim/logs/
 sim/__pycache__/

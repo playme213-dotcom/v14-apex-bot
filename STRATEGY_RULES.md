@@ -39,6 +39,99 @@ Every strategy registered in `strategy_pool` maps to an authoritative benchmark 
 | **`PROP_VWAS`** | T3 (3x) | `strat3_volume_vwap_backtest.py` | 15m Volume-Weighted Average Spread contraction below 20-MA + OBV distribution | WR: 54.2% \| PF: 1.48 \| DD: -21.0% |
 | **`APEX_CONF`** | T3 (3x) | `run_strat3_volume_vwap_suite.py` | 4H Rolling Anchored VWAP retest + 15m VWAS contraction + CVD accel $\le 0$ | WR: 50.0% \| Net PnL: +127% \| Calmar: 5.39 |
 
+## 2A. Offline Optimization and Promotion Workflow
+
+The live engine must not be edited while an offline optimization is still in
+progress. Use this sequence:
+
+1. Change and test only `for_improvement/slot_engine.py` and
+   `slot_engine_offline_testing.py`.
+2. Run the focused tests:
+
+   ```bash
+   pytest -q testfiles/test_strategy_plugins.py testfiles/test_entry_margin_gate.py \
+     testfiles/test_slot_engine_offline_testing.py testfiles/test_long_bull_ratchet.py \
+     testfiles/test_consensus_override.py testfiles/test_gold_features.py
+   ```
+
+3. Replay the authoritative 16-strategy Vultr snapshot with a unique `--run-id`
+   and record the result in `sim/results/offline_summary_<run-id>.json`.
+4. Promote a change to `live/slot_engine.py` only after it passes tests and
+   improves the full-year benchmark. Append the new version, commit the tested
+   change, and record the run ID in the commit message.
+
+### Rule 2A.1: Test every strategy at every supported timeframe
+
+Strategy timeframe is locked per plugin. To select it, run every candidate at
+`15m`, `30m`, `1h`, `2h`, `4h`, `6h`, and `12h`, **one strategy and one
+timeframe per run**. Never report a merged multi-timeframe sweep as a
+single-strategy result.
+
+Each run must use a unique ID containing the strategy key and TF, and must be
+compared on return, trades, win rate, profit factor, and maximum drawdown. Set
+the plugin's production `META.timeframe` only after the full seven-run matrix
+is complete and reviewed. Re-run the matrix after any signal, exit, or replay
+cache change.
+
+Long-overlay defaults are explicit environment knobs: `LONG_BULL_ATR_MODE`,
+`LONG_BULL_SL_4H_ATR`, `LONG_BULL_TP1_4H_ATR`, `LONG_BULL_TP_1D_ATR`,
+`LONG_BULL_TP1_TRIM_PCT`, `LONG_BULL_MIN_ADX`, and the session bounds.
+
+### Rule 2A.2: Long/short exclusivity and short overrides
+
+The portfolio may never hold a long overlay and a short slot at the same time.
+The replay enforces and reports `long_open_blocks_short`,
+`short_open_blocks_long`, and `long_overridden_by_short`.
+
+- A short may flatten a long only when it is a strict-funnel short or a valid
+  broker-consensus short. Relaxed shorts never override a long.
+- The long is released only after every strategy, margin, notional, cooldown,
+  risk, and stop-cluster check has passed, immediately before the short order.
+- A rejected or blocked short must not close a healthy long as a side effect.
+- Consensus is a fallback only when the normal entry path is blocked. It never
+  bypasses the macro regime, daily loss limit, margin, or risk caps.
+
+### Rule 2A.3: Replay integrity checks
+
+`slot_engine_offline_testing.py` must fail fast rather than produce silent
+results from misaligned data:
+
+- A reused cache must match the CSV length and timestamps. Rebuild stale caches
+  with `--build-cache`.
+- Plugin `vectorize()` output must be a mapping with one-dimensional `trigger`
+  and `proximity` arrays aligned to every 1m bar.
+- Leading indicator-warm-up non-finite proximities are converted to no-signal.
+  Any NaN/Inf after valid data begins is a hard error.
+- Every summary includes separate `long` and `short` return, trade count, win
+  rate, and profit factor. Compare both sides before promoting any change.
+
+### Rule 2A.4: Combined-indicator and multi-timeframe strategy files
+
+One plugin file may combine multiple indicators or strategies when the rules are
+explicit in its `_features()` function. The plugin still owns only signal
+generation; the engine owns sizing, leverage, orders, and exits.
+
+- Set `META.timeframe` to the execution timeframe whose completed candles arm
+  the entry signal.
+- Read confirmation timeframes independently with `completed_buckets()` and map
+  them onto the execution frame with `align_completed()`. Only a fully completed
+  higher-timeframe candle may influence a signal.
+- Do not hard-code all strategy inputs to one timeframe. A strategy may use one
+  timeframe for its trigger and another for trend verification in the same file.
+- Return `trigger` and `proximity` aligned to every 1m replay bar. Use
+  `map_and_dedupe()` so a setup can arm at most once per completed execution
+  bucket.
+- Test the combined file through the same seven-timeframe matrix as a standalone
+  strategy. A combination is not promotable merely because it loads or has a
+  plausible thesis; it must show positive expectancy and acceptable drawdown.
+
+Reference implementations:
+
+- `testing_strategies_single/bb_kdj_trend_confluence.py` uses Bollinger
+  rejection plus a KDJ J-hook, confirmed by a completed 4H trend.
+- `testing_strategies_single/sr_bb_trend_confluence.py` uses prior swing-high
+  rejection plus a Bollinger reclaim, confirmed by a completed 4H trend.
+
 ---
 
 ## 3. Implementation Rules for Modifying or Adding Strategies
