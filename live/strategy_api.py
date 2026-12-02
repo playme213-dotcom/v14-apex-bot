@@ -21,6 +21,7 @@ class StrategyMeta:
     name: str
     tier: int
     weight: int
+    timeframe: str = "5m"
     tp1_r: float = 1.6
     tp2_r: float = 3.2
     be_r: float = 0.9

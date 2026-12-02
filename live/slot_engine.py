@@ -82,6 +82,7 @@ def _profile_from_plugin(meta: StrategyMeta, base_profile):
         win_rate=meta.win_rate,
         max_dd=meta.max_dd,
         domain=meta.description,
+        timeframe=meta.timeframe,
     )
     profile.sl_atr_cap = meta.sl_atr_mult
     profile.time_stop_min = _env_float("SLOT_TIME_STOP_MIN", meta.time_stop_min)
@@ -274,7 +275,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             key, raw_tier = item.split(":", 1)
             try:
-                out[key.strip()] = max(1, min(4, int(raw_tier.strip())))
+                out[key.strip()] = max(1, min(5, int(raw_tier.strip())))
             except ValueError:
                 continue
         return out
@@ -366,6 +367,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "enabled": bool(strat.enabled),
                 "in_position": bool(strat.in_position),
                 "tier": int(strat.tier),
+                "timeframe": getattr(strat, "timeframe", "?"),
                 "tp1_r": float(strat.tp1_r),
                 "tp2_r": float(strat.tp2_r),
                 "be_r": float(strat.be_r),

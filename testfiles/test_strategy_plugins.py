@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from types import SimpleNamespace
+
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from live.strategy_api import StrategyMeta
 from live.strategy_loader import discover_strategies, strategy_files
 
-from start_bot import _selection_baseline  # noqa: E402
+from start_bot import _selection_baseline, _sync_live_package  # noqa: E402
 
 
 PLUGIN_DIR = ROOT / "strategies"
@@ -43,6 +45,53 @@ def test_loader_discovers_exactly_the_pool_and_skips_template() -> None:
     found = discover_strategies(PLUGIN_DIR)
     assert set(found) == EXPECTED
     assert not any("TEMPLATE" in Path(str(s._source_file)).name for s in found.values())
+
+
+def test_live_package_sync_copies_every_module_and_skips_cache(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "live").mkdir(parents=True)
+    (source / "live" / "__pycache__").mkdir()
+    for name in ("__init__.py", "slot_engine.py", "strategy_api.py",
+                 "strategy_loader.py", "strategy_pool.py"):
+        (source / "live" / name).write_text(f"# {name}\n", encoding="utf-8")
+    (source / "live" / "notes.txt").write_text("not code\n", encoding="utf-8")
+    (source / "live" / "__pycache__" / "stale.pyc").write_bytes(b"cache")
+
+    copied = _sync_live_package(str(source), str(target))
+
+    assert set(copied) == {"__init__.py", "slot_engine.py", "strategy_api.py",
+                           "strategy_loader.py", "strategy_pool.py"}
+    assert {path.name for path in (target / "live").glob("*.py")} == set(copied)
+    assert not (target / "live" / "notes.txt").exists()
+    assert not (target / "live" / "__pycache__").exists()
+
+
+def test_strategy_timeframe_is_validated() -> None:
+    import importlib.util
+    import tempfile
+    from live.strategy_loader import _load_module, _coerce_meta
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "bad_tf.py"
+        path.write_text(
+            "from live.strategy_api import StrategyMeta\n"
+            "META = StrategyMeta(key='BAD_TF', name='bad', tier=1, weight=1, timeframe='3h')\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="invalid timeframe"):
+            _coerce_meta(_load_module(path), path)
+
+
+def test_catalog_hides_timeframe_but_keeps_it_in_plugin_meta() -> None:
+    from live import strategy_pool as pool
+    entry = {"key": "TEST_TF", "name": "TF", "tier_label": "3x"}
+    meta = SimpleNamespace(timeframe="30m", tp1_r=1.5, tp2_r=3.0, be_r=0.9)
+    detail = pool.catalog_metrics(entry, meta)
+    assert detail["timeframe"] == "30m"
+    row = pool.catalog_row(entry, number=1, detail=detail)
+    assert "TEST_TF" in row
+    assert "TF=" not in row
 
 
 def test_catalog_shows_one_year_trade_frequency() -> None:
@@ -460,6 +509,9 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     assert "LIVE STRATEGY MANAGEMENT" in plain
     assert "Enabled: 2/" in plain
     assert "MFI_STOCH" in plain
+    assert re.search(r"Freq=\s*\d+|Freq=\s*n/a", plain)
+    cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
+    assert "Freq= 142" in cvd_row
     engine._strategy_menu_refresh = False
     caplog.clear()
     engine._handle_strategy_menu_input("t")

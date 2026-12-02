@@ -23,6 +23,7 @@ import signal
 import subprocess
 import getpass
 import threading
+import shutil
 
 try:
     from dotenv import load_dotenv
@@ -44,6 +45,36 @@ LOG_DIR = os.getenv("LOG_DIR", os.path.join(BASE_DIR, "logs"))
 
 os.makedirs(LOG_DIR, exist_ok=True)
 DAEMON_LOG = os.path.join(LOG_DIR, "autoupdate_daemon.log")
+
+LIVE_PACKAGE_FILES = (
+    "__init__.py",
+    "slot_engine.py",
+    "strategy_api.py",
+    "strategy_loader.py",
+    "strategy_pool.py",
+)
+
+
+def _sync_live_package(source_root: str, target_base: str) -> list[str]:
+    """Copy every live Python module so overlay/catalog code stays in sync."""
+    source_dir = os.path.join(source_root, "live")
+    target_dir = os.path.join(target_base, "live")
+    if not os.path.isdir(source_dir):
+        return []
+    os.makedirs(target_dir, exist_ok=True)
+    copied = []
+    for name in sorted(os.listdir(source_dir)):
+        if not name.endswith(".py") or name.startswith("__pycache__"):
+            continue
+        source = os.path.join(source_dir, name)
+        target = os.path.join(target_dir, name)
+        if not os.path.isfile(source):
+            continue
+        if os.path.abspath(source) == os.path.abspath(target):
+            continue
+        shutil.copy2(source, target)
+        copied.append(name)
+    return copied
 
 
 def log_daemon(msg: str):
@@ -724,6 +755,9 @@ class BotSupervisor:
                 if repo_path != BASE_DIR:
                     subprocess.run(f"cp {repo_path}/*.py {BASE_DIR}/ 2>/dev/null || true", shell=True)
                     subprocess.run(f"cp {repo_path}/VERSION {BASE_DIR}/ 2>/dev/null || true", shell=True)
+                copied = _sync_live_package(repo_path, BASE_DIR)
+                if copied:
+                    log_daemon(f"Live package synchronized: {', '.join(copied)}")
                 log_daemon("Git pull and file synchronization complete!")
             except Exception as e:
                 log_daemon(f"Error during git pull: {e}")
@@ -735,7 +769,10 @@ class BotSupervisor:
                 "start_bot.py",
                 "slot_engine.py",
                 "for_improvement/slot_engine.py",
+                "pool/catalog.json",
+                "strategy_pool/catalog.json",
             ]
+            files_to_sync.extend(f"live/{name}" for name in LIVE_PACKAGE_FILES)
             base_url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
             for fname in files_to_sync:
                 try:
@@ -760,6 +797,12 @@ class BotSupervisor:
                 log_daemon(f"Copied {NEXTGEN_PATH} -> {BASE_ENGINE_PATH}")
             except Exception as e:
                 log_daemon(f"Error copying nextgen engine: {e}")
+
+        # A staged release may include changes to the live API, loader, or
+        # catalog renderer. Copy the whole package, not only the engine.
+        copied = _sync_live_package(UPDATES_DIR, BASE_DIR)
+        if copied:
+            log_daemon(f"Staged live package synchronized: {', '.join(copied)}")
 
         # Check if local staged start_bot was provided
         staged_start_bot = os.path.join(UPDATES_DIR, "start_bot.py")

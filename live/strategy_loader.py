@@ -20,6 +20,7 @@ from live.strategy_api import Signal, Strategy, StrategyMeta
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PLUGIN_DIR = ROOT / "strategies"
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
+ALLOWED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"}
 
 
 def _load_module(path: Path) -> ModuleType:
@@ -43,10 +44,12 @@ def _coerce_meta(module: ModuleType, path: Path) -> StrategyMeta:
         meta = StrategyMeta(**dict(raw))
     if not KEY_RE.match(meta.key):
         raise ValueError(f"{path.name}: invalid strategy key {meta.key!r}")
-    if meta.tier not in (1, 2, 3, 4):
-        raise ValueError(f"{path.name}: tier must be 1, 2, 3, or 4")
-    if meta.tier not in (1, 2, 3, 4):
-        raise ValueError(f"{path.name}: tier must be 1, 2, 3, or 4")
+    if meta.timeframe not in ALLOWED_TIMEFRAMES:
+        raise ValueError(
+            f"{path.name}: invalid timeframe {meta.timeframe!r}; "
+            f"choose one of {', '.join(sorted(ALLOWED_TIMEFRAMES))}")
+    if meta.tier not in (1, 2, 3, 4, 5):
+        raise ValueError(f"{path.name}: tier must be 1, 2, 3, 4, or 5")
     if meta.tp1_r <= 0 or meta.tp2_r <= 0 or meta.be_r < 0:
         raise ValueError(f"{path.name}: invalid exit geometry")
     if meta.tp1_r > meta.tp2_r:

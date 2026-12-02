@@ -14,11 +14,10 @@ import numpy as np
 import pandas as pd
 
 try:
-    from replay_market import SynchronizedMarket
+    from replay_market import SynchronizedMarket, TF_SECONDS
 except ImportError:  # pragma: no cover
-    from .replay_market import SynchronizedMarket
+    from .replay_market import SynchronizedMarket, TF_SECONDS
 
-TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 MARKET_STATES = ("RANGE", "BULL_TRANSITION", "BEAR_TRANSITION", "BULL_TREND", "BEAR_TREND")
 
 
@@ -173,6 +172,22 @@ def _macro_state(df: pd.DataFrame, market: SynchronizedMarket | None = None) -> 
     breaker = np.isfinite(atr_ma30)
     out["d1_breaker_ok"] = np.where(breaker, atr_vis <= 1.25 * atr_ma30, True)
     out["d1_atr"] = atr_vis
+
+    # ---- 4H ATR with partial candle ----
+    h4 = market.frame("4h")
+    h4_pos = cpos("4h")
+    h4_part = market.partial("4h")
+    h4_tr_c = _tr_completed(h4)
+    prev_close_h4 = h4.closes[h4_pos]
+    tr_now = np.nanmax(np.vstack([
+        h4_part["high"] - h4_part["low"],
+        np.abs(h4_part["high"] - prev_close_h4),
+        np.abs(h4_part["low"] - prev_close_h4),
+    ]), axis=0)
+    sum13 = _rolling_at(h4_tr_c, h4_pos, 13)
+    out["h4_atr"] = (sum13 + tr_now) / 14.0
+    h4_low_20 = pd.Series(h4.lows).rolling(20, min_periods=2).min().to_numpy(float)
+    out["h4_low_20"] = h4_low_20[h4_pos]
 
     # ---- 4H slope from newest visible candle ----
     out["h4_slope"] = out["h4_e20"] - out["h4_e20_prev"]
@@ -374,6 +389,27 @@ def _align(cache: dict, arr: np.ndarray, pos: np.ndarray, shift: int = 0) -> np.
     out = arr[p].astype(float if arr.dtype.kind == "f" else arr.dtype)
     out[(pos - shift) < 0] = np.nan if arr.dtype.kind == "f" else False
     return out
+
+
+def resample_aligned(df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
+    """Completed OHLCV rows on the chosen timeframe, aligned to each 1m bar.
+
+    The returned frame is intended for a strategy that declares a locked TF but
+    evaluates from the 1m replay stream. Each row is the last bucket completed
+    at that 1m decision boundary, so it is causal and has no lookahead.
+    """
+    seconds = TF_SECONDS[str(timeframe)]
+    c = _completed_buckets(df, seconds)
+    market = SynchronizedMarket(df)
+    pos = np.maximum(market.completed_positions(str(timeframe)), 0)
+    return pd.DataFrame({
+        "timestamp": c.starts[pos],
+        "open": c.opens[pos],
+        "high": c.highs[pos],
+        "low": c.lows[pos],
+        "close": c.closes[pos],
+        "volume": c.volumes[pos],
+    })
 
 
 def _five_minute_features(df: pd.DataFrame):

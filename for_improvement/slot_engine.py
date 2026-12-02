@@ -38,7 +38,7 @@ import time
 import shutil
 import asyncio
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Iterable, List, Optional
 from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.8.2"
+ENGINE_VERSION = "v14.9.0"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -81,6 +81,27 @@ MAX_SLOT_NOTIONAL_PCT = float(os.getenv("MAX_SLOT_NOTIONAL_PCT", "5.0"))
 # reclaim budget from lower tiers, never the reverse.
 TIER_BUDGET_ENABLED = os.getenv("TIER_BUDGET_ENABLED", "true").lower() == "true"
 TIER_BUDGET_TOLERANCE_USD = float(os.getenv("TIER_BUDGET_TOLERANCE_USD", "5.0"))
+# Total margin budget for each leverage tier, as a percentage of account
+# equity. Budget decreases as leverage falls: 5x gets 40%, then 30%, 20%, 7%,
+# and 3%. Each tier divides its total equally across that tier's short slots.
+# The long-only slot is outside all five short-tier pools.
+TIER_TOTAL_BUDGET_PCT = {
+    1: max(0.0, float(os.getenv("TIER_5X_BUDGET_PCT", "40.0"))),
+    2: max(0.0, float(os.getenv("TIER_4X_BUDGET_PCT", "30.0"))),
+    3: max(0.0, float(os.getenv("TIER_3X_BUDGET_PCT", "20.0"))),
+    4: max(0.0, float(os.getenv("TIER_2X_BUDGET_PCT", "7.0"))),
+    5: max(0.0, float(os.getenv("TIER_1X_BUDGET_PCT", "3.0"))),
+}
+# The per-slot budget is fixed by the tier's total and physical slot count.
+# It is not redivided as slots fill, so an empty slot never inflates another.
+TIER_TOTAL_BUDGET_COUNTS = {
+    1: 2,  # 5x slots 1-2
+    2: 2,  # 4x slots 3-4
+    3: 2,  # 3x slots 5-6
+    4: 2,  # 2x slots 7-8
+    5: 2,  # 1x slots 9-10
+}
+TIER_LEVERAGE = {1: 5.0, 2: 4.0, 3: 3.0, 4: 2.0, 5: 1.0}
 # Optional hard ceiling on stop risk attributable to one tier. 0 disables it.
 TIER_RISK_CAP_PCT = float(os.getenv("TIER_RISK_CAP_PCT", "0.0")) / 100.0
 
@@ -116,11 +137,29 @@ ENABLE_LONG_BULL = os.getenv("ENABLE_LONG_BULL", "true").lower() == "true"
 LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "1.0"))
 LONG_BULL_SL_ATR = float(os.getenv("LONG_BULL_SL_ATR", "1.5"))
 LONG_BULL_TP_R = float(os.getenv("LONG_BULL_TP_R", "3.0"))
+LONG_BULL_TP_ATR = max(0.0, float(os.getenv("LONG_BULL_TP_ATR", "10.0")))
+# ``atr_base`` uses the 4H ATR for the initial stop and TP1, then the 1D ATR
+# for the final runner target. ``legacy`` keeps the original 1H-ATR overlay.
+LONG_BULL_ATR_MODE = os.getenv("LONG_BULL_ATR_MODE", "atr_base").strip().lower()
+LONG_BULL_SL_4H_ATR = max(0.0, float(os.getenv("LONG_BULL_SL_4H_ATR", "1.5")))
+LONG_BULL_TP1_4H_ATR = max(0.0, float(os.getenv("LONG_BULL_TP1_4H_ATR", "2.2")))
+LONG_BULL_TP_1D_ATR = max(0.0, float(os.getenv("LONG_BULL_TP_1D_ATR", "1.0")))
+LONG_BULL_TP1_TRIM_PCT = min(1.0, max(0.0, float(os.getenv("LONG_BULL_TP1_TRIM_PCT", "0.33"))))
+# ``atr_base`` = ATR stop/TP1/final target; ``structure`` = stop below the
+# recent swing low; ``chandelier`` = max(ATR stop, high - ATR trail multiple).
+LONG_BULL_METHOD = os.getenv("LONG_BULL_METHOD", "atr_base").strip().lower()
+LONG_BULL_SWING_LOOKBACK = max(2, int(os.getenv("LONG_BULL_SWING_LOOKBACK", "20")))
+LONG_BULL_SWING_BUFFER_4H_ATR = max(0.0, float(os.getenv("LONG_BULL_SWING_BUFFER_4H_ATR", "0.25")))
+LONG_BULL_CHANDELIER_1H_ATR = max(0.0, float(os.getenv("LONG_BULL_CHANDELIER_1H_ATR", "3.0")))
+LONG_BULL_BE_R = max(0.0, float(os.getenv("LONG_BULL_BE_R", "1.0")))
+LONG_BULL_BE_LOCK_R = float(os.getenv("LONG_BULL_BE_LOCK_R", "0.0"))
+LONG_BULL_TRAIL_START_R = max(0.0, float(os.getenv("LONG_BULL_TRAIL_START_R", "1.5")))
+LONG_BULL_TRAIL_DISTANCE_R = max(0.0, float(os.getenv("LONG_BULL_TRAIL_DISTANCE_R", "0.75")))
 LONG_BULL_TIME_STOP_MIN = float(os.getenv("LONG_BULL_TIME_STOP_MIN", "720"))
 LONG_BULL_MIN_HOLD_MIN = float(os.getenv("LONG_BULL_MIN_HOLD_MIN", "120"))
 LONG_BULL_REGIME_CONFIRM_BARS = int(os.getenv("LONG_BULL_REGIME_CONFIRM_BARS", "30"))
 LONG_BULL_COOLDOWN_MIN = float(os.getenv("LONG_BULL_COOLDOWN_MIN", "5760"))
-LONG_BULL_MIN_ADX = float(os.getenv("LONG_BULL_MIN_ADX", "25"))
+LONG_BULL_MIN_ADX = float(os.getenv("LONG_BULL_MIN_ADX", "20"))
 LONG_BULL_SESSION_START = int(os.getenv("LONG_BULL_SESSION_START_UTC", "6"))
 LONG_BULL_SESSION_END = int(os.getenv("LONG_BULL_SESSION_END_UTC", "12"))
 LONG_BULL_MAX_BARS = 300
@@ -155,6 +194,37 @@ SHORT_ALLOWED_STATES = {
 # used when a signal does not qualify for stage-2 full slot leverage.
 PROBE_LEVERAGE_MULT = max(0.0, float(os.getenv("PROBE_LEVERAGE_MULT", "1.0")))
 CONVICTION_ROUTING = os.getenv("CONVICTION_ROUTING", "true").lower() == "true"
+# Broker consensus override for filtered signals. Agreement is measured over
+# currently triggered, enabled short signals. A 50% majority permits a 1x
+# entry and a 75% supermajority permits a 2x entry. This never overrides loss
+# limits, margin, cooldown, or stop-cluster safety.
+BROKER_CONSENSUS_ENABLED = os.getenv("BROKER_CONSENSUS_ENABLED", "false").lower() == "true"
+BROKER_CONSENSUS_MIN_VOTES = max(1, int(os.getenv("BROKER_CONSENSUS_MIN_VOTES", "2")))
+BROKER_CONSENSUS_1X_PCT = float(os.getenv("BROKER_CONSENSUS_1X_PCT", "50.0"))
+BROKER_CONSENSUS_2X_PCT = float(os.getenv("BROKER_CONSENSUS_2X_PCT", "75.0"))
+BROKER_CONSENSUS_STRIKE_MIN = float(os.getenv("BROKER_CONSENSUS_STRIKE_MIN", "50.0"))
+BROKER_CONSENSUS_STRIKE_2X_MIN = float(os.getenv("BROKER_CONSENSUS_STRIKE_2X_MIN", "75.0"))
+BROKER_CONSENSUS_STRIKE_MAX = float(os.getenv("BROKER_CONSENSUS_STRIKE_MAX", "90.0"))
+BROKER_CONSENSUS_1X_LEV = max(1.0, float(os.getenv("BROKER_CONSENSUS_1X_LEV", "1.0")))
+BROKER_CONSENSUS_2X_LEV = max(1.0, float(os.getenv("BROKER_CONSENSUS_2X_LEV", "2.0")))
+# Consensus positions are broker-owned fallback trades. They may use at most
+# one fifth (1x) or two fifths (2x) of the portfolio notional budget and never
+# borrow the normal 3x/4x/5x tier capacity.
+BROKER_CONSENSUS_1X_NOTIONAL_FRAC = min(
+    1.0, max(0.0, float(os.getenv("BROKER_CONSENSUS_1X_NOTIONAL_FRAC", "0.2"))))
+BROKER_CONSENSUS_2X_NOTIONAL_FRAC = min(
+    1.0, max(0.0, float(os.getenv("BROKER_CONSENSUS_2X_NOTIONAL_FRAC", "0.4"))))
+# Broker-owned exit policy for consensus fallback trades. The normal exit
+# manager applies SL, TP1, TP2, breakeven, and trailing from these values.
+BROKER_CONSENSUS_TP1_R = max(0.0, float(os.getenv("BROKER_CONSENSUS_TP1_R", "1.5")))
+BROKER_CONSENSUS_TP2_R = max(0.0, float(os.getenv("BROKER_CONSENSUS_TP2_R", "3.0")))
+BROKER_CONSENSUS_BE_R = max(0.0, float(os.getenv("BROKER_CONSENSUS_BE_R", "1.0")))
+BROKER_CONSENSUS_TRAIL_START_R = max(
+    0.0, float(os.getenv("BROKER_CONSENSUS_TRAIL_START_R", "1.5")))
+BROKER_CONSENSUS_TRAIL_DISTANCE_R = max(
+    0.0, float(os.getenv("BROKER_CONSENSUS_TRAIL_DISTANCE_R", "0.75")))
+BROKER_CONSENSUS_TIME_STOP_MIN = max(
+    1.0, float(os.getenv("BROKER_CONSENSUS_TIME_STOP_MIN", "360")))
 # Broker-owned trade policy by conviction. A single signal is enough to enter;
 # conviction decides which slot and which SL/TP/BE profile it leases.
 CONVICTION_PROFILES = {
@@ -259,9 +329,9 @@ dash_logger.addHandler(s_handler)
 class PhysicalSlot:
     """Fixed Sovereign Physical Slot holding dedicated margin budget & leverage."""
     slot_no: int              # 1 to 10
-    tier: int                 # 1 (5x), 2 (4x), 3 (3x), 4 (1x fallback)
-    max_lev: float            # 5.0, 4.0, 3.0, 1.0
-    budget_pct: float         # per-slot budget; 1x slot may use 1/5 notional
+    tier: int                 # 1 (5x), 2 (4x), 3 (3x), 4 (2x), 5 (1x)
+    max_lev: float            # 5.0, 4.0, 3.0, 2.0, 1.0
+    budget_pct: float         # per-slot entry-notional budget, fixed by tier
     conviction: str = "NORMAL"
     reserved_for: Optional[str] = None
     tp1_r: float = 1.6
@@ -336,7 +406,7 @@ class StrategyProfile:
     """Strategy Definition evaluated in background, leasing physical slots on strike."""
     key: str
     name: str
-    tier: int                  # Preferred Tier (1=5x, 2=4x, 3=3x)
+    tier: int                  # Preferred Tier (1=5x, 2=4x, 3=3x, 4=2x, 5=1x)
     weight: int                # Higher weight gets precedence in FCFS dispatch
     tp1_r: float
     tp2_r: float
@@ -344,9 +414,11 @@ class StrategyProfile:
     win_rate: float            # 1-Year Historical Benchmark Win Rate (%)
     max_dd: float              # 1-Year Benchmark Max DD (%)
     domain: str = ""           # Strategy mathematical domain
+    timeframe: str = "5m"      # Locked analysis timeframe declared by the plugin
+
     
     # Runtime Proximity & Signal Tracking
-    proximity_pct: float = 0.0
+    proximity_pct: float = -100.0
     proximity_desc: str = "Calibrating"
     last_exit_time: float = 0.0
     current_slot_no: Optional[int] = None
@@ -404,11 +476,8 @@ class V14MultiSlotPortfolioEngine:
         # ----------------------------------------------------------------------
         # 1. 10 FIXED SOVEREIGN PHYSICAL EXECUTION SLOTS (Holds Budget & Leverage)
         # ----------------------------------------------------------------------
-        # 95.0% Target Margin Utilization (Max 5.0% Free Margin Cushion on Gate.io)
-        # Tier 1 (3 slots @ 15.5% budget | 5x)
-        # Tier 2 (3 slots @ 12.0% budget | 4x)
-        # Tier 3 (3 slots @ 8.2% budget  | 3x)
-        # Tier 4 (1 slot  @ 1x) uses the full 1/5 notional allowance.
+        # Five decreasing tier budgets, each split across that tier's slots:
+        # 5x = 40%, 4x = 30%, 3x = 20%, 2x = 7%, 1x = 3% entry notional.
         # Slot book is explicit and testable. CONVICTION_LAYOUT gives the
         # broker a RISKY 1x, BALANCED 2x, NORMAL 3x, and HIGH 5x book. The
         # legacy layouts remain available for reproducible A/B replays.
@@ -462,12 +531,22 @@ class V14MultiSlotPortfolioEngine:
             )
             for slot_no, tier, max_lev, budget_pct, conviction in specs
         }
+        # A tier's total budget is split equally among its physical short
+        # slots. Keep the per-slot field populated for dashboards and legacy
+        # callers, but treat the tier total as the authoritative allocation.
+        tier_counts = {}
+        for slot in self.short_slots():
+            tier_counts[slot.tier] = tier_counts.get(slot.tier, 0) + 1
+        for slot in self.short_slots():
+            total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
+            slot.budget_pct = (total_pct / tier_counts[slot.tier]
+                               if tier_counts[slot.tier] else 0.0)
         # Long-only 1x slot. This is an extra physical slot, not part of the
         # short book, so a long never consumes a short slot or leverage tier.
         if os.getenv("LONG_ONLY_1X_SLOT", "true").lower() == "true":
             long_slot_no = max(self.slots) + 1
             self.slots[long_slot_no] = PhysicalSlot(
-                slot_no=long_slot_no, tier=4, max_lev=1.0,
+                slot_no=long_slot_no, tier=5, max_lev=1.0,
                 budget_pct=float(os.getenv("LONG_ONLY_SLOT_BUDGET_PCT", "1.0")) * budget_scale,
                 conviction="RISKY", reserved_for="LONG_ONLY",
             )
@@ -524,6 +603,9 @@ class V14MultiSlotPortfolioEngine:
         self.budget_reclaim_freed_usd = 0.0
         self.macro_pass = False
         self.macro_atr_1h = 0.50
+        self.macro_atr_4h = 0.0
+        self.macro_atr_1d = 0.0
+        self.macro_low_4h = 0.0
         self.macro_adx_1h = 25.0
         self.rsi_1h = 50.0
         self.atr_ratio = 1.0
@@ -535,9 +617,16 @@ class V14MultiSlotPortfolioEngine:
         self.bull_regime = False
         self.long_bull_active = False
         self.long_bull_entry = 0.0
+        self.long_bull_peak = 0.0
         self.long_bull_size = 0.0
         self.long_bull_sl = 0.0
+        self.long_bull_initial_sl = 0.0
+        self.long_bull_tp1 = 0.0
         self.long_bull_tp = 0.0
+        self.long_bull_tp1_hit = False
+        self.long_bull_tp1_realized = 0.0
+        self.long_bull_be_active = False
+        self.long_bull_trail_active = False
         self.long_bull_entry_time = 0.0
         self.long_bull_last_exit_time = 0.0
         self.long_bull_bars_held = 0
@@ -656,6 +745,43 @@ class V14MultiSlotPortfolioEngine:
             return not self.long_bull_active and not long_slot.occupied
         return self.onex_slot_is_free()
 
+    def has_open_short(self) -> bool:
+        """True when any physical short slot holds a position."""
+        return any(s.occupied and not self.is_long_slot(s)
+                   for s in self.slots.values())
+
+    def long_short_conflict(self, direction: str) -> bool:
+        """Global long/short exclusivity for the overlay and short slots."""
+        if direction == "long":
+            return self.has_open_short()
+        if direction == "short":
+            return bool(self.long_bull_active)
+        raise ValueError(f"unknown direction: {direction}")
+
+    @staticmethod
+    def short_may_override_long(is_strict: bool, consensus_leverage: float,
+                                funnel_ok: bool) -> bool:
+        """Only a strict-funnel or valid consensus short may take over a long."""
+        return bool(funnel_ok or consensus_leverage > 0) and bool(
+            is_strict or consensus_leverage > 0)
+
+    async def _release_long_for_short(self, price: float, strat_key: str,
+                                      reason: str) -> bool:
+        """Flatten the long before a qualifying short enters. Never both."""
+        if not self.long_bull_active:
+            return True
+        prior_exit = self.long_bull_last_exit_time
+        self._close_long_bull(price, f"SHORT_OVERRIDE_{reason}")
+        if self.long_bull_active:
+            dash_logger.info(
+                f"🛑 [{strat_key}] Short override aborted: long did not close.")
+            return False
+        # Re-entry cooldown applies after a long's normal exit, not after a
+        # deliberate short override. The short itself still obeys its own
+        # strategy cooldown and slot rules.
+        self.long_bull_last_exit_time = prior_exit
+        return True
+
     def current_portfolio_notional(self, price: Optional[float] = None) -> float:
         """Total live notional: all occupied short slots plus the long overlay."""
         mark = self._mark_price(price)
@@ -705,28 +831,34 @@ class V14MultiSlotPortfolioEngine:
     # leverage only changes the collateral, never the budget being allocated.
     @staticmethod
     def tier_rank(slot: PhysicalSlot) -> int:
-        """Lower number = higher priority. 5x=1, 4x=2, 3x=3, 1x=4."""
+        """Lower number = higher priority. 5x=1, 4x=2, 3x=3, 2x=4, 1x=5."""
         if slot.max_lev >= 5.0:
             return 1
         if slot.max_lev >= 4.0:
             return 2
         if slot.max_lev >= 3.0:
             return 3
-        return 4
+        if slot.max_lev >= 2.0:
+            return 4
+        return 5
 
     def tier_notional_capacity(self, tier_rank: int) -> float:
-        """Pooled notional budget for every slot in one tier."""
-        if tier_rank >= 4:
-            return float(self.account_equity) * float(os.getenv("TIER_1X_NOTIONAL_PCT", "1.0"))
-        total = 0.0
-        for slot in self.slots.values():
-            if self.is_long_slot(slot):
-                continue
-            if self.tier_rank(slot) != tier_rank:
-                continue
-            lev = max(1.0, float(slot.max_lev))
-            total += float(self.account_equity) * float(slot.budget_pct) * lev
-        return total
+        """Total entry-notional capacity allocated to one leverage tier.
+
+        The configured tier budget is margin. Gate posts notional at the fixed
+        market leverage, while the engine's investor leverage is expressed
+        against that same 5x basis, so this conversion is invariant across
+        tiers: margin budget x 5 = entry notional.
+        """
+        total_pct = TIER_TOTAL_BUDGET_PCT.get(int(tier_rank), 0.0)
+        return float(self.account_equity) * total_pct / 100.0 * self.base_leverage
+
+    def tier_slot_count(self, tier_rank: int) -> int:
+        """Physical short-slot count for a tier, used for the equal split."""
+        actual = sum(1 for s in self.short_slots() if int(s.tier) == int(tier_rank))
+        if actual:
+            return actual
+        return max(1, int(TIER_TOTAL_BUDGET_COUNTS.get(int(tier_rank), 1)))
 
     def tier_used_notional(self, tier_rank: int) -> float:
         return sum(self.slot_entry_notional(s)
@@ -740,106 +872,29 @@ class V14MultiSlotPortfolioEngine:
                    and self.tier_rank(s) == tier_rank)
 
     def tier_available_notional(self, tier_rank: int) -> float:
-        """Capacity this tier may use without taking from a higher tier.
-
-        The tier pool starts with its own capacity. Unused lower-tier notional
-        is borrowable, but a higher tier's used notional is never touched.
-        """
-        own = max(0.0, self.tier_notional_capacity(tier_rank) - self.tier_used_notional(tier_rank))
-        lower = sum(max(0.0, self.tier_notional_capacity(r) - self.tier_used_notional(r))
-                    for r in (2, 3, 4) if r > tier_rank)
-        return own + lower
+        """Unused capacity owned by this tier; tiers do not borrow each other."""
+        return max(0.0, self.tier_notional_capacity(tier_rank)
+                   - self.tier_used_notional(tier_rank))
 
     def tier_pool_notional(self, tier_rank: int) -> float:
-        """Total capacity owned or borrowable by this tier.
-
-        Higher tiers have a claim on every lower tier's capacity. Lower tiers
-        never gain access to a higher tier's capacity.
-        """
-        return sum(self.tier_notional_capacity(r) for r in (1, 2, 3, 4) if r >= tier_rank)
+        """Total capacity owned by this tier."""
+        return self.tier_notional_capacity(tier_rank)
 
     def tier_remaining_pool(self, tier_rank: int) -> float:
-        """Remaining pool after positions at this tier or higher are counted."""
+        """Remaining tier capacity after this tier's committed notional."""
         committed = sum(self.slot_entry_notional(s)
                         for s in self.slots.values()
-                        if s.occupied and self.tier_rank(s) <= tier_rank)
-        return max(0.0, self.tier_pool_notional(tier_rank) - committed - self.long_entry_notional())
+                        if s.occupied and self.tier_rank(s) == tier_rank)
+        return max(0.0, self.tier_pool_notional(tier_rank) - committed)
 
     def tier_target_notional(self, tier_rank: int) -> float:
-        """Equal split of the available pool across concurrent same-tier signals."""
-        slots = max(1, self.tier_open_count(tier_rank) + 1)
-        return self.tier_available_notional(tier_rank) / slots
+        """Fixed per-slot notional share for this tier."""
+        return self.tier_notional_capacity(tier_rank) / self.tier_slot_count(tier_rank)
 
     def tier_stop_risk(self, tier_rank: int) -> float:
         return sum(float(s.size) * float(s.sl_dist)
                    for s in self.slots.values()
                    if s.occupied and self.tier_rank(s) == tier_rank)
-
-    async def _reclaim_lower_tier_notional(self, tier_rank: int, needed: float,
-                                           price: float) -> float:
-        """Trim lower-tier positions only, oldest first, until `needed` is free.
-
-        Higher-tier positions are never modified. Same-tier positions are not
-        touched here; callers resize same-tier slots through the normal
-        equal-split allocation path.
-        """
-        if needed <= 0 or not TIER_BUDGET_ENABLED:
-            return 0.0
-        freed = 0.0
-        # Trim the lowest-priority tier first (1x, then 3x, then 4x). Within a
-        # tier, release the newest position first so earlier entries keep the
-        # budget they were promised (first come, first served).
-        candidates = sorted(
-            (s for s in self.slots.values()
-             if s.occupied and self.tier_rank(s) > tier_rank),
-            key=lambda s: (-self.tier_rank(s), -s.entry_time),
-        )
-        for slot in candidates:
-            if freed >= needed - TIER_BUDGET_TOLERANCE_USD:
-                break
-            remaining = needed - freed
-            current_qty = float(slot.size)
-            min_qty = 0.1
-            keep_qty = max(min_qty, round(current_qty - remaining / max(price, 1e-9), 1))
-            if keep_qty >= current_qty - 1e-9:
-                continue
-            trim_qty = round(current_qty - keep_qty, 1)
-            if trim_qty < min_qty:
-                continue
-            trim_pnl = (slot.entry_price - price) * trim_qty
-            self.total_realized_pnl += trim_pnl
-            self.daily_realized_pnl += trim_pnl
-            slot.size = keep_qty
-            slot.tp1_realized_usd += trim_pnl
-            freed += trim_qty * price
-            self.budget_reclaim_count += 1
-            self.budget_reclaim_freed_usd += trim_qty * price
-            if not self.dry_run:
-                old_reason = getattr(self.exchange, "pending_exit_reason", None)
-                old_strategy = getattr(self.exchange, "pending_exit_strategy", None)
-                old_entry = getattr(self.exchange, "pending_exit_entry_time", None)
-                self.exchange.pending_exit_reason = "BUDGET_RECLAIM"
-                self.exchange.pending_exit_strategy = slot.active_strat_key
-                self.exchange.pending_exit_entry_time = slot.entry_time
-                try:
-                    await self.exchange.create_order(
-                        self.market, "market", "buy", trim_qty,
-                        params={"reduceOnly": True},
-                    )
-                except Exception as e:
-                    logger.error(f"[BUDGET RECLAIM] trim order error on SLOT-{slot.slot_no:02d}: {e}")
-                finally:
-                    self.exchange.pending_exit_reason = old_reason
-                    self.exchange.pending_exit_strategy = old_strategy
-                    self.exchange.pending_exit_entry_time = old_entry
-            dash_logger.info(
-                f"♻️ [TIER BUDGET RECLAIM] SLOT-{slot.slot_no:02d} "
-                f"({slot.max_lev:.0f}x) trimmed {trim_qty:.1f} SOL for higher-tier signal "
-                f"(freed ${trim_qty * price:,.2f}, realized ${trim_pnl:+.2f})."
-            )
-            await self.cancel_slot_exchange_stop(slot)
-            await self.arm_slot_exchange_stop(slot)
-        return freed
 
     def slot_capacity_share_notional(self, slot: PhysicalSlot, capacity_share: float) -> float:
         """Convert a full-capacity share into this slot's actual notional.
@@ -853,65 +908,6 @@ class V14MultiSlotPortfolioEngine:
     def stage_notional_factor(self, slot: PhysicalSlot, stage_num: int) -> float:
         stage_lev = 1.0 if stage_num == 1 else max(1.0, float(slot.max_lev))
         return stage_lev / max(1.0, float(slot.max_lev))
-
-    async def rebalance_same_tier(self, tier_rank: int, capacity_share: float,
-                                  price: float) -> float:
-        """Trim open same-tier slots down to the equal capacity share.
-
-        Returns the notional freed. Higher-tier slots are never touched.
-        """
-        if not TIER_BUDGET_ENABLED:
-            return 0.0
-        freed = 0.0
-        for slot in sorted(
-            (s for s in self.slots.values()
-             if s.occupied and self.tier_rank(s) == tier_rank),
-            key=lambda s: s.entry_time,
-        ):
-            target = self.slot_capacity_share_notional(slot, capacity_share)
-            current = self.slot_entry_notional(slot)
-            if current <= target + TIER_BUDGET_TOLERANCE_USD:
-                continue
-            trim_qty = round((current - target) / max(price, 1e-9), 1)
-            if trim_qty < 0.1 or trim_qty >= float(slot.size):
-                continue
-            trim_notional = trim_qty * price
-            trim_pnl = (slot.entry_price - price) * trim_qty
-            self.total_realized_pnl += trim_pnl
-            self.daily_realized_pnl += trim_pnl
-            slot.size = round(float(slot.size) - trim_qty, 1)
-            slot.tp1_realized_usd += trim_pnl
-            freed += trim_notional
-            self.budget_rebalance_count += 1
-            self.budget_rebalance_trimmed_usd += trim_notional
-            dash_logger.info(
-                f"♻️ [SAME-TIER REBALANCE] SLOT-{slot.slot_no:02d} "
-                f"({slot.max_lev:.0f}x) trimmed {trim_qty:.1f} SOL to equal share "
-                f"(freed ${trim_notional:,.2f}, realized ${trim_pnl:+.2f})."
-            )
-            if not self.dry_run:
-                old_reason = getattr(self.exchange, "pending_exit_reason", None)
-                old_strategy = getattr(self.exchange, "pending_exit_strategy", None)
-                old_entry = getattr(self.exchange, "pending_exit_entry_time", None)
-                self.exchange.pending_exit_reason = "BUDGET_REBALANCE"
-                self.exchange.pending_exit_strategy = slot.active_strat_key
-                self.exchange.pending_exit_entry_time = slot.entry_time
-                try:
-                    await self.exchange.create_order(
-                        self.market, "market", "buy", trim_qty,
-                        params={"reduceOnly": True},
-                    )
-                except Exception as e:
-                    logger.error(f"[REBALANCE] trim order error on SLOT-{slot.slot_no:02d}: {e}")
-                finally:
-                    self.exchange.pending_exit_reason = old_reason
-                    self.exchange.pending_exit_strategy = old_strategy
-                    self.exchange.pending_exit_entry_time = old_entry
-            await self.cancel_slot_exchange_stop(slot)
-            await self.arm_slot_exchange_stop(slot)
-        if freed > 0:
-            await self.rearm_exchange_master_stop_loss()
-        return freed
 
     def record_notional_peak(self, price: Optional[float] = None) -> None:
         notional = self.current_portfolio_notional(price)
@@ -1027,7 +1023,7 @@ class V14MultiSlotPortfolioEngine:
             # leverage. It must never squat on a higher tier: that would let a
             # 3x signal consume the 5x budget reserved for high-conviction
             # entries. Exact tier, then lower tiers only.
-            for tier in [t for t in (1, 2, 3, 4) if t >= strat.tier]:
+            for tier in [t for t in (1, 2, 3, 4, 5) if t >= strat.tier]:
                 free = [s for s in self.slots.values()
                         if not s.occupied and not s.reserved_for
                         and not self.is_long_slot(s) and s.tier == tier]
@@ -1048,7 +1044,7 @@ class V14MultiSlotPortfolioEngine:
         preferred = [s for s in allowed if s.tier == strat.tier]
         if preferred:
             return sorted(preferred, key=lambda s: (-s.max_lev, s.slot_no))[0]
-        base_lev = {1: 5.0, 2: 4.0, 3: 3.0, 4: 1.0}.get(strat.tier, 1.0)
+        base_lev = {1: 5.0, 2: 4.0, 3: 3.0, 4: 2.0, 5: 1.0}.get(strat.tier, 1.0)
         return sorted(
             allowed,
             key=lambda s: (abs(s.max_lev - base_lev), -s.max_lev, s.slot_no),
@@ -1060,6 +1056,105 @@ class V14MultiSlotPortfolioEngine:
         if is_strict:
             return slot.max_lev
         return min(PROBE_LEVERAGE_MULT, slot.max_lev)
+
+    @staticmethod
+    def consensus_leverage_for(votes: int, enabled: int,
+                               average_proximity: Optional[float] = None) -> float:
+        """Return broker-consensus leverage for a triggered-short majority.
+
+        ``votes`` is the number of enabled short strategies triggering now;
+        ``enabled`` is the total enabled short-strategy denominator. Below 50%
+        returns 0. At 50%-74.99%, 1x requires an average agreeing strike in
+        [50%, 74.99%]. At >=75%, 2x requires an average strike in [75%, 90%].
+        Values above 90% are exhausted and never valid.
+        """
+        votes = max(0, int(votes))
+        enabled = max(0, int(enabled))
+        if not BROKER_CONSENSUS_ENABLED or enabled <= 0:
+            return 0.0
+        if votes < BROKER_CONSENSUS_MIN_VOTES:
+            return 0.0
+        agreement = 100.0 * votes / enabled
+        if average_proximity is None:
+            return 0.0
+        strike = float(average_proximity)
+        if not (BROKER_CONSENSUS_STRIKE_MIN <= strike <= BROKER_CONSENSUS_STRIKE_MAX):
+            return 0.0
+        if agreement >= BROKER_CONSENSUS_2X_PCT:
+            if strike < BROKER_CONSENSUS_STRIKE_2X_MIN:
+                return 0.0
+            return BROKER_CONSENSUS_2X_LEV
+        if agreement >= BROKER_CONSENSUS_1X_PCT:
+            upper = min(BROKER_CONSENSUS_STRIKE_2X_MIN, BROKER_CONSENSUS_STRIKE_MAX)
+            if strike >= upper:
+                return 0.0
+            return BROKER_CONSENSUS_1X_LEV
+        return 0.0
+
+    @staticmethod
+    def consensus_requires_entry_block(entry_filter_ok: bool, funnel_ok: bool,
+                                       block_relaxed: bool, strict: bool) -> bool:
+        """Consensus is a fallback, not a second entry path.
+
+        The broker may only use consensus when the ordinary entry would be
+        blocked by the VWAP entry filter, the confluence funnel, or an explicit
+        relaxed-entry ban. It never overrides the macro regime gate.
+        """
+        return (not entry_filter_ok or not funnel_ok or
+                (block_relaxed and not strict))
+
+    def consensus_notional_budget(self, leverage: float) -> float:
+        """Maximum notional for a consensus fallback at the given tier."""
+        fraction = (BROKER_CONSENSUS_2X_NOTIONAL_FRAC
+                    if float(leverage) >= 2.0
+                    else BROKER_CONSENSUS_1X_NOTIONAL_FRAC)
+        return min(self.portfolio_notional_limit(),
+                   self.portfolio_notional_limit() * fraction)
+
+    def consensus_dispatch_candidates(
+            self, candidates: List[str], proximity: Dict[str, float],
+            enabled_keys: Optional[Iterable[str]] = None) -> tuple[List[str], float, int, int]:
+        """Filter candidates by broker consensus and return the leverage tier.
+
+        Returns ``(eligible_candidates, leverage, votes, enabled)``. The
+        denominator is all enabled short strategies, while only currently
+        triggered and unexhausted strategies cast a vote. If consensus is not
+        reached, no candidate is eligible for the override.
+        """
+        keys = list(enabled_keys or [k for k, p in self.strategy_pool.items() if p.enabled])
+        short_keys = [k for k in keys if k in self.strategy_pool]
+        votes = sum(
+            1 for k in short_keys
+            if k in candidates and 0.0 <= float(proximity.get(k, -100.0)) <= 90.0
+        )
+        voting = [
+            k for k in short_keys
+            if k in candidates and 0.0 <= float(proximity.get(k, -100.0)) <= 90.0
+        ]
+        average_proximity = (
+            sum(float(proximity[k]) for k in voting) / len(voting) if voting else -100.0
+        )
+        leverage = self.consensus_leverage_for(votes, len(short_keys), average_proximity)
+        if leverage <= 0:
+            return [], 0.0, votes, len(short_keys)
+        eligible = list(voting)
+        return eligible, leverage, votes, len(short_keys)
+
+    def select_consensus_slot(self, leverage: float) -> Optional[PhysicalSlot]:
+        """Pick an unused slot at or below the consensus leverage cap.
+
+        Consensus must use a dedicated low-leverage slot; it never borrows the
+        strategy's normal 3x/4x/5x tier. Prefer an exact 2x/1x match.
+        """
+        cap = max(1.0, float(leverage))
+        free = [
+            s for s in self.slots.values()
+            if not s.occupied and not s.reserved_for
+            and not self.is_long_slot(s) and s.max_lev <= cap
+        ]
+        if not free:
+            return None
+        return sorted(free, key=lambda s: (abs(s.max_lev - cap), -s.max_lev, s.slot_no))[0]
 
     def select_preempting_slot(self, strat_key: str, price: float,
                                strict: bool = False, relaxed: bool = False) -> Optional[PhysicalSlot]:
@@ -1103,6 +1198,7 @@ class V14MultiSlotPortfolioEngine:
     def load_statistics(self):
         """Loads cumulative bot and per-strategy statistics from persistent storage."""
         self._saved_active_slots = {}
+        self._saved_long_bull = {}
         if not os.path.exists(self.stats_file):
             return
         try:
@@ -1117,6 +1213,7 @@ class V14MultiSlotPortfolioEngine:
                 self.daily_pnl_date = time.strftime("%Y-%m-%d", time.gmtime())
                 self.daily_realized_pnl = 0.0
             self._saved_active_slots = data.get("active_slots", {})
+            self._saved_long_bull = data.get("long_bull", {})
             strat_stats = data.get("strategies", {})
             for key, strat in self.strategy_pool.items():
                 if key in strat_stats:
@@ -1200,6 +1297,22 @@ class V14MultiSlotPortfolioEngine:
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
                 "active_slots_count": len(occupied_slots),
                 "active_slots": slots_data,
+                "long_bull": {
+                    "active": self.long_bull_active,
+                    "entry": self.long_bull_entry,
+                    "peak": self.long_bull_peak,
+                    "size": self.long_bull_size,
+                    "sl": self.long_bull_sl,
+                    "initial_sl": self.long_bull_initial_sl,
+                    "tp1": self.long_bull_tp1,
+                    "tp": self.long_bull_tp,
+                    "tp1_hit": self.long_bull_tp1_hit,
+                    "tp1_realized": self.long_bull_tp1_realized,
+                    "entry_time": self.long_bull_entry_time,
+                    "slot_no": self.long_bull_slot_no,
+                    "be_active": self.long_bull_be_active,
+                    "trail_active": self.long_bull_trail_active,
+                },
                 "strategy_selection": selection,
                 "strategies": strat_dict,
             }
@@ -1280,6 +1393,13 @@ class V14MultiSlotPortfolioEngine:
                 contracts = abs(float(active_pos.get("contracts", 0.0) or active_pos.get("size", 0.0)))
                 entry_price = float(active_pos.get("entryPrice", 0.0))
                 side = active_pos.get("side", "short")
+                if str(side).lower() == "long":
+                    if self._restore_long_bull(contracts, entry_price):
+                        await self.arm_long_exchange_stop()
+                        await self.rearm_exchange_master_stop_loss()
+                        return
+                    dash_logger.warning("Long position found without saved overlay state; not adopting it into a short slot.")
+                    return
                 dash_logger.info("**************************************************************************")
                 dash_logger.info(f"⚡ [STARTUP SYNC] Detected pre-existing open {side.upper()} position on Gate.io!")
                 dash_logger.info(f"   Position Size: {contracts:.2f} SOL | Average Entry: ${entry_price:.2f}")
@@ -1364,6 +1484,43 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.error(f"Error checking existing positions on startup: {e}")
 
+    def _restore_long_bull(self, contracts: float, entry_price: float) -> bool:
+        """Restore the long overlay from its own saved snapshot, not short slots."""
+        saved = getattr(self, "_saved_long_bull", {}) or {}
+        if not saved.get("active"):
+            return False
+        slot_no = saved.get("slot_no")
+        if slot_no not in self.slots:
+            return False
+        risk = float(saved.get("entry", entry_price)) - float(saved.get("initial_sl", 0.0))
+        if risk <= 0:
+            return False
+        self.long_bull_active = True
+        self.long_bull_entry = float(saved.get("entry", entry_price))
+        self.long_bull_peak = float(saved.get("peak", self.long_bull_entry))
+        self.long_bull_size = float(contracts)
+        self.long_bull_sl = float(saved.get("sl", self.long_bull_entry - risk))
+        self.long_bull_initial_sl = self.long_bull_entry - risk
+        self.long_bull_tp1 = float(saved.get("tp1", 0.0))
+        self.long_bull_tp = float(saved.get("tp", self.long_bull_entry + LONG_BULL_TP_R * risk))
+        self.long_bull_tp1_hit = bool(saved.get("tp1_hit", False))
+        self.long_bull_tp1_realized = float(saved.get("tp1_realized", 0.0))
+        self.long_bull_entry_time = float(saved.get("entry_time", time.time()))
+        self.long_bull_bars_held = 0
+        self.long_bull_regime_break_bars = 0
+        self.long_bull_strat = "LONG_BULL"
+        self.long_bull_slot_no = int(slot_no)
+        self.long_bull_be_active = bool(saved.get("be_active", False))
+        self.long_bull_trail_active = bool(saved.get("trail_active", False))
+        slot = self.slots[int(slot_no)]
+        slot.reserved_for = "LONG_ONLY"
+        slot.occupied = False
+        dash_logger.info(
+            f"   Restored [SLOT-{slot.slot_no:02d} | LONG_BULL] | Size: {self.long_bull_size:.2f} SOL | "
+            f"SL: ${self.long_bull_sl:.2f} | BE: {self.long_bull_be_active} | Trail: {self.long_bull_trail_active}"
+        )
+        return True
+
     async def update_account_balance(self):
         """Fetches total balance & free margin from Gate.io."""
         if self.dry_run:
@@ -1421,6 +1578,7 @@ class V14MultiSlotPortfolioEngine:
             tr_1d = pd.concat([df_1d["high"] - df_1d["low"], (df_1d["high"] - df_1d["close"].shift(1)).abs(), (df_1d["low"] - df_1d["close"].shift(1)).abs()], axis=1).max(axis=1)
             atr14_1d = tr_1d.rolling(14).mean()
             atr14_ma30_1d = atr14_1d.rolling(30).mean()
+            self.macro_atr_1d = float(atr14_1d.iloc[-1]) if not pd.isna(atr14_1d.iloc[-1]) else 0.0
             atr_breaker_ok = bool(atr14_1d.iloc[-1] <= 1.25 * atr14_ma30_1d.iloc[-1]) if len(atr14_1d) >= 30 and not pd.isna(atr14_ma30_1d.iloc[-1]) else True
             self.d1_valid = bool(df_1d["close"].iloc[-1] <= ema20_1d.iloc[-1] * 1.015 and ema20_slope_1d <= 0.05 and atr_breaker_ok)
 
@@ -1429,6 +1587,9 @@ class V14MultiSlotPortfolioEngine:
             ema50_4h = df_4h["close"].ewm(span=50, adjust=False).mean()
             ema20_slope_4h = float(ema20_4h.iloc[-1] - ema20_4h.iloc[-2]) if len(ema20_4h) >= 2 else 0.0
             self.h4_valid = bool(ema20_4h.iloc[-1] <= ema50_4h.iloc[-1] * 1.015 and ema20_slope_4h <= 0.02)
+            tr_4h = pd.concat([df_4h["high"] - df_4h["low"], (df_4h["high"] - df_4h["close"].shift(1)).abs(), (df_4h["low"] - df_4h["close"].shift(1)).abs()], axis=1).max(axis=1)
+            atr14_4h = tr_4h.rolling(14).mean()
+            self.macro_atr_4h = float(atr14_4h.iloc[-1]) if not pd.isna(atr14_4h.iloc[-1]) else 0.0
 
             # --- 1H STRUCTURE & VOLATILITY ---
             ema20_1h = df_1h["close"].ewm(span=20, adjust=False).mean()
@@ -1725,8 +1886,10 @@ class V14MultiSlotPortfolioEngine:
 
             if strat.proximity_pct > 90.0:
                 prox_str = f"{C_RED}⚠️ EXHAUST ({strat.proximity_pct:+.0f}%){C_RESET}"
-            elif strat.proximity_pct >= 0.0:
+            elif strat.proximity_pct >= 50.0:
                 prox_str = f"{C_GREEN}{C_BOLD}🔥 STRIKE ({strat.proximity_pct:+.0f}%){C_RESET}"
+            elif strat.proximity_pct >= 0.0:
+                prox_str = f"{C_CYAN}📈 {strat.proximity_pct:+.1f}% approaching{C_RESET}"
             else:
                 prox_str = f"{C_GRAY}⏳ {strat.proximity_pct:+.1f}% to Zone{C_RESET}"
 
@@ -2172,6 +2335,20 @@ class V14MultiSlotPortfolioEngine:
         slot.time_stop_min = strat.time_stop_min
         slot.trailing_start_r = strat.trailing_start_r
         slot.trailing_distance_r = strat.trailing_distance_r
+
+    def _configure_consensus_slot(self, slot: "PhysicalSlot") -> None:
+        """Apply broker-owned exits to a consensus fallback entry."""
+        slot.tp1_r = max(BROKER_CONSENSUS_TP1_R, 1e-9)
+        slot.tp2_r = max(BROKER_CONSENSUS_TP2_R, slot.tp1_r)
+        slot.be_r = BROKER_CONSENSUS_BE_R
+        slot.time_stop_min = BROKER_CONSENSUS_TIME_STOP_MIN
+        if (BROKER_CONSENSUS_TRAIL_START_R > 0 and
+                BROKER_CONSENSUS_TRAIL_DISTANCE_R > 0):
+            slot.trailing_start_r = BROKER_CONSENSUS_TRAIL_START_R
+            slot.trailing_distance_r = BROKER_CONSENSUS_TRAIL_DISTANCE_R
+        else:
+            slot.trailing_start_r = 0.0
+            slot.trailing_distance_r = 0.0
 
     def evaluate_and_route_signals(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame, df_15m: pd.DataFrame):
         """Multi-Timeframe Evaluation across 18 Pluggable Strategies & Sovereign Slot Dispatch."""
@@ -2721,13 +2898,86 @@ class V14MultiSlotPortfolioEngine:
         """Intrabar exit check for the fixed-1x long overlay."""
         if not ENABLE_LONG_BULL or not self.long_bull_active:
             return
+        self._ratchet_long_stop(price)
         elapsed_min = (time.time() - self.long_bull_entry_time) / 60.0
         if price <= self.long_bull_sl:
             self._close_long_bull(price, "LONG_SL")
+        elif (not self.long_bull_tp1_hit and self.long_bull_tp1 > 0
+              and price >= self.long_bull_tp1):
+            self._trim_long_bull_tp1(price)
+            if price >= self.long_bull_tp:
+                self._close_long_bull(price, "LONG_TP")
         elif price >= self.long_bull_tp:
             self._close_long_bull(price, "LONG_TP")
         elif elapsed_min >= LONG_BULL_TIME_STOP_MIN:
             self._close_long_bull(price, "LONG_TIME_STOP")
+
+    def _trim_long_bull_tp1(self, price: float) -> None:
+        """Realize the configured TP1 fraction and protect the runner at BE."""
+        if not self.long_bull_active or self.long_bull_tp1_hit:
+            return
+        trim_qty = round(self.long_bull_size * LONG_BULL_TP1_TRIM_PCT, 1)
+        remaining = round(self.long_bull_size - trim_qty, 1)
+        if trim_qty < 0.1 or remaining < 0.1:
+            self._close_long_bull(price, "LONG_TP1_FULL_CLEAN")
+            return
+        realized = (price - self.long_bull_entry) * trim_qty
+        self.long_bull_tp1_realized += realized
+        self.total_realized_pnl += realized
+        self.daily_realized_pnl += realized
+        if hasattr(self.exchange, "close_long"):
+            self.exchange.close_long(trim_qty, price, reason="LONG_TP1",
+                                     strategy="LONG_BULL")
+        elif not self.dry_run:
+            asyncio.create_task(self._submit_long_exit(trim_qty))
+        self.long_bull_size = remaining
+        self.long_bull_tp1_hit = True
+        self.long_bull_be_active = True
+        self.long_bull_sl = max(self.long_bull_sl, self.long_bull_entry)
+        self._rearm_long_stop_async()
+        dash_logger.info(
+            f"💰 [LONG TP1] Trimmed {trim_qty:.1f} SOL at ${price:.2f} | "
+            f"Realized ${realized:+.2f} | Runner {remaining:.1f} SOL stopped at BE."
+        )
+        self.save_statistics()
+
+    def _ratchet_long_stop(self, price: float) -> None:
+        """Move the long's protective stop to BE, then trail it upward.
+
+        R is measured against the original entry stop, not the ratcheted stop,
+        so BE and trailing thresholds stay stable for the life of the trade.
+        """
+        risk = self.long_bull_entry - self.long_bull_initial_sl
+        if risk <= 0:
+            return
+        self.long_bull_peak = max(getattr(self, "long_bull_peak", self.long_bull_entry), price)
+        if LONG_BULL_METHOD == "chandelier" and LONG_BULL_CHANDELIER_1H_ATR > 0:
+            chandelier = round(self.long_bull_peak - LONG_BULL_CHANDELIER_1H_ATR * self.macro_atr_1h, 2)
+            if chandelier > self.long_bull_sl:
+                self.long_bull_sl = chandelier
+                self.long_bull_trail_active = True
+                self._rearm_long_stop_async()
+        favorable_r = (price - self.long_bull_entry) / risk
+        new_stop = float(self.long_bull_sl)
+        if LONG_BULL_BE_R > 0 and not self.long_bull_be_active and favorable_r >= LONG_BULL_BE_R:
+            new_stop = max(new_stop, self.long_bull_entry + LONG_BULL_BE_LOCK_R * risk)
+            self.long_bull_be_active = True
+        if (LONG_BULL_TRAIL_START_R > 0 and LONG_BULL_TRAIL_DISTANCE_R > 0
+                and favorable_r >= LONG_BULL_TRAIL_START_R):
+            new_stop = max(new_stop, price - LONG_BULL_TRAIL_DISTANCE_R * risk)
+            self.long_bull_trail_active = True
+        new_stop = round(new_stop, 2)
+        if new_stop > self.long_bull_sl:
+            self.long_bull_sl = new_stop
+            self._rearm_long_stop_async()
+
+    def _rearm_long_stop_async(self) -> None:
+        if self.dry_run:
+            return
+        try:
+            asyncio.get_running_loop().create_task(self.arm_long_exchange_stop())
+        except RuntimeError:
+            pass
 
     def update_long_bull_regime(self, price: float) -> None:
         """Count confirmed regime-loss bars and exit without 1m whipsaw."""
@@ -2754,6 +3004,9 @@ class V14MultiSlotPortfolioEngine:
             self._maybe_replace_long(price, trigger)
             return
         if not self.bull_regime or not trigger:
+            return
+        if self.long_short_conflict("long"):
+            dash_logger.info("⏸️ [LONG HELD] Short slots are open; long and short cannot coexist.")
             return
         if ENABLE_LONG_BULL and not self.long_slot_is_free():
             dash_logger.info("⏸️ [LONG HELD] Dedicated 1x slot is occupied; long entries only use 1x.")
@@ -2782,12 +3035,19 @@ class V14MultiSlotPortfolioEngine:
                 )
                 return
             qty = min(qty, capped_qty)
-        sl_dist = max(0.60, LONG_BULL_SL_ATR * self.macro_atr_1h)
+        sl_dist = self._long_bull_sl_distance()
         self.long_bull_active = True
         self.long_bull_entry = float(price)
+        self.long_bull_peak = float(price)
         self.long_bull_size = qty
         self.long_bull_sl = round(price - sl_dist, 2)
-        self.long_bull_tp = round(price + (LONG_BULL_TP_R * sl_dist), 2)
+        self.long_bull_initial_sl = self.long_bull_sl
+        self.long_bull_tp1 = self._long_bull_tp1_price(price)
+        self.long_bull_tp = self._long_bull_tp_price(price, sl_dist)
+        self.long_bull_tp1_hit = False
+        self.long_bull_tp1_realized = 0.0
+        self.long_bull_be_active = False
+        self.long_bull_trail_active = False
         self.long_bull_entry_time = now
         self.long_bull_bars_held = 0
         self.long_bull_regime_break_bars = 0
@@ -2832,6 +3092,33 @@ class V14MultiSlotPortfolioEngine:
             score += 6.0
         return max(0.0, min(100.0, score))
 
+    def _long_bull_tp_price(self, price: float, sl_dist: float) -> float:
+        """Final long target: 1D ATR in ATR-base mode, else 1H-ATR or R."""
+        if (LONG_BULL_ATR_MODE == "atr_base" and LONG_BULL_TP_1D_ATR > 0
+                and getattr(self, "macro_atr_1d", 0.0) > 0):
+            return round(price + LONG_BULL_TP_1D_ATR * self.macro_atr_1d, 2)
+        if LONG_BULL_TP_ATR > 0:
+            return round(price + LONG_BULL_TP_ATR * self.macro_atr_1h, 2)
+        return round(price + LONG_BULL_TP_R * sl_dist, 2)
+
+    def _long_bull_sl_distance(self) -> float:
+        if LONG_BULL_METHOD == "structure":
+            atr_4h = getattr(self, "macro_atr_4h", 0.0) or self.macro_atr_1h
+            swing_low = float(getattr(self, "macro_low_4h", 0.0) or 0.0)
+            if swing_low > 0 and swing_low < self.current_price:
+                return max(0.60, self.current_price - swing_low + LONG_BULL_SWING_BUFFER_4H_ATR * atr_4h)
+        if (LONG_BULL_ATR_MODE == "atr_base" and LONG_BULL_SL_4H_ATR > 0
+                and getattr(self, "macro_atr_4h", 0.0) > 0):
+            return max(0.60, LONG_BULL_SL_4H_ATR * self.macro_atr_4h)
+        return max(0.60, LONG_BULL_SL_ATR * self.macro_atr_1h)
+
+    def _long_bull_tp1_price(self, price: float) -> float:
+        """First scale-out target, measured from entry with the 4H ATR."""
+        if (LONG_BULL_ATR_MODE == "atr_base" and LONG_BULL_TP1_4H_ATR > 0
+                and getattr(self, "macro_atr_4h", 0.0) > 0):
+            return round(price + LONG_BULL_TP1_4H_ATR * self.macro_atr_4h, 2)
+        return 0.0
+
     def _maybe_replace_long(self, price: float, trigger: bool) -> None:
         """Replace the long when a higher-conviction setup appears in the 1x slot."""
         if not LONG_CONVICTION_REPLACE or not self.long_bull_active:
@@ -2872,10 +3159,13 @@ class V14MultiSlotPortfolioEngine:
         except RuntimeError:
             self.long_stop_order_id = None
         qty = self.long_bull_size
-        pnl = (price - self.long_bull_entry) * qty
-        self.total_realized_pnl += pnl
+        runner_pnl = (price - self.long_bull_entry) * qty
+        trade_pnl = runner_pnl + self.long_bull_tp1_realized
+        # TP1 was booked when the partial filled; only the runner is new PnL.
+        self.total_realized_pnl += runner_pnl
+        self.daily_realized_pnl += runner_pnl
         self.total_closed_trades += 1
-        if pnl > 0:
+        if trade_pnl > 0:
             self.total_win_trades += 1
         if hasattr(self.exchange, "close_long"):
             self.exchange.close_long(qty, price, reason=reason, strategy="LONG_BULL")
@@ -2883,6 +3173,10 @@ class V14MultiSlotPortfolioEngine:
             asyncio.create_task(self._submit_long_exit(qty))
         self.long_bull_active = False
         self.long_bull_size = 0.0
+        self.long_bull_tp1_hit = False
+        self.long_bull_tp1_realized = 0.0
+        self.long_bull_be_active = False
+        self.long_bull_trail_active = False
         if self.long_bull_slot_no is not None and self.long_bull_slot_no in self.slots:
             self.slots[self.long_bull_slot_no].reset()
         self.long_bull_slot_no = None
@@ -2904,6 +3198,12 @@ class V14MultiSlotPortfolioEngine:
             return
 
         strat = self.strategy_pool[slot.active_strat_key]
+
+        if self.long_short_conflict("short"):
+            dash_logger.info(
+                f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
+                "Long overlay is open; long and short cannot coexist.")
+            return
 
         if strat.reduced:
             dash_logger.info(f"🛡️  [SCALE-IN BLOCKED: SLOT-{slot.slot_no:02d} | {strat.key}] Strategy in REDUCED 1x probe mode. Scale-in disallowed.")
@@ -2984,7 +3284,10 @@ class V14MultiSlotPortfolioEngine:
         await self.rearm_exchange_master_stop_loss()
         self.save_statistics()
 
-    async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float, lookback_high: float, is_strict: bool = False):
+    async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float,
+                                 lookback_high: float, is_strict: bool = False,
+                                 consensus_leverage: float = 0.0,
+                                 bypass_entry_filter: bool = False):
         """Leases physical slot to strategy, setting isolated position size by slot's budget & leverage."""
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
@@ -2992,6 +3295,15 @@ class V14MultiSlotPortfolioEngine:
 
         if slot.occupied or strat.in_position:
             return
+
+        if self.long_short_conflict("short"):
+            if not self.short_may_override_long(
+                    is_strict, consensus_leverage,
+                    bool(is_strict or getattr(self, "funnel_pass_strict", False))):
+                dash_logger.info(
+                    f"⏸️ [{strat_key}] Entry Blocked: long overlay is open; "
+                    "only a strict or consensus short may override it.")
+                return
 
         # 1. Strategy Disabled / Pause Check
         if not strat.enabled:
@@ -3027,7 +3339,7 @@ class V14MultiSlotPortfolioEngine:
             return
         if now - strat.last_exit_time < 900:
             return
-        if not self.short_entry_filter_ok(current_price):
+        if not bypass_entry_filter and not self.short_entry_filter_ok(current_price):
             dash_logger.info(
                 f"🚫 [{strat_key}] Entry Blocked: price ${current_price:.2f} is within "
                 f"{SHORT_MIN_VWAP_DIST_PCT:.2f}% of 24H VWAP ${self.rolling_vwap_24h:.2f}."
@@ -3055,7 +3367,11 @@ class V14MultiSlotPortfolioEngine:
         # If strategy is reduced: probe 1x only (never scale in)
         # Strict 4-4: stage 2 (full dedicated leverage)
         # Relaxed: stage 1 (1x probe)
-        if strat.reduced:
+        if consensus_leverage > 0:
+            effective_lev = min(float(consensus_leverage), slot.max_lev)
+            stage_num = 2
+            stage_name = f"Consensus Override ({effective_lev:.0f}x)"
+        elif strat.reduced:
             effective_lev = min(1.0, slot.max_lev)
             stage_num = 1
             stage_name = "Stage 1 (1x Reduced Risk Probe)"
@@ -3087,20 +3403,22 @@ class V14MultiSlotPortfolioEngine:
                          else self.affordable_margin(allocated_margin))
         target_notional = round(usable_margin * effective_lev, 2)
 
-        # Tier budget allocator. A tier owns the capacity of all its slots and
-        # may borrow lower-tier capacity. Concurrent same-tier signals split
-        # the full pool equally; higher tiers never lose budget to lower.
+        # Tier budget allocator. Each tier owns a fixed notional share, split
+        # equally across that tier's physical slots. Tiers never borrow from
+        # one another, so only the tier total varies with leverage.
         alloc_tier = self.tier_rank(slot)
-        if TIER_BUDGET_ENABLED:
-            tier_pool = min(self.tier_pool_notional(alloc_tier),
+        tier_pool = 0.0
+        if TIER_BUDGET_ENABLED and consensus_leverage <= 0:
+            tier_pool = min(self.tier_target_notional(alloc_tier),
                             max(0.0, self.portfolio_notional_limit() - self.long_entry_notional()))
-            same_count = self.tier_open_count(alloc_tier)
-            capacity_share = tier_pool / (same_count + 1)
-            if same_count > 0:
-                await self.rebalance_same_tier(alloc_tier, capacity_share, current_price)
             target_notional = round(
-                capacity_share * self.stage_notional_factor(slot, stage_num), 2
+                tier_pool * self.stage_notional_factor(slot, stage_num), 2
             )
+        if consensus_leverage > 0:
+            available = max(0.0, self.portfolio_notional_limit() -
+                            self.current_portfolio_notional(current_price))
+            target_notional = min(self.consensus_notional_budget(consensus_leverage),
+                                  available)
         target_qty = max(0.1, round(target_notional / (current_price + 1e-9), 1))
 
         if target_qty <= 0:
@@ -3149,35 +3467,21 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info(f"🛑 [PORTFOLIO RISK CAP] Insufficient risk budget for min 0.1 SOL order. Holding [{strat_key}].")
                 return
 
-        # Reclaim lower-tier notional only after the risk caps decide the final
-        # size. This avoids trimming profitable lower-tier positions more than
-        # the new signal actually needs.
-        if TIER_BUDGET_ENABLED and tier_pool > 0:
+        # Clamp to the slot's fixed tier share after the risk caps decide the
+        # final size. Never trim another slot or borrow another tier.
+        if TIER_BUDGET_ENABLED and consensus_leverage <= 0 and tier_pool > 0:
             target_notional = round(target_qty * current_price, 2)
             same_used_after = sum(self.slot_entry_notional(s)
                                   for s in self.slots.values()
                                   if s.occupied and self.tier_rank(s) == alloc_tier)
-            lower_used = sum(self.slot_entry_notional(s)
-                             for s in self.slots.values()
-                             if s.occupied and self.tier_rank(s) > alloc_tier)
-            available = max(0.0, tier_pool - same_used_after - lower_used)
-            needed = max(0.0, target_notional - available)
-            if needed > TIER_BUDGET_TOLERANCE_USD:
-                await self._reclaim_lower_tier_notional(alloc_tier, needed, current_price)
-                same_used_after = sum(self.slot_entry_notional(s)
-                                      for s in self.slots.values()
-                                      if s.occupied and self.tier_rank(s) == alloc_tier)
-                lower_used = sum(self.slot_entry_notional(s)
-                                 for s in self.slots.values()
-                                 if s.occupied and self.tier_rank(s) > alloc_tier)
-                available = max(0.0, tier_pool - same_used_after - lower_used)
-                if target_notional > available + TIER_BUDGET_TOLERANCE_USD:
-                    target_qty = max(0.1, np.floor(available / (current_price + 1e-9) * 10.0) / 10.0)
-                    dash_logger.info(
-                        f"🛡️  [TIER BUDGET] [{strat_key}] trimmed target to "
-                        f"{target_qty:.1f} SOL (${target_qty * current_price:,.2f}) "
-                        f"after lower-tier reclaim."
-                    )
+            available = max(0.0, self.tier_notional_capacity(alloc_tier) - same_used_after)
+            if target_notional > available + TIER_BUDGET_TOLERANCE_USD:
+                target_qty = max(0.1, np.floor(available / (current_price + 1e-9) * 10.0) / 10.0)
+                dash_logger.info(
+                    f"🛡️  [TIER BUDGET] [{strat_key}] trimmed target to "
+                    f"{target_qty:.1f} SOL (${target_qty * current_price:,.2f}) "
+                    f"to stay inside its {slot.max_lev:.0f}x tier allocation."
+                )
 
         if target_qty < MIN_ENTRY_QTY:
             dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: size {target_qty:.1f} SOL below MIN_ENTRY_QTY {MIN_ENTRY_QTY:.1f}.")
@@ -3249,6 +3553,14 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{slot.tp1_r}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************")
 
+        # Flatten the long only after every strategy and risk check has passed.
+        # A blocked short must never close a healthy long as a side effect.
+        if self.long_short_conflict("short"):
+            if not await self._release_long_for_short(
+                    current_price, strat_key,
+                    "CONSENSUS" if consensus_leverage > 0 else "STRICT"):
+                return
+
         order_id = f"paper-{int(now)}"
         if not self.dry_run:
             try:
@@ -3262,7 +3574,10 @@ class V14MultiSlotPortfolioEngine:
         # Occupy physical slot
         slot.occupied = True
         slot.active_strat_key = strat_key
-        self._configure_strategy_slot(slot, strat)
+        if consensus_leverage > 0:
+            self._configure_consensus_slot(slot)
+        else:
+            self._configure_strategy_slot(slot, strat)
         slot.entry_price = current_price
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist

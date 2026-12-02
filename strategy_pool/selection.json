@@ -4,6 +4,13 @@
     "CARTER_SQZ",
     "CVD_ACCEL_SNIPER",
     "PROP_VWAS",
-    "TAKER_DELTA_BURST"
+    "TAKER_DELTA_BURST",
+    "TREND_KST",
+    "MOM_PPO",
+    "OBI_ROUND_1",
+    "ELDER_RAY",
+    "VOL_SPIKE_FADE",
+    "DONCHIAN_FAIL",
+    "CYCLE_DPO"
   ]
 }

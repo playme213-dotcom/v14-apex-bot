@@ -229,6 +229,96 @@ only plugins in `--strategy-dir`. It uses the `sim/` replay market and reuses a
 full-CSV feature cache (`--cache`, optional `--build-cache`) so one-year tests
 remain fast. Summaries go to `sim/results/offline_summary_<run-id>.json`.
 
+#### Long ATR overlay (offline default)
+
+The offline engine defaults to a two-stage long overlay:
+- Initial stop: `1.5 x 4H ATR`.
+- TP1: `2.2 x 4H ATR`, trimming `33%` and moving the runner's stop to breakeven.
+- Final target: `1.0 x 1D ATR`.
+- Entry filter: `06:00-12:00 UTC`, 1H ADX `>= 20`.
+- BE/trailing: `1.0R` BE, `1.5R` trail start, `0.75R` trail distance.
+
+Full-year Vultr 16-strategy result (`consensus_vultr16_filtered_v3`):
+**+146.42%**, 1,227 trades, 70.50% win rate, PF **1.862**, max drawdown
+**30.37%**. The prior baseline (`vultr16_fixed`) was +142.96%, PF 1.843, max
+drawdown 30.19%.
+
+Directional attribution for the same run:
+
+| Side | Return | Unique trades | Win rate | Profit factor |
+|---|---:|---:|---:|---:|
+| Long overlay | +29.53% | 32 | 61.11% | 3.571 |
+| Short book | +183.23% | 447 | 70.78% | 1.779 |
+
+The run also confirmed long/short exclusivity: 4,172 short signals were held
+while a long was open, and 400 shorts legitimately overrode a long through the
+strict/consensus path. Consensus fallback entries were not needed in this run.
+
+```bash
+python3 slot_engine_offline_testing.py --strategy-dir testing_strategies \
+  --start-index 15000 --consensus-override \
+  --run-id consensus_vultr16_filtered_v3 --quiet
+```
+
+The replay validates cache length/timestamps, rejects malformed or non-finite
+plugin vectors, and writes separate long/short metrics to the summary. See
+`STRATEGY_RULES.md` for the failure handling and exclusivity rules.
+
+The same profile is promoted to `live/slot_engine.py` in v14.9.0. The final
+11-strategy full-year replay (`live11_promotion_v1`) produced **+147.77%**,
+1,714 closed trades, **73.40%** win rate, PF **1.578**, and max drawdown
+**29.35%**. Compared with the 16-strategy reference run, return, win rate, and
+drawdown improved while profit factor declined, so the smaller pool is the
+intentional release tradeoff.
+
+The promoted selection is:
+
+`CARTER_SQZ`, `CVD_ACCEL_SNIPER`, `PROP_VWAS`, `TAKER_DELTA_BURST`,
+`TREND_KST`, `MOM_PPO`, `OBI_ROUND_1`, `ELDER_RAY`, `VOL_SPIKE_FADE`,
+`DONCHIAN_FAIL`, and `CYCLE_DPO`.
+
+The launcher now synchronizes every `live/*.py` module for Git, direct-HTTP,
+and staged updates, and HTTP releases include both catalog files. This keeps
+the live strategy overlay and measured `Freq` column from drifting behind the
+remote catalog.
+
+#### Mandatory single-strategy timeframe matrix
+
+Every candidate strategy must be tested against **every supported strategy
+timeframe, one timeframe per run**, in this order:
+
+`15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`.
+
+- Run only one strategy and one timeframe per replay. Do not combine a
+  multi-timeframe sweep into a single portfolio result.
+- Use a unique `--run-id` containing both the strategy key and timeframe, for
+  example `single_supertrend_15m`.
+- Compare the seven runs on return, closed trades, win rate, profit factor, and
+  maximum drawdown. A strategy's production `META.timeframe` is the best
+  validated timeframe, not a repository-wide fixed interval.
+- Keep each run's `offline_summary_<run-id>.json` until the matrix is reviewed.
+  Re-run the full matrix after changing signal math, exit geometry, or the
+  replay feature cache.
+- Runs using `--strategy-timeframe` are written to
+  `sim/results/TF_base_test/`, keeping the full matrix separate from regular
+  portfolio results.
+- Generate the ranked table, including the `1y-Return%` column, with:
+
+  ```bash
+  python3 sim/tf_matrix_report.py --result-dir sim/results/TF_base_test
+  ```
+
+Example for one strategy:
+
+```bash
+for tf in 15m 30m 1h 2h 4h 6h 12h; do
+  python3 slot_engine_offline_testing.py \
+    --strategy-dir testing_strategies_single \
+    --strategy ST_REVERSAL --strategy-timeframe "$tf" \
+    --start-index 15000 --run-id "single_supertrend_${tf}" --quiet
+done
+```
+
 - **Host IP:** `45.76.202.148`
 - **Location:** Vultr Cloud (Ubuntu 24.04 LTS / Linux 6.8 kernel)
 - **Directory:** `/root/v14-bot`

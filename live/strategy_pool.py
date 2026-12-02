@@ -220,6 +220,7 @@ def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
     if trades is None:
         trades = validation.get("isolated_trades")
     return {
+        "timeframe": getattr(meta, "timeframe", entry.get("timeframe", "?")),
         "win_rate": None if win_rate is None else float(win_rate),
         "drawdown": None if drawdown is None else float(drawdown),
         "tp1_r": None if tp1_r is None else float(tp1_r),

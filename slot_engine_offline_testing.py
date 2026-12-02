@@ -47,8 +47,10 @@ DEFAULT_STRATEGY_DIR = ROOT / "testing_strategies"
 DEFAULT_CSV = ROOT / "SOL_USDT_1m_1year.csv"
 DEFAULT_CACHE = ROOT / "sim" / "cache" / "offline_testing_features.npz"
 OUT_DIR = ROOT / "sim" / "results"
+TF_RESULTS_DIR = OUT_DIR / "TF_base_test"
 LOG_DIR = ROOT / "sim" / "logs"
 STATE_DIR = ROOT / "sim" / "state"
+SWEEP_TIMEFRAMES = ("15m", "30m", "1h", "2h", "4h", "6h", "12h")
 
 OFFLINE_DEFAULTS = {
     "MAX_TRADE_RISK_PCT": "1.75",
@@ -100,6 +102,7 @@ def _plugin_profile(meta: StrategyMeta, profile_cls):
         win_rate=meta.win_rate,
         max_dd=meta.max_dd,
         domain=meta.description,
+        timeframe=meta.timeframe,
     )
     profile.sl_atr_cap = meta.sl_atr_mult
     profile.time_stop_min = _env_float("SLOT_TIME_STOP_MIN", meta.time_stop_min)
@@ -108,11 +111,50 @@ def _plugin_profile(meta: StrategyMeta, profile_cls):
     return profile
 
 
+def _occupied_short_slots(engine) -> int:
+    """Count occupied short slots, never the total pool capacity."""
+    return sum(1 for slot in engine.short_slots() if slot.occupied)
+
+
+def normalise_plugin_vectors(key: str, vectors: Mapping, bars: Optional[int]) -> dict:
+    """Validate one plugin's vectorized output before it reaches the engine."""
+    if not isinstance(vectors, Mapping):
+        raise ValueError(f"plugin {key} vectorize() must return a mapping")
+    missing = [name for name in ("trigger", "proximity") if name not in vectors]
+    if missing:
+        raise ValueError(f"plugin {key} vectorize() is missing {', '.join(missing)}")
+    trigger = np.asarray(vectors["trigger"])
+    proximity = np.asarray(vectors["proximity"], dtype=float)
+    if trigger.ndim != 1 or proximity.ndim != 1:
+        raise ValueError(f"plugin {key} vectors must be one-dimensional")
+    if len(trigger) != len(proximity):
+        raise ValueError(
+            f"plugin {key} trigger/proximity lengths differ "
+            f"({len(trigger):,} vs {len(proximity):,})")
+    if bars is not None and (len(trigger) != bars or len(proximity) != bars):
+        raise ValueError(
+            f"plugin {key} vectors are not aligned to {bars:,} market bars "
+            f"(trigger={len(trigger):,}, proximity={len(proximity):,})")
+    bad = np.flatnonzero(~np.isfinite(proximity))
+    if len(bad):
+        finite = np.flatnonzero(np.isfinite(proximity))
+        warmup_end = int(finite[0]) if len(finite) else len(proximity)
+        if len(finite) and np.all(bad < warmup_end):
+            trigger[:warmup_end] = False
+            proximity[:warmup_end] = -100.0
+            bad = np.array([], dtype=np.int64)
+    if len(bad):
+        raise ValueError(
+            f"plugin {key} proximity contains NaN/Inf at bar {int(bad[0])}")
+    return {"trigger": trigger.astype(bool), "proximity": proximity}
+
+
 class OfflineSlotEngine:
     """Small adapter that gives the base engine a testing-only plugin pool."""
 
     @staticmethod
-    def build(base_cls, plugin_dir: Path, enabled: Optional[Iterable[str]] = None):
+    def build(base_cls, plugin_dir: Path, enabled: Optional[Iterable[str]] = None,
+              timeframe_override: Optional[str] = None):
         plugins = discover_strategies(plugin_dir)
         if not plugins:
             raise RuntimeError(f"no strategy plugins found in {plugin_dir}")
@@ -120,6 +162,10 @@ class OfflineSlotEngine:
         missing = selected - set(plugins)
         if missing:
             raise RuntimeError(f"strategies not found in {plugin_dir}: {', '.join(sorted(missing))}")
+        if timeframe_override:
+            from dataclasses import replace
+            for key, plugin in list(plugins.items()):
+                plugin.META = replace(plugin.META, timeframe=timeframe_override)
 
         class Engine(base_cls):
             def __init__(self):
@@ -148,13 +194,19 @@ class OfflineSlotEngine:
 
             def vector_cache(self, df_1m: pd.DataFrame,
                              shared_cache: Optional[Mapping] = None) -> dict:
+                # ``shared_vectors`` consults ``_plugin_cache`` first. Reuse the
+                # cache loaded by the runner instead of rebuilding one per
+                # plugin, which otherwise dominates every replay's runtime.
+                shared_cache = dict(shared_cache or {})
+                shared_cache.setdefault("_plugin_cache", shared_cache)
                 output = {}
                 for key, plugin in self._enabled_plugins():
-                    vectors = plugin.vectorize(df_1m, shared_cache=shared_cache)
-                    output[key] = {
-                        "trigger": np.asarray(vectors["trigger"], dtype=bool),
-                        "proximity": np.asarray(vectors["proximity"], dtype=float),
-                    }
+                    try:
+                        vectors = plugin.vectorize(df_1m, shared_cache=shared_cache)
+                        bars = len(df_1m) if df_1m is not None else None
+                        output[key] = normalise_plugin_vectors(key, vectors, bars)
+                    except Exception as exc:
+                        raise ValueError(f"invalid vectors from plugin {key}: {exc}") from exc
                 return output
 
         return Engine
@@ -171,14 +223,54 @@ def load_csv(path: Path) -> pd.DataFrame:
 
 def ensure_cache(csv_path: Path, cache_path: Path, rebuild: bool, df: pd.DataFrame) -> dict:
     if cache_path.exists() and not rebuild:
-        return load_cache(str(cache_path))
+        cache = load_cache(str(cache_path))
+        validate_cache(cache, df, csv_path)
+        return cache
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"[cache] building from {len(df):,} bars ...", flush=True)
     started = time.time()
     cache = build_feature_cache(df)
+    validate_cache(cache, df, csv_path)
     save_cache(cache, str(cache_path))
     print(f"[cache] saved {cache_path} in {time.time() - started:.1f}s", flush=True)
     return cache
+
+
+def validate_cache(cache: Mapping, df: pd.DataFrame, csv_path: Path) -> None:
+    """Fail fast when a reusable cache is stale or malformed.
+
+    A cache built from a different CSV length otherwise replays silently with
+    shifted indicators. The user must opt in to ``--build-cache`` after changing
+    the market file.
+    """
+    expected = len(df)
+    required = ("close", "vwap24", "atr", "macro_pass", "lookback_high",
+                "funnel_strict", "funnel_relaxed")
+    missing = [name for name in required if name not in cache]
+    if missing:
+        raise SystemExit(
+            f"feature cache is missing {', '.join(missing)}; rebuild with --build-cache")
+    malformed = []
+    for name, value in cache.items():
+        if isinstance(value, dict):
+            malformed.extend(
+                f"{name}.{key} ({len(array)} bars)"
+                for key, array in value.items() if len(array) != expected
+            )
+        else:
+            arr = np.asarray(value)
+            if arr.ndim > 0 and len(arr) != expected:
+                malformed.append(f"{name} ({len(arr)} bars)")
+    if malformed:
+        raise SystemExit(
+            f"feature cache does not match {csv_path.name} ({expected:,} bars): "
+            f"{', '.join(malformed[:5])}; rebuild with --build-cache")
+    cache_ts = cache.get("ts")
+    if cache_ts is not None and not np.array_equal(
+            np.asarray(cache_ts, dtype=np.int64),
+            df["timestamp"].to_numpy(dtype=np.int64)):
+        raise SystemExit(
+            f"feature cache timestamps do not match {csv_path.name}; rebuild with --build-cache")
 
 
 def _sync_engine_state(engine, exchange) -> None:
@@ -190,6 +282,32 @@ def _sync_engine_state(engine, exchange) -> None:
     if getattr(engine, "long_bull_active", False):
         used_margin += engine.long_bull_size * engine.long_bull_entry / engine.base_leverage
     engine.free_margin = max(0.0, engine.account_equity - used_margin)
+
+
+def _direction_trade_stats(exits: pd.DataFrame, direction: str,
+                           start_equity: float) -> dict:
+    """Return return and quality metrics for one direction's exit fills."""
+    if exits.empty:
+        subset = exits
+    elif direction == "long":
+        subset = exits[exits["strategy"] == "LONG_BULL"]
+    else:
+        subset = exits[exits["strategy"] != "LONG_BULL"]
+    pnl = subset["pnl"] if not subset.empty else pd.Series(dtype=float)
+    wins = int((pnl > 0).sum()) if not subset.empty else 0
+    losses = abs(float(pnl[pnl <= 0].sum())) if not subset.empty else 0.0
+    gross = float(pnl.sum()) if not subset.empty else 0.0
+    return {
+        "direction": direction,
+        "return_pct": round(gross / max(float(start_equity), 1e-9) * 100.0, 2),
+        "gross_pnl": round(gross, 4),
+        "exit_fills": int(len(subset)),
+        "unique_trades": int(subset["trade_id"].nunique()) if not subset.empty else 0,
+        "wins": wins,
+        "win_rate_pct": round(wins / len(subset) * 100.0, 2) if len(subset) else 0.0,
+        "profit_factor": round(float(pnl[pnl > 0].sum() / losses), 3)
+        if losses else None,
+    }
 
 
 async def replay(args) -> dict:
@@ -204,12 +322,13 @@ async def replay(args) -> dict:
     if stop <= start:
         raise SystemExit("replay range is empty; check --start-index/--end-index/--max-bars")
 
-    for directory in (OUT_DIR, LOG_DIR, STATE_DIR):
+    result_dir = TF_RESULTS_DIR if args.strategy_timeframe else OUT_DIR
+    for directory in (result_dir, LOG_DIR, STATE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or f"offline_{int(time.time())}"
     stats_file = STATE_DIR / f"offline_stats_{run_id}.json"
-    events_file = OUT_DIR / f"offline_events_{run_id}.jsonl"
-    summary_file = OUT_DIR / f"offline_summary_{run_id}.json"
+    events_file = result_dir / f"offline_events_{run_id}.jsonl"
+    summary_file = result_dir / f"offline_summary_{run_id}.json"
     for path in (stats_file, events_file):
         if path.exists():
             path.unlink()
@@ -220,7 +339,8 @@ async def replay(args) -> dict:
     module = load_base_engine(clock, stats_file)
     import logging
     module.dash_logger.setLevel(logging.CRITICAL)
-    Engine = OfflineSlotEngine.build(module.V14MultiSlotPortfolioEngine, strategy_dir, args.strategy)
+    Engine = OfflineSlotEngine.build(module.V14MultiSlotPortfolioEngine, strategy_dir,
+                                     args.strategy, args.strategy_timeframe)
     exchange = SimulatedExchange(df, clock, fee=args.fee, start_equity=args.equity,
                                  event_log=events_file, market=market,
                                  slippage_bps=args.slippage_bps,
@@ -262,10 +382,16 @@ async def replay(args) -> dict:
 
     engine.close_slot = close_slot_logged
 
-    plugin_vectors = engine.vector_cache(df, shared_cache=cache)
+    try:
+        plugin_vectors = engine.vector_cache(df, shared_cache=cache)
+    except Exception as exc:
+        raise SystemExit(str(exc)) from exc
     cache_close = cache["close"]
     cache_vwap = cache["vwap24"]
     cache_atr = cache["atr"]
+    cache_atr_4h = cache.get("h4_atr")
+    cache_atr_1d = cache.get("d1_atr")
+    cache_low_4h = cache.get("h4_low_20")
     cache_adx = cache.get("adx")
     cache_macro = cache["macro_pass"]
     cache_short_ok = cache.get("short_entry_ok")
@@ -279,12 +405,8 @@ async def replay(args) -> dict:
     prox = {}
     trig = {}
     for key, vectors in plugin_vectors.items():
-        trigger_arr = vectors["trigger"]
-        proximity_arr = vectors["proximity"]
-        if len(trigger_arr) != len(df) or len(proximity_arr) != len(df):
-            raise SystemExit(f"plugin {key} vectors are not aligned to the market")
-        trig[key] = trigger_arr
-        prox[key] = proximity_arr
+        trig[key] = vectors["trigger"]
+        prox[key] = vectors["proximity"]
 
     cache_ts = cache.get("ts")
     long_session_ok = np.ones(len(cache_close), dtype=bool)
@@ -297,9 +419,14 @@ async def replay(args) -> dict:
     peak_equity = float(args.equity)
     max_dd = 0.0
     entries_seen = 0
+    consensus_entries = 0
     dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
     blocked_counts = {"macro": 0, "prox": 0, "pacing": 0, "cooldown": 0,
-                      "no_slot": 0, "risk": 0, "vwap": 0, "preempted": 0}
+                      "no_slot": 0, "risk": 0, "vwap": 0, "preempted": 0,
+                      "consensus_signal": 0, "consensus_unfiltered": 0,
+                      "no_consensus_slot": 0, "long_open_blocks_short": 0,
+                      "short_open_blocks_long": 0, "long_overridden_by_short": 0,
+                      "invalid_proximity": 0}
     t0 = time.time()
 
     for i in range(start, stop + 1):
@@ -323,6 +450,12 @@ async def replay(args) -> dict:
         _sync_engine_state(engine, exchange)
         engine.record_notional_peak(close_px)
         engine.macro_atr_1h = float(cache_atr[i])
+        if cache_atr_4h is not None:
+            engine.macro_atr_4h = float(cache_atr_4h[i])
+        if cache_atr_1d is not None:
+            engine.macro_atr_1d = float(cache_atr_1d[i])
+        if cache_low_4h is not None:
+            engine.macro_low_4h = float(cache_low_4h[i])
         if cache_adx is not None:
             engine.macro_adx_1h = float(cache_adx[i])
         engine.rolling_vwap_24h = float(cache_vwap[i])
@@ -332,24 +465,65 @@ async def replay(args) -> dict:
             engine.atr_ratio = float(cache["atr_ratio"][i])
 
         if args.enable_long_bull:
-            engine.update_long_bull_regime(close_px)
             long_ok = (bool(cache_long_trigger[i]) and bool(long_session_ok[i]) and
                        (cache_adx is None or float(cache_adx[i]) >= args.long_min_adx) and
                        (cache_long_ok is None or bool(cache_long_ok[i])))
-            engine._manage_long_bull(close_px, long_ok)
+            if engine.long_short_conflict("long"):
+                if long_ok:
+                    blocked_counts["short_open_blocks_long"] += 1
+            else:
+                engine.update_long_bull_regime(close_px)
+                engine._manage_long_bull(close_px, long_ok)
 
         short_regime_ok = bool(cache_macro[i]) and (
             cache_short_ok is None or bool(cache_short_ok[i])
         )
-        if not short_regime_ok:
+        enabled_short_keys = [
+            key for key, profile in engine.strategy_pool.items()
+            if profile.enabled and engine.is_short_strategy(key)
+        ] if hasattr(engine, "is_short_strategy") else [
+            key for key, profile in engine.strategy_pool.items() if profile.enabled
+        ]
+        raw_candidates = [
+            key for key, arr in trig.items()
+            if bool(arr[i]) and engine.strategy_pool[key].enabled
+            and not engine.strategy_pool[key].in_position
+            and 0.0 <= float(prox[key][i]) <= 90.0
+        ]
+        strict = bool(funnel_strict[i])
+        relaxed = bool(funnel_relaxed[i])
+        entry_filter_ok = engine.short_entry_filter_ok(close_px)
+        consensus_keys, consensus_lev, consensus_votes, consensus_total = (
+            engine.consensus_dispatch_candidates(
+                raw_candidates, {key: float(arr[i]) for key, arr in prox.items()},
+                enabled_short_keys,
+            )
+        )
+        consensus_blocked = engine.consensus_requires_entry_block(
+            entry_filter_ok, strict or relaxed, args.block_relaxed, strict)
+        if consensus_lev > 0 and not consensus_blocked:
+            blocked_counts["consensus_unfiltered"] += 1
+            consensus_keys = []
+            # A consensus that the normal path did not need must not grant the
+            # macro bypass either. Treat it as if no override was available.
+            consensus_lev = 0.0
+        elif consensus_lev > 0:
+            blocked_counts["consensus_signal"] += 1
+        long_blocks_short = False
+        if engine.long_short_conflict("short") and (raw_candidates or consensus_keys):
+            if strict or consensus_lev > 0:
+                blocked_counts["long_overridden_by_short"] += 1
+            else:
+                long_blocks_short = True
+                blocked_counts["long_open_blocks_short"] += 1
+        if not short_regime_ok and consensus_lev <= 0:
             blocked_counts["macro"] += 1
         else:
+            prox_now = {key: float(arr[i]) for key, arr in prox.items()}
             engine.macro_pass = True
-            strict = bool(funnel_strict[i])
-            relaxed = bool(funnel_relaxed[i])
-            for key, arr in prox.items():
+            for key, value in prox_now.items():
                 if key in engine.strategy_pool:
-                    engine.strategy_pool[key].proximity_pct = float(arr[i])
+                    engine.strategy_pool[key].proximity_pct = value
 
             for slot in engine.slots.values():
                 if slot.occupied and slot.scale_stage == 1 and slot.active_strat_key:
@@ -357,7 +531,7 @@ async def replay(args) -> dict:
                     if strict and 50.0 <= p <= 90.0:
                         await engine.scale_in_slot(slot.slot_no, close_px, float(lookback[i]))
 
-            if not (strict or relaxed):
+            if not (strict or relaxed) and consensus_lev <= 0:
                 blocked_counts["prox"] += 1
 
             candidates = []
@@ -369,10 +543,13 @@ async def replay(args) -> dict:
                     continue
                 if args.block_relaxed and not strict:
                     continue
-                if not engine.short_entry_filter_ok(close_px):
+                if not entry_filter_ok:
                     blocked_counts["vwap"] += 1
                     continue
-                p = float(prox[key][i])
+                p = prox_now[key]
+                if not np.isfinite(p):
+                    blocked_counts["invalid_proximity"] += 1
+                    continue
                 if p > 90.0 or p < 0.0:
                     continue
                 if clock.time() - strat.last_exit_time < 900:
@@ -382,12 +559,48 @@ async def replay(args) -> dict:
                     continue
                 candidates.append(key)
 
-            occupied_count = len(engine.short_slots())
+            occupied_count = _occupied_short_slots(engine)
             last_any_entry = max(
                 [s.entry_time for s in engine.slots.values()
                  if s.occupied and not engine.is_long_slot(s)] or [0.0]
             )
             paced = (clock.time() - last_any_entry) < 10.0
+
+            if consensus_keys:
+                if long_blocks_short:
+                    consensus_keys = []
+            if consensus_keys:
+                consensus_keys.sort(key=lambda k: engine.strategy_pool[k].weight, reverse=True)
+                for key in consensus_keys:
+                    strat = engine.strategy_pool[key]
+                    if clock.time() - strat.last_exit_time < 900:
+                        continue
+                    if not engine.has_free_short_slot():
+                        break
+                    target = engine.select_consensus_slot(consensus_lev)
+                    if target is None:
+                        blocked_counts["no_consensus_slot"] += 1
+                        break
+                    before = _occupied_short_slots(engine)
+                    exchange.pending_entry_strategy = key
+                    exchange.pending_entry_time = clock.time()
+                    try:
+                        await engine.allocate_and_enter(
+                            target.slot_no, key, close_px, float(lookback[i]),
+                            is_strict=strict, consensus_leverage=consensus_lev,
+                            bypass_entry_filter=True,
+                        )
+                    finally:
+                        exchange.pending_entry_strategy = None
+                        exchange.pending_entry_time = None
+                    if _occupied_short_slots(engine) > before:
+                        dispatch_counts[key] += 1
+                        entries_seen += 1
+                        consensus_entries += 1
+                        break
+                    blocked_counts["risk"] += 1
+                # Consensus entries are the only candidates when they exist.
+                candidates = []
 
             if occupied_count >= len(engine.short_slots()):
                 for key in candidates:
@@ -419,7 +632,10 @@ async def replay(args) -> dict:
                         if not engine.short_entry_filter_ok(close_px):
                             blocked_counts["vwap"] += 1
                             continue
-                        p = float(prox[key][i])
+                        p = prox_now[key]
+                        if not np.isfinite(p):
+                            blocked_counts["invalid_proximity"] += 1
+                            continue
                         if p > 90.0 or p < 0.0:
                             continue
                         if not engine.has_free_short_slot():
@@ -435,17 +651,17 @@ async def replay(args) -> dict:
                         if target is None:
                             blocked_counts["no_slot"] += 1
                             continue
-                        before = len(engine.short_slots())
+                        before = _occupied_short_slots(engine)
                         exchange.pending_entry_strategy = key
                         exchange.pending_entry_time = clock.time()
                         try:
                             await engine.allocate_and_enter(
                                 target.slot_no, key, close_px, float(lookback[i]),
-                                is_strict=strict)
+                            is_strict=strict)
                         finally:
                             exchange.pending_entry_strategy = None
                             exchange.pending_entry_time = None
-                        if len(engine.short_slots()) > before:
+                        if _occupied_short_slots(engine) > before:
                             dispatch_counts[key] += 1
                             entries_seen += 1
                             paced = True
@@ -488,6 +704,26 @@ async def replay(args) -> dict:
         "engine": str(BASE_ENGINE),
         "strategy_dir": str(strategy_dir),
         "strategies": sorted(engine.plugin_strategies),
+        "enabled_strategies": sorted(
+            key for key, profile in engine.strategy_pool.items() if profile.enabled
+        ),
+        "strategy_timeframes": {
+            key: getattr(plugin.META, "timeframe", "?")
+            for key, plugin in sorted(engine.plugin_strategies.items())
+        },
+        "long_overlay": {
+            "enabled": bool(args.enable_long_bull),
+            "atr_mode": getattr(module, "LONG_BULL_ATR_MODE", "legacy"),
+            "method": getattr(module, "LONG_BULL_METHOD", "atr_base"),
+            "sl_4h_atr": getattr(module, "LONG_BULL_SL_4H_ATR", 0.0),
+            "tp1_4h_atr": getattr(module, "LONG_BULL_TP1_4H_ATR", 0.0),
+            "tp_1d_atr": getattr(module, "LONG_BULL_TP_1D_ATR", 0.0),
+            "tp1_trim_pct": getattr(module, "LONG_BULL_TP1_TRIM_PCT", 0.0),
+            "budget_pct": getattr(module, "LONG_BULL_BUDGET_PCT", 0.0),
+            "be_r": getattr(module, "LONG_BULL_BE_R", 0.0),
+            "trail_start_r": getattr(module, "LONG_BULL_TRAIL_START_R", 0.0),
+            "trail_distance_r": getattr(module, "LONG_BULL_TRAIL_DISTANCE_R", 0.0),
+        },
         "csv": str(csv_path),
         "cache": str(cache_path),
         "run_id": run_id,
@@ -503,10 +739,13 @@ async def replay(args) -> dict:
         "wins": wins,
         "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 2),
         "gross_pnl": round(gross, 4),
+        "long": _direction_trade_stats(exits, "long", args.equity),
+        "short": _direction_trade_stats(exits, "short", args.equity),
         "profit_factor": round(float(exits[exits["pnl"] > 0]["pnl"].sum() / losses), 3)
         if losses else None,
         "max_drawdown_pct": round(max_dd, 2),
         "entry_fills": int(entries_seen),
+        "consensus_entries": int(consensus_entries),
         "entries_by_strategy": dispatch_counts,
         "blocked_checks": blocked_counts,
         "fees_paid": round(float(exchange.fees_paid), 2),
@@ -525,6 +764,8 @@ def main() -> None:
                     help="folder containing test strategy plugins")
     ap.add_argument("--strategy", action="append", default=[],
                     help="only run this strategy key; repeat for multiple")
+    ap.add_argument("--strategy-timeframe", choices=SWEEP_TIMEFRAMES, default=None,
+                    help="override the plugin's locked timeframe for a TF sweep")
     ap.add_argument("--csv", default=str(DEFAULT_CSV))
     ap.add_argument("--cache", default=str(DEFAULT_CACHE))
     ap.add_argument("--build-cache", action="store_true",
@@ -539,14 +780,56 @@ def main() -> None:
     ap.add_argument("--speed", type=float, default=0.0)
     ap.add_argument("--enable-long-bull", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--block-relaxed", action="store_true")
+    ap.add_argument("--consensus-override", action="store_true",
+                    help="allow filtered entries when >=50%% (1x) or >=75%% (2x) of enabled signals agree")
+    ap.add_argument("--consensus-min-votes", type=int, default=2)
+    ap.add_argument("--consensus-1x-pct", type=float, default=50.0)
+    ap.add_argument("--consensus-2x-pct", type=float, default=75.0)
     ap.add_argument("--long-session-start", type=int, default=6)
     ap.add_argument("--long-session-end", type=int, default=12)
-    ap.add_argument("--long-min-adx", type=float, default=25.0)
+    ap.add_argument("--long-min-adx", type=float, default=20.0)
+    ap.add_argument("--long-budget-pct", type=float, default=1.0)
+    ap.add_argument("--long-atr-mode", default="atr_base", choices=("legacy", "atr_base"))
+    ap.add_argument("--long-method", default="atr_base",
+                    choices=("atr_base", "structure", "chandelier"))
+    ap.add_argument("--long-sl-4h-atr", type=float, default=1.5)
+    ap.add_argument("--long-tp1-4h-atr", type=float, default=2.2)
+    ap.add_argument("--long-tp-1d-atr", type=float, default=1.0)
+    ap.add_argument("--long-tp1-trim-pct", type=float, default=0.33)
+    ap.add_argument("--long-swing-buffer-4h-atr", type=float, default=0.25)
+    ap.add_argument("--long-chandelier-1h-atr", type=float, default=3.0)
+    ap.add_argument("--long-be-r", type=float, default=1.0)
+    ap.add_argument("--long-trail-start-r", type=float, default=1.5)
+    ap.add_argument("--long-trail-distance-r", type=float, default=0.75)
+    ap.add_argument("--long-regime-confirm-bars", type=int, default=30)
+    ap.add_argument("--long-min-hold-min", type=float, default=120.0)
+    ap.add_argument("--long-time-stop-min", type=float, default=720.0)
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
+    if args.strategy_timeframe:
+        os.environ["STRATEGY_TIMEFRAME_OVERRIDE"] = args.strategy_timeframe
     os.environ["ENABLE_LONG_BULL"] = "true" if args.enable_long_bull else "false"
     os.environ["BLOCK_RELAXED_ENTRIES"] = "true" if args.block_relaxed else "false"
+    os.environ["BROKER_CONSENSUS_ENABLED"] = "true" if args.consensus_override else "false"
+    os.environ["BROKER_CONSENSUS_MIN_VOTES"] = str(args.consensus_min_votes)
+    os.environ["BROKER_CONSENSUS_1X_PCT"] = str(args.consensus_1x_pct)
+    os.environ["BROKER_CONSENSUS_2X_PCT"] = str(args.consensus_2x_pct)
+    os.environ["LONG_BULL_ATR_MODE"] = args.long_atr_mode
+    os.environ["LONG_BULL_METHOD"] = args.long_method
+    os.environ["LONG_BULL_BUDGET_PCT"] = str(args.long_budget_pct)
+    os.environ["LONG_BULL_SL_4H_ATR"] = str(args.long_sl_4h_atr)
+    os.environ["LONG_BULL_TP1_4H_ATR"] = str(args.long_tp1_4h_atr)
+    os.environ["LONG_BULL_TP_1D_ATR"] = str(args.long_tp_1d_atr)
+    os.environ["LONG_BULL_TP1_TRIM_PCT"] = str(args.long_tp1_trim_pct)
+    os.environ["LONG_BULL_SWING_BUFFER_4H_ATR"] = str(args.long_swing_buffer_4h_atr)
+    os.environ["LONG_BULL_CHANDELIER_1H_ATR"] = str(args.long_chandelier_1h_atr)
+    os.environ["LONG_BULL_BE_R"] = str(args.long_be_r)
+    os.environ["LONG_BULL_TRAIL_START_R"] = str(args.long_trail_start_r)
+    os.environ["LONG_BULL_TRAIL_DISTANCE_R"] = str(args.long_trail_distance_r)
+    os.environ["LONG_BULL_REGIME_CONFIRM_BARS"] = str(args.long_regime_confirm_bars)
+    os.environ["LONG_BULL_MIN_HOLD_MIN"] = str(args.long_min_hold_min)
+    os.environ["LONG_BULL_TIME_STOP_MIN"] = str(args.long_time_stop_min)
     args.long_session_start = int(args.long_session_start)
     args.long_session_end = int(args.long_session_end)
     args.long_min_adx = float(args.long_min_adx)
