@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.0"
+ENGINE_VERSION = "v14.9.1"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -540,7 +540,7 @@ class V14MultiSlotPortfolioEngine:
             tier_counts[slot.tier] = tier_counts.get(slot.tier, 0) + 1
         for slot in self.short_slots():
             total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
-            slot.budget_pct = (total_pct / tier_counts[slot.tier]
+            slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
                                if tier_counts[slot.tier] else 0.0)
         # Long-only 1x slot. This is an extra physical slot, not part of the
         # short book, so a long never consumes a short slot or leverage tier.
@@ -548,7 +548,8 @@ class V14MultiSlotPortfolioEngine:
             long_slot_no = max(self.slots) + 1
             self.slots[long_slot_no] = PhysicalSlot(
                 slot_no=long_slot_no, tier=5, max_lev=1.0,
-                budget_pct=float(os.getenv("LONG_ONLY_SLOT_BUDGET_PCT", "1.0")) * budget_scale,
+                budget_pct=(float(os.getenv("LONG_ONLY_SLOT_BUDGET_PCT", "1.0")) / 100.0
+                            * budget_scale),
                 conviction="RISKY", reserved_for="LONG_ONLY",
             )
 

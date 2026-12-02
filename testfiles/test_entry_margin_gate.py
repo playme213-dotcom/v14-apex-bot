@@ -118,6 +118,19 @@ def test_per_slot_budget_is_tier_total_divided_by_slot_count() -> None:
         assert engine.tier_target_notional(tier) == pytest.approx(expected)
 
 
+def test_dashboard_budget_is_a_fraction_not_a_percent() -> None:
+    """A 40% tier split across two slots must display as 20%, not 2000%."""
+    engine = E.V14MultiSlotPortfolioEngine()
+    assert engine.slots[1].budget_pct == pytest.approx(0.20)
+    assert engine.slots[1].budget_pct * 100 == pytest.approx(20.0)
+    assert engine.long_only_slot().budget_pct == pytest.approx(0.01)
+
+
+def test_engine_version_matches_release_version() -> None:
+    release = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    assert E.ENGINE_VERSION == release
+
+
 def test_1x_occupancy_does_not_pool_with_2x_budget() -> None:
     engine = tier_engine(1_000.0)
     two_x_capacity = engine.tier_notional_capacity(4)

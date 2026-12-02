@@ -282,6 +282,11 @@ and staged updates, and HTTP releases include both catalog files. This keeps
 the live strategy overlay and measured `Freq` column from drifting behind the
 remote catalog.
 
+v14.9.1 fixes the budget display unit: tier percentages are now stored as
+fractions before rendering. The 5x tier therefore shows `20%` per slot rather
+than the erroneous `2000%`. This changes display and intermediate margin
+estimation only; entries remain governed by the tier notional allocator.
+
 #### Mandatory single-strategy timeframe matrix
 
 Every candidate strategy must be tested against **every supported strategy
