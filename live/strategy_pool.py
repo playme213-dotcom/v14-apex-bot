@@ -163,6 +163,7 @@ class CatalogColumnWidths:
     tier: int = 3
     win_rate: int = 6
     drawdown: int = 7
+    frequency: int = 4
     reward: int = 15
     extra: int = 12
 
@@ -188,12 +189,15 @@ def catalog_row(entry: Dict[str, Any], *, number: Optional[int] = None,
     tier = str(entry.get("tier_label", "?"))[:w.tier]
     win_rate = format_optional(metrics.get("win_rate"), ".1f", "%")
     drawdown = format_optional(metrics.get("drawdown"), ".2f", "%")
+    annual_trades = metrics.get("annual_trades")
+    frequency = "n/a" if annual_trades is None else str(int(annual_trades))
     reward = format_reward(metrics.get("tp1_r"), metrics.get("tp2_r"))
     extra = format_metrics_extra(metrics)
     return (
         f"{prefix} {marker} {key:<{w.key}} {status_field:<{w.status}} "
         f"{name:<{w.name}} {tier:>{w.tier}} "
         f"WR={win_rate:>{w.win_rate}} DD={drawdown:>{w.drawdown}} "
+        f"Freq={frequency:>{w.frequency}} "
         f"R={reward:<{w.reward}} {extra:<{w.extra}}"
     ).rstrip()
 
@@ -210,12 +214,18 @@ def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
     tp1_r = entry.get("tp1_r", getattr(meta, "tp1_r", None))
     tp2_r = entry.get("tp2_r", getattr(meta, "tp2_r", None))
     be_r = entry.get("be_r", getattr(meta, "be_r", None))
+    trades = validation.get("annual_trades")
+    if trades is None:
+        trades = validation.get("trades")
+    if trades is None:
+        trades = validation.get("isolated_trades")
     return {
         "win_rate": None if win_rate is None else float(win_rate),
         "drawdown": None if drawdown is None else float(drawdown),
         "tp1_r": None if tp1_r is None else float(tp1_r),
         "tp2_r": None if tp2_r is None else float(tp2_r),
         "be_r": None if be_r is None else float(be_r),
+        "annual_trades": None if trades is None else int(trades),
         "return_pct": validation.get("isolated_return_pct"),
         "profit_factor": validation.get("isolated_profit_factor"),
     }

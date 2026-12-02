@@ -18,7 +18,8 @@
         "period": "1 year",
         "trades": 52,
         "win_rate_pct": 75.0,
-        "portfolio_pnl_usd": 660.014
+        "portfolio_pnl_usd": 660.014,
+        "annual_trades": 142
       }
     },
     {
@@ -35,7 +36,8 @@
         "period": "1 year",
         "trades": 45,
         "win_rate_pct": 73.3333,
-        "portfolio_pnl_usd": 441.573
+        "portfolio_pnl_usd": 441.573,
+        "annual_trades": 143
       }
     },
     {
@@ -51,7 +53,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 85.7,
-        "max_drawdown_pct": 0.1
+        "max_drawdown_pct": 0.1,
+        "annual_trades": 2
       }
     },
     {
@@ -67,7 +70,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 75.0,
-        "max_drawdown_pct": 6.9
+        "max_drawdown_pct": 6.9,
+        "annual_trades": 0
       }
     },
     {
@@ -83,7 +87,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 72.0,
-        "max_drawdown_pct": 6.9
+        "max_drawdown_pct": 6.9,
+        "annual_trades": 0
       }
     },
     {
@@ -99,7 +104,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 64.5,
-        "max_drawdown_pct": 7.1
+        "max_drawdown_pct": 7.1,
+        "annual_trades": 6
       }
     },
     {
@@ -115,7 +121,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 63.6,
-        "max_drawdown_pct": 7.9
+        "max_drawdown_pct": 7.9,
+        "annual_trades": 0
       }
     },
     {
@@ -131,7 +138,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 60.4,
-        "max_drawdown_pct": 12.2
+        "max_drawdown_pct": 12.2,
+        "annual_trades": 59
       }
     },
     {
@@ -147,7 +155,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 67.6,
-        "max_drawdown_pct": 15.5
+        "max_drawdown_pct": 15.5,
+        "annual_trades": 1
       }
     },
     {
@@ -163,7 +172,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 66.7,
-        "max_drawdown_pct": 16.2
+        "max_drawdown_pct": 16.2,
+        "annual_trades": 0
       }
     },
     {
@@ -179,7 +189,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 58.2,
-        "max_drawdown_pct": 18.4
+        "max_drawdown_pct": 18.4,
+        "annual_trades": 129
       }
     },
     {
@@ -195,7 +206,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 52.8,
-        "max_drawdown_pct": 22.3
+        "max_drawdown_pct": 22.3,
+        "annual_trades": 0
       }
     },
     {
@@ -212,7 +224,8 @@
         "period": "1 year",
         "trades": 29,
         "win_rate_pct": 72.4138,
-        "portfolio_pnl_usd": 403.424
+        "portfolio_pnl_usd": 403.424,
+        "annual_trades": 105
       }
     },
     {
@@ -228,7 +241,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 63.2,
-        "max_drawdown_pct": 15.8
+        "max_drawdown_pct": 15.8,
+        "annual_trades": 167
       }
     },
     {
@@ -244,7 +258,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 51.8,
-        "max_drawdown_pct": 10.8
+        "max_drawdown_pct": 10.8,
+        "annual_trades": 114
       }
     },
     {
@@ -260,7 +275,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 51.1,
-        "max_drawdown_pct": 13.1
+        "max_drawdown_pct": 13.1,
+        "annual_trades": 0
       }
     },
     {
@@ -276,7 +292,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 65.4,
-        "max_drawdown_pct": 25.7
+        "max_drawdown_pct": 25.7,
+        "annual_trades": 83
       }
     },
     {
@@ -292,7 +309,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 65.8,
-        "max_drawdown_pct": 12.0
+        "max_drawdown_pct": 12.0,
+        "annual_trades": 0
       }
     },
     {
@@ -308,7 +326,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 64.3,
-        "max_drawdown_pct": 16.6
+        "max_drawdown_pct": 16.6,
+        "annual_trades": 0
       }
     },
     {
@@ -324,7 +343,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 58.5,
-        "max_drawdown_pct": 18.5
+        "max_drawdown_pct": 18.5,
+        "annual_trades": 163
       }
     },
     {
@@ -340,7 +360,8 @@
         "source": "engine strategy metadata (benchmark, not revalidated this run)",
         "period": "historical benchmark",
         "win_rate_pct": 50.0,
-        "max_drawdown_pct": 23.5
+        "max_drawdown_pct": 23.5,
+        "annual_trades": 0
       }
     },
     {
@@ -364,7 +385,8 @@
         "isolated_win_rate_pct": 72.46,
         "isolated_profit_factor": 2.441,
         "isolated_max_drawdown_pct": 5.25,
-        "isolated_trades": 69
+        "isolated_trades": 69,
+        "annual_trades": 150
       }
     },
     {
@@ -390,7 +412,8 @@
         "isolated_profit_factor": 7.026,
         "isolated_max_drawdown_pct": 5.15,
         "isolated_trades": 15,
-        "isolated_fees_usd": 29.34
+        "isolated_fees_usd": 29.34,
+        "annual_trades": 51
       }
     },
     {
@@ -416,7 +439,8 @@
         "isolated_profit_factor": 2.716,
         "isolated_max_drawdown_pct": 3.94,
         "isolated_trades": 12,
-        "isolated_fees_usd": 11.87
+        "isolated_fees_usd": 11.87,
+        "annual_trades": 35
       }
     },
     {
@@ -442,7 +466,8 @@
         "isolated_profit_factor": 2.657,
         "isolated_max_drawdown_pct": 7.98,
         "isolated_trades": 20,
-        "isolated_fees_usd": 26.01
+        "isolated_fees_usd": 26.01,
+        "annual_trades": 58
       }
     }
   ]

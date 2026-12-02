@@ -132,6 +132,26 @@ Reference implementations:
 - `testing_strategies_single/sr_bb_trend_confluence.py` uses prior swing-high
   rejection plus a Bollinger reclaim, confirmed by a completed 4H trend.
 
+### Rule 2A.5: Isolated pool eligibility audit
+
+Run every pool candidate alone, at its declared timeframe, before adding it to
+the active selection. One strategy per replay; never infer a candidate's
+performance from a portfolio run.
+
+The current audit is stored in `pool/eligibility_audit.json`. A strategy is
+eligible for the active pool only when the one-year isolated replay satisfies
+all of these minimums:
+
+- at least 20 closed trades,
+- positive return,
+- win rate at least 60%,
+- profit factor at least 1.30,
+- maximum drawdown no more than 15%.
+
+The trade count is also written to the catalog as `annual_trades` and displayed
+as `Freq` in the strategy menus. A strategy that produces zero entries or fails
+any threshold remains a research candidate, not an active pool member.
+
 ---
 
 ## 3. Implementation Rules for Modifying or Adding Strategies

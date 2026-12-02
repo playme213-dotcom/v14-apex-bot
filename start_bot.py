@@ -119,6 +119,7 @@ def _strategy_detail(key: str, entry: dict) -> str:
     metrics = pool.catalog_metrics(entry, meta)
     parts = [f"WR={pool.format_optional(metrics['win_rate'], '.1f', '%')}",
              f"DD={pool.format_optional(metrics['drawdown'], '.2f', '%')}",
+             f"Freq={metrics['annual_trades'] if metrics.get('annual_trades') is not None else 'n/a'}",
              f"R={pool.format_reward(metrics['tp1_r'], metrics['tp2_r'])}",
              f"BE={pool.format_optional(metrics['be_r'], 'g', 'R')}"]
     extra = pool.format_metrics_extra(metrics)
@@ -308,12 +309,15 @@ def render_strategy_menu(sort_key: str = "") -> None:
         reward = pool.format_reward(detail.get("tp1_r"), detail.get("tp2_r"))
         wr = pool.format_optional(detail.get("win_rate"), ".1f", "%")
         dd = pool.format_optional(detail.get("drawdown"), ".1f", "%")
+        annual_trades = detail.get("annual_trades")
+        freq = "n/a" if annual_trades is None else str(int(annual_trades))
         wr_col = _color_by(detail.get("win_rate"), 70.0, 55.0)
         dd_col = _color_by(detail.get("drawdown"), 5.0, 15.0, invert=True)
         rr_val = detail.get("tp2_r")
         rr_col = _color_by(float(rr_val) if rr_val is not None else None, 3.0, 2.0)
         print(f" [{index:2d}] {state} {row['key']:<20} {str(entry.get('tier_label', '?')):>2} "
               f"WR={_paint(f'{wr:>5}', wr_col)} DD={_paint(f'{dd:>5}', dd_col)} "
+              f"Freq={freq:>4} "
               f"R={_paint(f'{reward:<9}', rr_col)} {name}")
     print("-" * 96)
     print(f" Number: toggle ON/OFF (no Enter) | {C_CYAN}E{C_RESET}: enable all | "

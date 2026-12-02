@@ -45,6 +45,28 @@ def test_loader_discovers_exactly_the_pool_and_skips_template() -> None:
     assert not any("TEMPLATE" in Path(str(s._source_file)).name for s in found.values())
 
 
+def test_catalog_shows_one_year_trade_frequency() -> None:
+    from live import strategy_pool as pool
+    entry = {"key": "TEST_FREQ", "name": "Freq", "tier_label": "1x",
+             "validation": {"period": "1 year", "trades": 52}}
+    metrics = pool.catalog_metrics(entry)
+    assert metrics["annual_trades"] == 52
+    assert "Freq=  52" in pool.catalog_row(entry, number=1, detail=metrics)
+
+    unknown = {"key": "UNKNOWN", "name": "Unknown", "tier_label": "1x"}
+    unknown_metrics = pool.catalog_metrics(unknown)
+    assert unknown_metrics["annual_trades"] is None
+    assert "Freq= n/a" in pool.catalog_row(
+        unknown, number=2, detail=unknown_metrics)
+
+
+def test_measured_annual_trades_override_legacy_trade_counts() -> None:
+    from live import strategy_pool as pool
+    entry = {"key": "TEST_FREQ", "name": "Freq", "tier_label": "1x",
+             "validation": {"trades": 52, "annual_trades": 142}}
+    assert pool.catalog_metrics(entry)["annual_trades"] == 142
+
+
 def test_strategy_files_are_inside_pool_folder() -> None:
     files = strategy_files(PLUGIN_DIR)
     assert set(files) == EXPECTED
@@ -418,7 +440,11 @@ def test_catalog_rows_keep_detail_columns_aligned() -> None:
                                     if plugins.get(entry["key"]) else None))
         for index, entry in enumerate(catalog["strategies"], 1)]
     columns = {line.index("WR=") for line in lines}
+    frequency_columns = {line.index("Freq=") for line in lines}
+    reward_columns = {line.index(" R=") for line in lines}
     assert len(columns) == 1
+    assert len(frequency_columns) == 1
+    assert len(reward_columns) == 1
     assert all(line.rstrip() == line for line in lines)
 
 

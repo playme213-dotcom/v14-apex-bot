@@ -371,6 +371,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "be_r": float(strat.be_r),
                 "win_rate": float(strat.win_rate),
                 "max_dd": float(strat.max_dd),
+                "annual_trades": self._annual_trade_count(key),
             })
         if sort_key == "w":
             rows.sort(key=lambda row: (-row["win_rate"], row["key"]))
@@ -381,6 +382,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         else:
             rows.sort(key=lambda row: (not row["enabled"], row["key"]))
         return rows
+
+    def _annual_trade_count(self, key: str) -> Optional[int]:
+        """Return the measured one-year trade frequency, or None when unknown."""
+        from live import strategy_pool as catalog
+        entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
+        if not entry:
+            return None
+        return catalog.catalog_metrics(entry).get("annual_trades")
 
     def render_strategy_menu(self, sort_key: str = "") -> None:
         """Compact one-line strategy manager shown while the engine runs."""
@@ -412,6 +421,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             reward = format_reward(row["tp1_r"], row["tp2_r"])
             wr_text = f"{row['win_rate']:5.1f}%"
             dd_text = f"{row['max_dd']:5.1f}%"
+            freq_text = "n/a" if row["annual_trades"] is None else str(row["annual_trades"])
             wr_col = color_by(row["win_rate"], 70.0, 55.0)
             dd_col = color_by(row["max_dd"], 5.0, 15.0, invert=True)
             rr_col = color_by(float(row["tp2_r"] or 0.0), 3.0, 2.0)
@@ -419,6 +429,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             dash_logger.info(
                 f" [{index:2d}] {state} {row['key']:<20} T{row['tier']} "
                 f"WR={wr_col}{wr_text}{C_RESET} DD={dd_col}{dd_text}{C_RESET} "
+                f"Freq={freq_text:>4} "
                 f"R={rr_col}{reward:<9}{C_RESET} {open_tag}"
             )
         dash_logger.info("-" * 88)
