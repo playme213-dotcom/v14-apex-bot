@@ -989,6 +989,22 @@ class BotSupervisor:
     def run(self):
         """Supervisor main event loop."""
         self.start_engine_process()
+        if os.getenv("V14_UPDATER_MANAGED", "").lower() in ("1", "true", "yes"):
+            log_daemon("Updater-managed mode: release checks are owned by live/start.py")
+            while not self.stop_requested:
+                try:
+                    time.sleep(2)
+                    if self.process.poll() is not None:
+                        exit_code = self.process.returncode
+                        log_daemon(f"⚠️ Engine process exited with code {exit_code}. Restarting in 5 seconds...")
+                        time.sleep(5)
+                        self.start_engine_process()
+                except KeyboardInterrupt:
+                    log_daemon("Supervisor received shutdown signal (Ctrl+C). Terminating engine...")
+                    self.stop_requested = True
+                    self.stop_engine_process()
+                    break
+            return
         last_update_check = time.time()
         pending_update = None
 
@@ -1127,6 +1143,21 @@ def run_local() -> None:
 
 
 def main():
+    if os.getenv("V14_UPDATER_MANAGED", "").lower() in ("1", "true", "yes"):
+        if not prepare_strategy_launch():
+            sys.exit(1)
+        dry_run = os.getenv("DRY_RUN", "true").lower() in ("true", "1", "yes")
+        api_key = os.getenv("GATE_API_KEY", "")
+        api_secret = os.getenv("GATE_API_SECRET", "")
+        print("=" * 70)
+        print("   V14 MULTI-SLOT CCXT REALTIME TRADING ENGINE")
+        print(f"       Updater-managed | Active Version: {get_current_version()}")
+        print(f"       Mode: {'DRY RUN' if dry_run else 'LIVE PRODUCTION'} | Credentials: Retained in Memory")
+        print("=" * 70)
+        BotSupervisor(dry_run=dry_run, api_key=api_key,
+                      api_secret=api_secret).run()
+        return
+
     # If self-reloaded after an update, bypass prompts and resume seamlessly.
     if "--daemon-reloaded" in sys.argv:
         if not prepare_strategy_launch():

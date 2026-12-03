@@ -1,0 +1,163 @@
+"""The one-shot updater compares its embedded manifest and hot-swaps files."""
+from __future__ import annotations
+
+import hashlib
+import io
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from live import updater  # noqa: E402
+
+
+class Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _opener(files: dict[str, bytes]):
+    def open_request(request, timeout=0):
+        suffix = request.full_url.split("/main/", 1)[-1]
+        if suffix not in files:
+            raise FileNotFoundError(suffix)
+        return Response(files[suffix])
+    return open_request
+
+
+def _release(engine: bytes = b"ENGINE = 'new'\n") -> dict[str, bytes]:
+    files = {}
+    for name in updater.FILES:
+        if name.endswith(".py"):
+            files[name] = f"VALUE = {name!r}\n".encode()
+        else:
+            files[name] = f"placeholder {name}\n".encode()
+    files["live/slot_engine.py"] = engine
+    return files
+
+
+def _install(monkeypatch, files: dict[str, bytes]) -> None:
+    monkeypatch.setattr(updater, "FILES", {
+        name: hashlib.sha256(payload).hexdigest()
+        for name, payload in files.items()
+    })
+
+
+def test_version_is_embedded_in_updater() -> None:
+    text = (ROOT / "live" / "updater.py").read_text(encoding="utf-8")
+    assert 'VERSION = "' in text
+    assert updater.current_version().startswith("v")
+
+
+def test_updater_downloads_only_changed_files_and_hot_swaps(
+        tmp_path: Path, monkeypatch) -> None:
+    files = _release(engine=b"ENGINE = 'new'\n")
+    _install(monkeypatch, files)
+    (tmp_path / "VERSION").write_text("v98.0.0\n", encoding="utf-8")
+    target = tmp_path / "live" / "slot_engine.py"
+    target.parent.mkdir()
+    target.write_text("ENGINE = 'old'\n", encoding="utf-8")
+    result = updater.apply_update(tmp_path, "https://example.test/main/",
+                                  opener=_opener(files))
+    assert result["updated"], result["error"]
+    assert "live/slot_engine.py" in result["files"]
+    assert target.read_text(encoding="utf-8") == "ENGINE = 'new'\n"
+    assert (tmp_path / "VERSION").read_text(encoding="utf-8").strip() == updater.VERSION
+
+
+def test_unchanged_release_converges_without_retrying(tmp_path: Path,
+                                                      monkeypatch) -> None:
+    files = _release()
+    _install(monkeypatch, files)
+    for name, payload in files.items():
+        destination = tmp_path / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(payload)
+    result = updater.apply_update(tmp_path, "https://example.test/main/",
+                                  opener=_opener(files))
+    assert not result["updated"] and not result["error"]
+    assert (tmp_path / "VERSION").read_text().strip() == updater.VERSION
+
+
+def test_hash_mismatch_aborts_before_hot_swap(tmp_path: Path,
+                                              monkeypatch) -> None:
+    files = _release(engine=b"ENGINE = 'good'\n")
+    _install(monkeypatch, files)
+    sent = dict(files)
+    sent["live/slot_engine.py"] = b"ENGINE = 'tampered'\n"
+    target = tmp_path / "live" / "slot_engine.py"
+    target.parent.mkdir()
+    target.write_text("ENGINE = 'original'\n", encoding="utf-8")
+    result = updater.apply_update(tmp_path, "https://example.test/main/",
+                                  opener=_opener(sent))
+    assert not result["updated"]
+    assert "hash mismatch" in result["error"]
+    assert target.read_text(encoding="utf-8") == "ENGINE = 'original'\n"
+
+
+def test_broken_release_is_rejected_before_swap(tmp_path: Path,
+                                                monkeypatch) -> None:
+    files = _release(engine=b"def broken(:\n")
+    _install(monkeypatch, files)
+    target = tmp_path / "live" / "slot_engine.py"
+    target.parent.mkdir()
+    target.write_text("ENGINE = 'original'\n", encoding="utf-8")
+    result = updater.apply_update(tmp_path, "https://example.test/main/",
+                                  opener=_opener(files))
+    assert not result["updated"]
+    assert "syntax check failed" in result["error"]
+    assert target.read_text(encoding="utf-8") == "ENGINE = 'original'\n"
+
+
+def test_hot_swap_preserves_operator_selection(tmp_path: Path) -> None:
+    staging = tmp_path / "staging"
+    target = tmp_path / "target"
+    for root in (staging, target):
+        (root / "strategy_pool").mkdir(parents=True)
+        (root / "live" / "strategy_pool").mkdir(parents=True)
+    (staging / "strategy_pool" / "selection.json").write_text("remote\n")
+    (target / "strategy_pool" / "selection.json").write_text("live\n")
+    (staging / "live" / "strategy_pool" / "selection.json").write_text("remote\n")
+    (target / "live" / "strategy_pool" / "selection.json").write_text("live\n")
+    updater.hot_swap(staging, target)
+    assert (target / "strategy_pool" / "selection.json").read_text() == "live\n"
+    assert (target / "live" / "strategy_pool" / "selection.json").read_text() == "live\n"
+
+
+def test_start_py_uses_a_temporary_one_shot_updater() -> None:
+    text = (ROOT / "live" / "start.py").read_text(encoding="utf-8")
+    assert "mkstemp" in text
+    assert "runner.unlink" in text
+    assert "fetch_remote_updater" in text
+
+
+def test_one_shot_runner_is_deleted_even_when_patching(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "live_start_test", ROOT / "live" / "start.py")
+    start = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(start)
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        runner = Path(command[1])
+        seen["path"] = runner
+        seen["exists_during_run"] = runner.exists()
+        seen["env_log"] = kwargs["env"].get("LOG_DIR")
+        return type("Result", (), {"returncode": 0})()
+
+    original_run = start.subprocess.run
+    start.subprocess.run = fake_run
+    try:
+        code = start.run_one_shot_updater("VERSION = 'v99.0.0'\n")
+    finally:
+        start.subprocess.run = original_run
+    assert code == 0
+    assert seen["exists_during_run"]
+    assert not seen["path"].exists()
+    assert seen["env_log"] == str(start.LOG_DIR)

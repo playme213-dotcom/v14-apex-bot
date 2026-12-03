@@ -1,29 +1,182 @@
 #!/usr/bin/env python3
-"""Run the complete live bundle from any working directory."""
+"""Resident live launcher and release watcher.
+
+This is the first and only persistent Python process.  It keeps the bot
+supervisor alive, periodically checks the remote updater version, downloads a
+fresh one-shot ``updater.py`` when a release is available, runs it, deletes
+the temporary runner, and restarts the bot.
+"""
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
+import signal
+import subprocess
 import sys
+import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PACKAGE_DIR.parent
+BASE_URL = os.getenv("V14_UPDATE_BASE",
+                     "https://raw.githubusercontent.com/playme213-dotcom/"
+                     "v14-apex-bot/main/")
+UPDATER_URL = BASE_URL + "live/updater.py"
+CHECK_INTERVAL_SECONDS = 60
+LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOG_DIR / "start.log"
 
 os.environ.setdefault("V14_LIVE_BUNDLE", "1")
-
 for path in (ROOT_DIR, PACKAGE_DIR):
     value = str(path)
     if value not in sys.path:
         sys.path.insert(0, value)
 
-# Bootstrap a fresh copied bundle from the repository selection. Once the
-# bundle has its own selection, updates must never overwrite the operator's
-# live choices with a stale checkout default.
-root_selection = ROOT_DIR / "strategy_pool" / "selection.json"
-bundle_selection = PACKAGE_DIR / "strategy_pool" / "selection.json"
-if root_selection.is_file() and not bundle_selection.exists():
-    bundle_selection.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(root_selection, bundle_selection)
 
-os.execv(sys.executable, [sys.executable, str(PACKAGE_DIR / "start_bot.py"), *sys.argv[1:]])
+def log(message: str) -> None:
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [START] {message}"
+    print(line, flush=True)
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
+def parse_version(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", str(value)))
+
+
+def file_hash(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def local_version() -> str:
+    try:
+        return (ROOT_DIR / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "v0.0.0"
+
+
+def fetch_remote_updater() -> tuple[str, str]:
+    request = urllib.request.Request(UPDATER_URL,
+                                     headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        text = response.read().decode("utf-8")
+    match = re.search(r'^VERSION\s*=\s*["\']([^"\']+)["\']', text,
+                      re.MULTILINE)
+    if not match:
+        raise ValueError("remote updater.py has no VERSION constant")
+    return match.group(1).strip(), text
+
+
+def stop_bot(process: subprocess.Popen | None, timeout: int = 25) -> None:
+    if process is None or process.poll() is not None:
+        return
+    try:
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def start_bot() -> subprocess.Popen:
+    env = os.environ.copy()
+    env["V14_UPDATER_MANAGED"] = "1"
+    log(f"Starting bot supervisor ({local_version()})")
+    return subprocess.Popen(
+        [sys.executable, str(PACKAGE_DIR / "start_bot.py")],
+        cwd=ROOT_DIR, env=env,
+    )
+
+
+def run_one_shot_updater(source: str) -> int:
+    """Write updater.py to a temporary path, run once, then always delete it."""
+    handle, path = tempfile.mkstemp(prefix="v14-updater-", suffix=".py")
+    os.close(handle)
+    runner = Path(path)
+    env = os.environ.copy()
+    env["LOG_DIR"] = str(LOG_DIR)
+    try:
+        runner.write_text(source, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(runner), "--target", str(ROOT_DIR),
+             "--base-url", BASE_URL],
+            cwd=ROOT_DIR, env=env, timeout=300,
+        ).returncode
+    finally:
+        runner.unlink(missing_ok=True)
+
+
+def main() -> int:
+    stop_requested = False
+
+    def request_stop(signum, frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+
+    # Bootstrap a fresh copied bundle from the repository selection. Once the
+    # bundle has its own selection, updates never overwrite operator choices.
+    root_selection = ROOT_DIR / "strategy_pool" / "selection.json"
+    bundle_selection = PACKAGE_DIR / "strategy_pool" / "selection.json"
+    if root_selection.is_file() and not bundle_selection.exists():
+        bundle_selection.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root_selection, bundle_selection)
+
+    process: subprocess.Popen | None = None
+    last_check = 0.0
+    while not stop_requested:
+        now = time.time()
+        if process is None or process.poll() is not None:
+            if process is not None:
+                log(f"Bot supervisor exited ({process.returncode}); restarting")
+                time.sleep(5)
+            process = start_bot()
+
+        if now - last_check < CHECK_INTERVAL_SECONDS:
+            time.sleep(1)
+            continue
+        last_check = now
+        try:
+            remote_version, source = fetch_remote_updater()
+        except Exception as exc:
+            log(f"Version check unavailable: {exc}")
+            continue
+        if parse_version(remote_version) <= parse_version(local_version()):
+            continue
+
+        log(f"New release {remote_version} > {local_version()}; applying patch")
+        stop_bot(process)
+        process = None
+        start_hash = file_hash(Path(__file__))
+        code = run_one_shot_updater(source)
+        if code != 0:
+            log(f"Updater exited with {code}; starting last verified release")
+        elif file_hash(Path(__file__)) != start_hash:
+            log("Launcher changed; reloading resident watcher")
+            os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
+        # The temporary updater has been deleted by run_one_shot_updater.
+        last_check = time.time()
+
+    stop_bot(process)
+    log("Stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

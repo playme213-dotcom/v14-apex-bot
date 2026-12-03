@@ -421,18 +421,23 @@ Run on your local desktop to manage the VPS:
 
 ---
 
-## 7. Autonomous Hot-Reload Supervisor (`start_bot.py`)
+## 7. Autonomous Hot-Reload Supervisor (`live/updater.py`)
 
-The engine features an **in-memory, lossless zero-downtime hot-reload supervisor**:
-1. **Continuous Update Monitor:**
-   - Every 60 seconds, `start_bot.py` monitors for new updates from:
-     * Local staged directory (`updates/slot_engine.py`, `updates/start_bot.py`, `updates/VERSION`)
-     * GitHub Remote Git commits (`HEAD..origin/main`) or direct raw HTTP downloads.
+`live/start.py` is the first and only persistent process. It supervises the
+bot and checks the network for a newer embedded updater version every 60
+seconds. When one appears, it downloads `live/updater.py` to a temporary path,
+runs it exactly once, deletes it, and restarts the bot. `live/updater.py` is a
+one-shot patcher, not a daemon.
+1. **Release comparison and staging:**
+   - Reads the remote `live/MANIFEST.sha256`.
+   - Downloads only files whose SHA-256 differs from the deployed copy.
+   - Verifies each file before replacing anything.
+   - Preserves `strategy_pool/selection.json`, `.env`, statistics, and logs.
 2. **Immediate Lossless Hot-Reload Even While Trading:**
    - **No Stalling for Zero Slots:** Unlike legacy updaters that held updates indefinitely when positions were open, v14.6.2 performs immediate hot-reloads without closing trades.
    - **State Persistence:** All 10 physical slot allocations, strategy leases, entry prices, leverage stages, sizes, SLs, and TPs are atomically saved to `bot_statistics.json`.
    - **Clean Engine Hand-Off:** Supervisor sends `SIGINT` to the running engine process, which flushes final state and exits cleanly.
-   - **Supervisor Self-Reload:** `start_bot.py` synchronizes the code files and immediately re-executes itself via `os.execv(sys.executable, [..., "--daemon-reloaded"])`.
+   - **Hot Swap:** the one-shot updater atomically replaces verified files; the resident launcher then starts the new supervisor.
    - **Zero Memory Loss:** API credentials (`GATE_API_KEY`, `GATE_API_SECRET`, `DRY_RUN=false`) are preserved in process memory without terminal re-prompting.
    - **Sub-Second Position Restoration:** The upgraded engine boots in < 2 seconds, loads `bot_statistics.json`, reconciles contract amounts with Gate.io exchange via CCXT, rearms master stop losses, and resumes real-time execution uninterrupted.
 

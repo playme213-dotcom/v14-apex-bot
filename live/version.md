@@ -4,6 +4,22 @@ This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
 
+## v14.9.9 - 2026-12-04
+
+- `live/start.py` is the first and only persistent process. It supervises the
+  bot and checks the network for a new release every 60 seconds.
+- `live/updater.py` is a one-shot patcher. When a release is detected the
+  launcher downloads it to a temporary path, runs it once, deletes it, and
+  restarts the bot. The updater is never kept as a persistent process.
+- The updater downloads only files whose SHA-256 differs from
+  `live/MANIFEST.sha256`, verifies every file before swapping, and replaces
+  live files atomically. Operator selections and runtime state are preserved.
+- The remote manifest always includes the complete deploy set, while
+  `live/updater.py` is excluded from the manifest so it cannot re-download
+  itself forever.
+- `start_bot.py` detects updater-managed mode and leaves release checking to
+  `live/start.py`, avoiding two competing update monitors.
+
 ## v14.9.8 - 2026-12-03
 
 - 1H RSI short policy: >30 normal; falling from >30 into 20-30 is a 1x probe

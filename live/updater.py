@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""One-shot release patcher for the live bundle.
+
+``live/start.py`` is the permanent watcher.  It fetches this file when the
+remote ``VERSION`` is newer, runs it once, deletes the temporary runner, and
+restarts the bot supervisor.
+
+The release manifest is embedded in ``FILES`` below.  Future releases therefore
+only need to change this one file: bump ``VERSION`` and refresh ``FILES``.
+``start.py`` and the watcher loop do not need to be edited.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import py_compile
+import re
+import shutil
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path, PurePosixPath
+from typing import Any, Iterable, Mapping
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+VERSION = "v14.9.9"
+REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
+LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOG_DIR / "updater.log"
+
+# Embedded release definition: every deployable file and its SHA-256.
+# `updater.py`, `MANIFEST.sha256`, and operator selections are deliberately
+# absent: updater.py is fetched separately by start.py and the other two are
+# generated/preserved at runtime.
+FILES: dict[str, str] = {
+    '.tmux.conf': "cb5c4b37e5f6d19464f881e49306a8d5743f8fd5a998640fb0b7bc72acaaa91e",
+    'VERSION': "9199a8d8bfabd199426dca3a1bfda2991aeb0710b2692f57b32011d1dfac09e9",
+    'bot.py': "52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502",
+    'cmd_close.py': "fa6a75c2e50535bdfba251406c0cc7b5b1db93af7fdfea4e9918a3b3eacb7e24",
+    'cmd_strategies.py': "fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0",
+    'for_improvement/slot_engine.py': "2ca71f0e3061d0b464950684e38f3c13f3fd98e837b5c51cafc36595fcb0f9af",
+    'live/__init__.py': "7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee",
+    'live/paths.py': "29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120",
+    'live/pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
+    'live/pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
+    'live/pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",
+    'live/pool/strategies/apex_conf.py': "cf8fbf314606be3019f4a18b1f3f2c8fb9992dd0744c7d68561813610ee32ab6",
+    'live/pool/strategies/bb_upper_reject.py': "567834238638011432b1417a6c4831d6990627c5860e96c56c45612dd461fde3",
+    'live/pool/strategies/carter_sqz.py': "6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb",
+    'live/pool/strategies/cmo_sniper.py': "7a23545188f8a3259876457acfcd66f8bd350bd77b9836a8d95a0e0069b2d73e",
+    'live/pool/strategies/cmo_volband.py': "23ae640673c312ee62ea80801a646bdce74e6d31633610d1bde181acba5965cb",
+    'live/pool/strategies/cvd_accel_sniper.py': "b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a",
+    'live/pool/strategies/cycle_dpo.py': "bfb64b86d7014e98eca502daa3ac5bc5a210b14b6bab0222db670e80b66ac5f4",
+    'live/pool/strategies/donchian_fail.py': "42f466b9851d8b6a7e7a5dc2b0e332cdb5ec12df264cdcfeb3ca09f4314cc544",
+    'live/pool/strategies/elder_ray.py': "5f45764712bb9420b4285fb3156ed77524e3a8516c871206b7039b6c3a8204d3",
+    'live/pool/strategies/fractal_wav.py': "3a886cf5a4afaadf1d8f1f09ff16af99306450a569530672814f2e0e30e53e44",
+    'live/pool/strategies/ft_sniper.py': "42f46ee1f023900aa91f00e7cbe33eb201276d3508a4b00e38f7ac69fd56016b",
+    'live/pool/strategies/ft_stoch.py': "9ca650d93b955889a9808fef8b0fa55cbc8a5c2570b06cbb7324caa72cdd5501",
+    'live/pool/strategies/global_cvd.py': "78b201da003469ba8498255814deff09ef26efbc227d283939b3a43f1f7c7677",
+    'live/pool/strategies/hilbert_crest.py': "03bd0c0dfea5dc027aeb5777e066e8a31dccde58b858dd844a1c4249b2467b7c",
+    'live/pool/strategies/hybrid_cmo_ribbon.py': "ed54a7db430a3930575da1772799aa8e4d03a554c24993596f32832a9d086206",
+    'live/pool/strategies/hybrid_wav_ribbon.py': "f4e51df76a22ff6c243252a9c40e27039017eb7af0e0414feae216f388cd0630",
+    'live/pool/strategies/mfi_stoch.py': "4055bd20dd148b4b8edf18bad03c7128f6b1461eb80676278cdfe552c446e538",
+    'live/pool/strategies/mom_ppo.py': "655be83c0e43f14ce308e00a84f16e1a27a2843dc67d5615c2351ad741009e6b",
+    'live/pool/strategies/obi_round_1.py': "2f09e490906af5d50294ab786d3bf238b4d798b641d684341d452c75ccd322b1",
+    'live/pool/strategies/obi_round_25.py': "580b66e3aba99bf87bde92117a6463184e9518d3debb3102c00d0f8dfe1502fb",
+    'live/pool/strategies/prop_vwas.py': "2870872b8e9834ca3558b7a5a7f31a9face041ac4d60d40523c6d9b3aeaa78b6",
+    'live/pool/strategies/taker_delta_burst.py': "4f11a358e9e9e3487187524361121bf7fe6876edcc57789fffe828d50c92ac91",
+    'live/pool/strategies/trend_kst.py': "b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1",
+    'live/pool/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
+    'live/pool/strategies/wavelet_osc.py': "dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6",
+    'live/slot_engine.py': "11c3ae6689c9066d2002d9ca74e4bf96561015ca05bb4effffecbf635995efab",
+    'live/start.py': "87df4dac675278ff8ea6028e8b7ff6f2454f4b5d30b3bccff9483cdea8958eb8",
+    'live/start_bot.py': "84db83ed69e76023b8c57a8d3a65e7a15e05540945cd29c7586e97dc9ece7286",
+    'live/strategies/_TEMPLATE.py': "c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928",
+    'live/strategies/carter_sqz.py': "6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb",
+    'live/strategies/cvd_accel_sniper.py': "b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a",
+    'live/strategies/cycle_dpo.py': "bfb64b86d7014e98eca502daa3ac5bc5a210b14b6bab0222db670e80b66ac5f4",
+    'live/strategies/donchian_fail.py': "42f466b9851d8b6a7e7a5dc2b0e332cdb5ec12df264cdcfeb3ca09f4314cc544",
+    'live/strategies/elder_ray.py': "5f45764712bb9420b4285fb3156ed77524e3a8516c871206b7039b6c3a8204d3",
+    'live/strategies/mom_ppo.py': "655be83c0e43f14ce308e00a84f16e1a27a2843dc67d5615c2351ad741009e6b",
+    'live/strategies/obi_round_1.py': "2f09e490906af5d50294ab786d3bf238b4d798b641d684341d452c75ccd322b1",
+    'live/strategies/prop_vwas.py': "2870872b8e9834ca3558b7a5a7f31a9face041ac4d60d40523c6d9b3aeaa78b6",
+    'live/strategies/taker_delta_burst.py': "4f11a358e9e9e3487187524361121bf7fe6876edcc57789fffe828d50c92ac91",
+    'live/strategies/trend_kst.py': "b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1",
+    'live/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
+    'live/strategy_api.py': "10ef1c37e50a103bb49e57d4ca4aadafd240485450f97aa1f94492701b249c7c",
+    'live/strategy_loader.py': "155ac3e8890229be4523f46c817db044f5d870b22fed6246cf3ba0c147c9d80b",
+    'live/strategy_pool.py': "868afbe5fec736e717e6f80f3ad1e8aa59442c5f393c27be6197633de904e9fd",
+    'live/strategy_pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
+    'live/strategy_pool/master.json': "4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8",
+    'live/version.md': "28c4b3f6cda24026fc7482b5b69a3402fd26d05b89b863383597fdc6499a376a",
+    'pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
+    'pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
+    'pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",
+    'pool/strategies/apex_conf.py': "cf8fbf314606be3019f4a18b1f3f2c8fb9992dd0744c7d68561813610ee32ab6",
+    'pool/strategies/bb_upper_reject.py': "567834238638011432b1417a6c4831d6990627c5860e96c56c45612dd461fde3",
+    'pool/strategies/carter_sqz.py': "6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb",
+    'pool/strategies/cmo_sniper.py': "7a23545188f8a3259876457acfcd66f8bd350bd77b9836a8d95a0e0069b2d73e",
+    'pool/strategies/cmo_volband.py': "23ae640673c312ee62ea80801a646bdce74e6d31633610d1bde181acba5965cb",
+    'pool/strategies/cvd_accel_sniper.py': "b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a",
+    'pool/strategies/cycle_dpo.py': "bfb64b86d7014e98eca502daa3ac5bc5a210b14b6bab0222db670e80b66ac5f4",
+    'pool/strategies/donchian_fail.py': "42f466b9851d8b6a7e7a5dc2b0e332cdb5ec12df264cdcfeb3ca09f4314cc544",
+    'pool/strategies/elder_ray.py': "5f45764712bb9420b4285fb3156ed77524e3a8516c871206b7039b6c3a8204d3",
+    'pool/strategies/fractal_wav.py': "3a886cf5a4afaadf1d8f1f09ff16af99306450a569530672814f2e0e30e53e44",
+    'pool/strategies/ft_sniper.py': "42f46ee1f023900aa91f00e7cbe33eb201276d3508a4b00e38f7ac69fd56016b",
+    'pool/strategies/ft_stoch.py': "9ca650d93b955889a9808fef8b0fa55cbc8a5c2570b06cbb7324caa72cdd5501",
+    'pool/strategies/global_cvd.py': "78b201da003469ba8498255814deff09ef26efbc227d283939b3a43f1f7c7677",
+    'pool/strategies/hilbert_crest.py': "03bd0c0dfea5dc027aeb5777e066e8a31dccde58b858dd844a1c4249b2467b7c",
+    'pool/strategies/hybrid_cmo_ribbon.py': "ed54a7db430a3930575da1772799aa8e4d03a554c24993596f32832a9d086206",
+    'pool/strategies/hybrid_wav_ribbon.py': "f4e51df76a22ff6c243252a9c40e27039017eb7af0e0414feae216f388cd0630",
+    'pool/strategies/mfi_stoch.py': "4055bd20dd148b4b8edf18bad03c7128f6b1461eb80676278cdfe552c446e538",
+    'pool/strategies/mom_ppo.py': "655be83c0e43f14ce308e00a84f16e1a27a2843dc67d5615c2351ad741009e6b",
+    'pool/strategies/obi_round_1.py': "2f09e490906af5d50294ab786d3bf238b4d798b641d684341d452c75ccd322b1",
+    'pool/strategies/obi_round_25.py': "580b66e3aba99bf87bde92117a6463184e9518d3debb3102c00d0f8dfe1502fb",
+    'pool/strategies/prop_vwas.py': "2870872b8e9834ca3558b7a5a7f31a9face041ac4d60d40523c6d9b3aeaa78b6",
+    'pool/strategies/taker_delta_burst.py': "4f11a358e9e9e3487187524361121bf7fe6876edcc57789fffe828d50c92ac91",
+    'pool/strategies/trend_kst.py': "b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1",
+    'pool/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
+    'pool/strategies/wavelet_osc.py': "dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6",
+    'sim/feature_cache.py': "380a975a46f0f0a957500d8b843bbad06842e44f9d6949891968f60ad345cd91",
+    'sim/replay_market.py': "98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a",
+    'slot_engine.py': "5a5069c7ce5b0372c6038498f1bf970fa895b44babfd81f69f4a229d650edd73",
+    'start_bot.py': "17655bccade3887a44ffb310e7a7a2ae92a4ce747ce9f8f0007bc49666186e81",
+    'strategy_pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
+    'strategy_pool/master.json': "4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8",
+}
+PRESERVED_FILES = (
+    "strategy_pool/selection.json",
+    "live/strategy_pool/selection.json",
+)
+RUNTIME_NAMES = {".env", "bot_statistics.json", "stats.json"}
+RUNTIME_DIRS = {"__pycache__", "cache", "logs", "state"}
+RUNTIME_SUFFIXES = (".pyc", ".pyo", ".log")
+
+
+def log(message: str) -> None:
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [UPDATER] {message}"
+    print(line, flush=True)
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
+def parse_version(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", str(value)))
+
+
+def current_version() -> str:
+    return VERSION
+
+
+def _safe_relative(name: str) -> bool:
+    path = PurePosixPath(name)
+    return bool(path.parts) and not path.is_absolute() and all(
+        part not in ("", ".", "..") for part in path.parts)
+
+
+def _runtime_path(name: str) -> bool:
+    parts = name.replace("\\", "/").split("/")
+    return (any(part in RUNTIME_DIRS for part in parts)
+            or Path(name).name in RUNTIME_NAMES
+            or name.endswith(RUNTIME_SUFFIXES))
+
+
+def manifest_text() -> str:
+    """Render the embedded manifest for local integrity checks."""
+    return "\n".join(f"{digest}  {name}"
+                      for name, digest in sorted(FILES.items())) + "\n"
+
+
+def sha256_bytes(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def sha256_path(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fetch_bytes(url: str, opener=None) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with (opener or urllib.request.urlopen)(request, timeout=15) as response:
+        return response.read()
+
+
+def changed_files(target: Path, force: bool = False) -> list[str]:
+    changed = []
+    for name, expected in sorted(FILES.items()):
+        if not _safe_relative(name) or _runtime_path(name):
+            continue
+        local = target / name
+        if force or not local.is_file() or sha256_path(local) != expected:
+            changed.append(name)
+    return changed
+
+
+def stage_release(target: Path, staging: Path,
+                  base_url: str = REMOTE_BASE, opener=None,
+                  force: bool = False) -> list[str]:
+    """Download changed files and verify every hash before the live swap."""
+    downloaded = []
+    for name in changed_files(target, force=force):
+        expected = FILES[name]
+        payload = fetch_bytes(base_url + name, opener)
+        if sha256_bytes(payload) != expected:
+            raise ValueError(f"hash mismatch for {name}")
+        destination = staging / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(payload)
+        downloaded.append(name)
+    return downloaded
+
+
+def hot_swap(staging: Path, target: Path) -> list[str]:
+    """Atomically replace staged files, preserving operator-owned state."""
+    swapped = []
+    for source in sorted(staging.rglob("*")):
+        if not source.is_file():
+            continue
+        name = source.relative_to(staging).as_posix()
+        if name in PRESERVED_FILES:
+            continue
+        destination = target / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.name + ".update")
+        shutil.copy2(source, temporary)
+        os.replace(temporary, destination)
+        swapped.append(name)
+    return swapped
+
+
+def validate_staging(staging: Path) -> None:
+    """Reject a broken release before any live file is replaced."""
+    for source in staging.rglob("*.py"):
+        try:
+            py_compile.compile(str(source), doraise=True)
+        except py_compile.PyCompileError as exc:
+            raise ValueError(
+                f"release syntax check failed for "
+                f"{source.relative_to(staging)}") from exc
+
+
+def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
+                 opener=None, force: bool = False) -> dict[str, Any]:
+    """Compare, stage, verify, and hot-swap the embedded release."""
+    result: dict[str, Any] = {"updated": False, "version": VERSION,
+                              "files": [], "error": ""}
+    try:
+        with tempfile.TemporaryDirectory(prefix="v14-update-") as temp:
+            staging = Path(temp)
+            downloaded = stage_release(target, staging, base_url, opener,
+                                       force=force)
+            if downloaded:
+                validate_staging(staging)
+                swapped = hot_swap(staging, target)
+            else:
+                swapped = []
+        # Mark this updater version as applied even when only updater.py
+        # changed. Without this, start.py would retry the same patch forever.
+        (target / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
+        manifest_path = target / "live" / "MANIFEST.sha256"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(manifest_text(), encoding="utf-8")
+        result.update(updated=bool(downloaded), files=swapped)
+        log(f"Hot swap complete: {VERSION} ({len(swapped)} files)")
+    except Exception as exc:
+        result["error"] = str(exc)
+        log(f"Update failed: {exc}")
+    return result
+
+
+# Backwards-compatible name for callers/tests that used the first draft.
+check_and_apply = apply_update
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="One-shot V14 release patcher")
+    parser.add_argument("--target", default=str(ROOT_DIR))
+    parser.add_argument("--base-url", default=REMOTE_BASE)
+    parser.add_argument("--force", action="store_true",
+                        help="redownload every release file")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    result = apply_update(Path(args.target), args.base_url, force=args.force)
+    print(json.dumps(result, indent=2))
+    return 0 if not result.get("error") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
