@@ -95,8 +95,6 @@ DEPLOY_PATHS=(
 # Live state that must survive a hot update. These are deployed around, never
 # over: the server keeps whatever pool the user configured on that machine.
 PRESERVE_PATHS=(
-    "strategy_pool/selection.json"
-    "live/strategy_pool/selection.json"
     "bot_statistics.json"
     ".env"
 )
@@ -141,7 +139,7 @@ deploy_local_files() {
         if [ -f \"\$f\" ]; then mkdir -p \".deploy_stage/\$(dirname \$f)\"; \
         cp -a \"\$f\" \".deploy_stage/\$f\"; fi; done; echo '   📦 preserved live selection & stats'"
     tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' \
-        --exclude='strategy_pool/selection.json' --exclude='bot_statistics.json' --exclude='.env' \
+        --exclude='bot_statistics.json' --exclude='.env' \
         -czf - "${DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
