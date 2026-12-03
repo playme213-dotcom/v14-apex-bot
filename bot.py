@@ -566,11 +566,7 @@ def main():
     ap.add_argument("--strategy-tier-overrides", default="",
                     help="Comma list like TREND_KST:1 to change a strategy's preferred slot tier")
     ap.add_argument("--skip-tp1-small", action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument("--tp1-mult", type=float, default=0.5)
-    ap.add_argument("--tp2-mult", type=float, default=None,
-                    help="TP2 R multiple; defaults to 1.95 for slot_engine.py and 2.0 for the base engine")
     ap.add_argument("--be-lock-r", type=float, default=0.0)
-    ap.add_argument("--tp1-lock-r", type=float, default=0.5)
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
     selected_engine = (ROOT / args.engine).resolve() in {
@@ -600,10 +596,6 @@ def main():
     os.environ["SHORT_ALLOWED_STATES"] = args.short_allowed_states
     os.environ["STRATEGY_TIER_OVERRIDES"] = args.strategy_tier_overrides
     os.environ["SKIP_TP1_SMALL"] = "true" if args.skip_tp1_small else "false"
-    os.environ["TP1_R_MULT"] = str(args.tp1_mult)
-    os.environ["TP2_R_MULT"] = str(
-        args.tp2_mult if args.tp2_mult is not None else (1.95 if selected_engine else 2.0)
-    )
     os.environ["BE_LOCK_R"] = str(args.be_lock_r)
     os.environ["TP1_LOCK_R"] = str(args.tp1_lock_r)
     os.environ["MIN_ENTRY_QTY"] = str(args.min_qty)

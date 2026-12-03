@@ -57,8 +57,6 @@ OFFLINE_DEFAULTS = {
     "MAX_COMBINED_RISK_PCT": "5.5",
     "MAX_PORTFOLIO_NOTIONAL_PCT": "6.0",
     "MAX_SLOT_NOTIONAL_PCT": "6.0",
-    "SLOT_TIME_STOP_MIN": "660",
-    "TP2_R_MULT": "1.95",
 }
 for _name, _value in OFFLINE_DEFAULTS.items():
     os.environ.setdefault(_name, _value)

@@ -3,6 +3,15 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+## v14.9.5 - 2026-12-03
+
+- Remove leftover overlapping fields: dead TP1_R_MULT/TP2_R_MULT knobs and
+  CLI flags, unused SLOT_TIME_STOP_MIN defaults, and menu BE display.
+- Drop stale offline-tester backup that referenced removed strategy fields.
+- Prune duplicate pool candidates; repair the unique MFI_EXHAUST candidate
+  (TF + time_stop, no be_r).
+- Re-sync root strategy mirrors to live/.
+
 ## v14.9.4 - 2026-12-03
 
 - Time stop is strategy-owned: ``META.time_stop_min`` again flows into the
