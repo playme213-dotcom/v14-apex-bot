@@ -3,6 +3,15 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+## v14.9.2 - 2026-12-03
+
+- Fix the locked --no-entry-filters preset: only auto-enable the tight
+  macro + VWAP/ADX + funnel gates when none of the three filter flags
+  were explicitly passed on the CLI. Respect explicit True/False so
+  callers can bypass individual gates (fixes
+  test_no_entry_filters_with_macro_disabled_bypasses_macro_gate).
+- Keep the engine version synchronized with VERSION (v14.9.2).
+
 
 ## v14.9.1 - 2026-12-02
 
