@@ -55,6 +55,8 @@ def _coerce_meta(module: ModuleType, path: Path) -> StrategyMeta:
         raise ValueError(f"{path.name}: tp1_r and tp2_r must be positive")
     if meta.tp1_r > meta.tp2_r:
         raise ValueError(f"{path.name}: tp1_r must not exceed tp2_r")
+    if meta.time_stop_min <= 0:
+        raise ValueError(f"{path.name}: time_stop_min must be positive")
     for tf in meta.confirm_timeframes or ():
         if tf not in ALLOWED_TIMEFRAMES:
             raise ValueError(

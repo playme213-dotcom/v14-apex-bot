@@ -7,9 +7,9 @@ Scope: everything under `for_improvement/`. The full doctrine lives in
 - This base engine owns: stop-loss placement, breakeven, trailing stop, entry
   filters, slots/tiers/budget, leverage/sizing, and the long overlay.
 - Strategy plugins own only: identity (`key/name/tier/weight`), the short signal,
-  `tp1_r`/`tp2_r`, and their timeframe(s).
+  `tp1_r`/`tp2_r`, `time_stop_min`, and their timeframe(s).
 - Strategies must NOT define or influence `be_r`, trailing stops, `sl_atr_mult`,
-  `time_stop_min`, size, or orders. Do not add those back into the engine as
+  size, or orders. Do not add those back into the engine as
   strategy inputs.
 
 ## Reward multiples

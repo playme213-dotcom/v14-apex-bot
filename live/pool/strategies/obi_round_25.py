@@ -15,6 +15,7 @@ META = StrategyMeta(
     timeframe="1m",
     tp1_r=1.8,
     tp2_r=3.0,
+    time_stop_min=360.0,
     default_enabled=True,
     win_rate=60.4,
     max_dd=12.2,

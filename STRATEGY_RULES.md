@@ -24,13 +24,14 @@ engine is a bug.
 ### The strategy owns
 - **Identity**: `key`, `name`, `tier`, `weight`.
 - **Short signal**: `evaluate()` / `vectorize()` returning trigger + proximity.
-- **Reward multiples**: `tp1_r`, `tp2_r` (and nothing else about exits).
+- **Reward multiples**: `tp1_r`, `tp2_r`.
+- **Time stop**: `time_stop_min` (how long the setup may run before TP1).
 - **Timeframe(s)**: `timeframe` (the candle the signal arms on) and optional
   `confirm_timeframes` it reads for verification. Both can be more than one.
 
 ### Strategies must never contain
-`be_r`, `trailing_start_r`, `trailing_distance_r`, `sl_atr_mult`,
-`time_stop_min`, position size, leverage, or order logic. The loader rejects
+`be_r`, `trailing_start_r`, `trailing_distance_r`, `sl_atr_mult`, position size,
+leverage, or order logic. The loader rejects
 unknown fields, and the engine ignores any BE/trailing value a strategy supplies.
 
 ---

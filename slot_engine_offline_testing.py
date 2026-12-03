@@ -89,9 +89,9 @@ def _env_float(name: str, default: float) -> float:
 def _plugin_profile(meta: StrategyMeta, profile_cls):
     """Copy only strategy-owned fields into the engine profile.
 
-    The strategy supplies identity, tier/weight, its locked timeframe, and its
-    TP1/TP2 reward multiples. Breakeven, trailing, stop distance and time stop
-    stay engine-owned and are resolved on the slot, not copied from the plugin.
+    The strategy supplies identity, tier/weight, its locked timeframe, its TP1/TP2
+    reward multiples, and its time stop. Breakeven, trailing and stop distance
+    stay engine-owned and are resolved on the slot.
     """
     return profile_cls(
         key=meta.key,
@@ -100,6 +100,7 @@ def _plugin_profile(meta: StrategyMeta, profile_cls):
         weight=meta.weight,
         tp1_r=meta.tp1_r,
         tp2_r=meta.tp2_r,
+        time_stop_min=meta.time_stop_min,
         win_rate=meta.win_rate,
         max_dd=meta.max_dd,
         domain=meta.description,

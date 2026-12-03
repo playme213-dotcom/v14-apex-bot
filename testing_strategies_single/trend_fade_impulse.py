@@ -15,6 +15,7 @@ META = StrategyMeta(
     timeframe="1h",
     tp1_r=1.5,
     tp2_r=3.0,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description="Fades an overextended up impulse while price is below the 4H EMA200",

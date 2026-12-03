@@ -14,6 +14,7 @@ META = StrategyMeta(
     timeframe="15m",
     tp1_r=2.0,
     tp2_r=4.0,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description="15m TD-style nine-count exhaustion from a prior bullish run",

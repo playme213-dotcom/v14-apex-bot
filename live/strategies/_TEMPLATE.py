@@ -6,12 +6,13 @@ Ownership contract (non-overlapping):
 
 * The strategy owns its identity, ``tier``/``weight``, the ``timeframe`` its
   signal arms on, optional ``confirm_timeframes`` it reads for verification,
-  and the reward multiples ``tp1_r`` / ``tp2_r``.
+  the reward multiples ``tp1_r`` / ``tp2_r``, and ``time_stop_min`` (how long the
+  setup may stay open before TP1).
 * The slot engine owns everything else: stop-loss placement, breakeven,
   trailing stops, entry filters, slot budgets, leverage, and the long overlay.
 
-So a plugin never sets ``be_r``, trailing fields, ``sl_atr_mult``,
-``time_stop_min``, position size, or orders. Just return the short signal.
+So a plugin never sets ``be_r``, trailing fields, ``sl_atr_mult``, position
+size, or orders. Just return the short signal.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ META = StrategyMeta(
     confirm_timeframes=("4h",),  # optional extra completed-TF confirmations
     tp1_r=2.0,
     tp2_r=4.0,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     default_enabled=False,

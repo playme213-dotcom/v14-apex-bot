@@ -14,6 +14,7 @@ META = StrategyMeta(
     timeframe="1m",
     tp1_r=1.6,
     tp2_r=3.0,
+    time_stop_min=360.0,
     win_rate=80.0,
     max_dd=5.15,
     description="1m volume >= 3x its 20-bar mean with an upper rejection wick",

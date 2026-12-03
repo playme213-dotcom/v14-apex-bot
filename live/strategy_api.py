@@ -6,12 +6,13 @@ Strategies own
     * ``key`` / ``name`` / ``tier`` / ``weight`` (identity and routing),
     * ``timeframe`` (the candle the signal arms on) and ``confirm_timeframes``
       (extra completed-candle confirmations read inside the plugin),
-    * ``tp1_r`` and ``tp2_r`` (the only exit geometry a strategy may dictate),
+    * ``tp1_r`` and ``tp2_r`` (the only reward geometry a strategy dictates),
+    * ``time_stop_min`` (how long the setup may stay open without reaching TP1),
     * signal generation (``evaluate`` / ``vectorize``).
 
 The slot engine owns everything else: stop-loss placement, breakeven, trailing
 stops, entry filters, slot budgets, leverage and the long overlay. Strategies
-therefore have no ``be_r`` / ``trailing_*`` fields and must never compute them.
+therefore have no ``be_r`` / ``trailing_*`` / ``sl_atr_mult`` fields.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ class StrategyMeta:
     confirm_timeframes: tuple[str, ...] = field(default_factory=tuple)
     tp1_r: float = 1.6
     tp2_r: float = 3.2
+    time_stop_min: float = 360.0
     win_rate: float = 50.0
     max_dd: float = 20.0
     default_enabled: bool = False

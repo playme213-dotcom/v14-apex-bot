@@ -3,6 +3,12 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+## v14.9.4 - 2026-12-03
+
+- Time stop is strategy-owned: ``META.time_stop_min`` again flows into the
+  engine profile and is applied to the leased slot. Every plugin declares it.
+- BE, trailing, stop distance and filters remain engine-owned.
+
 ## v14.9.3 - 2026-12-03
 
 - Enforce disjoint ownership: strategies own only signal, tp1/tp2 and

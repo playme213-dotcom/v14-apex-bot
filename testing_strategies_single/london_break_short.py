@@ -14,6 +14,7 @@ META = StrategyMeta(
     timeframe="30m",
     tp1_r=1.8,
     tp2_r=3.4,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description=("London closes below the Asian range low with bearish "

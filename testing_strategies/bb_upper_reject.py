@@ -14,6 +14,7 @@ META = StrategyMeta(
     timeframe="5m",
     tp1_r=1.8,
     tp2_r=3.2,
+    time_stop_min=360.0,
     win_rate=66.6667,
     max_dd=3.94,
     description="5m close rejects above the upper Bollinger band",

@@ -15,6 +15,7 @@ META = StrategyMeta(
     timeframe="1h",
     tp1_r=1.9,
     tp2_r=3.5,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description=("Prior swing-high rejection with a close back inside the "

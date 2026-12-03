@@ -26,6 +26,7 @@ META = StrategyMeta(
     timeframe="4h",
     tp1_r=1.9,
     tp2_r=3.6,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description="Volatility contraction fails at the range high or breaks the contraction low",

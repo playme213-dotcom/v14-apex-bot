@@ -13,6 +13,7 @@ META = StrategyMeta(
     timeframe="5m",
     tp1_r=1.8,
     tp2_r=3.2,
+    time_stop_min=360.0,
     default_enabled=True,
     description="5m BB inside KC, close below BB midpoint",
 )

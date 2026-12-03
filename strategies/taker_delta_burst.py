@@ -14,6 +14,7 @@ META = StrategyMeta(
     timeframe="15m",
     tp1_r=1.5,
     tp2_r=2.8,
+    time_stop_min=360.0,
     default_enabled=True,
     description="15m delta, velocity, and acceleration all <= 0",
 )

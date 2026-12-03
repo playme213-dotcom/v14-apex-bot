@@ -24,6 +24,7 @@ META = StrategyMeta(
     timeframe="15m",
     tp1_r=1.9,
     tp2_r=3.5,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description="Completed squeeze release with negative regression momentum",

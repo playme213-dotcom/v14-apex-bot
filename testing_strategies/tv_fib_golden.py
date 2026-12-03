@@ -25,6 +25,7 @@ META = StrategyMeta(
     timeframe="15m",
     tp1_r=2.0,
     tp2_r=3.8,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description="Bearish continuation rejects the 50-61.8% Fibonacci retracement",

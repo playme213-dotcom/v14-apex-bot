@@ -14,6 +14,7 @@ META = StrategyMeta(
     timeframe="1h",
     tp1_r=2.0,
     tp2_r=3.8,
+    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     description="Price sweeps the previous-day high and closes back below it",

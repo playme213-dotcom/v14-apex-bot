@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.3"
+ENGINE_VERSION = "v14.9.4"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -2353,10 +2353,11 @@ class V14MultiSlotPortfolioEngine:
 
     def _configure_strategy_slot(self, slot: "PhysicalSlot", strat: "StrategyProfile") -> None:
         """Apply strategy-preferred exit policy to a leased slot."""
-        # Disjoint ownership: the strategy supplies only its reward multiples.
-        # The engine keeps its own BE/trailing/SL policy configured on the slot.
+        # Disjoint ownership: the strategy supplies its reward multiples and its
+        # time stop. The engine keeps its own BE/trailing/SL policy on the slot.
         slot.tp1_r = strat.tp1_r
         slot.tp2_r = strat.tp2_r
+        slot.time_stop_min = strat.time_stop_min
 
     def _configure_consensus_slot(self, slot: "PhysicalSlot") -> None:
         """Apply broker-owned exits to a consensus fallback entry."""
