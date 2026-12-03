@@ -11,6 +11,7 @@ META = StrategyMeta(
     name="Volume Spike Fade",
     tier=2,
     weight=70,
+    timeframe="1m",
     tp1_r=1.6,
     tp2_r=3.0,
     be_r=0.8,

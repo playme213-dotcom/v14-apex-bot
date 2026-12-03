@@ -11,6 +11,7 @@ META = StrategyMeta(
     name="Donchian Breakout Failure",
     tier=1,
     weight=72,
+    timeframe="5m",
     tp1_r=1.8,
     tp2_r=3.4,
     be_r=0.9,

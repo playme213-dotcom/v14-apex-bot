@@ -11,6 +11,7 @@ META = StrategyMeta(
     name="CVD Acceleration Sniper",
     tier=1,
     weight=95,
+    timeframe="15m",
     tp1_r=1.5,
     tp2_r=2.8,
     be_r=0.8,

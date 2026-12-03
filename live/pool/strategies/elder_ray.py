@@ -12,6 +12,7 @@ META = StrategyMeta(
     name="Elder Ray Bear Thrust",
     tier=2,
     weight=68,
+    timeframe="1m",
     tp1_r=2.0,
     tp2_r=3.8,
     be_r=1.0,

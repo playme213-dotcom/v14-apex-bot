@@ -12,6 +12,7 @@ META = StrategyMeta(
     name="OBI .00 Round Reject",
     tier=2,
     weight=62,
+    timeframe="1m",
     tp1_r=1.8,
     tp2_r=3.0,
     be_r=0.9,

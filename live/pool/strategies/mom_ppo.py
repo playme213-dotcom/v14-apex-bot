@@ -12,6 +12,7 @@ META = StrategyMeta(
     name="Momentum PPO Pulse",
     tier=2,
     weight=63,
+    timeframe="1m",
     tp1_r=1.8,
     tp2_r=3.2,
     be_r=0.9,

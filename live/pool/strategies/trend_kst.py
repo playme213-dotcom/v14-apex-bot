@@ -12,6 +12,7 @@ META = StrategyMeta(
     name="Trend KST Multi-ROC",
     tier=2,
     weight=52,
+    timeframe="1m",
     tp1_r=1.8,
     tp2_r=3.5,
     be_r=0.9,
