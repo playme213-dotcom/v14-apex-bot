@@ -58,7 +58,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.10"
+ENGINE_VERSION = "v14.9.11"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1929,13 +1929,12 @@ class V14MultiSlotPortfolioEngine:
             self.macro_pass = False
 
     @staticmethod
-    def render_micro_chart(candles, width: int = 12, label: str = "1H") -> str:
-        """Return a compact one-row OHLC strip for the last completed candles.
+    def render_micro_chart(candles, width: int = 12, label: str = "1H",
+                           max_chars: int | None = None) -> str:
+        """Return a compact, colored block-bar trend for completed candles.
 
-        Each candle is ``upper-wick + body + lower-wick``: the body is a green
-        or red ``|``; an upper wick is ``:`` and a lower wick is ``.``. Missing
-        wicks are blank, so a doji still reads as a colored body. The helper is
-        display-only and never feeds signals or sizing.
+        Green/red squares mark each candle direction; the trend, range, and
+        last price provide scale. Display-only and never feeds signals.
         """
         rows = []
         for candle in list(candles)[-max(1, int(width)):]:
@@ -1958,17 +1957,35 @@ class V14MultiSlotPortfolioEngine:
                 rows.append((o, h, lo, c))
         if not rows:
             return f"{label}: waiting for completed candles"
-        tokens = []
-        for o, h, lo, c in rows:
-            body_col = C_GREEN if c >= o else C_RED
-            upper = C_GRAY + ":" + C_RESET if h > max(o, c) else " "
-            lower = C_GRAY + "." + C_RESET if lo < min(o, c) else " "
-            tokens.append(upper + body_col + "|" + C_RESET + lower)
+        block = "■"
         high = max(r[1] for r in rows)
         low = min(r[2] for r in rows)
-        return (f"{label} {len(rows)}x | H ${high:.2f} L ${low:.2f} | "
-                + " ".join(tokens)
-                + f" | last ${rows[-1][3]:.2f}")
+        first, last = rows[0][0], rows[-1][3]
+        change = ((last / first - 1.0) * 100.0) if first else 0.0
+        trend_color = C_GREEN if change >= 0 else C_RED
+        arrow = "▲" if change >= 0 else "▼"
+
+        def make():
+            count = len(rows)
+            prefix = f"{label} {count}x{arrow}{change:+.1f}%"
+            suffix = f" L${low:.2f} H${high:.2f} @${last:.2f}"
+            bars = "".join((C_GREEN if c >= o else C_RED) + block + C_RESET
+                           for o, _h, _l, c in rows)
+            return (f"{trend_color}{prefix}{C_RESET} {bars}"
+                    f"{C_GRAY}{suffix}{C_RESET}"), prefix, suffix, bars
+
+        chart, prefix, suffix, bars = make()
+        if max_chars is not None:
+            while rows and len(prefix) + 1 + len(rows) + len(suffix) > max_chars:
+                rows = rows[1:]
+                chart, prefix, suffix, bars = make()
+            if len(prefix) + 1 + len(rows) + len(suffix) > max_chars:
+                short_suffix = f" @${last:.2f}"
+                if len(prefix) + 1 + len(rows) + len(short_suffix) <= max_chars:
+                    suffix = short_suffix
+                    chart = (f"{trend_color}{prefix}{C_RESET} {bars}"
+                             f"{C_GRAY}{suffix}{C_RESET}")
+        return chart
 
     def render_terminal_dashboard(self):
         """Renders live terminal dashboard showing 10 Sovereign Physical Slots and Pluggable Pool."""

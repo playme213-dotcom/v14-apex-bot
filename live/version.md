@@ -4,6 +4,16 @@ This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
 
+## v14.9.11 - 2026-12-04
+
+- Reserve the terminal's final column so the right panel border never wraps
+  out of view.
+- Align the information columns inside MARKET, CAPITAL, GATES, and EXECUTION;
+  labels and values now share stable widths across each row.
+- Draw panel borders with bold blue lines and give every panel a one-cell icon.
+- Replace the old wick strip with green/red square bars plus a trend arrow,
+  range, and last-price context.
+
 ## v14.9.10 - 2026-12-04
 
 - `connect.sh` option `5` now kills and recreates the `v14bot` tmux session

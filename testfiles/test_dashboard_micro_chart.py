@@ -12,20 +12,20 @@ os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
 from for_improvement.slot_engine import V14MultiSlotPortfolioEngine  # noqa: E402
 
 
-def test_micro_chart_uses_body_and_wick_glyphs() -> None:
+def test_micro_chart_uses_colored_box_bars() -> None:
     candles = [
-        (100.0, 103.0, 98.0, 102.0),   # green body, both wicks
-        (102.0, 104.0, 99.0, 100.0),   # red body, both wicks
-        (100.0, 101.0, 99.0, 100.0),   # doji body only
+        (100.0, 103.0, 98.0, 102.0),   # green box
+        (102.0, 104.0, 99.0, 100.0),   # red box
+        (100.0, 101.0, 99.0, 100.0),   # flat/green box
     ]
     chart = V14MultiSlotPortfolioEngine.render_micro_chart(candles, width=3)
     assert "1H 3x" in chart
-    assert "H $104.00" in chart
-    assert "L $98.00" in chart
-    assert "last $100.00" in chart
-    assert ":" in chart
-    assert "." in chart
-    assert "|" in chart
+    assert "H$104.00" in chart
+    assert "L$98.00" in chart
+    assert "@$100.00" in chart
+    assert chart.count("■") == 3
+    assert "\033[32m■" in chart
+    assert "\033[31m■" in chart
 
 
 def test_micro_chart_is_bounded_to_requested_width() -> None:

@@ -763,6 +763,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             resized.append(cls._pad_dashboard_line(text, width))
         return resized
 
+    @classmethod
+    def _info_grid(cls, rows: list[tuple[str, str, str, str]],
+                   panel_width: int, label_width: int = 8) -> list[str]:
+        """Format two aligned label/value cells per row."""
+        inner = max(10, panel_width - 4)
+        left_width = max(18, (inner - 1) // 2)
+        right_width = max(8, inner - left_width - 1)
+        lines = []
+        for left_label, left_value, right_label, right_value in rows:
+            left = f"{left_label:<{label_width}} {left_value}"
+            left = cls._pad_dashboard_line(
+                cls._fit_dashboard_line(left, left_width - 1), left_width)
+            if right_label:
+                right = f"{right_label:<{label_width}} {right_value}"
+                right = cls._fit_dashboard_line(right, right_width)
+                lines.append(left + right)
+            else:
+                lines.append(left.rstrip())
+        return lines
+
     def render_compact_dashboard(self) -> None:
         """Render a fixed-screen TUI that never relies on terminal scrollback."""
         now = ENGINE.time.time()
@@ -772,7 +792,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.record_notional_peak(self.current_price)
 
         size = shutil.get_terminal_size(fallback=(160, 40))
-        width = max(60, int(size.columns))
+        # Leave the final terminal column unused. Writing an exact-width row
+        # makes terminals auto-wrap, which pushes the right panel border out of
+        # view and makes every box look open on its right side.
+        width = max(24, int(size.columns) - 1)
         max_rows = max(12, int(size.lines) - 1)
         C = ENGINE
         bold, reset = C.C_BOLD, C.C_RESET
@@ -848,30 +871,41 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"{bold}{cyan}V14 {self.engine_version}{reset}{update_notice} | "
             f"{ENGINE.time.strftime('%H:%M:%S')} | {self.market} | "
             f"{'DRY RUN' if self.dry_run else 'LIVE'} | {self.file_date_str}")
-        market_lines = [
-            f"PX {bold}${self.current_price:,.2f}{reset}  VWAP ${self.rolling_vwap_24h:,.2f} ({vwap_diff:+.2f}%)",
-            f"1H ATR ${self.macro_atr_1h:,.2f} | ADX {self.macro_adx_1h:.1f} | RSI {getattr(self, 'rsi_1h', 50.0):.1f}",
+        market_width = (width - 1) // 2 if width >= 110 else width
+        capital_width = width - 1 - market_width if width >= 110 else width
+        market_rows = [
+            ("PX", f"{bold}${self.current_price:,.2f}{reset}",
+             "VWAP", f"${self.rolling_vwap_24h:,.2f} ({vwap_diff:+.2f}%)"),
+            ("ATR", f"${self.macro_atr_1h:,.2f}", "ADX", f"{self.macro_adx_1h:.1f}"),
+            ("RSI", f"{getattr(self, 'rsi_1h', 50.0):.1f}", "", ""),
         ]
-        capital_lines = [
-            f"EQUITY {bold}${self.account_equity:,.2f}{reset}{start_cap}",
-            f"REAL {realized_col}${self.total_realized_pnl:+,.2f} ({realized_pct:+.2f}%){reset} | "
-            f"DAY {daily_col}${self.daily_realized_pnl:+,.2f}{reset}",
-            f"UPnL {upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset} | WR {bot_wr:.1f}% "
-            f"({self.total_win_trades}/{self.total_closed_trades})",
-            f"RISK {yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}% | "
-            f"NOTIONAL {notional_col}${total_notional:,.2f}{reset} ({notional_util:.0f}% cap)",
+        market_lines = self._info_grid(market_rows, market_width)
+        capital_rows = [
+            ("EQUITY", f"{bold}${self.account_equity:,.2f}{reset}",
+             "START", f"${self.start_equity:,.2f}" if self.start_equity_set else "—"),
+            ("REAL", f"{realized_col}${self.total_realized_pnl:+,.2f} ({realized_pct:+.2f}%){reset}",
+             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}{reset}"),
+            ("UPNL", f"{upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset}",
+             "WR", f"{bot_wr:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"),
+            ("RISK", f"{yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}%",
+             "NOTIONAL", f"{notional_col}${total_notional:,.2f}{reset} ({notional_util:.0f}%)"),
         ]
-        gate_lines = [
-            f"MACRO {macro} | ENTRY {gate}",
-            f"FUNNEL {funnel} | RSI {getattr(self, 'rsi_1h', 50.0):.1f} "
-            f"{getattr(self, 'rsi_short_reason', '') or 'normal'}",
-            f"SLOTS {bold}{len(occupied_slots)}/{len(self.slots)}{reset} | "
-            f"GROSS {total_contracts:.2f} SOL | MARGIN ${total_margin:,.2f} | FREE ${self.free_margin:,.2f}",
+        capital_lines = self._info_grid(capital_rows, capital_width)
+        gate_rows = [
+            ("MACRO", macro, "ENTRY", gate),
+            ("FUNNEL", funnel, "RSI", f"{getattr(self, 'rsi_1h', 50.0):.1f} "
+             f"{getattr(self, 'rsi_short_reason', '') or 'normal'}"),
+            ("SLOTS", f"{bold}{len(occupied_slots)}/{len(self.slots)}{reset}",
+             "GROSS", f"{total_contracts:.2f} SOL"),
+            ("MARGIN", f"${total_margin:,.2f}", "FREE", f"${self.free_margin:,.2f}"),
         ]
+        gate_lines = self._info_grid(gate_rows, market_width)
         df_1h = getattr(self, "cached_df_1h", None)
+        chart_width = market_width - 4
         chart = (self.render_micro_chart(
             list(df_1h[["open", "high", "low", "close"]].itertuples(
-                index=False, name=None))[-12:], label="1H")
+                index=False, name=None))[-12:], label="1H",
+            max_chars=max(20, chart_width))
                  if df_1h is not None else "1H: waiting for candles")
         market_lines.append(chart)
 
@@ -961,7 +995,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"{gray}[1-0] close slot | [-] long | [B/X] broker x2 | "
             f"[R] reset x2 | [G] strategies{reset}")
 
-        border = f"{C.C_BLUE}"
+        border = f"{bold}{C.C_BLUE}"
         ledger_body = slot_lines or [f"{gray}no physical slots registered{reset}"]
         body_limit = max(1, max_rows - 1)
 
@@ -974,18 +1008,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         # A masthead plus two data rows keeps the most useful numbers on screen
         # even in a very short terminal. Panels collapse from the bottom up.
+        icons = {
+            "market": "◈", "capital": "◆", "gates": "⚑", "execution": "▶",
+            "slots": "▤", "strategies": "◉", "events": "◷",
+        }
         lines = [self._fit_dashboard_line(header, width)]
         if width >= 110:
             add_block(self._two_panels(
-                self._panel("MARKET", market_lines, (width - 1) // 2,
+                self._panel(f"{icons['market']} MARKET", market_lines, (width - 1) // 2,
                             border=border, title_color=f"{bold}{cyan}", reset=reset),
-                self._panel("CAPITAL", capital_lines, width - 1 - (width - 1) // 2,
+                self._panel(f"{icons['capital']} CAPITAL", capital_lines, width - 1 - (width - 1) // 2,
                             border=border, title_color=f"{bold}{cyan}", reset=reset),
                 width))
             add_block(self._two_panels(
-                self._panel("GATES", gate_lines, (width - 1) // 2,
+                self._panel(f"{icons['gates']} GATES", gate_lines, (width - 1) // 2,
                             border=border, title_color=f"{bold}{cyan}", reset=reset),
-                self._panel("EXECUTION", [
+                self._panel(f"{icons['execution']} EXECUTION", [
                     f"LONG {'ACTIVE' if self.long_bull_active else 'STANDBY'} | "
                     f"OPEN {len(occupied_slots)} | WAITING {len(self.waiting_queue)}",
                     f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
@@ -993,11 +1031,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     border=border, title_color=f"{bold}{cyan}", reset=reset),
                 width))
         else:
-            add_block(self._panel("MARKET", market_lines + capital_lines, width,
+            add_block(self._panel(f"{icons['market']} MARKET", market_lines + capital_lines, width,
                                   border=border, title_color=f"{bold}{cyan}", reset=reset))
-            add_block(self._panel("GATES", gate_lines, width,
+            add_block(self._panel(f"{icons['gates']} GATES", gate_lines, width,
                                   border=border, title_color=f"{bold}{cyan}", reset=reset))
-        add_block(self._panel("SLOT LEDGER", ledger_body, width,
+        add_block(self._panel(f"{icons['slots']} SLOT LEDGER", ledger_body, width,
                               border=border, title_color=f"{bold}{cyan}", reset=reset))
 
         room = body_limit - len(lines)
@@ -1010,13 +1048,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             hidden = len(strategy_lines) - strategy_room
             if hidden > 0:
                 strategy_body.append(f"{gray}+{hidden} more strategies{reset}")
-            if not add_block(self._panel("STRATEGY DESK", strategy_body, width,
+            if not add_block(self._panel(f"{icons['strategies']} STRATEGY DESK", strategy_body, width,
                                          border=border, title_color=f"{bold}{cyan}", reset=reset)):
                 strategy_body = [strategy_header]
-                add_block(self._panel("STRATEGY DESK", strategy_body, width,
+                add_block(self._panel(f"{icons['strategies']} STRATEGY DESK", strategy_body, width,
                                       border=border, title_color=f"{bold}{cyan}", reset=reset))
         if show_events and event_room > 0:
-            add_block(self._panel("EVENT STREAM", recent_events[-event_room:], width,
+            add_block(self._panel(f"{icons['events']} EVENT STREAM", recent_events[-event_room:], width,
                                   border=border, title_color=f"{bold}{cyan}", reset=reset))
         for notice in waiting:
             if len(lines) < body_limit:
