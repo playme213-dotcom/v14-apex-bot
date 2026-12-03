@@ -19,7 +19,12 @@ sys.path.insert(0, str(ROOT))
 from live.strategy_api import StrategyMeta
 from live.strategy_loader import discover_strategies, strategy_files
 
-from start_bot import _selection_baseline, _sync_live_package  # noqa: E402
+from start_bot import (  # noqa: E402
+    _optional_remote_files,
+    _selection_baseline,
+    _sync_live_package,
+    _sync_release_files,
+)
 
 
 PLUGIN_DIR = ROOT / "strategies"
@@ -61,10 +66,105 @@ def test_live_package_sync_copies_every_module_and_skips_cache(tmp_path: Path) -
     copied = _sync_live_package(str(source), str(target))
 
     assert set(copied) == {"__init__.py", "slot_engine.py", "strategy_api.py",
-                           "strategy_loader.py", "strategy_pool.py"}
-    assert {path.name for path in (target / "live").glob("*.py")} == set(copied)
-    assert not (target / "live" / "notes.txt").exists()
+                           "strategy_loader.py", "strategy_pool.py", "notes.txt"}
+    assert {path.name for path in (target / "live").glob("*.py")} == {
+        "__init__.py", "slot_engine.py", "strategy_api.py",
+        "strategy_loader.py", "strategy_pool.py"}
+    assert (target / "live" / "notes.txt").read_text(encoding="utf-8") == "not code\n"
     assert not (target / "live" / "__pycache__").exists()
+
+
+def test_live_package_sync_copies_nested_strategies_and_notes(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "live" / "strategies").mkdir(parents=True)
+    (source / "live" / "pool" / "strategies").mkdir(parents=True)
+    (source / "live" / "strategy_pool").mkdir(parents=True)
+    (source / "live" / "version.md").write_text("release\n", encoding="utf-8")
+    (source / "live" / "strategies" / "alpha.py").write_text(
+        "META = None\n", encoding="utf-8")
+    (source / "live" / "pool" / "strategies" / "alpha.py").write_text(
+        "META = None\n", encoding="utf-8")
+    (source / "live" / "strategy_pool" / "selection.json").write_text(
+        '{"enabled": []}\n', encoding="utf-8")
+
+    copied = _sync_live_package(str(source), str(target))
+
+    assert {
+        "version.md",
+        "strategies/alpha.py",
+        "pool/strategies/alpha.py",
+        "strategy_pool/selection.json",
+    } <= set(copied)
+    assert (target / "live" / "strategies" / "alpha.py").is_file()
+    assert (target / "live" / "version.md").read_text(encoding="utf-8") == "release\n"
+
+
+def test_live_package_sync_never_copies_runtime_or_secrets(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "live" / "strategies").mkdir(parents=True)
+    (source / "live" / "logs").mkdir(parents=True)
+    (source / "live" / "strategies" / "alpha.py").write_text("META = None\n")
+    (source / "live" / ".env").write_text("SECRET=1\n")
+    (source / "live" / "bot_statistics.json").write_text("{}\n")
+    (source / "live" / "logs" / "engine.log").write_text("log\n")
+    (source / "live" / "strategies" / "stale.pyc").write_bytes(b"cache")
+
+    copied = _sync_live_package(str(source), str(target))
+
+    assert copied == ["strategies/alpha.py"]
+    assert not (target / "live" / ".env").exists()
+    assert not (target / "live" / "bot_statistics.json").exists()
+    assert not (target / "live" / "logs").exists()
+    assert not (target / "live" / "strategies" / "stale.pyc").exists()
+
+
+def test_release_sync_preserves_live_strategy_selection(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "strategy_pool").mkdir(parents=True)
+    (source / "live" / "strategy_pool").mkdir(parents=True)
+    (source / "strategy_pool" / "selection.json").write_text(
+        '{"enabled": ["NEW"]}\n', encoding="utf-8")
+    (source / "live" / "strategy_pool" / "selection.json").write_text(
+        '{"enabled": ["NEW"]}\n', encoding="utf-8")
+    (target / "strategy_pool").mkdir(parents=True)
+    (target / "live" / "strategy_pool").mkdir(parents=True)
+    (target / "strategy_pool" / "selection.json").write_text(
+        '{"enabled": ["LIVE"]}\n', encoding="utf-8")
+    (target / "live" / "strategy_pool" / "selection.json").write_text(
+        '{"enabled": ["LIVE"]}\n', encoding="utf-8")
+
+    _sync_release_files(str(source), str(target))
+
+    assert "LIVE" in (target / "strategy_pool" / "selection.json").read_text()
+    assert "LIVE" in (target / "live" / "strategy_pool" / "selection.json").read_text()
+
+
+def test_http_release_manifest_discovers_nested_bundle_files(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    manifest = (
+        "a" * 64 + "  live/strategies/alpha.py\n"
+        + "b" * 64 + "  live/pool/strategies/beta.py\n"
+        + "c" * 64 + "  live/version.md\n"
+    ).encode()
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def opener(request, timeout=0):
+        assert request.full_url.endswith("live/MANIFEST.sha256")
+        return Response(manifest)
+
+    names = _optional_remote_files("https://example.test/", opener=opener)
+    assert names == ["live/strategies/alpha.py",
+                     "live/pool/strategies/beta.py", "live/version.md"]
 
 
 def test_strategy_timeframe_is_validated() -> None:
@@ -673,4 +773,7 @@ def test_deploy_preserves_live_selection() -> None:
     text = (ROOT / "connect.sh").read_text(encoding="utf-8")
     assert "--exclude='strategy_pool/selection.json'" in text
     assert 'PRESERVE_PATHS=(' in text
-    assert "strategy_pool/selection.json" in text.split("PRESERVE_PATHS=(", 1)[1]
+    preserve_block = text.split("PRESERVE_PATHS=(", 1)[1].split(")", 1)[0]
+    assert "strategy_pool/selection.json" in preserve_block
+    assert "live/strategy_pool/selection.json" in preserve_block
+    assert "'live/strategy_pool/selection.json'" in text

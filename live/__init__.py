@@ -1,2 +1,2 @@
-"""Standalone strategy-plugin slot engine package."""
+"""Live strategy-plugin slot engine package."""
 

@@ -127,6 +127,71 @@ def test_strategy_timeframe_matrix_is_explicit_and_ordered() -> None:
     )
 
 
+def test_supertrend_filter_uses_completed_4h_candles_without_lookahead() -> None:
+    df = _ohlcv(4 * 60 * 40)
+    direction = runner.build_supertrend_filter(df, "4h", 20, 3.0)
+    assert len(direction) == len(df)
+    assert direction.dtype == np.bool_
+    # A 4H bucket cannot change direction before that bucket closes. At every
+    # 1m row, the value must be identical across the whole bucket.
+    buckets = df["timestamp"].to_numpy(np.int64) // 14400
+    for bucket in np.unique(buckets)[25:30]:
+        rows = np.flatnonzero(buckets == bucket)
+        assert len(np.unique(direction[rows])) == 1
+
+
+def test_supertrend_filter_detects_bearish_regimes() -> None:
+    bars = 4 * 60 * 80
+    close = np.linspace(200.0, 100.0, bars)
+    open_ = np.r_[close[0], close[:-1]]
+    df = pd.DataFrame({
+        "timestamp": 1_700_000_000 + np.arange(bars) * 60,
+        "open": open_,
+        "high": np.maximum(open_, close) + 0.05,
+        "low": np.minimum(open_, close) - 0.05,
+        "close": close,
+        "volume": np.full(bars, 100.0),
+    })
+    direction = runner.build_supertrend_filter(df, "4h", 20, 3.0)
+    assert direction.any(), "downtrend should produce bearish Supertrend bars"
+    assert not direction.all(), "warm-up should not be classified as bearish"
+
+
+def test_supertrend_filter_supports_each_sweep_timeframe() -> None:
+    df = _ohlcv(4 * 60 * 80)
+    for timeframe in runner.SWEEP_TIMEFRAMES:
+        direction = runner.build_supertrend_filter(df, timeframe, 20, 3.0)
+        assert len(direction) == len(df)
+        assert direction.dtype == np.bool_
+
+
+def test_supertrend_filter_selects_bullish_and_bearish_regimes() -> None:
+    bars = 4 * 60 * 80
+    close = np.linspace(200.0, 100.0, bars)
+    open_ = np.r_[close[0], close[:-1]]
+    df = pd.DataFrame({
+        "timestamp": 1_700_000_000 + np.arange(bars) * 60,
+        "open": open_, "high": np.maximum(open_, close) + 0.05,
+        "low": np.minimum(open_, close) - 0.05, "close": close,
+        "volume": np.full(bars, 100.0),
+    })
+    bearish = runner.build_supertrend_filter(df, "4h", 20, 3.0, "bearish")
+    bullish = runner.build_supertrend_filter(df, "4h", 20, 3.0, "bullish")
+    assert bearish.any() and not bullish.any()
+    warmup_bars = 4 * 19 * 60  # first 19 buckets have no completed 20-bar ATR
+    assert not bearish[:warmup_bars].any(), "warm-up must not arm a bearish signal"
+    assert not bullish[:warmup_bars].any(), "warm-up must not arm a bullish signal"
+
+
+def test_htf_atr_stop_configures_exact_4h_stop() -> None:
+    engine = SimpleNamespace()
+    atr = np.full(100, 1.25)
+    runner.install_htf_atr_stop(engine, atr, 2.0)
+    assert engine.sl_atr_source == "4h"
+    assert engine.sl_atr_mult_override == 2.0
+    assert engine.sl_atr_exact is True
+
+
 def test_offline_vector_cache_reuses_loaded_feature_cache(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "alpha.py").write_text(
@@ -279,6 +344,108 @@ def test_ineligible_consensus_cannot_bypass_failed_macro_gate(
     summary = asyncio.run(runner.replay(args))
     assert summary["entry_fills"] == 0
     assert summary["blocked_checks"]["macro"] > 0
+
+
+def test_no_entry_filters_bypasses_failed_macro_gate(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    df = _ohlcv()
+    csv = tmp_path / "bars.csv"
+    df.to_csv(csv, index=False)
+    strategy_dir = tmp_path / "strategies"
+    strategy_dir.mkdir()
+    (strategy_dir / "always.py").write_text(
+        "import numpy as np\n"
+        "from live.strategy_api import StrategyMeta, Signal\n"
+        "META = StrategyMeta(key='TEST_ALWAYS', name='always', tier=1, weight=90)\n"
+        "class Plugin:\n"
+        "    META = META\n"
+        "    def evaluate(self, a, b, c, ctx):\n"
+        "        return Signal(True, 80.0)\n"
+        "    def vectorize(self, a, shared_cache=None):\n"
+        "        n = len(a)\n"
+        "        return {'trigger': np.ones(n, dtype=bool), 'proximity': np.full(n, 80.0)}\n"
+    )
+    original_build = runner.build_feature_cache
+
+    def stale_macro_cache(frame, *args, **kwargs):
+        result = original_build(frame, *args, **kwargs)
+        result["macro_pass"] = np.zeros(len(frame), dtype=bool)
+        result["short_entry_ok"] = np.zeros(len(frame), dtype=bool)
+        result["funnel_strict"] = np.zeros(len(frame), dtype=bool)
+        result["funnel_relaxed"] = np.zeros(len(frame), dtype=bool)
+        return result
+
+    monkeypatch.setattr(runner, "build_feature_cache", stale_macro_cache)
+    monkeypatch.setattr(runner, "OUT_DIR", tmp_path / "results")
+    monkeypatch.setattr(runner, "TF_RESULTS_DIR", tmp_path / "results" / "TF_base_test")
+    monkeypatch.setattr(runner, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(runner, "STATE_DIR", tmp_path / "state")
+    args = SimpleNamespace(
+        csv=str(csv), cache=str(tmp_path / "features.npz"), strategy_dir=str(strategy_dir),
+        strategy=["TEST_ALWAYS"], start_index=80, end_index=140, max_bars=None,
+        strategy_timeframe=None, build_cache=True, fee=0.0, maker_fee=0.0,
+        slippage_bps=0.0, equity=1000.0, speed=0.0, enable_long_bull=False,
+        block_relaxed=False, no_entry_filters=True,
+        long_session_start=6, long_session_end=12, long_min_adx=25.0,
+        run_id="no_filters", quiet=True)
+    summary = asyncio.run(runner.replay(args))
+    # With the locked tight preset, --no-entry-filters enables macro + vwap + funnel
+    # gates by default. A failed macro gate therefore blocks all entries.
+    assert summary["entry_fills"] == 0
+    assert summary["entry_filters"]["disabled"] is True
+    assert summary["entry_filters"]["macro_enabled"] is True
+    assert summary["blocked_checks"]["macro"] > 0
+
+
+def test_no_entry_filters_with_macro_disabled_bypasses_macro_gate(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    df = _ohlcv()
+    csv = tmp_path / "bars.csv"
+    df.to_csv(csv, index=False)
+    strategy_dir = tmp_path / "strategies"
+    strategy_dir.mkdir()
+    (strategy_dir / "always.py").write_text(
+        "import numpy as np\n"
+        "from live.strategy_api import StrategyMeta, Signal\n"
+        "META = StrategyMeta(key='TEST_ALWAYS', name='always', tier=1, weight=90)\n"
+        "class Plugin:\n"
+        "    META = META\n"
+        "    def evaluate(self, a, b, c, ctx):\n"
+        "        return Signal(True, 80.0)\n"
+        "    def vectorize(self, a, shared_cache=None):\n"
+        "        n = len(a)\n"
+        "        return {'trigger': np.ones(n, dtype=bool), 'proximity': np.full(n, 80.0)}\n"
+    )
+    original_build = runner.build_feature_cache
+
+    def stale_macro_cache(frame, *args, **kwargs):
+        result = original_build(frame, *args, **kwargs)
+        result["macro_pass"] = np.zeros(len(frame), dtype=bool)
+        result["short_entry_ok"] = np.zeros(len(frame), dtype=bool)
+        result["funnel_strict"] = np.zeros(len(frame), dtype=bool)
+        result["funnel_relaxed"] = np.zeros(len(frame), dtype=bool)
+        return result
+
+    monkeypatch.setattr(runner, "build_feature_cache", stale_macro_cache)
+    monkeypatch.setattr(runner, "OUT_DIR", tmp_path / "results")
+    monkeypatch.setattr(runner, "TF_RESULTS_DIR", tmp_path / "results" / "TF_base_test")
+    monkeypatch.setattr(runner, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(runner, "STATE_DIR", tmp_path / "state")
+    args = SimpleNamespace(
+        csv=str(csv), cache=str(tmp_path / "features.npz"), strategy_dir=str(strategy_dir),
+        strategy=["TEST_ALWAYS"], start_index=80, end_index=140, max_bars=None,
+        strategy_timeframe=None, build_cache=True, fee=0.0, maker_fee=0.0,
+        slippage_bps=0.0, equity=1000.0, speed=0.0, enable_long_bull=False,
+        block_relaxed=False, no_entry_filters=True,
+        enable_macro_filter=False,
+        enable_funnel_filter=False,
+        enable_vwap_filter=False,
+        long_session_start=6, long_session_end=12, long_min_adx=25.0,
+        run_id="no_filters_macro_off", quiet=True)
+    summary = asyncio.run(runner.replay(args))
+    assert summary["entry_fills"] > 0
+    assert summary["entry_filters"]["macro_enabled"] is False
+    assert summary["entry_filters"]["funnel_enabled"] is False
 
 
 def test_timeframe_runs_are_written_to_tf_base_test(

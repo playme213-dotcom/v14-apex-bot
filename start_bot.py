@@ -25,22 +25,30 @@ import getpass
 import threading
 import shutil
 
+_BOOT_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 try:
     from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+    load_dotenv(os.path.join(_BOOT_SCRIPT_DIR, ".env"), override=False)
+    if os.path.basename(_BOOT_SCRIPT_DIR) == "live":
+        load_dotenv(os.path.join(os.path.dirname(_BOOT_SCRIPT_DIR), ".env"),
+                    override=False)
 except Exception:
     pass
 
 # Configuration
 CHECK_INTERVAL_SECONDS = 60
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ENGINE_PATH = os.path.join(BASE_DIR, "slot_engine.py")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+IS_LIVE_BUNDLE = os.path.basename(SCRIPT_DIR) == "live"
+BASE_DIR = os.path.dirname(SCRIPT_DIR) if IS_LIVE_BUNDLE else SCRIPT_DIR
+RELEASE_DIR = SCRIPT_DIR if IS_LIVE_BUNDLE else BASE_DIR
+ENGINE_PATH = os.path.join(SCRIPT_DIR, "slot_engine.py")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 NEXTGEN_PATH = os.path.join(UPDATES_DIR, "slot_engine.py")
 BASE_ENGINE_PATH = os.path.join(BASE_DIR, "for_improvement", "slot_engine.py")
 STRATEGY_DIR = os.path.join(BASE_DIR, "strategies")
 STATS_FILE = os.getenv("STATS_FILE", os.path.join(BASE_DIR, "bot_statistics.json"))
-VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
+VERSION_FILE = (os.path.join(BASE_DIR, "VERSION") if os.path.isfile(os.path.join(BASE_DIR, "VERSION"))
+                else os.path.join(RELEASE_DIR, "VERSION"))
 LOG_DIR = os.getenv("LOG_DIR", os.path.join(BASE_DIR, "logs"))
 
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -48,32 +56,162 @@ DAEMON_LOG = os.path.join(LOG_DIR, "autoupdate_daemon.log")
 
 LIVE_PACKAGE_FILES = (
     "__init__.py",
+    "paths.py",
+    "start.py",
+    "start_bot.py",
+    "version.md",
     "slot_engine.py",
     "strategy_api.py",
     "strategy_loader.py",
     "strategy_pool.py",
 )
 
+HTTP_RELEASE_FILES = [
+    "VERSION",
+    "start_bot.py",
+    "slot_engine.py",
+    "for_improvement/slot_engine.py",
+    "sim/feature_cache.py",
+    "sim/replay_market.py",
+    "sim/__init__.py",
+    "live/MANIFEST.sha256",
+    "strategy_pool/catalog.json",
+    "strategy_pool/master.json",
+    "pool/catalog.json",
+]
+for _name in LIVE_PACKAGE_FILES:
+    HTTP_RELEASE_FILES.append(f"live/{_name}")
+
+HTTP_RELEASE_OPTIONAL = [
+    "strategy_pool/selection.json",
+]
+
+
+def _optional_remote_files(base_url: str, opener=None) -> list[str]:
+    """Read live/MANIFEST.sha256 to discover nested bundle files."""
+    from pathlib import PurePosixPath
+    import re
+    import urllib.request
+    url = base_url + "live/MANIFEST.sha256"
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0"})
+        fetch = opener or urllib.request.urlopen
+        with fetch(request, timeout=10) as response:
+            text = response.read().decode("utf-8")
+    except Exception as exc:
+        log_daemon(f"Could not read live manifest: {exc}")
+        return []
+    names = []
+    for line in text.splitlines():
+        match = re.match(r"^[0-9a-fA-F]{64}\s+\*?(.+)$", line.strip())
+        if not match:
+            continue
+        name = match.group(1).strip().replace("\\", "/")
+        if not name.startswith("live/") or name.endswith(("MANIFEST.sha256", ".pyc")):
+            continue
+        parts = PurePosixPath(name).parts
+        if any(part in ("", ".", "..") for part in parts):
+            continue
+        names.append(name)
+    return names
+
+RELEASE_COPY_PATHS = (
+    "VERSION",
+    "start_bot.py",
+    "slot_engine.py",
+    "for_improvement/slot_engine.py",
+    "sim/feature_cache.py",
+    "sim/replay_market.py",
+    "sim/__init__.py",
+    "strategy_pool",
+    "pool/catalog.json",
+)
+
+PRESERVED_RELEASE_FILES = (
+    "strategy_pool/selection.json",
+    "live/strategy_pool/selection.json",
+)
+
+LIVE_RUNTIME_NAMES = {
+    ".env",
+    "bot_statistics.json",
+    "stats.json",
+}
+LIVE_RUNTIME_DIRS = {
+    "__pycache__",
+    "cache",
+    "logs",
+    "state",
+}
+LIVE_RUNTIME_SUFFIXES = (".pyc", ".pyo", ".log")
+
+
+def _skip_live_runtime(relative: str, name: str) -> bool:
+    """Never deploy credentials, runtime state, logs, or bytecode from live/."""
+    parts = relative.replace("\\", "/").split("/")
+    if any(part in LIVE_RUNTIME_DIRS for part in parts):
+        return True
+    if name in LIVE_RUNTIME_NAMES or name.startswith(".env."):
+        return True
+    return name.endswith(LIVE_RUNTIME_SUFFIXES)
+
+
+def _sync_release_files(source_root: str, target_base: str) -> list[str]:
+    """Copy root release files and the complete live bundle for an update."""
+    copied = []
+    preserved = {}
+    for name in PRESERVED_RELEASE_FILES:
+        path = os.path.join(target_base, name)
+        if os.path.isfile(path):
+            preserved[name] = open(path, "rb").read()
+    for name in RELEASE_COPY_PATHS:
+        source = os.path.join(source_root, name)
+        target = os.path.join(target_base, name)
+        if not os.path.exists(source):
+            continue
+        if os.path.isdir(source):
+            if os.path.abspath(source) == os.path.abspath(target):
+                continue
+            shutil.copytree(source, target, dirs_exist_ok=True)
+            copied.append(name)
+            continue
+        if os.path.abspath(source) == os.path.abspath(target):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
+        copied.append(name)
+    copied.extend(f"live/{name}" for name in _sync_live_package(source_root, target_base))
+    for name, payload in preserved.items():
+        path = os.path.join(target_base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(payload)
+    return copied
+
 
 def _sync_live_package(source_root: str, target_base: str) -> list[str]:
-    """Copy every live Python module so overlay/catalog code stays in sync."""
+    """Copy the complete live package, including nested data folders."""
     source_dir = os.path.join(source_root, "live")
     target_dir = os.path.join(target_base, "live")
     if not os.path.isdir(source_dir):
         return []
     os.makedirs(target_dir, exist_ok=True)
     copied = []
-    for name in sorted(os.listdir(source_dir)):
-        if not name.endswith(".py") or name.startswith("__pycache__"):
-            continue
-        source = os.path.join(source_dir, name)
-        target = os.path.join(target_dir, name)
-        if not os.path.isfile(source):
-            continue
-        if os.path.abspath(source) == os.path.abspath(target):
-            continue
-        shutil.copy2(source, target)
-        copied.append(name)
+    for current, dirs, files in os.walk(source_dir):
+        dirs[:] = sorted(d for d in dirs if d not in LIVE_RUNTIME_DIRS)
+        relative = os.path.relpath(current, source_dir)
+        destination = target_dir if relative == "." else os.path.join(target_dir, relative)
+        os.makedirs(destination, exist_ok=True)
+        for name in sorted(files):
+            if _skip_live_runtime(relative, name):
+                continue
+            source = os.path.join(current, name)
+            target = os.path.join(destination, name)
+            if os.path.abspath(source) == os.path.abspath(target):
+                continue
+            shutil.copy2(source, target)
+            copied.append(os.path.relpath(target, target_dir).replace(os.sep, "/"))
     return copied
 
 
@@ -131,8 +269,11 @@ def _strategy_meta(key: str):
     if BASE_DIR not in sys.path:
         sys.path.insert(0, BASE_DIR)
     from live.strategy_loader import discover_strategies
-    for folder in ("strategies", "pool/strategies", "pool/candidates"):
-        path = os.path.join(BASE_DIR, folder)
+    for folder in (os.path.join(BASE_DIR, "strategies"),
+                   os.path.join(BASE_DIR, "live", "strategies"),
+                   os.path.join(BASE_DIR, "pool", "strategies"),
+                   os.path.join(BASE_DIR, "pool", "candidates")):
+        path = folder
         if not os.path.isdir(path):
             continue
         try:
@@ -751,11 +892,7 @@ class BotSupervisor:
             repo_path = os.path.dirname(git_dir)
             try:
                 subprocess.run(["git", "-C", repo_path, "pull", "origin", "main"], check=True, timeout=30)
-                # Copy updated files into bot directory if needed
-                if repo_path != BASE_DIR:
-                    subprocess.run(f"cp {repo_path}/*.py {BASE_DIR}/ 2>/dev/null || true", shell=True)
-                    subprocess.run(f"cp {repo_path}/VERSION {BASE_DIR}/ 2>/dev/null || true", shell=True)
-                copied = _sync_live_package(repo_path, BASE_DIR)
+                copied = _sync_release_files(repo_path, BASE_DIR)
                 if copied:
                     log_daemon(f"Live package synchronized: {', '.join(copied)}")
                 log_daemon("Git pull and file synchronization complete!")
@@ -764,17 +901,18 @@ class BotSupervisor:
         elif "GitHub Direct HTTP" in update_source or ("GitHub" in update_source and not os.path.exists(git_dir)):
             # Direct HTTP Download Fallback (No git binary required!)
             import urllib.request
-            files_to_sync = [
-                "VERSION",
-                "start_bot.py",
-                "slot_engine.py",
-                "for_improvement/slot_engine.py",
-                "pool/catalog.json",
-                "strategy_pool/catalog.json",
-            ]
-            files_to_sync.extend(f"live/{name}" for name in LIVE_PACKAGE_FILES)
             base_url = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
-            for fname in files_to_sync:
+            preserved = {}
+            for name in PRESERVED_RELEASE_FILES:
+                path = os.path.join(BASE_DIR, name)
+                if os.path.isfile(path):
+                    with open(path, "rb") as handle:
+                        preserved[name] = handle.read()
+            bundle_files = _optional_remote_files(base_url)
+            for fname in list(dict.fromkeys(
+                    HTTP_RELEASE_FILES + HTTP_RELEASE_OPTIONAL + bundle_files)):
+                if fname in PRESERVED_RELEASE_FILES:
+                    continue
                 try:
                     f_url = base_url + fname
                     req = urllib.request.Request(f_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -787,6 +925,11 @@ class BotSupervisor:
                     log_daemon(f"📥 Successfully downloaded {fname} via direct HTTP!")
                 except Exception as e:
                     log_daemon(f"Failed to download {fname} via HTTP: {e}")
+            for name, payload in preserved.items():
+                path = os.path.join(BASE_DIR, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as handle:
+                    handle.write(payload)
 
         # If local nextgen file differs, copy it over
         if os.path.exists(NEXTGEN_PATH):
@@ -800,29 +943,39 @@ class BotSupervisor:
 
         # A staged release may include changes to the live API, loader, or
         # catalog renderer. Copy the whole package, not only the engine.
-        copied = _sync_live_package(UPDATES_DIR, BASE_DIR)
+        copied = _sync_release_files(UPDATES_DIR, BASE_DIR)
         if copied:
-            log_daemon(f"Staged live package synchronized: {', '.join(copied)}")
+            log_daemon(f"Staged release files synchronized: {', '.join(copied)}")
 
         # Check if local staged start_bot was provided
         staged_start_bot = os.path.join(UPDATES_DIR, "start_bot.py")
         if os.path.exists(staged_start_bot):
-            try:
-                with open(staged_start_bot, "r") as src, open(__file__, "w") as dst:
-                    dst.write(src.read())
-                log_daemon("Updated start_bot.py with staged supervisor code!")
-            except Exception as e:
-                log_daemon(f"Error copying staged start_bot: {e}")
+            supervisor_targets = {os.path.join(BASE_DIR, "start_bot.py")}
+            live_target = os.path.join(BASE_DIR, "live", "start_bot.py")
+            if os.path.isdir(os.path.dirname(live_target)):
+                supervisor_targets.add(live_target)
+            for target in sorted(supervisor_targets):
+                try:
+                    with open(staged_start_bot, "r") as src, open(target, "w") as dst:
+                        dst.write(src.read())
+                    log_daemon(f"Updated supervisor: {target}")
+                except Exception as e:
+                    log_daemon(f"Error copying staged start_bot to {target}: {e}")
 
         # Check if local staged VERSION was provided
         staged_version = os.path.join(UPDATES_DIR, "VERSION")
         if os.path.exists(staged_version):
-            try:
-                with open(staged_version, "r") as src, open(VERSION_FILE, "w") as dst:
-                    dst.write(src.read())
-                log_daemon("Updated VERSION with staged version file!")
-            except Exception as e:
-                log_daemon(f"Error copying staged VERSION: {e}")
+            version_targets = {VERSION_FILE}
+            live_version = os.path.join(BASE_DIR, "live", "VERSION")
+            if os.path.isdir(os.path.dirname(live_version)):
+                version_targets.add(live_version)
+            for target in sorted(version_targets):
+                try:
+                    with open(staged_version, "r") as src, open(target, "w") as dst:
+                        dst.write(src.read())
+                    log_daemon(f"Updated version file: {target}")
+                except Exception as e:
+                    log_daemon(f"Error copying staged VERSION to {target}: {e}")
 
         self.current_version = get_current_version()
         log_daemon(f"Update applied successfully! Current Version is now: {self.current_version}")

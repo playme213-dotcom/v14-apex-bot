@@ -87,22 +87,42 @@ DEPLOY_PATHS=(
     "cmd_strategies.py"
     ".tmux.conf"
     "for_improvement/slot_engine.py"
-    "live"
-    "strategies"
-    "strategy_pool"
-    "pool"
+    "sim/__init__.py"
     "sim/feature_cache.py"
     "sim/replay_market.py"
-    "sim/clock_patch.py"
+    "live"
 )
 
 # Live state that must survive a hot update. These are deployed around, never
 # over: the server keeps whatever pool the user configured on that machine.
 PRESERVE_PATHS=(
     "strategy_pool/selection.json"
+    "live/strategy_pool/selection.json"
     "bot_statistics.json"
     ".env"
 )
+
+REMOTE_PACKAGE_CHECK='
+cd /root/v14-bot
+./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/strategies/*.py
+./venv/bin/python - <<PYCHECK
+import os
+os.environ["V14_LIVE_BUNDLE"] = "1"
+from live.paths import data_root
+from live.strategy_loader import discover_strategies
+from pathlib import Path
+from live import strategy_pool
+root = Path("live") if Path("live/strategies").is_dir() else Path(".")
+strategies = discover_strategies(root / "strategies")
+print("Data root:", data_root())
+print("Deployed strategies:", len(strategies), ", ".join(sorted(strategies)))
+print("Selected strategies:", ", ".join(strategy_pool.load_selection()) or "(all installed)")
+ok, keys, errors = strategy_pool.validate_selection(strategy_pool.load_selection() or None)
+if not ok:
+    raise SystemExit("; ".join(errors))
+print("Strategy folder check: PASSED")
+PYCHECK
+'
 
 # Function to fetch remote server version
 get_remote_version() {
@@ -111,10 +131,10 @@ get_remote_version() {
         "cat /root/v14-bot/VERSION 2>/dev/null || echo 'v14.1.0'" 2>/dev/null || echo "Unknown"
 }
 
-# Deploy the standalone slot-engine package. Credentials, stats, logs, and
+# Deploy the complete standalone live bundle. Credentials, stats, logs, and
 # exchange state are deliberately excluded from this stream.
 deploy_local_files() {
-    echo "   🚀 Synchronizing slot engine, strategies, and runtime support to $SERVER:$APP_DIR/..."
+    echo "   🚀 Synchronizing complete live bundle to $SERVER:$APP_DIR/..."
     ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs' '$APP_DIR/.deploy_stage'"
     # Snapshot the live pool & stats BEFORE any code swap, so the restart keeps
     # the same strategies and win/loss history.
@@ -127,19 +147,9 @@ deploy_local_files() {
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
         if [ -f \".deploy_stage/\$f\" ]; then cp -a \".deploy_stage/\$f\" \"\$f\"; fi; done; rm -rf .deploy_stage; echo '   ♻️  restored live selection & stats'"
-    ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py 2>/dev/null || true"
+    ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py '$APP_DIR'/live/start.py '$APP_DIR'/live/start_bot.py 2>/dev/null || true"
     echo "   🔎 Validating deployed strategy pool..."
-    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py live/*.py strategies/*.py for_improvement/slot_engine.py && ./venv/bin/python - <<'PYCHECK'
-from live.strategy_loader import discover_strategies
-from live import strategy_pool
-strategies = discover_strategies('strategies')
-print('Deployed strategies:', ', '.join(sorted(strategies)))
-print('Selected strategies:', ', '.join(strategy_pool.load_selection()) or '(all installed)')
-ok, keys, errors = strategy_pool.validate_selection(strategy_pool.load_selection() or None)
-if not ok:
-    raise SystemExit('; '.join(errors))
-print('Strategy folder check: PASSED')
-PYCHECK"
+    ssh -i "$KEY_PATH" "$SERVER" "$REMOTE_PACKAGE_CHECK"
 }
 
 # Function to compare and auto-fetch latest updates before launching
@@ -219,22 +229,36 @@ case "$ACTION" in
                 git clone $REPO_URL /root/v14-apex-bot
             fi
             mkdir -p /root/v14-bot/logs
-            KEEP_SEL=""
+            KEEP_ROOT_SEL=""
+            KEEP_BUNDLE_SEL=""
             if [ -f /root/v14-bot/strategy_pool/selection.json ]; then
-                KEEP_SEL=$(mktemp)
-                cp -a /root/v14-bot/strategy_pool/selection.json "\$KEEP_SEL"
+                KEEP_ROOT_SEL=\$(mktemp)
+                cp -a /root/v14-bot/strategy_pool/selection.json "\$KEEP_ROOT_SEL"
+            fi
+            if [ -f /root/v14-bot/live/strategy_pool/selection.json ]; then
+                KEEP_BUNDLE_SEL=\$(mktemp)
+                cp -a /root/v14-bot/live/strategy_pool/selection.json "\$KEEP_BUNDLE_SEL"
             fi
             for item in VERSION start_bot.py slot_engine.py bot.py for_improvement live strategies strategy_pool pool sim; do
                 if [ -e "/root/v14-apex-bot/\$item" ]; then
-                    cp -a "/root/v14-apex-bot/\$item" /root/v14-bot/
+                    tar -C /root/v14-apex-bot --exclude='strategy_pool/selection.json' \
+                        --exclude='live/strategy_pool/selection.json' \
+                        -cf - "\$item" | tar -C /root/v14-bot -xf -
                 fi
             done
-            if [ -n "\$KEEP_SEL" ] && [ -f "\$KEEP_SEL" ]; then
-                cp -a "\$KEEP_SEL" /root/v14-bot/strategy_pool/selection.json
-                rm -f "\$KEEP_SEL"
-                echo "Preserved live strategy selection.json"
+            if [ -n "\$KEEP_ROOT_SEL" ]; then
+                mkdir -p /root/v14-bot/strategy_pool
+                cp -a "\$KEEP_ROOT_SEL" /root/v14-bot/strategy_pool/selection.json
+                rm -f "\$KEEP_ROOT_SEL"
             fi
-            chmod +x /root/v14-bot/start_bot.py /root/v14-bot/slot_engine.py /root/v14-bot/bot.py 2>/dev/null || true
+            if [ -n "\$KEEP_BUNDLE_SEL" ]; then
+                mkdir -p /root/v14-bot/live/strategy_pool
+                cp -a "\$KEEP_BUNDLE_SEL" /root/v14-bot/live/strategy_pool/selection.json
+                rm -f "\$KEEP_BUNDLE_SEL"
+            fi
+            chmod +x /root/v14-bot/start_bot.py /root/v14-bot/slot_engine.py /root/v14-bot/bot.py /root/v14-bot/live/start.py /root/v14-bot/live/start_bot.py 2>/dev/null || true
+            cd /root/v14-bot
+            ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/strategies/*.py
             echo "GitHub Sync Complete! Active Server Version: \$(cat /root/v14-bot/VERSION 2>/dev/null || echo 'Unknown')"
 REMOTE_GIT
         ;;
@@ -265,7 +289,7 @@ REMOTE_SETUP
         auto_fetch_latest_bot
         
         echo "Launching bot supervisor & auto-updater in tmux session on $SERVER..."
-        ssh -t -i "$KEY_PATH" "$SERVER" "tmux new -A -s v14bot '/root/v14-bot/venv/bin/python /root/v14-bot/start_bot.py'"
+        ssh -t -i "$KEY_PATH" "$SERVER" "tmux new -A -s v14bot '/root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'"
         ;;
     6)
         echo "Attaching to running bot tmux session on $SERVER..."
@@ -315,7 +339,7 @@ REMOTE_SETUP
         ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'
             tmux kill-session -t v14bot 2>/dev/null || true
             sleep 1
-            tmux new-session -d -s v14bot 'cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/start_bot.py'
+            tmux new-session -d -s v14bot 'cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
             sleep 2
             echo "Restarted v14bot tmux session!"
 RESTART_BOT

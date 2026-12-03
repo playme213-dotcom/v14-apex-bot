@@ -105,6 +105,40 @@ results from misaligned data:
 - Every summary includes separate `long` and `short` return, trade count, win
   rate, and profit factor. Compare both sides before promoting any change.
 
+### Rule 2A.3.1: Supertrend trend-filter tuning
+
+Supertrend is an entry trend filter for shorts, not a replacement stop. Keep
+the existing structural stop when testing it unless a stop experiment is being
+evaluated independently.
+
+- Sweep one timeframe per run: `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`.
+- Test the higher timeframe first, then add a faster completed-candle
+  confirmation. Never use an unfinished candle.
+- Compare return, closed trades, annualized frequency, win rate, profit factor,
+  maximum drawdown, and short-only metrics. Lower frequency is acceptable only
+  when quality and risk-adjusted return compensate.
+- Keep the run ID and summary file for every candidate. Do not tune against a
+  single lucky parameter; re-run adjacent period/multiplier values.
+
+Current validated choice over the one-year 16-strategy pool is `12h(30,4)`
+with `4h(30,4)` confirmation and no 4H-ATR stop. It produced **+220.55%**,
+595 trades, **84.03%** win rate, PF **3.591**, and **11.62%** drawdown versus
+the **+124.61%** baseline. The `6h(30,4) + 4h` variant is the
+higher-frequency alternative at +146.66% and 787 trades.
+
+The bearish short filter and bullish long filter are separate. Do not reuse a
+bearish result as evidence for a long gate. The validated long setup is
+`4h(20,3)` bullish confirmation with a 2x maximum flex-slot size: +231.50%
+return, 79.23% WR, PF 3.174, and 18.88% drawdown. The slower `12h + 4h` long
+gate reduced long return to +66.60%, so it is not the production long filter.
+
+Physical slot 11 is reserved for the long overlay and is excluded from short
+tier budgets. Keep `LONG_FLEX_SLOT_MIN_LEV` at 1.0 and
+`LONG_FLEX_SLOT_MAX_LEV` at 2.0 unless a new full-year test proves otherwise.
+Never allow a long and a short to be open simultaneously.
+
+Results: `sim/results/TF_base_test/supertrend_tf_sweep.md`.
+
 ### Rule 2A.4: Combined-indicator and multi-timeframe strategy files
 
 One plugin file may combine multiple indicators or strategies when the rules are

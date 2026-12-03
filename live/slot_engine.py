@@ -22,8 +22,14 @@ from typing import Any, Dict, Iterable, Mapping, Optional
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
-BASE_ENGINE = ROOT / "for_improvement" / "slot_engine.py"
+if __package__:
+    from live.paths import REPO_ROOT, find_base_engine
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from live.paths import REPO_ROOT, find_base_engine
+
+ROOT = REPO_ROOT
+BASE_ENGINE = find_base_engine()
 
 # Full-year replay through this plugin engine validated this hold, risk and
 # exit geometry against the canonical four-strategy core:

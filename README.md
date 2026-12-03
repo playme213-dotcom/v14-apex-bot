@@ -264,6 +264,81 @@ The replay validates cache length/timestamps, rejects malformed or non-finite
 plugin vectors, and writes separate long/short metrics to the summary. See
 `STRATEGY_RULES.md` for the failure handling and exclusivity rules.
 
+#### Supertrend trend filter (offline)
+
+The Supertrend filter gates short entries on completed candles only. It is a
+trend filter, not a stop mechanism. Keep the existing structural stop unless a
+separate stop experiment beats the baseline without increasing time-stop
+exits.
+
+Test one timeframe per run across `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, and
+`12h`:
+
+```bash
+python3 slot_engine_offline_testing.py --strategy-dir testing_strategies \
+  --start-index 15000 --filter-4h-supertrend \
+  --filter-supertrend-timeframe 12h \
+  --filter-4h-st-period 30 --filter-4h-st-multiplier 4 \
+  --filter-supertrend-confirm-timeframe 4h \
+  --run-id st_12h_p30_m4_4h_c --quiet
+```
+
+Full-year 16-strategy results (no 4H-ATR short stop):
+
+| Filter | Return | Trades | WR | PF | Max DD |
+|---|---:|---:|---:|---:|---:|
+| Baseline, no filter | +124.61% | 1,083 | 74.33% | 1.914 | 24.47% |
+| 12h(30,4) + 4h confirmation | **+220.55%** | 595 | **84.03%** | **3.591** | **11.62%** |
+| 6h(30,4) + 4h confirmation | +146.66% | 787 | 77.26% | 2.399 | 18.61% |
+| 15m(20,3), highest frequency | +149.56% | 1,027 | 75.75% | 2.089 | 14.75% |
+
+The single-timeframe sweep found that higher timeframes produced the best
+quality: `12h(20,3)` returned +176.81% at 79.13% WR, while `1h(20,3)` returned
+only +70.65%. The `12h + 4h` dual confirmation is the best validated trend
+filter; `6h + 4h` is the higher-frequency alternative. Filters block entries,
+so lower trade count is expected and is not itself a regression.
+
+Do not combine this filter with `--short-sl-4h-atr`. The wide 2x 4H ATR stop
+reduced the baseline from +124.61% to +77.24% by converting stop-outs into
+time stops.
+
+#### Flex long slot and bullish trend gate
+
+Physical slot 11 is an extra flex long slot outside the five short tiers. It
+supports `1x-2x` investor exposure through `LONG_FLEX_SLOT_MIN_LEV`,
+`LONG_FLEX_SLOT_MAX_LEV`, and `LONG_FLEX_SLOT_BUDGET_PCT`. Long exposure is
+also hard-capped by `--long-max-leverage` and `LONG_BULL_MAX_LEVERAGE`; it never
+borrows from short-slot budgets or opens alongside a short.
+
+To require a completed bullish Supertrend before long entries:
+
+```bash
+python3 slot_engine_offline_testing.py --strategy-dir testing_strategies \
+  --start-index 15000 --filter-4h-supertrend \
+  --filter-supertrend-timeframe 12h \
+  --filter-4h-st-period 30 --filter-4h-st-multiplier 4 \
+  --filter-supertrend-confirm-timeframe 4h \
+  --filter-long-supertrend \
+  --long-supertrend-timeframe 4h --long-supertrend-confirm-timeframe 4h \
+  --long-supertrend-period 20 --long-supertrend-multiplier 3 \
+  --long-budget-pct 2 --long-max-leverage 2 \
+  --run-id lf_4h_p20_m3 --quiet
+```
+
+Long-enabled full-year 16-strategy results:
+
+| Short filter | Long filter | Long size | Return | Trades | WR | PF | Max DD | Long return |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 12h(30,4) + 4h | none | 1x | +220.55% | 595 | 84.03% | 3.591 | 11.62% | +42.62% |
+| 12h(30,4) + 4h | none | 2x | +222.53% | 653 | 79.48% | 3.043 | 18.88% | +77.54% |
+| 12h(30,4) + 4h | 4h(20,3) | 2x | **+231.50%** | 650 | 79.23% | 3.174 | 18.88% | **+82.42%** |
+| 12h(30,4) + 4h | 12h(30,4) + 4h | 2x | +204.05% | 639 | 79.50% | 3.328 | 21.95% | +66.60% |
+
+The `4h(20,3)` bullish gate is the best return variant. The slow `12h(30,4)`
+gate is too restrictive for long entries even though it is excellent for
+filtering shorts. If drawdown control is prioritized over absolute return, the
+short-only `12h + 4h` setup remains the better choice.
+
 The same profile is promoted to `live/slot_engine.py` in v14.9.0. The final
 11-strategy full-year replay (`live11_promotion_v1`) produced **+147.77%**,
 1,714 closed trades, **73.40%** win rate, PF **1.578**, and max drawdown
@@ -277,10 +352,12 @@ The promoted selection is:
 `TREND_KST`, `MOM_PPO`, `OBI_ROUND_1`, `ELDER_RAY`, `VOL_SPIKE_FADE`,
 `DONCHIAN_FAIL`, and `CYCLE_DPO`.
 
-The launcher now synchronizes every `live/*.py` module for Git, direct-HTTP,
-and staged updates, and HTTP releases include both catalog files. This keeps
+The launcher now synchronizes every `live/*.py` module, bundled strategies,
+catalogs, and selection for Git, direct-HTTP, and staged updates. HTTP releases
+also include both catalog files and the root tester dependencies. This keeps
 the live strategy overlay and measured `Freq` column from drifting behind the
-remote catalog.
+remote catalog. Tester-only `for_improvement/` and `sim/` stay at the
+deployment root; they are never copied inside `live/`.
 
 v14.9.1 fixes the budget display unit: tier percentages are now stored as
 fractions before rendering. The 5x tier therefore shows `20%` per slot rather

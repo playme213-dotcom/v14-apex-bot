@@ -18,13 +18,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
-ROOT = Path(__file__).resolve().parents[1]
-STRATEGY_DIR = ROOT / "strategies"
-POOL_DIR = ROOT / "strategy_pool"
+from live.paths import REPO_ROOT, master_dir, pool_dir, strategy_dir
+
+ROOT = REPO_ROOT
+STRATEGY_DIR = strategy_dir()
+POOL_DIR = pool_dir()
 CATALOG_FILE = POOL_DIR / "catalog.json"
 SELECTION_FILE = POOL_DIR / "selection.json"
 MASTER_MANIFEST = POOL_DIR / "master.json"
-MASTER_DIR = ROOT / "pool"
+MASTER_DIR = master_dir()
 MASTER_STRATEGY_DIR = MASTER_DIR / "strategies"
 MASTER_CATALOG = MASTER_DIR / "catalog.json"
 DEFAULT_RAW_BASE = (

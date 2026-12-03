@@ -1,0 +1,25 @@
+# Live Package Versions
+
+This folder is the deployable live package. It contains the launcher, slot
+engine, active strategies, catalog, and pool mirror. Tester-only
+`for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+
+## v14.9.1 - 2026-12-02
+
+- Correct the tier budget display unit: 5x slots show `20.0%` instead of
+  `2000%`.
+- Keep 1x tier allocation unchanged at 3% total, 1.5% per short slot.
+- Keep the engine version synchronized with `VERSION`.
+
+## v14.9.0 - 2026-12-02
+
+- Promote the audited 11-strategy pool and five-tier budget allocator.
+- Add long ATR overlay, breakeven, trailing stop, consensus override, and
+  long/short exclusivity gates.
+- Full-year replay `live11_promotion_v1`: +147.77%, 73.40% WR, PF 1.578,
+  29.35% max drawdown.
+- Synchronize every live module and both catalogs during updates.
+
+## v14.8.2 - Earlier release
+
+- Previous production package before the five-tier promotion.

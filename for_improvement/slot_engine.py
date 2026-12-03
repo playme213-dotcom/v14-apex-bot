@@ -135,6 +135,11 @@ MAX_SL_ATR_MULT = float(os.getenv("MAX_SL_ATR_MULT", "3.0"))
 SKIP_TP1_SMALL = os.getenv("SKIP_TP1_SMALL", "true").lower() == "true"
 ENABLE_LONG_BULL = os.getenv("ENABLE_LONG_BULL", "true").lower() == "true"
 LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "1.0"))
+LONG_BULL_MAX_LEVERAGE = max(0.0, float(os.getenv("LONG_BULL_MAX_LEVERAGE", "2.0")))
+LONG_FLEX_SLOT_MIN_LEV = max(0.0, float(os.getenv("LONG_FLEX_SLOT_MIN_LEV", "1.0")))
+LONG_FLEX_SLOT_MAX_LEV = max(LONG_FLEX_SLOT_MIN_LEV,
+                             float(os.getenv("LONG_FLEX_SLOT_MAX_LEV", "2.0")))
+LONG_FLEX_SLOT_BUDGET_PCT = max(0.0, float(os.getenv("LONG_FLEX_SLOT_BUDGET_PCT", "2.0")))
 LONG_BULL_SL_ATR = float(os.getenv("LONG_BULL_SL_ATR", "1.5"))
 LONG_BULL_TP_R = float(os.getenv("LONG_BULL_TP_R", "3.0"))
 LONG_BULL_TP_ATR = max(0.0, float(os.getenv("LONG_BULL_TP_ATR", "10.0")))
@@ -542,14 +547,14 @@ class V14MultiSlotPortfolioEngine:
             total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
             slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
                                if tier_counts[slot.tier] else 0.0)
-        # Long-only 1x slot. This is an extra physical slot, not part of the
-        # short book, so a long never consumes a short slot or leverage tier.
+        # Flex long slot (physical slot 11). This is an extra slot, not part of
+        # the short book. Its leverage may vary inside the configured 1x-2x
+        # range; the budget is margin and never borrows from short tiers.
         if os.getenv("LONG_ONLY_1X_SLOT", "true").lower() == "true":
             long_slot_no = max(self.slots) + 1
             self.slots[long_slot_no] = PhysicalSlot(
-                slot_no=long_slot_no, tier=5, max_lev=1.0,
-                budget_pct=(float(os.getenv("LONG_ONLY_SLOT_BUDGET_PCT", "1.0")) / 100.0
-                            * budget_scale),
+                slot_no=long_slot_no, tier=5, max_lev=LONG_FLEX_SLOT_MAX_LEV,
+                budget_pct=LONG_FLEX_SLOT_BUDGET_PCT / 100.0 * budget_scale,
                 conviction="RISKY", reserved_for="LONG_ONLY",
             )
 
@@ -3019,7 +3024,12 @@ class V14MultiSlotPortfolioEngine:
             return
         # 1x investor exposure = full-equity notional; Gate posts 1/5 margin
         # because the market is fixed at 5x.
-        long_notional = self.account_equity * LONG_BULL_BUDGET_PCT
+        long_leverage = min(
+            max(LONG_BULL_BUDGET_PCT, LONG_FLEX_SLOT_MIN_LEV),
+            LONG_FLEX_SLOT_MAX_LEV,
+            LONG_BULL_MAX_LEVERAGE,
+        )
+        long_notional = self.account_equity * long_leverage
         qty = max(0.1, round(long_notional / (price + 1e-9), 1))
         required_margin = (qty * price) / LEVERAGE_BASIS
         if not self.dry_run and self.free_margin < required_margin + 1.0:
@@ -3353,14 +3363,26 @@ class V14MultiSlotPortfolioEngine:
         allocated_margin = round(self.account_equity * slot.budget_pct, 2)
         budget_share = slot.budget_pct
 
-        min_breathing_room = max(0.60, 1.2 * self.macro_atr_1h)
-        raw_sl_dist = max(min_breathing_room, lookback_high - current_price + (0.25 * self.macro_atr_1h))
-        sl_atr_cap = slot.sl_atr_cap if slot.sl_atr_cap and slot.sl_atr_cap > 0 else MAX_SL_ATR_MULT
-        safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * self.macro_atr_1h), 2)
+        atr_source = getattr(self, "sl_atr_source", "1h")
+        atr_ref = self.macro_atr_1h
+        if atr_source == "4h":
+            atr_ref = getattr(self, "macro_atr_4h", 0.0) or self.macro_atr_1h
+        atr_mult_override = getattr(self, "sl_atr_mult_override", None)
+        atr_exact = bool(getattr(self, "sl_atr_exact", False))
+        if atr_exact and atr_mult_override and atr_mult_override > 0:
+            safe_sl_dist = round(max(0.60, atr_mult_override * atr_ref), 2)
+        else:
+            min_breathing_room = max(0.60, 1.2 * atr_ref)
+            raw_sl_dist = max(min_breathing_room,
+                              lookback_high - current_price + (0.25 * atr_ref))
+            sl_atr_cap = (atr_mult_override if atr_mult_override and atr_mult_override > 0
+                          else slot.sl_atr_cap if slot.sl_atr_cap and slot.sl_atr_cap > 0
+                          else MAX_SL_ATR_MULT)
+            safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
 
         # 3. Stop Clustering Check (Domino Stop Prevention)
-        cluster_band = STOP_CLUSTER_ATR_FRAC * self.macro_atr_1h
+        cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
         clustered_slots = [s for s in self.slots.values() if s.occupied and abs(s.sl_price - sl_price) <= cluster_band]
         if len(clustered_slots) >= MAX_STOPS_PER_CLUSTER:
             dash_logger.info(f"🛑 [STOP CLUSTER REJECT] {len(clustered_slots)} slots already have stops clustered within +/-${cluster_band:.2f} of ${sl_price:.2f}. Blocking [{strat_key}] to prevent domino stops.")

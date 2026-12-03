@@ -212,6 +212,104 @@ class OfflineSlotEngine:
         return Engine
 
 
+def build_supertrend_filter(df: pd.DataFrame, timeframe: str = "4h",
+                            period: int = 20, multiplier: float = 3.0,
+                            direction: str = "bearish"
+                            ) -> np.ndarray:
+    """Return the completed Supertrend direction aligned to every 1m bar.
+
+    Only fully closed candles are used. The direction at bar ``i`` therefore
+    reflects the newest ``timeframe`` candle that had completed by the close of
+    that 1m bar, with no lookahead.
+
+    The trailing bands follow the canonical Supertrend recurrence: the final
+    upper/lower band is only allowed to tighten unless price has crossed it.
+    ``direction`` selects the bearish (short-filter) or bullish (long-filter)
+    regime. A regime is active while price is on that side of the final line.
+    """
+    from sim.gold_features import completed_buckets
+
+    frame, positions, _ = completed_buckets(df, timeframe)
+    high = frame["high"].to_numpy(float)
+    low = frame["low"].to_numpy(float)
+    close = frame["close"].to_numpy(float)
+    prev_close = np.r_[np.nan, close[:-1]]
+    true_range = np.nanmax(np.vstack([
+        high - low,
+        np.abs(high - prev_close),
+        np.abs(low - prev_close),
+    ]), axis=0)
+    atr = pd.Series(true_range).rolling(int(period)).mean().to_numpy(float)
+    midpoint = (high + low) / 2.0
+    basic_upper = midpoint + float(multiplier) * atr
+    basic_lower = midpoint - float(multiplier) * atr
+    upper = basic_upper.copy()
+    lower = basic_lower.copy()
+    # 0 means "not yet classified". It is deliberately neither bullish nor
+    # bearish so warm-up bars cannot arm a long or short entry.
+    trend = np.zeros(len(close), dtype=np.int8)
+    for i in range(1, len(close)):
+        if not np.isfinite(atr[i]):
+            upper[i] = upper[i - 1]
+            lower[i] = lower[i - 1]
+            trend[i] = trend[i - 1]
+            continue
+        if not np.isfinite(upper[i - 1]) or not np.isfinite(lower[i - 1]):
+            # The first ATR bar has no usable prior trailing band. Seed it from
+            # that bar's raw bands instead of carrying NaN forward forever.
+            upper[i] = basic_upper[i]
+            lower[i] = basic_lower[i]
+            trend[i] = 1 if close[i] >= midpoint[i] else -1
+            continue
+        upper[i] = (basic_upper[i] if basic_upper[i] < upper[i - 1]
+                    or close[i - 1] > upper[i - 1] else upper[i - 1])
+        lower[i] = (basic_lower[i] if basic_lower[i] > lower[i - 1]
+                    or close[i - 1] < lower[i - 1] else lower[i - 1])
+        if close[i] > upper[i - 1]:
+            trend[i] = 1
+        elif close[i] < lower[i - 1]:
+            trend[i] = -1
+        else:
+            trend[i] = trend[i - 1]
+    if direction == "bearish":
+        selected = trend == -1
+    elif direction == "bullish":
+        selected = trend == 1
+    else:
+        raise ValueError(f"unknown Supertrend direction: {direction}")
+    mapped = selected[np.maximum(positions, 0)]
+    mapped[positions < 0] = False
+    return mapped
+
+
+def install_supertrend_entry_filter(engine, allowed: np.ndarray,
+                                    blocked_counts: dict) -> None:
+    """Gate short entries on the completed Supertrend direction."""
+    original = engine.allocate_and_enter
+
+    async def allocate_if_allowed(slot_no, strat_key, current_price, lookback_high,
+                                  is_strict=False, consensus_leverage=0.0,
+                                  bypass_entry_filter=False):
+        index = int(getattr(engine, "_replay_bar_index", 0))
+        if index >= len(allowed) or not bool(allowed[index]):
+            blocked_counts["supertrend"] += 1
+            return None
+        return await original(
+            slot_no, strat_key, current_price, lookback_high,
+            is_strict=is_strict, consensus_leverage=consensus_leverage,
+            bypass_entry_filter=bypass_entry_filter,
+        )
+
+    engine.allocate_and_enter = allocate_if_allowed
+
+
+def install_htf_atr_stop(engine, atr_4h: np.ndarray, multiplier: float = 2.0) -> None:
+    """Cap every short stop at ``multiplier`` times the completed 4H ATR."""
+    engine.sl_atr_source = "4h"
+    engine.sl_atr_mult_override = float(multiplier)
+    engine.sl_atr_exact = True
+
+
 def load_csv(path: Path) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"CSV not found: {path}")
@@ -363,6 +461,10 @@ async def replay(args) -> dict:
     engine.cached_df_1h = None
     engine.cached_df_5m_24h = None
     engine.last_htf_update_time = float("inf")
+    engine.sl_atr_source = os.getenv("SL_ATR_SOURCE", "1h")
+    if os.getenv("SL_ATR_MULT_OVERRIDE"):
+        engine.sl_atr_mult_override = _env_float("SL_ATR_MULT_OVERRIDE", 0.0)
+        engine.sl_atr_exact = True
 
     original_close_slot = engine.close_slot
 
@@ -382,6 +484,8 @@ async def replay(args) -> dict:
 
     engine.close_slot = close_slot_logged
 
+    cache_atr_4h = cache.get("h4_atr")
+
     try:
         plugin_vectors = engine.vector_cache(df, shared_cache=cache)
     except Exception as exc:
@@ -389,7 +493,6 @@ async def replay(args) -> dict:
     cache_close = cache["close"]
     cache_vwap = cache["vwap24"]
     cache_atr = cache["atr"]
-    cache_atr_4h = cache.get("h4_atr")
     cache_atr_1d = cache.get("d1_atr")
     cache_low_4h = cache.get("h4_low_20")
     cache_adx = cache.get("adx")
@@ -421,15 +524,44 @@ async def replay(args) -> dict:
     entries_seen = 0
     consensus_entries = 0
     dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
+    slot_usage = {k: {s: 0 for s in range(1, 12)} for k in engine.strategy_pool}
     blocked_counts = {"macro": 0, "prox": 0, "pacing": 0, "cooldown": 0,
                       "no_slot": 0, "risk": 0, "vwap": 0, "preempted": 0,
                       "consensus_signal": 0, "consensus_unfiltered": 0,
                       "no_consensus_slot": 0, "long_open_blocks_short": 0,
                       "short_open_blocks_long": 0, "long_overridden_by_short": 0,
-                      "invalid_proximity": 0}
+                      "invalid_proximity": 0, "supertrend": 0,
+                      "long_supertrend": 0}
+    if getattr(args, "filter_4h_supertrend", False):
+        filter_timeframe = getattr(args, "filter_supertrend_timeframe", "4h")
+        trend_filter = build_supertrend_filter(
+            df, filter_timeframe, getattr(args, "filter_4h_st_period", 20),
+            getattr(args, "filter_4h_st_multiplier", 3.0))
+        confirm_timeframe = getattr(args, "filter_supertrend_confirm_timeframe", None)
+        if confirm_timeframe:
+            trend_filter &= build_supertrend_filter(
+                df, confirm_timeframe, getattr(args, "filter_4h_st_period", 20),
+                getattr(args, "filter_4h_st_multiplier", 3.0))
+        engine._supertrend_filter = trend_filter
+        install_supertrend_entry_filter(engine, engine._supertrend_filter, blocked_counts)
+    long_trend_filter = np.ones(len(df), dtype=bool)
+    if getattr(args, "filter_long_supertrend", False):
+        long_trend_filter = build_supertrend_filter(
+            df, args.long_supertrend_timeframe, args.long_supertrend_period,
+            args.long_supertrend_multiplier, direction="bullish")
+        if args.long_supertrend_confirm_timeframe:
+            long_trend_filter &= build_supertrend_filter(
+                df, args.long_supertrend_confirm_timeframe,
+                args.long_supertrend_period, args.long_supertrend_multiplier,
+                direction="bullish")
+    if getattr(args, "short_sl_4h_atr", None):
+        if cache_atr_4h is None:
+            raise SystemExit("4H ATR is unavailable in the feature cache")
+        install_htf_atr_stop(engine, cache_atr_4h, args.short_sl_4h_atr)
     t0 = time.time()
 
     for i in range(start, stop + 1):
+        engine._replay_bar_index = i
         exchange.set_bar(i, phase="open")
         bar = df.iloc[i]
         for px in (bar["open"], bar["high"], bar["low"]):
@@ -465,9 +597,12 @@ async def replay(args) -> dict:
             engine.atr_ratio = float(cache["atr_ratio"][i])
 
         if args.enable_long_bull:
-            long_ok = (bool(cache_long_trigger[i]) and bool(long_session_ok[i]) and
-                       (cache_adx is None or float(cache_adx[i]) >= args.long_min_adx) and
-                       (cache_long_ok is None or bool(cache_long_ok[i])))
+            long_signal_ok = (bool(cache_long_trigger[i]) and bool(long_session_ok[i]) and
+                              (cache_adx is None or float(cache_adx[i]) >= args.long_min_adx) and
+                              (cache_long_ok is None or bool(cache_long_ok[i])))
+            long_ok = long_signal_ok and bool(long_trend_filter[i])
+            if long_signal_ok and not long_ok:
+                blocked_counts["long_supertrend"] += 1
             if engine.long_short_conflict("long"):
                 if long_ok:
                     blocked_counts["short_open_blocks_long"] += 1
@@ -478,6 +613,25 @@ async def replay(args) -> dict:
         short_regime_ok = bool(cache_macro[i]) and (
             cache_short_ok is None or bool(cache_short_ok[i])
         )
+        # Locked tight-filter preset (validated on 1-year SOL CSV):
+        # --no-entry-filters --enable-macro-filter --enable-vwap-filter
+        # --enable-funnel-filter --block-relaxed
+        # Produces +200.74% return, 79.76% WR, PF 3.062, DD 13.28%.
+        no_filters = bool(getattr(args, "no_entry_filters", False))
+        macro_flag = getattr(args, "enable_macro_filter", None)
+        vwap_flag = getattr(args, "enable_vwap_filter", None)
+        funnel_flag = getattr(args, "enable_funnel_filter", None)
+        if no_filters and macro_flag is None and vwap_flag is None and funnel_flag is None:
+            # Only auto-enable the locked tight preset when none of the three
+            # filter flags were explicitly passed on the CLI. Respect an
+            # explicit True/False so the caller can bypass individual gates.
+            args.enable_macro_filter = True
+            args.enable_vwap_filter = True
+            args.enable_funnel_filter = True
+        if no_filters:
+            args.block_relaxed = True
+        if no_filters and not args.enable_macro_filter:
+            short_regime_ok = True
         enabled_short_keys = [
             key for key, profile in engine.strategy_pool.items()
             if profile.enabled and engine.is_short_strategy(key)
@@ -492,7 +646,21 @@ async def replay(args) -> dict:
         ]
         strict = bool(funnel_strict[i])
         relaxed = bool(funnel_relaxed[i])
-        entry_filter_ok = engine.short_entry_filter_ok(close_px)
+        if getattr(args, "no_entry_filters", False):
+            strict = True
+            relaxed = True
+            entry_filter_ok = True
+            if getattr(args, "enable_macro_filter", False):
+                short_regime_ok = bool(cache_macro[i]) and (
+                    cache_short_ok is None or bool(cache_short_ok[i])
+                )
+            if getattr(args, "enable_vwap_filter", False):
+                entry_filter_ok = engine.short_entry_filter_ok(close_px)
+            if getattr(args, "enable_funnel_filter", False):
+                strict = bool(funnel_strict[i])
+                relaxed = bool(funnel_relaxed[i])
+        else:
+            entry_filter_ok = engine.short_entry_filter_ok(close_px)
         consensus_keys, consensus_lev, consensus_votes, consensus_total = (
             engine.consensus_dispatch_candidates(
                 raw_candidates, {key: float(arr[i]) for key, arr in prox.items()},
@@ -584,6 +752,7 @@ async def replay(args) -> dict:
                     before = _occupied_short_slots(engine)
                     exchange.pending_entry_strategy = key
                     exchange.pending_entry_time = clock.time()
+                    target_slot_before = target.slot_no
                     try:
                         await engine.allocate_and_enter(
                             target.slot_no, key, close_px, float(lookback[i]),
@@ -651,6 +820,7 @@ async def replay(args) -> dict:
                         if target is None:
                             blocked_counts["no_slot"] += 1
                             continue
+                        target_slot_before = target.slot_no
                         before = _occupied_short_slots(engine)
                         exchange.pending_entry_strategy = key
                         exchange.pending_entry_time = clock.time()
@@ -664,6 +834,7 @@ async def replay(args) -> dict:
                         if _occupied_short_slots(engine) > before:
                             dispatch_counts[key] += 1
                             entries_seen += 1
+                            slot_usage[key][target_slot_before] += 1
                             paced = True
                             break
                         blocked_counts["risk"] += 1
@@ -723,6 +894,35 @@ async def replay(args) -> dict:
             "be_r": getattr(module, "LONG_BULL_BE_R", 0.0),
             "trail_start_r": getattr(module, "LONG_BULL_TRAIL_START_R", 0.0),
             "trail_distance_r": getattr(module, "LONG_BULL_TRAIL_DISTANCE_R", 0.0),
+            "max_leverage": getattr(module, "LONG_BULL_MAX_LEVERAGE", 0.0),
+        },
+        "supertrend_filter": {
+            "enabled": bool(getattr(args, "filter_4h_supertrend", False)),
+            "timeframe": (getattr(args, "filter_supertrend_timeframe", "4h")
+                          if getattr(args, "filter_4h_supertrend", False) else None),
+            "confirm_timeframe": (getattr(args, "filter_supertrend_confirm_timeframe", None)
+                                  if getattr(args, "filter_4h_supertrend", False) else None),
+            "period": (getattr(args, "filter_4h_st_period", 20)
+                       if getattr(args, "filter_4h_supertrend", False) else None),
+            "multiplier": (getattr(args, "filter_4h_st_multiplier", 3.0)
+                           if getattr(args, "filter_4h_supertrend", False) else None),
+        },
+        "long_supertrend_filter": {
+            "enabled": bool(getattr(args, "filter_long_supertrend", False)),
+            "timeframe": (args.long_supertrend_timeframe
+                          if getattr(args, "filter_long_supertrend", False) else None),
+            "confirm_timeframe": (args.long_supertrend_confirm_timeframe
+                                  if getattr(args, "filter_long_supertrend", False) else None),
+            "period": (args.long_supertrend_period
+                       if getattr(args, "filter_long_supertrend", False) else None),
+            "multiplier": (args.long_supertrend_multiplier
+                           if getattr(args, "filter_long_supertrend", False) else None),
+        },
+        "entry_filters": {
+            "disabled": bool(getattr(args, "no_entry_filters", False)),
+            "macro_enabled": bool(getattr(args, "enable_macro_filter", False)),
+            "vwap_enabled": bool(getattr(args, "enable_vwap_filter", False)),
+            "funnel_enabled": bool(getattr(args, "enable_funnel_filter", False)),
         },
         "csv": str(csv_path),
         "cache": str(cache_path),
@@ -747,6 +947,7 @@ async def replay(args) -> dict:
         "entry_fills": int(entries_seen),
         "consensus_entries": int(consensus_entries),
         "entries_by_strategy": dispatch_counts,
+        "slot_usage": slot_usage,
         "blocked_checks": blocked_counts,
         "fees_paid": round(float(exchange.fees_paid), 2),
         "event_log": str(events_file),
@@ -780,6 +981,37 @@ def main() -> None:
     ap.add_argument("--speed", type=float, default=0.0)
     ap.add_argument("--enable-long-bull", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--block-relaxed", action="store_true")
+    ap.add_argument("--no-entry-filters", action="store_true",
+                    help="locked tight-filter preset: macro + VWAP/ADX + funnel + block-relaxed "
+                         "(bypass by passing individual --enable-* flags)")
+    ap.add_argument("--enable-macro-filter", action="store_true",
+                    default=None,
+                    help="with --no-entry-filters: re-enable only the macro regime gate")
+    ap.add_argument("--enable-vwap-filter", action="store_true",
+                    default=None,
+                    help="with --no-entry-filters: re-enable only the VWAP/ADX entry gate")
+    ap.add_argument("--enable-funnel-filter", action="store_true",
+                    default=None,
+                    help="with --no-entry-filters: re-enable only the funnel proximity gate")
+    ap.add_argument("--filter-4h-supertrend", action="store_true",
+                    help="require the completed Supertrend to be bearish")
+    ap.add_argument("--filter-supertrend-timeframe", choices=SWEEP_TIMEFRAMES,
+                    default="4h", help="timeframe used by --filter-4h-supertrend")
+    ap.add_argument("--filter-supertrend-confirm-timeframe", choices=SWEEP_TIMEFRAMES,
+                    default=None,
+                    help="require both this timeframe and the primary to be bearish")
+    ap.add_argument("--filter-long-supertrend", action="store_true",
+                    help="require completed Supertrend bullishness before long entries")
+    ap.add_argument("--long-supertrend-timeframe", choices=SWEEP_TIMEFRAMES,
+                    default="12h")
+    ap.add_argument("--long-supertrend-confirm-timeframe", choices=SWEEP_TIMEFRAMES,
+                    default="4h")
+    ap.add_argument("--long-supertrend-period", type=int, default=30)
+    ap.add_argument("--long-supertrend-multiplier", type=float, default=4.0)
+    ap.add_argument("--filter-4h-st-period", type=int, default=20)
+    ap.add_argument("--filter-4h-st-multiplier", type=float, default=3.0)
+    ap.add_argument("--short-sl-4h-atr", type=float, default=None,
+                    help="use this many completed 4H ATRs as the short stop")
     ap.add_argument("--consensus-override", action="store_true",
                     help="allow filtered entries when >=50%% (1x) or >=75%% (2x) of enabled signals agree")
     ap.add_argument("--consensus-min-votes", type=int, default=2)
@@ -789,6 +1021,7 @@ def main() -> None:
     ap.add_argument("--long-session-end", type=int, default=12)
     ap.add_argument("--long-min-adx", type=float, default=20.0)
     ap.add_argument("--long-budget-pct", type=float, default=1.0)
+    ap.add_argument("--long-max-leverage", type=float, default=2.0)
     ap.add_argument("--long-atr-mode", default="atr_base", choices=("legacy", "atr_base"))
     ap.add_argument("--long-method", default="atr_base",
                     choices=("atr_base", "structure", "chandelier"))
@@ -811,6 +1044,10 @@ def main() -> None:
         os.environ["STRATEGY_TIMEFRAME_OVERRIDE"] = args.strategy_timeframe
     os.environ["ENABLE_LONG_BULL"] = "true" if args.enable_long_bull else "false"
     os.environ["BLOCK_RELAXED_ENTRIES"] = "true" if args.block_relaxed else "false"
+    os.environ["SL_ATR_SOURCE"] = "4h" if args.short_sl_4h_atr else "1h"
+    os.environ.pop("SL_ATR_MULT_OVERRIDE", None)
+    if args.short_sl_4h_atr:
+        os.environ["SL_ATR_MULT_OVERRIDE"] = str(args.short_sl_4h_atr)
     os.environ["BROKER_CONSENSUS_ENABLED"] = "true" if args.consensus_override else "false"
     os.environ["BROKER_CONSENSUS_MIN_VOTES"] = str(args.consensus_min_votes)
     os.environ["BROKER_CONSENSUS_1X_PCT"] = str(args.consensus_1x_pct)
@@ -818,6 +1055,7 @@ def main() -> None:
     os.environ["LONG_BULL_ATR_MODE"] = args.long_atr_mode
     os.environ["LONG_BULL_METHOD"] = args.long_method
     os.environ["LONG_BULL_BUDGET_PCT"] = str(args.long_budget_pct)
+    os.environ["LONG_BULL_MAX_LEVERAGE"] = str(args.long_max_leverage)
     os.environ["LONG_BULL_SL_4H_ATR"] = str(args.long_sl_4h_atr)
     os.environ["LONG_BULL_TP1_4H_ATR"] = str(args.long_tp1_4h_atr)
     os.environ["LONG_BULL_TP_1D_ATR"] = str(args.long_tp_1d_atr)

@@ -91,7 +91,7 @@ def tier_engine(equity: float = 1_000.0):
         8: E.PhysicalSlot(8, 4, 2.0, 0.035),
         9: E.PhysicalSlot(9, 5, 1.0, 0.015),
         10: E.PhysicalSlot(10, 5, 1.0, 0.015),
-        11: E.PhysicalSlot(11, 5, 1.0, 0.01, reserved_for="LONG_ONLY"),
+        11: E.PhysicalSlot(11, 5, 2.0, 0.02, reserved_for="LONG_ONLY"),
     }
     return eng
 
@@ -123,7 +123,7 @@ def test_dashboard_budget_is_a_fraction_not_a_percent() -> None:
     engine = E.V14MultiSlotPortfolioEngine()
     assert engine.slots[1].budget_pct == pytest.approx(0.20)
     assert engine.slots[1].budget_pct * 100 == pytest.approx(20.0)
-    assert engine.long_only_slot().budget_pct == pytest.approx(0.01)
+    assert engine.long_only_slot().budget_pct == pytest.approx(0.02)
 
 
 def test_engine_version_matches_release_version() -> None:

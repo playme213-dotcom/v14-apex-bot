@@ -16,9 +16,10 @@ from types import ModuleType
 from typing import Dict, Optional
 
 from live.strategy_api import Signal, Strategy, StrategyMeta
+from live.paths import REPO_ROOT, strategy_dir
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PLUGIN_DIR = ROOT / "strategies"
+ROOT = REPO_ROOT
+DEFAULT_PLUGIN_DIR = strategy_dir()
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 ALLOWED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"}
 
