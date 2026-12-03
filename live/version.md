@@ -3,6 +3,17 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+## v14.9.3 - 2026-12-03
+
+- Enforce disjoint ownership: strategies own only signal, tp1/tp2 and
+  timeframe(s). Breakeven, trailing, SL, filters, slots, budget, leverage and
+  the long overlay are engine-owned. Removed strategy be_r/trailing/sl_atr/
+  time_stop fields and their plumbing.
+- Honor strategy tp1_r/tp2_r 1:1 (removed TP1_R_MULT/TP2_R_MULT rescale).
+- Fix short post-TP1 profit lock: stop now sits below entry (+0.2R), not above.
+- Every plugin now declares its own META.timeframe; root strategies/pool/
+  strategy_pool mirrors re-synced to live/.
+
 ## v14.9.2 - 2026-12-03
 
 - Fix the locked --no-entry-filters preset: only auto-enable the tight

@@ -51,15 +51,15 @@ def _coerce_meta(module: ModuleType, path: Path) -> StrategyMeta:
             f"choose one of {', '.join(sorted(ALLOWED_TIMEFRAMES))}")
     if meta.tier not in (1, 2, 3, 4, 5):
         raise ValueError(f"{path.name}: tier must be 1, 2, 3, 4, or 5")
-    if meta.tp1_r <= 0 or meta.tp2_r <= 0 or meta.be_r < 0:
-        raise ValueError(f"{path.name}: invalid exit geometry")
+    if meta.tp1_r <= 0 or meta.tp2_r <= 0:
+        raise ValueError(f"{path.name}: tp1_r and tp2_r must be positive")
     if meta.tp1_r > meta.tp2_r:
         raise ValueError(f"{path.name}: tp1_r must not exceed tp2_r")
-    if meta.sl_atr_mult <= 0 or meta.time_stop_min <= 0:
-        raise ValueError(f"{path.name}: sl_atr_mult and time_stop_min must be positive")
-    if (meta.trailing_start_r < 0 or meta.trailing_distance_r < 0 or
-            (meta.trailing_start_r > 0) != (meta.trailing_distance_r > 0)):
-        raise ValueError(f"{path.name}: trailing start and distance must both be set or both zero")
+    for tf in meta.confirm_timeframes or ():
+        if tf not in ALLOWED_TIMEFRAMES:
+            raise ValueError(
+                f"{path.name}: invalid confirm timeframe {tf!r}; "
+                f"choose one of {', '.join(sorted(ALLOWED_TIMEFRAMES))}")
     if not 0 <= meta.win_rate <= 100 or meta.max_dd < 0:
         raise ValueError(f"{path.name}: invalid benchmark win_rate/max_dd")
     return meta

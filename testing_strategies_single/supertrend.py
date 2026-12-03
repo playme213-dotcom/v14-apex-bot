@@ -14,7 +14,6 @@ META = StrategyMeta(
     timeframe="15m",
     tp1_r=1.8,
     tp2_r=3.4,
-    be_r=0.9,
     win_rate=50.0,
     max_dd=20.0,
     description="4H SuperTrend flips bearish",

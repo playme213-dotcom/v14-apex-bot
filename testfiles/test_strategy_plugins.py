@@ -398,15 +398,22 @@ def test_plugin_vector_parity_with_builtin_cache() -> None:
                            np.asarray(full["prox"][key], dtype=float), equal_nan=True)
 
 
-def test_exit_preferences_are_loaded_into_profiles() -> None:
-    from live.slot_engine import PluginSlotEngine
+def test_strategies_own_only_reward_multiples() -> None:
+    """Strategies supply TPs and TF; the engine owns BE, trailing, SL, stops."""
+    from live.slot_engine import PluginSlotEngine, ENGINE
     engine = PluginSlotEngine()
     for key, plugin in engine.plugin_strategies.items():
         profile = engine.strategy_pool[key]
         assert profile.tp1_r == plugin.META.tp1_r
         assert profile.tp2_r == plugin.META.tp2_r
-        assert profile.be_r == plugin.META.be_r
-        assert profile.trailing_start_r == plugin.META.trailing_start_r
+        assert profile.timeframe == plugin.META.timeframe
+        assert not hasattr(plugin.META, "be_r")
+        assert not hasattr(plugin.META, "trailing_start_r")
+    # Engine-owned exit policy defaults are applied on the slot.
+    slot = engine.slots[1]
+    assert slot.be_r == ENGINE.BE_TRIGGER_R
+    assert slot.trailing_start_r == ENGINE.TRAIL_START_R
+    assert slot.trailing_distance_r == ENGINE.TRAIL_DISTANCE_R
 
 
 
@@ -491,17 +498,14 @@ def test_saved_selection_controls_the_plugin_pool(tmp_path: Path,
     assert engine.strategy_pool["TEST_SELECT_TWO"].enabled
 
 
-def test_plugin_exit_metadata_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_engine_owns_exit_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BE/trailing/SL are engine knobs, not strategy fields or overrides."""
     from live.slot_engine import PluginSlotEngine
 
-    monkeypatch.setenv("SLOT_TIME_STOP_MIN", "660")
-    monkeypatch.setenv("SLOT_TRAILING_START_R", "2.5")
-    monkeypatch.setenv("SLOT_TRAILING_DISTANCE_R", "0.75")
     engine = PluginSlotEngine()
     profile = engine.strategy_pool["CVD_ACCEL_SNIPER"]
-    assert profile.time_stop_min == 660
-    assert profile.trailing_start_r == 2.5
-    assert profile.trailing_distance_r == 0.75
+    assert not hasattr(profile, "be_r")
+    assert not hasattr(profile, "trailing_start_r")
 
 
 def _live_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -544,7 +548,8 @@ def test_live_strategy_list_exposes_sort_metrics(monkeypatch: pytest.MonkeyPatch
     result = asyncio.run(engine.process_control_action({"action": "strategy_list"}))
     rows = {row["key"]: row for row in result["strategies"]}
     cvd = rows["CVD_ACCEL_SNIPER"]
-    assert {"win_rate", "max_dd", "tp1_r", "tp2_r", "be_r"} <= set(cvd)
+    assert {"win_rate", "max_dd", "tp1_r", "tp2_r"} <= set(cvd)
+    assert "be_r" not in cvd
     assert cvd["tp1_r"] < cvd["tp2_r"]
 
 
@@ -773,7 +778,8 @@ def test_deploy_preserves_live_selection() -> None:
     text = (ROOT / "connect.sh").read_text(encoding="utf-8")
     assert "--exclude='strategy_pool/selection.json'" in text
     assert 'PRESERVE_PATHS=(' in text
+    assert "live/strategy_pool/selection.json" in text
+    # The bundle selection is excluded from the tarball and never restored over
+    # the server copy by PRESERVE_PATHS.
     preserve_block = text.split("PRESERVE_PATHS=(", 1)[1].split(")", 1)[0]
-    assert "strategy_pool/selection.json" in preserve_block
-    assert "live/strategy_pool/selection.json" in preserve_block
-    assert "'live/strategy_pool/selection.json'" in text
+    assert "selection.json" not in preserve_block

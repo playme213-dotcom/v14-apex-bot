@@ -11,9 +11,9 @@ META = StrategyMeta(
     name="Taker Delta Impulsion",
     tier=1,
     weight=92,
+    timeframe="15m",
     tp1_r=1.5,
     tp2_r=2.8,
-    be_r=0.8,
     default_enabled=True,
     description="15m delta, velocity, and acceleration all <= 0",
 )

@@ -10,9 +10,9 @@ META = StrategyMeta(
     name="Carter Squeeze Breakout",
     tier=2,
     weight=64,
+    timeframe="5m",
     tp1_r=1.8,
     tp2_r=3.2,
-    be_r=0.9,
     default_enabled=True,
     description="5m BB inside KC, close below BB midpoint",
 )

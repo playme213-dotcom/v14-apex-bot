@@ -14,7 +14,6 @@ META = StrategyMeta(
     timeframe="15m",
     tp1_r=2.0,
     tp2_r=4.0,
-    be_r=1.0,
     default_enabled=True,
     description="15m VWAS contraction with falling OBV",
 )

@@ -1,14 +1,21 @@
-"""Strategy plugin contract for the standalone slot engine.
+"""Narrow contract between signal plugins and the slot engine.
 
-Strategies are signal generators only. They never size positions, touch
-leverage, place orders, or manage exits. The slot engine owns all of that.
+Ownership is strict and non-overlapping:
 
-Live integrations call ``evaluate()`` on completed OHLCV frames. The full-year
-replay calls ``vectorize()`` once so the one-year test stays vectorized.
+Strategies own
+    * ``key`` / ``name`` / ``tier`` / ``weight`` (identity and routing),
+    * ``timeframe`` (the candle the signal arms on) and ``confirm_timeframes``
+      (extra completed-candle confirmations read inside the plugin),
+    * ``tp1_r`` and ``tp2_r`` (the only exit geometry a strategy may dictate),
+    * signal generation (``evaluate`` / ``vectorize``).
+
+The slot engine owns everything else: stop-loss placement, breakeven, trailing
+stops, entry filters, slot budgets, leverage and the long overlay. Strategies
+therefore have no ``be_r`` / ``trailing_*`` fields and must never compute them.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, Sequence
 
 import numpy as np
@@ -22,13 +29,9 @@ class StrategyMeta:
     tier: int
     weight: int
     timeframe: str = "5m"
+    confirm_timeframes: tuple[str, ...] = field(default_factory=tuple)
     tp1_r: float = 1.6
     tp2_r: float = 3.2
-    be_r: float = 0.9
-    sl_atr_mult: float = 1.0
-    trailing_start_r: float = 0.0
-    trailing_distance_r: float = 0.0
-    time_stop_min: float = 360.0
     win_rate: float = 50.0
     max_dd: float = 20.0
     default_enabled: bool = False

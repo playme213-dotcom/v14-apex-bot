@@ -215,7 +215,6 @@ def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
         drawdown = validation.get("max_drawdown_pct")
     tp1_r = entry.get("tp1_r", getattr(meta, "tp1_r", None))
     tp2_r = entry.get("tp2_r", getattr(meta, "tp2_r", None))
-    be_r = entry.get("be_r", getattr(meta, "be_r", None))
     trades = validation.get("annual_trades")
     if trades is None:
         trades = validation.get("trades")
@@ -227,7 +226,6 @@ def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
         "drawdown": None if drawdown is None else float(drawdown),
         "tp1_r": None if tp1_r is None else float(tp1_r),
         "tp2_r": None if tp2_r is None else float(tp2_r),
-        "be_r": None if be_r is None else float(be_r),
         "annual_trades": None if trades is None else int(trades),
         "return_pct": validation.get("isolated_return_pct"),
         "profit_factor": validation.get("isolated_profit_factor"),

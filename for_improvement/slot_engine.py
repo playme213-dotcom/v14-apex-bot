@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.2"
+ENGINE_VERSION = "v14.9.3"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -174,9 +174,14 @@ LONG_REPLACE_SCORE_MARGIN = float(os.getenv("LONG_REPLACE_SCORE_MARGIN", "8.0"))
 CONVICTION_PREEMPTION = os.getenv("CONVICTION_PREEMPTION", "true").lower() == "true"
 CONVICTION_PREEMPT_MARGIN = float(os.getenv("CONVICTION_PREEMPT_MARGIN", "3.0"))
 CONVICTION_PREEMPT_MIN_HOLD_MIN = float(os.getenv("CONVICTION_PREEMPT_MIN_HOLD_MIN", "30"))
-TP1_R_MULT = float(os.getenv("TP1_R_MULT", "0.5"))
-TP2_R_MULT = float(os.getenv("TP2_R_MULT", "2.0"))
-BE_LOCK_R = float(os.getenv("BE_LOCK_R", "0.0"))
+# Strategy-declared TP1/TP2 reward multiples are honored 1:1. The engine does
+# not rescale them, so ``tp1_r=1.8`` is exactly 1.8R in execution.
+# Breakeven, trailing stop, stop-loss placement and the filter are engine-owned
+# and identical for every strategy.
+BE_LOCK_R = float(os.getenv("BE_LOCK_R", "0.2"))   # locked profit at BE trigger
+BE_TRIGGER_R = float(os.getenv("BE_TRIGGER_R", "1.0"))       # default BE trigger
+TRAIL_START_R = float(os.getenv("TRAIL_START_R", "1.5"))     # default trail arming
+TRAIL_DISTANCE_R = float(os.getenv("TRAIL_DISTANCE_R", "0.75"))  # default trail dist
 # After TP1 the stop locks in +0.2R of profit for every strategy.
 TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.2"))
 # Universal post-TP1 trailing: distance = the TP1 distance (entry -> TP1).
@@ -344,13 +349,13 @@ class PhysicalSlot:
     reserved_for: Optional[str] = None
     tp1_r: float = 1.6
     tp2_r: float = 3.2
-    be_r: float = 0.9
-    sl_atr_mult: float = 1.0
-    sl_atr_cap: Optional[float] = None       # strategy-preferred ATR cap; None preserves engine default
+    sl_atr_mult: float = 1.0   # engine-owned stop-distance cap (ATR multiple)
     time_stop_min: float = 360.0
-    trailing_start_r: float = 0.0            # 0 disables strategy trailing-stop management
-    trailing_distance_r: float = 0.0
     tier_label: str = ""
+    # Engine-owned exit policy, resolved at entry. Strategies cannot set these.
+    be_r: float = BE_TRIGGER_R
+    trailing_start_r: float = TRAIL_START_R
+    trailing_distance_r: float = TRAIL_DISTANCE_R
     
     # Live Occupancy
     occupied: bool = False
@@ -404,9 +409,6 @@ class PhysicalSlot:
         self.stop_armed_price = 0.0
         self.stop_armed_size = 0.0
         self.conviction_score = 0.0
-        self.sl_atr_cap = None
-        self.trailing_start_r = 0.0
-        self.trailing_distance_r = 0.0
 
 
 @dataclass
@@ -418,7 +420,6 @@ class StrategyProfile:
     weight: int                # Higher weight gets precedence in FCFS dispatch
     tp1_r: float
     tp2_r: float
-    be_r: float
     win_rate: float            # 1-Year Historical Benchmark Win Rate (%)
     max_dd: float              # 1-Year Benchmark Max DD (%)
     domain: str = ""           # Strategy mathematical domain
@@ -444,10 +445,7 @@ class StrategyProfile:
     reduced: bool = False           # True = 1x probe only, never scales in
     last_conviction: str = "NORMAL"
     last_conviction_score: float = 0.0
-    sl_atr_cap: Optional[float] = None
     time_stop_min: float = 360.0
-    trailing_start_r: float = 0.0
-    trailing_distance_r: float = 0.0
     last_margin_reject_time: float = 0.0   # backoff after a broker margin rejection
     last_margin_reject_msg: str = ""      # last rejection reason, for the dashboard
 
@@ -566,32 +564,32 @@ class V14MultiSlotPortfolioEngine:
         # ----------------------------------------------------------------------
         self.strategy_pool: Dict[str, StrategyProfile] = {
             # === TIER 1 (5x ISOLATED | 5.0% BUDGET) - Ultra-Purity Snipers (64%+ to 94% WR, DD < 8%) ===
-            "CVD_ACCEL_SNIPER": StrategyProfile("CVD_ACCEL_SNIPER", "CVD Acceleration Sniper", tier=1, weight=95, tp1_r=1.5, tp2_r=2.8, be_r=0.8, win_rate=94.1, max_dd=0.4, domain="2nd Deriv CVD Accel (PF 30.74, DD -0.4%)"),
-            "TAKER_DELTA_BURST": StrategyProfile("TAKER_DELTA_BURST", "Taker Delta Impulsion", tier=1, weight=92, tp1_r=1.5, tp2_r=2.8, be_r=0.8, win_rate=94.1, max_dd=0.4, domain="Seller Taker Impulsion (PF 29.81, DD -0.4%)"),
-            "MFI_STOCH": StrategyProfile("MFI_STOCH", "Dual MFI + Stoch Sniper", tier=1, weight=90, tp1_r=1.5, tp2_r=2.8, be_r=0.8, win_rate=85.7, max_dd=0.1, domain="Dual Overbought Exhaustion (PF 245.5, DD -0.11%)"),
-            "FT_SNIPER": StrategyProfile("FT_SNIPER", "Fisher Gaussian Sniper", tier=1, weight=88, tp1_r=1.5, tp2_r=2.5, be_r=0.8, win_rate=75.0, max_dd=6.9, domain="Gaussian Dist (+162% PnL, DD -6.9% at 1x)"),
-            "CMO_SNIPER": StrategyProfile("CMO_SNIPER", "CMO 50 Prop Sniper", tier=1, weight=85, tp1_r=1.5, tp2_r=2.5, be_r=0.8, win_rate=72.0, max_dd=6.9, domain="Velocity Exhaust (+126% PnL, DD -6.9% at 1x)"),
-            "FT_STOCH": StrategyProfile("FT_STOCH", "Fisher StochRSI Confluence", tier=1, weight=83, tp1_r=1.5, tp2_r=2.5, be_r=0.8, win_rate=64.5, max_dd=7.1, domain="Gaussian StochRSI Confluence (PF 1.31)"),
-            "HILBERT_CREST": StrategyProfile("HILBERT_CREST", "Hilbert Cycle Turnaround", tier=1, weight=82, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=63.6, max_dd=7.9, domain="DSP Phase Crest (PF 2.42, DD -7.9%)"),
-            "OBI_ROUND_25": StrategyProfile("OBI_ROUND_25", "OBI .50 Major Reject", tier=1, weight=78, tp1_r=1.8, tp2_r=3.0, be_r=0.9, win_rate=60.4, max_dd=12.2, domain="Microstructure .50 Sweep (PF 2.05)"),
+            "CVD_ACCEL_SNIPER": StrategyProfile("CVD_ACCEL_SNIPER", "CVD Acceleration Sniper", tier=1, weight=95, tp1_r=1.5, tp2_r=2.8, win_rate=94.1, max_dd=0.4, domain="2nd Deriv CVD Accel (PF 30.74, DD -0.4%)"),
+            "TAKER_DELTA_BURST": StrategyProfile("TAKER_DELTA_BURST", "Taker Delta Impulsion", tier=1, weight=92, tp1_r=1.5, tp2_r=2.8, win_rate=94.1, max_dd=0.4, domain="Seller Taker Impulsion (PF 29.81, DD -0.4%)"),
+            "MFI_STOCH": StrategyProfile("MFI_STOCH", "Dual MFI + Stoch Sniper", tier=1, weight=90, tp1_r=1.5, tp2_r=2.8, win_rate=85.7, max_dd=0.1, domain="Dual Overbought Exhaustion (PF 245.5, DD -0.11%)"),
+            "FT_SNIPER": StrategyProfile("FT_SNIPER", "Fisher Gaussian Sniper", tier=1, weight=88, tp1_r=1.5, tp2_r=2.5, win_rate=75.0, max_dd=6.9, domain="Gaussian Dist (+162% PnL, DD -6.9% at 1x)"),
+            "CMO_SNIPER": StrategyProfile("CMO_SNIPER", "CMO 50 Prop Sniper", tier=1, weight=85, tp1_r=1.5, tp2_r=2.5, win_rate=72.0, max_dd=6.9, domain="Velocity Exhaust (+126% PnL, DD -6.9% at 1x)"),
+            "FT_STOCH": StrategyProfile("FT_STOCH", "Fisher StochRSI Confluence", tier=1, weight=83, tp1_r=1.5, tp2_r=2.5, win_rate=64.5, max_dd=7.1, domain="Gaussian StochRSI Confluence (PF 1.31)"),
+            "HILBERT_CREST": StrategyProfile("HILBERT_CREST", "Hilbert Cycle Turnaround", tier=1, weight=82, tp1_r=1.8, tp2_r=3.2, win_rate=63.6, max_dd=7.9, domain="DSP Phase Crest (PF 2.42, DD -7.9%)"),
+            "OBI_ROUND_25": StrategyProfile("OBI_ROUND_25", "OBI .50 Major Reject", tier=1, weight=78, tp1_r=1.8, tp2_r=3.0, win_rate=60.4, max_dd=12.2, domain="Microstructure .50 Sweep (PF 2.05)"),
 
             # === TIER 2 (4x ISOLATED | 4.0% BUDGET) - Microstructure Delta & Trend Breakouts (51% to 68% WR) ===
-            "HYBRID_CMO_RIBBON": StrategyProfile("HYBRID_CMO_RIBBON", "Hybrid CMO + Ribbon", tier=2, weight=75, tp1_r=2.0, tp2_r=3.5, be_r=1.0, win_rate=67.6, max_dd=15.5, domain="Velocity Trend Waterfall (+97% PnL)"),
-            "HYBRID_WAV_RIBBON": StrategyProfile("HYBRID_WAV_RIBBON", "Hybrid Wavelet + Trend", tier=2, weight=72, tp1_r=2.0, tp2_r=3.5, be_r=1.0, win_rate=66.7, max_dd=16.2, domain="Wavelet Trend Confluence (+205% PnL)"),
-            "ELDER_RAY": StrategyProfile("ELDER_RAY", "Elder Ray Bear Thrust", tier=2, weight=68, tp1_r=2.0, tp2_r=3.8, be_r=1.0, win_rate=58.2, max_dd=18.4, domain="Bear Power Slope (+75% PnL, DD -18.4%)"),
-            "GLOBAL_CVD": StrategyProfile("GLOBAL_CVD", "Global Calmar CVD Delta", tier=2, weight=65, tp1_r=2.0, tp2_r=4.0, be_r=1.0, win_rate=52.8, max_dd=22.3, domain="30m CVD Divergence (+174% PnL, Calmar 7.8)"),
-            "CARTER_SQZ": StrategyProfile("CARTER_SQZ", "Carter Squeeze Breakout", tier=2, weight=64, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=58.0, max_dd=14.2, domain="Keltner BB Squeeze Release (PF 1.72)"),
-            "MOM_PPO": StrategyProfile("MOM_PPO", "Momentum PPO Pulse", tier=2, weight=63, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=63.2, max_dd=15.8, domain="PPO 12/26 Bearish Cross (+145% PnL)"),
-            "OBI_ROUND_1": StrategyProfile("OBI_ROUND_1", "OBI .00 Round Reject", tier=2, weight=62, tp1_r=1.8, tp2_r=3.0, be_r=0.9, win_rate=51.8, max_dd=10.8, domain="Psychological .00 Sweep (DD -10.8%)"),
-            "FRACTAL_WAV": StrategyProfile("FRACTAL_WAV", "Fractal Wavelet Confluence", tier=2, weight=60, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=51.1, max_dd=13.1, domain="Fractal Band Reversal (PF 1.68, DD -13.1%)"),
+            "HYBRID_CMO_RIBBON": StrategyProfile("HYBRID_CMO_RIBBON", "Hybrid CMO + Ribbon", tier=2, weight=75, tp1_r=2.0, tp2_r=3.5, win_rate=67.6, max_dd=15.5, domain="Velocity Trend Waterfall (+97% PnL)"),
+            "HYBRID_WAV_RIBBON": StrategyProfile("HYBRID_WAV_RIBBON", "Hybrid Wavelet + Trend", tier=2, weight=72, tp1_r=2.0, tp2_r=3.5, win_rate=66.7, max_dd=16.2, domain="Wavelet Trend Confluence (+205% PnL)"),
+            "ELDER_RAY": StrategyProfile("ELDER_RAY", "Elder Ray Bear Thrust", tier=2, weight=68, tp1_r=2.0, tp2_r=3.8, win_rate=58.2, max_dd=18.4, domain="Bear Power Slope (+75% PnL, DD -18.4%)"),
+            "GLOBAL_CVD": StrategyProfile("GLOBAL_CVD", "Global Calmar CVD Delta", tier=2, weight=65, tp1_r=2.0, tp2_r=4.0, win_rate=52.8, max_dd=22.3, domain="30m CVD Divergence (+174% PnL, Calmar 7.8)"),
+            "CARTER_SQZ": StrategyProfile("CARTER_SQZ", "Carter Squeeze Breakout", tier=2, weight=64, tp1_r=1.8, tp2_r=3.2, win_rate=58.0, max_dd=14.2, domain="Keltner BB Squeeze Release (PF 1.72)"),
+            "MOM_PPO": StrategyProfile("MOM_PPO", "Momentum PPO Pulse", tier=2, weight=63, tp1_r=1.8, tp2_r=3.2, win_rate=63.2, max_dd=15.8, domain="PPO 12/26 Bearish Cross (+145% PnL)"),
+            "OBI_ROUND_1": StrategyProfile("OBI_ROUND_1", "OBI .00 Round Reject", tier=2, weight=62, tp1_r=1.8, tp2_r=3.0, win_rate=51.8, max_dd=10.8, domain="Psychological .00 Sweep (DD -10.8%)"),
+            "FRACTAL_WAV": StrategyProfile("FRACTAL_WAV", "Fractal Wavelet Confluence", tier=2, weight=60, tp1_r=1.8, tp2_r=3.2, win_rate=51.1, max_dd=13.1, domain="Fractal Band Reversal (PF 1.68, DD -13.1%)"),
 
             # === TIER 3 (3x ISOLATED | 3.5% BUDGET) - High-Yield Compounding Titans & Fair-Value Anchors ===
-            "CYCLE_DPO": StrategyProfile("CYCLE_DPO", "Cycle DPO Crest Runner", tier=3, weight=58, tp1_r=1.9, tp2_r=3.8, be_r=0.9, win_rate=65.4, max_dd=25.7, domain="Cyclic Displace (+138% to +655% PnL Champion)"),
-            "CMO_VOLBAND": StrategyProfile("CMO_VOLBAND", "CMO Dynamic Vol Band", tier=3, weight=56, tp1_r=1.8, tp2_r=3.0, be_r=0.9, win_rate=65.8, max_dd=12.0, domain="Vol Envelope (+75% to +300% PnL, Calmar 10.7)"),
-            "WAVELET_OSC": StrategyProfile("WAVELET_OSC", "Wavelet Multi-Scale", tier=3, weight=54, tp1_r=1.8, tp2_r=3.2, be_r=0.9, win_rate=64.3, max_dd=16.6, domain="Multi-Spectral Fusion (+79% to +310% PnL)"),
-            "TREND_KST": StrategyProfile("TREND_KST", "Trend KST Multi-ROC", tier=2, weight=52, tp1_r=1.8, tp2_r=3.5, be_r=0.9, win_rate=58.5, max_dd=18.5, domain="Know Sure Thing 4-ROC Runner (+120% PnL)"),
-            "APEX_CONF": StrategyProfile("APEX_CONF", "Apex Power Confluence", tier=3, weight=50, tp1_r=2.2, tp2_r=11.0, be_r=1.2, win_rate=50.0, max_dd=23.5, domain="4H AVWAP + Volume Confluence (+127% PnL)"),
-            "PROP_VWAS": StrategyProfile("PROP_VWAS", "Prop Shield VWAS Session", tier=3, weight=48, tp1_r=2.0, tp2_r=4.0, be_r=1.0, win_rate=54.2, max_dd=21.0, domain="VWAS Spread Compression + OBV Flow")
+            "CYCLE_DPO": StrategyProfile("CYCLE_DPO", "Cycle DPO Crest Runner", tier=3, weight=58, tp1_r=1.9, tp2_r=3.8, win_rate=65.4, max_dd=25.7, domain="Cyclic Displace (+138% to +655% PnL Champion)"),
+            "CMO_VOLBAND": StrategyProfile("CMO_VOLBAND", "CMO Dynamic Vol Band", tier=3, weight=56, tp1_r=1.8, tp2_r=3.0, win_rate=65.8, max_dd=12.0, domain="Vol Envelope (+75% to +300% PnL, Calmar 10.7)"),
+            "WAVELET_OSC": StrategyProfile("WAVELET_OSC", "Wavelet Multi-Scale", tier=3, weight=54, tp1_r=1.8, tp2_r=3.2, win_rate=64.3, max_dd=16.6, domain="Multi-Spectral Fusion (+79% to +310% PnL)"),
+            "TREND_KST": StrategyProfile("TREND_KST", "Trend KST Multi-ROC", tier=2, weight=52, tp1_r=1.8, tp2_r=3.5, win_rate=58.5, max_dd=18.5, domain="Know Sure Thing 4-ROC Runner (+120% PnL)"),
+            "APEX_CONF": StrategyProfile("APEX_CONF", "Apex Power Confluence", tier=3, weight=50, tp1_r=2.2, tp2_r=11.0, win_rate=50.0, max_dd=23.5, domain="4H AVWAP + Volume Confluence (+127% PnL)"),
+            "PROP_VWAS": StrategyProfile("PROP_VWAS", "Prop Shield VWAS Session", tier=3, weight=48, tp1_r=2.0, tp2_r=4.0, win_rate=54.2, max_dd=21.0, domain="VWAS Spread Compression + OBV Flow")
         }
         for key, tier in _parse_tier_overrides(os.getenv("STRATEGY_TIER_OVERRIDES", "")).items():
             if key in self.strategy_pool:
@@ -1439,8 +1437,8 @@ class V14MultiSlotPortfolioEngine:
                                 slot.time_stop_min = float(s_info.get("time_stop_min", slot.time_stop_min))
                                 slot.conviction = str(s_info.get("conviction", slot.conviction))
                                 slot.conviction_score = float(s_info.get("conviction_score", 0.0))
-                                slot.tp1_price = float(s_info.get("tp1_price", round(entry_price - (slot.tp1_r * TP1_R_MULT * slot.sl_dist), 2)))
-                                slot.tp2_price = float(s_info.get("tp2_price", round(entry_price - (slot.tp2_r * TP2_R_MULT * slot.sl_dist), 2)))
+                                slot.tp1_price = float(s_info.get("tp1_price", round(entry_price - (slot.tp1_r * slot.sl_dist), 2)))
+                                slot.tp2_price = float(s_info.get("tp2_price", round(entry_price - (slot.tp2_r * slot.sl_dist), 2)))
                                 slot.tp1_hit = bool(s_info.get("tp1_hit", False))
                                 slot.be_active = bool(s_info.get("be_active", False))
                                 slot.vol_locked = bool(s_info.get("vol_locked", False))
@@ -1464,8 +1462,8 @@ class V14MultiSlotPortfolioEngine:
                     slot.entry_time = time.time()
                     slot.sl_dist = max(0.60, round(self.macro_atr_1h * 1.5, 2))
                     slot.sl_price = round(entry_price + slot.sl_dist, 2)
-                    slot.tp1_price = round(entry_price - (slot.tp1_r * TP1_R_MULT * slot.sl_dist), 2)
-                    slot.tp2_price = round(entry_price - (slot.tp2_r * TP2_R_MULT * slot.sl_dist), 2)
+                    slot.tp1_price = round(entry_price - (slot.tp1_r * slot.sl_dist), 2)
+                    slot.tp2_price = round(entry_price - (slot.tp2_r * slot.sl_dist), 2)
                     slot.scale_stage = 2
                     strat.current_slot_no = slot_target
                     dash_logger.info(f"   Adopted remaining position ({slot.size:.2f} SOL) into [SLOT-{slot_target:02d}] -> Strategy [{strat.key}]!")
@@ -2224,7 +2222,8 @@ class V14MultiSlotPortfolioEngine:
                 s.tp1_hit = True
                 s.be_active = True
                 # Universal: lock +TP1_LOCK_R (0.2R) of profit after TP1.
-                s.sl_price = round(s.entry_price + TP1_LOCK_R * s.sl_dist, 2)
+                # Shorts profit as price falls, so the locked stop sits BELOW entry.
+                s.sl_price = round(s.entry_price - TP1_LOCK_R * s.sl_dist, 2)
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
@@ -2354,13 +2353,10 @@ class V14MultiSlotPortfolioEngine:
 
     def _configure_strategy_slot(self, slot: "PhysicalSlot", strat: "StrategyProfile") -> None:
         """Apply strategy-preferred exit policy to a leased slot."""
+        # Disjoint ownership: the strategy supplies only its reward multiples.
+        # The engine keeps its own BE/trailing/SL policy configured on the slot.
         slot.tp1_r = strat.tp1_r
         slot.tp2_r = strat.tp2_r
-        slot.be_r = strat.be_r
-        slot.sl_atr_mult = strat.sl_atr_cap or slot.sl_atr_mult
-        slot.time_stop_min = strat.time_stop_min
-        slot.trailing_start_r = strat.trailing_start_r
-        slot.trailing_distance_r = strat.trailing_distance_r
 
     def _configure_consensus_slot(self, slot: "PhysicalSlot") -> None:
         """Apply broker-owned exits to a consensus fallback entry."""
@@ -3311,8 +3307,8 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = round(((slot.entry_price * slot.size) + (current_price * additional_qty)) / full_target_qty, 2)
         slot.size = full_target_qty
         slot.scale_stage = 2
-        slot.tp1_price = round(slot.entry_price - (slot.tp1_r * TP1_R_MULT * slot.sl_dist), 2)
-        slot.tp2_price = round(slot.entry_price - (slot.tp2_r * TP2_R_MULT * slot.sl_dist), 2)
+        slot.tp1_price = round(slot.entry_price - (slot.tp1_r * slot.sl_dist), 2)
+        slot.tp2_price = round(slot.entry_price - (slot.tp2_r * slot.sl_dist), 2)
         self.record_notional_peak(current_price)
         await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
@@ -3397,7 +3393,7 @@ class V14MultiSlotPortfolioEngine:
             raw_sl_dist = max(min_breathing_room,
                               lookback_high - current_price + (0.25 * atr_ref))
             sl_atr_cap = (atr_mult_override if atr_mult_override and atr_mult_override > 0
-                          else slot.sl_atr_cap if slot.sl_atr_cap and slot.sl_atr_cap > 0
+                          else slot.sl_atr_mult if slot.sl_atr_mult and slot.sl_atr_mult > 0
                           else MAX_SL_ATR_MULT)
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
@@ -3627,17 +3623,14 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = current_price
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist
-        slot.tp1_price = round(current_price - (slot.tp1_r * TP1_R_MULT * safe_sl_dist), 2)
-        slot.tp2_price = round(current_price - (slot.tp2_r * TP2_R_MULT * safe_sl_dist), 2)
+        slot.tp1_price = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
+        slot.tp2_price = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
         slot.size = target_qty
         slot.entry_time = now
         slot.tp1_hit = False
         slot.be_active = False
         slot.scale_stage = stage_num
         slot.order_id = order_id
-        slot.sl_atr_cap = strat.sl_atr_cap
-        slot.trailing_start_r = strat.trailing_start_r
-        slot.trailing_distance_r = strat.trailing_distance_r
         self.record_notional_peak(current_price)
 
         # Mark strategy as active in this slot
@@ -3718,7 +3711,6 @@ class V14MultiSlotPortfolioEngine:
                     "tier": int(strat.tier),
                     "tp1_r": float(strat.tp1_r),
                     "tp2_r": float(strat.tp2_r),
-                    "be_r": float(strat.be_r),
                     "win_rate": float(strat.win_rate),
                     "max_dd": float(strat.max_dd),
                 })

@@ -1,15 +1,17 @@
 """Strategy plugin template.
 
-Copy this file into ``strategies/`` and rename it. A plugin only returns a
-signal and optional preferred exit geometry. It never sizes positions, changes
-leverage, places orders, or manages live state; ``slot_engine.py`` owns all of
-that.
+Copy this file into the strategy folder and rename it.
 
-The optional exit fields below are preferences, not execution instructions:
-``tp1_r``/``tp2_r`` are reward multiples of the slot stop distance,
-``be_r`` is the breakeven trigger, ``sl_atr_mult`` caps stop distance in ATR,
-``trailing_start_r``/``trailing_distance_r`` enable a slot-owned trail, and
-``time_stop_min`` is the maximum hold time.
+Ownership contract (non-overlapping):
+
+* The strategy owns its identity, ``tier``/``weight``, the ``timeframe`` its
+  signal arms on, optional ``confirm_timeframes`` it reads for verification,
+  and the reward multiples ``tp1_r`` / ``tp2_r``.
+* The slot engine owns everything else: stop-loss placement, breakeven,
+  trailing stops, entry filters, slot budgets, leverage, and the long overlay.
+
+So a plugin never sets ``be_r``, trailing fields, ``sl_atr_mult``,
+``time_stop_min``, position size, or orders. Just return the short signal.
 """
 from __future__ import annotations
 
@@ -21,13 +23,10 @@ META = StrategyMeta(
     name="My Strategy",
     tier=3,
     weight=45,
+    timeframe="5m",             # candle that arms the signal
+    confirm_timeframes=("4h",),  # optional extra completed-TF confirmations
     tp1_r=2.0,
     tp2_r=4.0,
-    be_r=1.0,
-    sl_atr_mult=3.0,
-    trailing_start_r=0.0,
-    trailing_distance_r=0.0,
-    time_stop_min=360.0,
     win_rate=50.0,
     max_dd=20.0,
     default_enabled=False,
@@ -39,14 +38,14 @@ class MyStrategy:
     META = META
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
-        bars = completed(df_15m)
+        bars = completed(df_5m)
         close = bars["close"].to_numpy(float)
-        # Replace with real signal logic.
+        # Replace with real signal logic evaluated on the completed TF candle.
         trigger = bool(close[-1] < close[-2])
         proximity = 50.0 if trigger else -25.0
         return Signal(trigger=trigger, proximity_pct=proximity)
 
     def vectorize(self, df_1m, shared_cache=None):
-        # Replay hook. A real plugin should compute its own arrays here using
-        # the same math as evaluate(). The template intentionally has none.
+        # Replay hook. A real plugin computes its own arrays here with the same
+        # math as evaluate(). The template intentionally has none.
         raise NotImplementedError("implement vectorize() with replay-aligned arrays")

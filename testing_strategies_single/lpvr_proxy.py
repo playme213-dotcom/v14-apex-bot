@@ -19,7 +19,6 @@ META = StrategyMeta(
     timeframe="6h",
     tp1_r=2.0,
     tp2_r=3.8,
-    be_r=1.0,
     win_rate=50.0,
     max_dd=20.0,
     description="6H OHLCV proxy for liquidation-profile rejection (not true liquidation data)",

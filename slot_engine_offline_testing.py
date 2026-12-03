@@ -87,28 +87,24 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _plugin_profile(meta: StrategyMeta, profile_cls):
-    trailing_start = _env_float("SLOT_TRAILING_START_R", meta.trailing_start_r)
-    trailing_distance = _env_float("SLOT_TRAILING_DISTANCE_R", meta.trailing_distance_r)
-    if trailing_start <= 0 or trailing_distance <= 0:
-        trailing_start = trailing_distance = 0.0
-    profile = profile_cls(
+    """Copy only strategy-owned fields into the engine profile.
+
+    The strategy supplies identity, tier/weight, its locked timeframe, and its
+    TP1/TP2 reward multiples. Breakeven, trailing, stop distance and time stop
+    stay engine-owned and are resolved on the slot, not copied from the plugin.
+    """
+    return profile_cls(
         key=meta.key,
         name=meta.name,
         tier=meta.tier,
         weight=meta.weight,
         tp1_r=meta.tp1_r,
         tp2_r=meta.tp2_r,
-        be_r=meta.be_r,
         win_rate=meta.win_rate,
         max_dd=meta.max_dd,
         domain=meta.description,
         timeframe=meta.timeframe,
     )
-    profile.sl_atr_cap = meta.sl_atr_mult
-    profile.time_stop_min = _env_float("SLOT_TIME_STOP_MIN", meta.time_stop_min)
-    profile.trailing_start_r = trailing_start
-    profile.trailing_distance_r = trailing_distance
-    return profile
 
 
 def _occupied_short_slots(engine) -> int:
@@ -936,6 +932,8 @@ async def replay(args) -> dict:
         "end_equity": round(exchange.equity(), 2),
         "return_pct": round((exchange.equity() / args.equity - 1.0) * 100.0, 2),
         "closed_trades": closed,
+        "annual_trade_freq": round(
+            closed * (525600.0 / max(int(stop - start + 1), 1)), 2),
         "wins": wins,
         "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 2),
         "gross_pnl": round(gross, 4),

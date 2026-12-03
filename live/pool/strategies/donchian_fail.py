@@ -14,7 +14,6 @@ META = StrategyMeta(
     timeframe="5m",
     tp1_r=1.8,
     tp2_r=3.4,
-    be_r=0.9,
     win_rate=70.0,
     max_dd=7.98,
     description="5m failed 20-bar high breakout",
