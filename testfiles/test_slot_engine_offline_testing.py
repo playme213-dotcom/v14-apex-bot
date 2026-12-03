@@ -500,3 +500,34 @@ def test_single_strategy_report_has_required_fields_in_order() -> None:
     for token in ("X5=1", "X4=2", "X3=3", "X2=4", "X1=5",
                   "LongX1=6", "LongX2=7"):
         assert token in line
+
+
+def test_tp1_profit_is_not_double_counted_on_full_close() -> None:
+    """After TP1 books profit, a full close must add only the runner PnL."""
+    import asyncio
+
+    from live.slot_engine import PluginSlotEngine
+
+    async def scenario():
+        engine = PluginSlotEngine()
+        engine.dry_run = True
+        slot = engine.slots[1]
+        strat = engine.strategy_pool["CVD_ACCEL_SNIPER"]
+        slot.occupied = True
+        slot.active_strat_key = strat.key
+        slot.entry_price = 100.0
+        slot.sl_dist = 1.0
+        slot.size = 1.0
+        slot.tp1_price = 98.0
+        slot.tp2_price = 96.0
+        # Pretend TP1 scaled out 0.5 at 98.0 and booked +1.0 USD.
+        slot.tp1_realized_usd = 1.0
+        slot.size = 0.5
+        engine.current_price = 97.0  # runner in profit: (100-97)*0.5 = 1.5
+
+        before = engine.total_realized_pnl
+        await engine.close_slot(slot, reason="TP2")
+        # New PnL must be the runner only (+1.5), not (tp1 + runner) again.
+        assert round(engine.total_realized_pnl - before, 6) == 1.5
+
+    asyncio.run(scenario())

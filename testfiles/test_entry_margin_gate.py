@@ -62,7 +62,7 @@ def test_rejection_records_backoff_and_message() -> None:
     eng.save_statistics = lambda: None
     slot = E.PhysicalSlot(slot_no=3, tier=2, max_lev=4.0, budget_pct=0.12)
     strat = E.StrategyProfile("X_TEST", "Test", tier=2, weight=50, tp1_r=1.5,
-                              tp2_r=3.0, be_r=0.9, win_rate=60.0, max_dd=10.0)
+                              tp2_r=3.0, win_rate=60.0, max_dd=10.0)
     assert strat.last_margin_reject_time == 0.0
     eng._record_entry_rejection(slot, strat, "gateio insufficient margin")
     assert strat.last_margin_reject_msg == "gateio insufficient margin"

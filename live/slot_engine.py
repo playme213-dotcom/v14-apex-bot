@@ -375,6 +375,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "win_rate": float(strat.win_rate),
                 "max_dd": float(strat.max_dd),
                 "annual_trades": self._annual_trade_count(key),
+                "return_pct": self._catalog_metric(key, "return_pct"),
+                "profit_factor": self._catalog_metric(key, "profit_factor"),
+                "slots_5x": self._catalog_metric(key, "slots_5x"),
+                "slots_4x": self._catalog_metric(key, "slots_4x"),
             })
         if sort_key == "w":
             rows.sort(key=lambda row: (-row["win_rate"], row["key"]))
@@ -382,9 +386,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             rows.sort(key=lambda row: (row["max_dd"], row["key"]))
         elif sort_key == "r":
             rows.sort(key=lambda row: (-row["tp2_r"], -row["tp1_r"], row["key"]))
+        elif sort_key == "p":
+            rows.sort(key=lambda row: (-(row["return_pct"] if row["return_pct"] is not None else -1e9), row["key"]))
+        elif sort_key == "f":
+            rows.sort(key=lambda row: (-(row["annual_trades"] if row["annual_trades"] is not None else -1), row["key"]))
+        elif sort_key == "5":
+            rows.sort(key=lambda row: (-(row["slots_5x"] or 0), -(row["slots_4x"] or 0), row["key"]))
+        elif sort_key == "4":
+            rows.sort(key=lambda row: (-(row["slots_4x"] or 0), -(row["slots_5x"] or 0), row["key"]))
         else:
             rows.sort(key=lambda row: (not row["enabled"], row["key"]))
         return rows
+
+    def _catalog_metric(self, key: str, field: str):
+        """Return a single catalog metric for a strategy (or None)."""
+        from live import strategy_pool as catalog
+        entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
+        if not entry:
+            return None
+        return catalog.catalog_metrics(entry).get(field)
 
     def _annual_trade_count(self, key: str) -> Optional[int]:
         """Return the measured one-year trade frequency, or None when unknown."""
@@ -406,12 +426,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         C_RESET = ENGINE.C_RESET
         rows = self.strategy_menu_rows(sort_key)
         enabled = sum(1 for row in rows if row["enabled"])
-        label = {"w": "Win rate", "d": "Drawdown", "r": "TP2 reward/risk"}.get(sort_key, "default")
+        label = {"w": "Win rate", "d": "Drawdown", "r": "TP2 reward/risk",
+                 "p": "1Y PnL%", "f": "1Y frequency",
+                 "5": "5x slot count", "4": "4x slot count"}.get(sort_key, "default")
         dash_logger.info("")
         dash_logger.info(f"{C_BOLD}{C_CYAN}==================== [LIVE STRATEGY MANAGEMENT] ===================={C_RESET}")
         count_col = C_GREEN if enabled else C_RED
         dash_logger.info(f" Enabled: {count_col}{enabled}/{len(rows)}{C_RESET} | Sort: {label}")
-        dash_logger.info(f" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [F] Refresh  [Q] Back")
+        dash_logger.info(f" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [P] PnL%  [F] Frequency  [5] 5x  [4] 4x  [Q] Back")
         dash_logger.info("-" * 88)
         def color_by(value: float, good: float, warn: float, *, invert: bool = False) -> str:
             if invert:
@@ -425,14 +447,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             wr_text = f"{row['win_rate']:5.1f}%"
             dd_text = f"{row['max_dd']:5.1f}%"
             freq_text = "n/a" if row["annual_trades"] is None else str(row["annual_trades"])
+            pnl_val = row.get("return_pct")
+            pnl_text = "  n/a" if pnl_val is None else f"{float(pnl_val):+5.1f}"
             wr_col = color_by(row["win_rate"], 70.0, 55.0)
             dd_col = color_by(row["max_dd"], 5.0, 15.0, invert=True)
             rr_col = color_by(float(row["tp2_r"] or 0.0), 3.0, 2.0)
+            pnl_col = color_by(float(pnl_val) if pnl_val is not None else -999.0, 20.0, 0.0)
             # Color only the value (already padded) so columns stay aligned.
             dash_logger.info(
                 f" [{index:2d}] {state} {row['key']:<20} T{row['tier']} "
                 f"WR={wr_col}{wr_text}{C_RESET} DD={dd_col}{dd_text}{C_RESET} "
-                f"Freq={freq_text:>4} "
+                f"PnL={pnl_col}{pnl_text}%{C_RESET} Freq={freq_text:>4} "
+                f"5x={row.get('slots_5x') or 0:>3} 4x={row.get('slots_4x') or 0:>3} "
                 f"R={rr_col}{reward:<9}{C_RESET} {open_tag}"
             )
         dash_logger.info("-" * 88)
@@ -518,7 +544,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._strategy_menu_open = False
             dash_logger.info("↩️  [LIVE STRATEGY] Returned to dashboard")
             return True
-        sort_keys = {"s": "w", "l": "d", "t": "r"}
+        sort_keys = {"s": "w", "l": "d", "t": "r", "p": "p", "f": "f",
+                     "5": "5", "4": "4"}
         if command in sort_keys:
             self._cancel_strategy_menu_digits()
             self._strategy_menu_sort = sort_keys[command]

@@ -281,15 +281,32 @@ def test_strategy_download_falls_back_to_legacy_url(monkeypatch: pytest.MonkeyPa
 def test_catalog_sorts_by_win_rate_drawdown_and_reward_risk() -> None:
     from live import strategy_pool as pool
     catalog = pool.load_catalog(pool.master_catalog_path())
-    by_wr = pool.sort_catalog(catalog["strategies"], "w")
-    assert by_wr[0]["key"] == "MFI_STOCH"
-    by_dd = pool.sort_catalog(catalog["strategies"], "d")
-    assert by_dd[0]["key"] == "MFI_STOCH"
+    entries = catalog["strategies"]
+
+    def metric(entry, key):
+        return pool.catalog_metrics(entry).get(key)
+
+    # Win rate: descending (missing last).
+    by_wr = pool.sort_catalog(entries, "w")
+    rated = [metric(e, "win_rate") for e in by_wr if metric(e, "win_rate") is not None]
+    assert rated == sorted(rated, reverse=True)
+
+    # Drawdown: ascending (missing last).
+    by_dd = pool.sort_catalog(entries, "d")
+    dds = [metric(e, "drawdown") for e in by_dd if metric(e, "drawdown") is not None]
+    assert dds == sorted(dds)
+
+    # 1Y PnL%: descending.
+    by_pnl = pool.sort_catalog(entries, "p")
+    rets = [metric(e, "return_pct") for e in by_pnl if metric(e, "return_pct") is not None]
+    assert rets == sorted(rets, reverse=True)
+
     plugins = discover_strategies(POOL_DIR)
-    by_r = pool.sort_catalog(catalog["strategies"], "r",
-                             lambda key: plugins[key].META)
-    assert by_r[0]["key"] == "APEX_CONF"
-    assert len(by_r) == len(catalog["strategies"])
+    by_r = pool.sort_catalog(entries, "r", lambda key: plugins[key].META)
+    assert len(by_r) == len(entries)
+    top_r = float(by_r[0].get("tp2_r") or plugins[by_r[0]["key"]].META.tp2_r or 0.0)
+    assert top_r >= max(float(e.get("tp2_r") or plugins[e["key"]].META.tp2_r or 0.0)
+                        for e in entries)
 
 
 def test_top_five_strategies_use_one_year_portfolio_attribution() -> None:
@@ -576,14 +593,18 @@ def test_dashboard_pool_row_shows_catalog_frequency(
         caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path) -> None:
     import logging
+    from live import strategy_pool as catalog
     engine, _ = _live_engine(monkeypatch, tmp_path)
-    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].annual_trades == 142
+    entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"]["CVD_ACCEL_SNIPER"]
+    expected_freq = catalog.catalog_metrics(entry)["annual_trades"]
+    assert expected_freq is not None
+    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].annual_trades == expected_freq
     caplog.set_level(logging.INFO, logger="v14_dashboard")
     engine.render_terminal_dashboard()
     plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", "\n".join(
         record.getMessage() for record in caplog.records))
     cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
-    assert "Freq: 142" in cvd_row
+    assert f"Freq: {expected_freq}" in cvd_row
 
 
 def test_bulk_disable_keeps_open_strategies_enabled(monkeypatch: pytest.MonkeyPatch,
@@ -629,8 +650,11 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     assert "Enabled: 2/" in plain
     assert "MFI_STOCH" in plain
     assert re.search(r"Freq=\s*\d+|Freq=\s*n/a", plain)
+    from live import strategy_pool as catalog
+    entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"]["CVD_ACCEL_SNIPER"]
+    expected_freq = catalog.catalog_metrics(entry)["annual_trades"]
     cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
-    assert "Freq= 142" in cvd_row
+    assert f"Freq={expected_freq:>4}" in cvd_row
     engine._strategy_menu_refresh = False
     caplog.clear()
     engine._handle_strategy_menu_input("t")

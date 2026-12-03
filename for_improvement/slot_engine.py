@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.6"
+ENGINE_VERSION = "v14.9.7"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -134,8 +134,17 @@ BLOCK_RELAXED_ENTRIES = os.getenv("BLOCK_RELAXED_ENTRIES", "false").lower() == "
 MAX_SL_ATR_MULT = float(os.getenv("MAX_SL_ATR_MULT", "3.0"))
 SKIP_TP1_SMALL = os.getenv("SKIP_TP1_SMALL", "true").lower() == "true"
 ENABLE_LONG_BULL = os.getenv("ENABLE_LONG_BULL", "true").lower() == "true"
-LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "1.0"))
+# Pure-runner long: no TP1 trim, no hard TP. Trailing stop arms early and
+# manages the whole position. Exit = trailing stop, protective SL, or time stop.
+LONG_BULL_PURE_RUNNER = os.getenv("LONG_BULL_PURE_RUNNER", "true").lower() == "true"
+LONG_BULL_RUNNER_TRAIL_START_R = float(os.getenv("LONG_BULL_RUNNER_TRAIL_START_R", "0.4"))
+LONG_BULL_RUNNER_TRAIL_DISTANCE_R = max(0.0, float(
+    os.getenv("LONG_BULL_RUNNER_TRAIL_DISTANCE_R", "0.75")))
+# Long overlay budget as a fraction of account equity (0.95 = 95% notional at 1x).
+LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "0.95"))
 LONG_BULL_MAX_LEVERAGE = max(0.0, float(os.getenv("LONG_BULL_MAX_LEVERAGE", "2.0")))
+# Long overlay may size 2x when the bull regime is strong (ADX >= this).
+LONG_BULL_X2_ADX = float(os.getenv("LONG_BULL_X2_ADX", "25.0"))
 LONG_FLEX_SLOT_MIN_LEV = max(0.0, float(os.getenv("LONG_FLEX_SLOT_MIN_LEV", "1.0")))
 LONG_FLEX_SLOT_MAX_LEV = max(LONG_FLEX_SLOT_MIN_LEV,
                              float(os.getenv("LONG_FLEX_SLOT_MAX_LEV", "2.0")))
@@ -271,6 +280,12 @@ CONVICTION_PROFILES = {
     },
 }
 CONVICTION_RANK = {"RISKY": 0, "BALANCED": 1, "NORMAL": 2, "HIGH": 3}
+# Conviction score cut points (env-tunable). Four classes so every slot class is
+# first-choice reachable: RISKY->1x, BALANCED->2x, NORMAL->4x, HIGH->5x. The
+# 3x slots serve as normal spillover. Tune, then re-run the full-year test.
+CONVICTION_RISKY_MAX = float(os.getenv("CONVICTION_RISKY_MAX", "60.0"))
+CONVICTION_BALANCED_MAX = float(os.getenv("CONVICTION_BALANCED_MAX", "63.0"))
+CONVICTION_NORMAL_MAX = float(os.getenv("CONVICTION_NORMAL_MAX", "67.0"))
 # Validated full-year candidate: the four short engines below, plus the
 # fixed-1x bull overlay. Every unused replacement strategy was tested and none
 # beat this pool; see sim/profile_sweep/catalog.md.
@@ -598,6 +613,11 @@ class V14MultiSlotPortfolioEngine:
 
         self.current_price = 0.0
         self.account_equity = 10000.0
+        # Baseline capital for this bot run. PnL% is measured against this, not
+        # the live (changing) equity, so the reported return is the true run
+        # return on starting capital. Captured once on first real balance load.
+        self.start_equity = 0.0
+        self.start_equity_set = False
         self.free_margin = 10000.0
         self.max_portfolio_notional_pct = max(0.0, MAX_PORTFOLIO_NOTIONAL_PCT)
         self.max_slot_notional_pct = max(0.0, MAX_SLOT_NOTIONAL_PCT)
@@ -610,6 +630,7 @@ class V14MultiSlotPortfolioEngine:
         self.budget_reclaim_count = 0
         self.budget_reclaim_freed_usd = 0.0
         self.macro_pass = False
+        self.oversold_probe_only = False
         self.macro_atr_1h = 0.50
         self.macro_atr_4h = 0.0
         self.macro_atr_1d = 0.0
@@ -632,6 +653,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_initial_sl = 0.0
         self.long_bull_tp1 = 0.0
         self.long_bull_tp = 0.0
+        self.long_bull_tp1_dist = 0.0
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
         self.long_bull_be_active = False
@@ -1004,9 +1026,11 @@ class V14MultiSlotPortfolioEngine:
                               strict: bool = False, relaxed: bool = False) -> str:
         strat = self.strategy_pool[strat_key]
         score = self._conviction_score(strat, price, strict, relaxed)
-        if strat.reduced or score < 60.0:
+        if strat.reduced or score < CONVICTION_RISKY_MAX:
             conviction = "RISKY"
-        elif score < 80.0:
+        elif score < CONVICTION_BALANCED_MAX:
+            conviction = "BALANCED"
+        elif score < CONVICTION_NORMAL_MAX:
             conviction = "NORMAL"
         else:
             conviction = "HIGH"
@@ -1214,6 +1238,9 @@ class V14MultiSlotPortfolioEngine:
             with open(self.stats_file, "r") as f:
                 data = json.load(f)
             self.total_realized_pnl = float(data.get("total_realized_pnl", 0.0))
+            if data.get("start_equity_set") and float(data.get("start_equity", 0.0)) > 0:
+                self.start_equity = float(data["start_equity"])
+                self.start_equity_set = True
             self.total_closed_trades = int(data.get("total_closed_trades", 0))
             self.total_win_trades = int(data.get("total_win_trades", 0))
             self.daily_pnl_date = str(data.get("daily_pnl_date", time.strftime("%Y-%m-%d", time.gmtime())))
@@ -1301,6 +1328,8 @@ class V14MultiSlotPortfolioEngine:
                 "daily_pnl_date": self.daily_pnl_date,
                 "daily_realized_pnl": round(self.daily_realized_pnl, 2),
                 "total_realized_pnl": round(self.total_realized_pnl, 2),
+                "start_equity": round(self.start_equity, 2),
+                "start_equity_set": bool(self.start_equity_set),
                 "total_closed_trades": self.total_closed_trades,
                 "total_win_trades": self.total_win_trades,
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
@@ -1541,6 +1570,12 @@ class V14MultiSlotPortfolioEngine:
             usdt_bal = balance.get(self.settle.upper(), {})
             self.account_equity = float(usdt_bal.get("total", 0.0) or 10000.0)
             self.free_margin = float(usdt_bal.get("free", 0.0) or self.account_equity)
+            if not self.start_equity_set and self.account_equity > 0:
+                self.start_equity = self.account_equity
+                self.start_equity_set = True
+                dash_logger.info(
+                    f"📌 [BASELINE] Run starting capital set to ${self.start_equity:,.2f}; "
+                    f"all PnL% will be measured against this.")
         except Exception as e:
             logger.error(f"Error updating balance: {e}")
 
@@ -1651,8 +1686,14 @@ class V14MultiSlotPortfolioEngine:
                 regime_reasons.append(f"Price > 24H VWAP (${self.rolling_vwap_24h:.2f})")
 
             safeguard_reasons = []
-            if rsi_val < 32.0:
-                safeguard_reasons.append(f"1H RSI Oversold ({rsi_val:.1f} < 32) [Pullback Safeguard]")
+            # 1H RSI bands: <=20 extreme oversold pauses shorts; 21-30 oversold
+            # allows entries at probe (1x) only; >30 normal.
+            self.oversold_probe_only = False
+            if rsi_val <= 20.0:
+                safeguard_reasons.append(
+                    f"1H RSI Extreme Oversold ({rsi_val:.1f} <= 20) [Pause]")
+            elif rsi_val <= 30.0:
+                self.oversold_probe_only = True
             if adx_val < 18.0:
                 safeguard_reasons.append(f"ADX Low ({adx_val:.1f} < 18)")
             if self.macro_atr_1h < 0.20:
@@ -1778,8 +1819,18 @@ class V14MultiSlotPortfolioEngine:
         upnl_pct = (upnl_usd / (total_entry_notional + 1e-9)) * 100.0
         upnl_col = C_GREEN if upnl_usd >= 0 else C_RED
 
+        # PnL% is measured against the run's starting capital (start_equity),
+        # not live equity, so it reflects the true return on the capital the
+        # bot started with rather than a compounded/rolling base.
+        if self.start_equity_set and self.start_equity > 0:
+            realized_pct = self.total_realized_pnl / self.start_equity * 100.0
+            pnl_pct_str = f" ({realized_col}{realized_pct:+.2f}%{C_RESET} of start capital)"
+            start_cap_str = f" | Start: ${self.start_equity:,.2f}"
+        else:
+            pnl_pct_str = ""
+            start_cap_str = ""
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f} | Realized PnL: {realized_col}${self.total_realized_pnl:+,.2f}{C_RESET} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
+            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | Realized PnL: {realized_col}${self.total_realized_pnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
             f"UPnL: {upnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
         )
         dash_logger.info(
@@ -2286,9 +2337,12 @@ class V14MultiSlotPortfolioEngine:
             except Exception:
                 pass
 
-        realized_usd = ((slot.entry_price - self.current_price) * exec_qty +
-                        slot.tp1_realized_usd)
-        self.total_realized_pnl += realized_usd
+        # TP1 was already booked to total/daily PnL when the partial filled, so
+        # only the runner's PnL is new. ``realized_usd`` is the whole-trade
+        # figure used for win/loss classification.
+        runner_pnl = (slot.entry_price - self.current_price) * exec_qty
+        realized_usd = runner_pnl + slot.tp1_realized_usd
+        self.total_realized_pnl += runner_pnl
         self.total_closed_trades += 1
         if realized_usd > 0:
             self.total_win_trades += 1
@@ -2298,7 +2352,7 @@ class V14MultiSlotPortfolioEngine:
         if self.daily_pnl_date != current_utc_date:
             self.daily_pnl_date = current_utc_date
             self.daily_realized_pnl = 0.0
-        self.daily_realized_pnl += realized_usd
+        self.daily_realized_pnl += runner_pnl
 
         strat.live_closed_trades += 1
         strat.live_realized_pnl += realized_usd
@@ -2926,13 +2980,10 @@ class V14MultiSlotPortfolioEngine:
         elapsed_min = (time.time() - self.long_bull_entry_time) / 60.0
         if price <= self.long_bull_sl:
             self._close_long_bull(price, "LONG_SL")
-        elif (not self.long_bull_tp1_hit and self.long_bull_tp1 > 0
-              and price >= self.long_bull_tp1):
+        elif (not LONG_BULL_PURE_RUNNER and not self.long_bull_tp1_hit
+              and self.long_bull_tp1 > 0 and price >= self.long_bull_tp1):
+            # Non-runner model: trim TP1, then let the trailing stop manage the rest.
             self._trim_long_bull_tp1(price)
-            if price >= self.long_bull_tp:
-                self._close_long_bull(price, "LONG_TP")
-        elif price >= self.long_bull_tp:
-            self._close_long_bull(price, "LONG_TP")
         elif elapsed_min >= LONG_BULL_TIME_STOP_MIN:
             self._close_long_bull(price, "LONG_TIME_STOP")
 
@@ -2957,6 +3008,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_size = remaining
         self.long_bull_tp1_hit = True
         self.long_bull_be_active = True
+        self.long_bull_tp1_dist = max(abs(price - self.long_bull_entry), 0.0)
         # Universal: lock +0.2R of profit after TP1 (0.2 x TP1 distance).
         long_tp1_dist = max(abs(price - self.long_bull_entry), 0.0)
         lock_price = self.long_bull_entry + TP1_LOCK_R * long_tp1_dist
@@ -2986,12 +3038,24 @@ class V14MultiSlotPortfolioEngine:
                 self._rearm_long_stop_async()
         favorable_r = (price - self.long_bull_entry) / risk
         new_stop = float(self.long_bull_sl)
+        if LONG_BULL_PURE_RUNNER:
+            # Arm the trail early and ride; the runner exits on the trailing stop.
+            if (LONG_BULL_RUNNER_TRAIL_START_R >= 0
+                    and LONG_BULL_RUNNER_TRAIL_DISTANCE_R > 0
+                    and favorable_r >= LONG_BULL_RUNNER_TRAIL_START_R):
+                new_stop = max(new_stop,
+                               price - LONG_BULL_RUNNER_TRAIL_DISTANCE_R * risk)
+                self.long_bull_trail_active = True
         if LONG_BULL_BE_R > 0 and not self.long_bull_be_active and favorable_r >= LONG_BULL_BE_R:
             new_stop = max(new_stop, self.long_bull_entry + LONG_BULL_BE_LOCK_R * risk)
             self.long_bull_be_active = True
         if (LONG_BULL_TRAIL_START_R > 0 and LONG_BULL_TRAIL_DISTANCE_R > 0
                 and favorable_r >= LONG_BULL_TRAIL_START_R):
             new_stop = max(new_stop, price - LONG_BULL_TRAIL_DISTANCE_R * risk)
+            self.long_bull_trail_active = True
+        # Post-TP1 runner trail: distance = the TP1 distance, same as the short side.
+        if self.long_bull_tp1_hit and getattr(self, "long_bull_tp1_dist", 0.0) > 0:
+            new_stop = max(new_stop, price - self.long_bull_tp1_dist)
             self.long_bull_trail_active = True
         new_stop = round(new_stop, 2)
         if new_stop > self.long_bull_sl:
@@ -3043,12 +3107,17 @@ class V14MultiSlotPortfolioEngine:
             return
         # 1x investor exposure = full-equity notional; Gate posts 1/5 margin
         # because the market is fixed at 5x.
-        long_leverage = min(
-            max(LONG_BULL_BUDGET_PCT, LONG_FLEX_SLOT_MIN_LEV),
-            LONG_FLEX_SLOT_MAX_LEV,
-            LONG_BULL_MAX_LEVERAGE,
-        )
-        long_notional = self.account_equity * long_leverage
+        # Long notional = equity * LONG_BULL_BUDGET_PCT at 1x (default 95%). In a
+        # strong bull regime it may flex up to LONG_FLEX_SLOT_MAX_LEV (2x).
+        long_mult = max(LONG_BULL_BUDGET_PCT, 0.0)
+        if self.bull_regime and self.macro_adx_1h >= LONG_BULL_X2_ADX:
+            long_mult = max(long_mult, LONG_FLEX_SLOT_MAX_LEV)
+        long_mult = min(long_mult, max(LONG_FLEX_SLOT_MAX_LEV, 0.0),
+                        LONG_BULL_MAX_LEVERAGE)
+        # Report X1 when sized near full equity (notional <= ~1.25x equity),
+        # X2 when flexed to the 2x tier.
+        long_leverage = 2.0 if long_mult >= 1.5 else 1.0
+        long_notional = self.account_equity * long_mult
         qty = max(0.1, round(long_notional / (price + 1e-9), 1))
         required_margin = (qty * price) / LEVERAGE_BASIS
         if not self.dry_run and self.free_margin < required_margin + 1.0:
@@ -3076,7 +3145,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_sl = round(price - sl_dist, 2)
         self.long_bull_initial_sl = self.long_bull_sl
         self.long_bull_tp1 = self._long_bull_tp1_price(price)
-        self.long_bull_tp = self._long_bull_tp_price(price, sl_dist)
+        self.long_bull_tp = 0.0  # runner: managed by trailing stop, no hard TP
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
         self.long_bull_be_active = False
@@ -3412,7 +3481,14 @@ class V14MultiSlotPortfolioEngine:
         # If strategy is reduced: probe 1x only (never scale in)
         # Strict 4-4: stage 2 (full dedicated leverage)
         # Relaxed: stage 1 (1x probe)
-        if consensus_leverage > 0:
+        oversold_probe = bool(getattr(self, "oversold_probe_only", False))
+        if oversold_probe and consensus_leverage <= 0:
+            # Oversold band (1H RSI 21-30): probe at 1x only; a pullback bounce
+            # is likely, so never commit full tier leverage.
+            effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
+            stage_num = 1
+            stage_name = "Stage 1 (Oversold Probe 1x)"
+        elif consensus_leverage > 0:
             effective_lev = min(float(consensus_leverage), slot.max_lev)
             stage_num = 2
             stage_name = f"Consensus Override ({effective_lev:.0f}x)"

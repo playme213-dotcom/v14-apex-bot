@@ -44,6 +44,8 @@ CATALOG_SORTS = {
     "w": "Win rate",
     "d": "Drawdown",
     "r": "TP2 reward/risk",
+    "p": "1Y PnL%",
+    "f": "1Y frequency",
 }
 
 
@@ -130,14 +132,26 @@ def sort_catalog(entries: Iterable[Dict[str, Any]], sort_key: str = "",
     def metric(entry: Dict[str, Any]) -> Optional[float]:
         validation = entry.get("validation", {})
         if sort_key == "w":
-            value = validation.get("win_rate_pct")
+            value = validation.get("isolated_win_rate_pct")
             if value is None:
-                value = validation.get("isolated_win_rate_pct")
+                value = validation.get("win_rate_pct")
             return None if value is None else float(value)
         if sort_key == "d":
             value = validation.get("isolated_max_drawdown_pct")
             if value is None:
                 value = validation.get("max_drawdown_pct")
+            return None if value is None else float(value)
+        if sort_key == "p":
+            value = validation.get("isolated_return_pct")
+            if value is None:
+                value = validation.get("portfolio_pnl_usd")
+            return None if value is None else float(value)
+        if sort_key == "f":
+            value = validation.get("isolated_annual_trades")
+            if value is None:
+                value = validation.get("annual_trades")
+            if value is None:
+                value = validation.get("trades")
             return None if value is None else float(value)
         value = entry.get("tp2_r")
         if value is None and meta_lookup is not None:
@@ -149,7 +163,7 @@ def sort_catalog(entries: Iterable[Dict[str, Any]], sort_key: str = "",
         value = metric(entry)
         if value is None:
             return (1, 0.0, str(entry.get("key", "")))
-        order = value if sort_key == "d" else -value
+        order = value if sort_key == "d" else -value  # DD ascending, others descending
         return (0, order, str(entry.get("key", "")))
 
     return sorted(items, key=key)
@@ -207,15 +221,21 @@ def catalog_row(entry: Dict[str, Any], *, number: Optional[int] = None,
 def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
     """Collect the display metrics for one strategy in one consistent shape."""
     validation = entry.get("validation", {})
-    win_rate = validation.get("win_rate_pct")
+    # Prefer the fresh isolated full-year engine run (isolated_*) over legacy
+    # benchmark snapshots, so the dashboard reflects the current engine.
+    win_rate = validation.get("isolated_win_rate_pct")
     if win_rate is None:
-        win_rate = validation.get("isolated_win_rate_pct")
+        win_rate = validation.get("win_rate_pct")
     drawdown = validation.get("isolated_max_drawdown_pct")
     if drawdown is None:
         drawdown = validation.get("max_drawdown_pct")
     tp1_r = entry.get("tp1_r", getattr(meta, "tp1_r", None))
     tp2_r = entry.get("tp2_r", getattr(meta, "tp2_r", None))
-    trades = validation.get("annual_trades")
+    # Frequency: prefer measured full-year trades; keep legacy annual_trades
+    # as the fallback for entries that were never re-tested.
+    trades = validation.get("isolated_annual_trades")
+    if trades is None:
+        trades = validation.get("annual_trades")
     if trades is None:
         trades = validation.get("trades")
     if trades is None:
@@ -229,6 +249,11 @@ def catalog_metrics(entry: Dict[str, Any], meta: Any = None) -> Dict[str, Any]:
         "annual_trades": None if trades is None else int(trades),
         "return_pct": validation.get("isolated_return_pct"),
         "profit_factor": validation.get("isolated_profit_factor"),
+        "slots_5x": validation.get("slots_5x"),
+        "slots_4x": validation.get("slots_4x"),
+        "slots_3x": validation.get("slots_3x"),
+        "slots_2x": validation.get("slots_2x"),
+        "slots_1x": validation.get("slots_1x"),
     }
 
 

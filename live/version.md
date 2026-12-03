@@ -3,6 +3,27 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+## v14.9.7 - 2026-12-03
+
+- Long overlay pure-runner: no TP1 trim, no hard TP; trailing stop arms early
+  (+0.4R start, 0.75R distance) and rides to the stop. Non-runner legacy path
+  (TP1 trim + TP1-distance trail) retained and now pinned in tests.
+- Long overlay budget = 95% of equity notional at 1x (LONG_BULL_BUDGET_PCT),
+  flexing to 2x only when bull_regime and 1H ADX >= 25. Reports X1/X2 correctly.
+- Conviction cut points lowered/tunable (RISKY<60, BALANCED<63, NORMAL<67,
+  HIGH>=67) so all slot classes (incl. 5x) are reachable; observed max ~90.
+- 1H RSI oversold policy: <=20 extreme oversold pauses shorts; 21-30 probe-only
+  1x; >30 normal.
+- PnL% now measured against the run's starting capital (start_equity baseline),
+  shown on the dashboard and persisted across restarts.
+- Catalog: real isolated 1Y metrics (Ret%, WR, PF, DD, Freq, slot 5x..1x counts,
+  max conviction) for all installed strategies; 17 fully-tested non-installed
+  strategies recorded under tested_strategies for promotion review.
+- Strategy menu: added [P] PnL% and [F] Frequency sorts plus [5]/[4] 5x/4x slot
+  count sorts; rows now show PnL%, 5x and 4x counts.
+- Fixes: TP1 profit double-count on full close, short TP1 lock direction,
+  stale be_r in margin-gate test, data-driven live-bundle and frequency tests.
+
 ## v14.9.6 - 2026-12-03
 
 - Single-strategy report rule: PnL%, WR%, Max DD%, 1yr trade frequency, then

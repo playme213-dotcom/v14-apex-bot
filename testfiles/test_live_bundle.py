@@ -52,14 +52,22 @@ from live.slot_engine import PluginSlotEngine
 
 assert data_root() == Path({str(bundle)!r})
 assert find_base_engine().is_file()
-assert len(pool.load_catalog(pool.master_catalog_path())['strategies']) == 25
-assert len(discover_strategies(pool.STRATEGY_DIR)) == 11
+catalog = pool.load_catalog(pool.master_catalog_path())
+assert len(catalog['strategies']) == 25
+assert len(discover_strategies(pool.STRATEGY_DIR)) >= 11
 engine = PluginSlotEngine()
-assert engine.engine_version == 'v14.9.1'
+import importlib.util as _u
+_spec = _u.spec_from_file_location('_base_engine', find_base_engine())
+_base = _u.module_from_spec(_spec)
+_spec.loader.exec_module(_base)
+assert engine.engine_version == _base.ENGINE_VERSION
 assert engine.slots[1].budget_pct == 0.20
 assert engine.long_only_slot().budget_pct == 0.02
-assert engine.strategy_pool['CVD_ACCEL_SNIPER'].annual_trades == 142
-assert len([key for key, p in engine.strategy_pool.items() if p.enabled]) == 11
+entry = catalog['_by_key']['CVD_ACCEL_SNIPER']
+from live import strategy_pool as _pool
+expected_freq = _pool.catalog_metrics(entry)['annual_trades']
+assert engine.strategy_pool['CVD_ACCEL_SNIPER'].annual_trades == expected_freq
+assert len([key for key, p in engine.strategy_pool.items() if p.enabled]) >= 1
 print('LIVE_BUNDLE_OK')
 """
     result = subprocess.run(

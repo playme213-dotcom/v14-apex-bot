@@ -446,6 +446,10 @@ async def replay(args) -> dict:
     engine.dry_run = False
     engine.account_equity = float(args.equity)
     engine.free_margin = float(args.equity)
+    # PnL% basis: the capital the run started with. Matches the live engine's
+    # start_equity baseline so reports are consistent.
+    engine.start_equity = float(args.equity)
+    engine.start_equity_set = True
     engine.sock_path = str(STATE_DIR / f"{run_id}.sock")
     engine.cmd_server = None
     engine.save_statistics = lambda: None
@@ -478,6 +482,17 @@ async def replay(args) -> dict:
             exchange.pending_exit_entry_time = old_entry_time
 
     engine.close_slot = close_slot_logged
+
+    conviction_log = []
+    _orig_conviction = engine.conviction_for_signal
+    def _conviction_logged(*a, **k):
+        conv = _orig_conviction(*a, **k)
+        try:
+            conviction_log.append((a[0], float(engine.strategy_pool[a[0]].last_conviction_score), conv))
+        except Exception:
+            pass
+        return conv
+    engine.conviction_for_signal = _conviction_logged
 
     cache_atr_4h = cache.get("h4_atr")
 
@@ -521,6 +536,7 @@ async def replay(args) -> dict:
     dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
     slot_usage = {k: {s: 0 for s in range(1, 12)} for k in engine.strategy_pool}
     long_entries = {"x1": 0, "x2": 0}
+    oversold_probe_entries = 0
     long_was_active = False
     blocked_counts = {"macro": 0, "prox": 0, "pacing": 0, "cooldown": 0,
                       "no_slot": 0, "risk": 0, "vwap": 0, "preempted": 0,
@@ -528,7 +544,7 @@ async def replay(args) -> dict:
                       "no_consensus_slot": 0, "long_open_blocks_short": 0,
                       "short_open_blocks_long": 0, "long_overridden_by_short": 0,
                       "invalid_proximity": 0, "supertrend": 0,
-                      "long_supertrend": 0}
+                      "long_supertrend": 0, "rsi_extreme_pause": 0}
     if getattr(args, "filter_4h_supertrend", False):
         filter_timeframe = getattr(args, "filter_supertrend_timeframe", "4h")
         trend_filter = build_supertrend_filter(
@@ -617,6 +633,19 @@ async def replay(args) -> dict:
         short_regime_ok = bool(cache_macro[i]) and (
             cache_short_ok is None or bool(cache_short_ok[i])
         )
+        # RSI oversold policy (1H RSI): <=20 extreme oversold pauses shorts;
+        # 21-30 oversold allows entries but probe (1x) only because a pullback
+        # bounce may follow; >30 uses the normal macro decision.
+        rsi_now = float(cache["rsi"][i]) if "rsi" in cache else 50.0
+        oversold_probe_only = False
+        if rsi_now <= 20.0:
+            short_regime_ok = False
+            blocked_counts["rsi_extreme_pause"] += 1
+        elif rsi_now <= 30.0:
+            oversold_probe_only = True
+            # Extreme-oversold pullback risk: allow the entry past the macro
+            # gate, but force probe size downstream.
+            short_regime_ok = True
         # Locked tight-filter preset (validated on 1-year SOL CSV):
         # --no-entry-filters --enable-macro-filter --enable-vwap-filter
         # --enable-funnel-filter --block-relaxed
@@ -688,6 +717,7 @@ async def replay(args) -> dict:
             else:
                 long_blocks_short = True
                 blocked_counts["long_open_blocks_short"] += 1
+        engine.oversold_probe_only = oversold_probe_only
         if not short_regime_ok and consensus_lev <= 0:
             blocked_counts["macro"] += 1
         else:
@@ -738,6 +768,7 @@ async def replay(args) -> dict:
             )
             paced = (clock.time() - last_any_entry) < 10.0
 
+            engine.oversold_probe_only = oversold_probe_only
             if consensus_keys:
                 if long_blocks_short:
                     consensus_keys = []
@@ -977,6 +1008,7 @@ async def replay(args) -> dict:
         "entries_by_strategy": dispatch_counts,
         "slot_usage": slot_usage,
         "slot_usage_by_tier": slot_usage_by_tier,
+        "conviction_stats": _conviction_stats(conviction_log),
         "blocked_checks": blocked_counts,
         "fees_paid": round(float(exchange.fees_paid), 2),
         "event_log": str(events_file),
@@ -986,6 +1018,24 @@ async def replay(args) -> dict:
     summary_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["summary_file"] = str(summary_file)
     return summary
+
+
+def _conviction_stats(log) -> dict:
+    if not log:
+        return {"n": 0}
+    import numpy as np
+    scores = np.array([r[1] for r in log], dtype=float)
+    from collections import Counter
+    classes = Counter(r[2] for r in log)
+    return {
+        "n": len(log),
+        "score_min": round(float(scores.min()), 1),
+        "score_mean": round(float(scores.mean()), 2),
+        "score_p50": round(float(np.percentile(scores, 50)), 1),
+        "score_p90": round(float(np.percentile(scores, 90)), 1),
+        "score_max": round(float(scores.max()), 1),
+        "classes": dict(classes),
+    }
 
 
 def format_report(summary: Mapping) -> str:

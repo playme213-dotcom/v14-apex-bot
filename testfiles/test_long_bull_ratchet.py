@@ -21,6 +21,8 @@ _SPEC.loader.exec_module(slot_engine)
 def _engine(monkeypatch: pytest.MonkeyPatch, *, be_r: float = 1.0,
             trail_start: float = 1.5, trail_distance: float = 0.75):
     monkeypatch.setattr(slot_engine, "ENABLE_LONG_BULL", True)
+    # These tests pin the legacy (non-runner) model: TP1 trim + BE, then trail.
+    monkeypatch.setattr(slot_engine, "LONG_BULL_PURE_RUNNER", False)
     monkeypatch.setattr(slot_engine, "LONG_BULL_BE_R", be_r)
     monkeypatch.setattr(slot_engine, "LONG_BULL_BE_LOCK_R", 0.0)
     monkeypatch.setattr(slot_engine, "LONG_BULL_TRAIL_START_R", trail_start)
@@ -133,7 +135,8 @@ def test_long_tp1_trims_half_and_moves_runner_to_breakeven(
     assert engine.long_bull_size == 1.0
     assert engine.long_bull_tp1_hit
     assert engine.long_bull_tp1_realized == pytest.approx(2.0)
-    assert engine.long_bull_sl == 100.0
+    # BE or better: the post-TP1 TP1-distance trail may ratchet above entry.
+    assert engine.long_bull_sl >= 100.0
     assert engine.rearm_calls == 1
     assert engine.closed == [(1.0, 102.0, "LONG_TP1")]
 
@@ -146,6 +149,26 @@ def test_long_tp1_does_not_trigger_twice(monkeypatch: pytest.MonkeyPatch) -> Non
     assert engine.long_bull_tp1_realized == pytest.approx(3.0)
     assert engine.closed == [(1.0, 103.0, "LONG_TP1")]
     assert engine.long_bull_size == 1.0
+
+
+def test_pure_runner_long_has_no_tp1_trim_and_trails_early(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _tp1_engine(monkeypatch)
+    engine.long_bull_size = 2.0
+    engine.long_bull_tp1 = 102.0
+    monkeypatch.setattr(slot_engine, "LONG_BULL_PURE_RUNNER", True)
+    monkeypatch.setattr(slot_engine, "LONG_BULL_RUNNER_TRAIL_START_R", 0.4)
+    monkeypatch.setattr(slot_engine, "LONG_BULL_RUNNER_TRAIL_DISTANCE_R", 0.75)
+    # Price crosses where TP1 would have been; pure runner must NOT trim.
+    slot_engine.V14MultiSlotPortfolioEngine.manage_long_bull_exits(engine, 103.0)
+    assert engine.long_bull_size == 2.0
+    assert engine.long_bull_tp1_realized == 0.0
+    assert not engine.long_bull_tp1_hit
+    # Trail armed early (favorable R=0.6 >= 0.4). At +3 the 0.75R trail sits
+    # below entry because R (5) is wide; it is not yet a profit lock.
+    assert engine.long_bull_trail_active
+    assert engine.long_bull_sl == pytest.approx(99.25)
+    assert engine.closed == []
 
 
 def test_long_short_conflict_is_mutually_exclusive() -> None:
