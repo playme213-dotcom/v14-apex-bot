@@ -177,7 +177,10 @@ CONVICTION_PREEMPT_MIN_HOLD_MIN = float(os.getenv("CONVICTION_PREEMPT_MIN_HOLD_M
 TP1_R_MULT = float(os.getenv("TP1_R_MULT", "0.5"))
 TP2_R_MULT = float(os.getenv("TP2_R_MULT", "2.0"))
 BE_LOCK_R = float(os.getenv("BE_LOCK_R", "0.0"))
-TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.5"))
+# After TP1 the stop locks in +0.2R of profit for every strategy.
+TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.2"))
+# Universal post-TP1 trailing: distance = the TP1 distance (entry -> TP1).
+POST_TP1_TRAIL_START_R = float(os.getenv("POST_TP1_TRAIL_START_R", "0.5"))
 # Stage-2 (full slot leverage) is only for strict 4/4 funnel signals. These
 # bounds control how fresh the strike must be before upgrading the 1x probe.
 STAGE2_PROX_MIN = float(os.getenv("STAGE2_PROX_MIN", "25.0"))
@@ -2167,6 +2170,20 @@ class V14MultiSlotPortfolioEngine:
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
+            # Universal post-TP1 trailing: once TP1 is hit the runner trails by
+            # exactly the TP1 distance (entry -> TP1), for every strategy.
+            if s.tp1_hit and s.tp1_price > 0:
+                tp1_dist = abs(s.entry_price - s.tp1_price)
+                trail_start = max(POST_TP1_TRAIL_START_R * s.sl_dist, tp1_dist)
+                favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
+                if favorable_r * s.sl_dist >= trail_start:
+                    trail_price = round(tick_price + tp1_dist, 2)
+                    if trail_price < s.sl_price:
+                        s.sl_price = trail_price
+                        dash_logger.info(
+                            f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] POST-TP1 TRAIL "
+                            f"dist ${tp1_dist:.2f} ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
+
             # Individual Stop Loss
             if tick_price >= s.sl_price:
                 dash_logger.info(f"🛑 [SLOT-{s.slot_no:02d} | {strat.key}] STOP LOSS HIT: Price ${tick_price:.2f} >= SL ${s.sl_price:.2f}. Liquidating share of {s.size:.2f} SOL.")
@@ -2206,7 +2223,8 @@ class V14MultiSlotPortfolioEngine:
                 s.size = rem_size
                 s.tp1_hit = True
                 s.be_active = True
-                s.sl_price = round(s.entry_price - TP1_LOCK_R * s.sl_dist, 2)
+                # Universal: lock +TP1_LOCK_R (0.2R) of profit after TP1.
+                s.sl_price = round(s.entry_price + TP1_LOCK_R * s.sl_dist, 2)
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
@@ -2941,7 +2959,10 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_size = remaining
         self.long_bull_tp1_hit = True
         self.long_bull_be_active = True
-        self.long_bull_sl = max(self.long_bull_sl, self.long_bull_entry)
+        # Universal: lock +0.2R of profit after TP1 (0.2 x TP1 distance).
+        long_tp1_dist = max(abs(price - self.long_bull_entry), 0.0)
+        lock_price = self.long_bull_entry + TP1_LOCK_R * long_tp1_dist
+        self.long_bull_sl = max(self.long_bull_sl, lock_price)
         self._rearm_long_stop_async()
         dash_logger.info(
             f"💰 [LONG TP1] Trimmed {trim_qty:.1f} SOL at ${price:.2f} | "
