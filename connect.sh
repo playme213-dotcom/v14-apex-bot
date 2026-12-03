@@ -87,7 +87,6 @@ DEPLOY_PATHS=(
     "cmd_strategies.py"
     ".tmux.conf"
     "for_improvement/slot_engine.py"
-    "sim/__init__.py"
     "sim/feature_cache.py"
     "sim/replay_market.py"
     "live"
