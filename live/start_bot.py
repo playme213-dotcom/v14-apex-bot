@@ -819,7 +819,7 @@ class BotSupervisor:
         # 2. Check local staged engine updates
         if os.path.exists(NEXTGEN_PATH):
             try:
-                with open(BASE_ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
+                with open(ENGINE_PATH, "r") as f1, open(NEXTGEN_PATH, "r") as f2:
                     if f1.read() != f2.read():
                         return True, "Local Staged Engine (updates/slot_engine.py)"
             except Exception as e:
@@ -934,10 +934,17 @@ class BotSupervisor:
         # If local nextgen file differs, copy it over
         if os.path.exists(NEXTGEN_PATH):
             try:
-                os.makedirs(os.path.dirname(BASE_ENGINE_PATH), exist_ok=True)
-                with open(NEXTGEN_PATH, "r") as f_src, open(BASE_ENGINE_PATH, "w") as f_dst:
+                os.makedirs(os.path.dirname(ENGINE_PATH), exist_ok=True)
+                with open(NEXTGEN_PATH, "r") as f_src, open(ENGINE_PATH, "w") as f_dst:
                     f_dst.write(f_src.read())
-                log_daemon(f"Copied {NEXTGEN_PATH} -> {BASE_ENGINE_PATH}")
+                # Mirror the tested engine into the base tester as well
+                try:
+                    os.makedirs(os.path.dirname(BASE_ENGINE_PATH), exist_ok=True)
+                    with open(NEXTGEN_PATH, "r") as f_src2, open(BASE_ENGINE_PATH, "w") as f_dst2:
+                        f_dst2.write(f_src2.read())
+                except Exception:
+                    pass
+                log_daemon(f"Copied {NEXTGEN_PATH} -> {ENGINE_PATH}")
             except Exception as e:
                 log_daemon(f"Error copying nextgen engine: {e}")
 
