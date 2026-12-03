@@ -3,6 +3,13 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+## v14.9.6 - 2026-12-03
+
+- Single-strategy report rule: PnL%, WR%, Max DD%, 1yr trade frequency, then
+  entry counts per slot class X5/X4/X3/X2/X1/LongX1/LongX2.
+- Offline tester emits this via format_report() and stores slot_usage_by_tier.
+- Engine exposes long_bull_leverage so the reporter can split LongX1/LongX2.
+
 ## v14.9.5 - 2026-12-03
 
 - Remove leftover overlapping fields: dead TP1_R_MULT/TP2_R_MULT knobs and

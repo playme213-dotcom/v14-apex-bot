@@ -57,7 +57,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.5"
+ENGINE_VERSION = "v14.9.6"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -627,6 +627,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_entry = 0.0
         self.long_bull_peak = 0.0
         self.long_bull_size = 0.0
+        self.long_bull_leverage = 0.0
         self.long_bull_sl = 0.0
         self.long_bull_initial_sl = 0.0
         self.long_bull_tp1 = 0.0
@@ -3071,6 +3072,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_entry = float(price)
         self.long_bull_peak = float(price)
         self.long_bull_size = qty
+        self.long_bull_leverage = float(long_leverage)
         self.long_bull_sl = round(price - sl_dist, 2)
         self.long_bull_initial_sl = self.long_bull_sl
         self.long_bull_tp1 = self._long_bull_tp1_price(price)

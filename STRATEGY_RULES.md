@@ -90,6 +90,19 @@ After TP1 fills:
 Eligibility for the active pool (unchanged): ≥20 closed trades, positive return,
 WR ≥ 60%, PF ≥ 1.30, max DD ≤ 15%, one-year isolated run.
 
+### Required report format for a single-strategy test
+Every single-strategy report must state, in this order:
+1. **Cumulative PnL %** (return over the replay),
+2. **Win rate %**,
+3. **Max drawdown %**,
+4. **1-year trade frequency** (annualized closed-trade count),
+5. **Entry count per slot class**: `X5=`, `X4=`, `X3=`, `X2=`, `X1=`,
+   `LongX1=`, `LongX2=`.
+
+The offline tester emits this as one line via `format_report()` and stores the
+raw data under `slot_usage` (per strategy/slot) and `slot_usage_by_tier`
+(`5x/4x/3x/2x/1x/long_x1/long_x2`) in the summary JSON.
+
 ---
 
 ## 6. Engine Connection Topology

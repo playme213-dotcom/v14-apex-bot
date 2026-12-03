@@ -24,8 +24,9 @@ Scope: everything under `for_improvement/`. The full doctrine lives in
 
 ## Change protocol
 1. Backup, then edit ONLY here (and the offline tester) until validated.
-2. Test one strategy per run, full year, at its declared TF. Record Ret%, WR,
-   PF, DD, annual Freq, and slot usage.
+2. Test one strategy per run, full year, at its declared TF. Report in this
+   order: cumulative PnL%, WR%, max DD%, 1yr trade frequency, then entry counts
+   per slot class X5/X4/X3/X2/X1/LongX1/LongX2.
 3. Promote verified changes to `live/`, re-sync the root mirrors, append a
    version entry in `live/version.md`, bump `VERSION`, commit.
 4. Never touch `live/` before the offline test passes.

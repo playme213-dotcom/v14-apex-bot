@@ -480,3 +480,23 @@ def test_timeframe_runs_are_written_to_tf_base_test(
         long_min_adx=25.0, run_id="tf_unit", quiet=True)
     summary = asyncio.run(runner.replay(args))
     assert Path(summary["summary_file"]).parent.name == "TF_base_test"
+
+
+def test_single_strategy_report_has_required_fields_in_order() -> None:
+    """The canonical report must expose PnL/WR/DD/Freq then per-slot counts."""
+    summary = {
+        "return_pct": 12.34,
+        "win_rate_pct": 66.6,
+        "max_drawdown_pct": 7.5,
+        "annual_trade_freq": 123.4,
+        "slot_usage_by_tier": {
+            "5x": 1, "4x": 2, "3x": 3, "2x": 4, "1x": 5,
+            "long_x1": 6, "long_x2": 7,
+        },
+    }
+    line = runner.format_report(summary)
+    assert line.index("PnL%") < line.index("WR=") < line.index("DD=")
+    assert line.index("DD=") < line.index("Freq/yr=") < line.index("X5=")
+    for token in ("X5=1", "X4=2", "X3=3", "X2=4", "X1=5",
+                  "LongX1=6", "LongX2=7"):
+        assert token in line

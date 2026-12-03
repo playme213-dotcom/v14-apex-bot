@@ -520,6 +520,8 @@ async def replay(args) -> dict:
     consensus_entries = 0
     dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
     slot_usage = {k: {s: 0 for s in range(1, 12)} for k in engine.strategy_pool}
+    long_entries = {"x1": 0, "x2": 0}
+    long_was_active = False
     blocked_counts = {"macro": 0, "prox": 0, "pacing": 0, "cooldown": 0,
                       "no_slot": 0, "risk": 0, "vwap": 0, "preempted": 0,
                       "consensus_signal": 0, "consensus_unfiltered": 0,
@@ -604,6 +606,13 @@ async def replay(args) -> dict:
             else:
                 engine.update_long_bull_regime(close_px)
                 engine._manage_long_bull(close_px, long_ok)
+            was_active = long_was_active
+            long_was_active = bool(engine.long_bull_active)
+            if long_was_active and not was_active:
+                if float(getattr(engine, "long_bull_leverage", 0.0)) >= 1.5:
+                    long_entries["x2"] += 1
+                else:
+                    long_entries["x1"] += 1
 
         short_regime_ok = bool(cache_macro[i]) and (
             cache_short_ok is None or bool(cache_short_ok[i])
@@ -865,6 +874,28 @@ async def replay(args) -> dict:
     wins = int((exits["pnl"] > 0).sum()) if not exits.empty else int(engine.total_win_trades)
     gross = float(exits["pnl"].sum()) if not exits.empty else 0.0
     losses = abs(float(exits[exits["pnl"] <= 0]["pnl"].sum())) if not exits.empty else 0.0
+    # Aggregate slot usage by leverage tier across all strategies.
+    tier_slots = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0}
+    for key, per_slot in slot_usage.items():
+        profile = engine.strategy_pool.get(key)
+        for slot_no, count in per_slot.items():
+            if not count:
+                continue
+            slot = engine.slots.get(int(slot_no))
+            lev = int(round(slot.max_lev)) if slot is not None else (
+                int(profile.tier) if profile is not None else 0)
+            if lev in tier_slots:
+                tier_slots[lev] += count
+    slot_usage_by_tier = {
+        "5x": tier_slots[5],
+        "4x": tier_slots[4],
+        "3x": tier_slots[3],
+        "2x": tier_slots[2],
+        "1x": tier_slots[1],
+        "long_x1": long_entries["x1"],
+        "long_x2": long_entries["x2"],
+    }
+
     summary = {
         "runner": "slot_engine_offline_testing.py",
         "engine": str(BASE_ENGINE),
@@ -945,6 +976,7 @@ async def replay(args) -> dict:
         "consensus_entries": int(consensus_entries),
         "entries_by_strategy": dispatch_counts,
         "slot_usage": slot_usage,
+        "slot_usage_by_tier": slot_usage_by_tier,
         "blocked_checks": blocked_counts,
         "fees_paid": round(float(exchange.fees_paid), 2),
         "event_log": str(events_file),
@@ -954,6 +986,24 @@ async def replay(args) -> dict:
     summary_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["summary_file"] = str(summary_file)
     return summary
+
+
+def format_report(summary: Mapping) -> str:
+    """Canonical one-line single-strategy test report.
+
+    Fields, in order: cumulative PnL %, win rate, max drawdown, annual trade
+    frequency, then entry counts per leverage/slot class.
+    """
+    tiers = summary.get("slot_usage_by_tier", {}) or {}
+    return (
+        f"PnL%={summary.get('return_pct')}  "
+        f"WR={summary.get('win_rate_pct')}%  "
+        f"DD={summary.get('max_drawdown_pct')}%  "
+        f"Freq/yr={summary.get('annual_trade_freq')}  "
+        f"X5={tiers.get('5x', 0)} X4={tiers.get('4x', 0)} X3={tiers.get('3x', 0)} "
+        f"X2={tiers.get('2x', 0)} X1={tiers.get('1x', 0)} "
+        f"LongX1={tiers.get('long_x1', 0)} LongX2={tiers.get('long_x2', 0)}"
+    )
 
 
 def main() -> None:
@@ -1071,6 +1121,7 @@ def main() -> None:
     summary = asyncio.run(replay(args))
     if not args.quiet:
         print(json.dumps({k: v for k, v in summary.items() if k != "portfolio_curve"}, indent=2))
+    print(format_report(summary), flush=True)
 
 
 if __name__ == "__main__":
