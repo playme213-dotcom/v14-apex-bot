@@ -61,16 +61,17 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
                                  (Active when 9 slots occupied)
 ```
 
-### Waterfall Tier Slot Allocation Rule
-- **Strategy Tier is the Baseline**: Each strategy keeps its catalog tier as its preferred slot class. Conviction is an override, not a replacement: it caps leverage and reroutes only when the preferred tier is full.
-  - **HIGH conviction** may use the strategy's tier or, if full, the nearest lower tier.
-  - **NORMAL conviction** may not use a HIGH-only 5x slot.
-  - **RISKY conviction** is limited to 3x or lower slots.
-- **Higher Tier Spillover**: If all slots for a higher tier strategy are occupied, it may spill down into an available lower tier slot:
-  - **Tier 1 Strategies**: Priority Tier 1 (Slots 1-3) -> Spillover Tier 2 (Slots 4-6) -> Spillover Tier 3 (Slots 7-10).
-  - **Tier 2 Strategies**: Priority Tier 2 (Slots 4-6) -> Spillover Tier 3 (Slots 7-10). Can **NEVER** use Tier 1 slots.
-  - **Tier 3 Strategies**: Priority Tier 3 (Slots 7-10) only. Can **NEVER** use Tier 1 or Tier 2 slots.
-- **Slot Law Compliance**: If a higher tier strategy spills into a lower tier slot, it strictly obeys that target slot's dedicated margin budget ($4.0\%$ or $3.5\%$) and leverage ($4.0\text{x}$ or $3.0\text{x}$).
+### Conviction-First Slot Allocation Rule
+- **Conviction selects the slot class**: HIGH routes to 5x, NORMAL to 4x,
+  BALANCED to 2x, and RISKY to 1x. Catalog tier is identity only; it no longer
+  limits a high-conviction signal below 5x.
+- **Fallback only moves down**: if the preferred class is full, the signal may
+  lease a lower class permitted by its conviction. It can never move up.
+- **Probes lease only physical 1x slots**: the 1H RSI 20-30 band and the 1H
+  volume-profile override enter cautiously at 1x and cannot occupy or borrow a
+  4x/5x slot. Scale-in and consensus cannot upgrade them.
+- **Slot law still applies**: the leased physical slot keeps its own fixed
+  margin budget and leverage, independent of the strategy's catalog tier.
 
 ### Broker Master Close All (Macro Gate & Execution Panel Guard)
 - The Broker continuously monitors aggregate regime health:

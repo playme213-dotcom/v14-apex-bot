@@ -337,8 +337,15 @@ def validate_cache(cache: Mapping, df: pd.DataFrame, csv_path: Path) -> None:
     the market file.
     """
     expected = len(df)
+    from sim.feature_cache import CACHE_SCHEMA
+
+    schema = cache.get("cache_schema")
+    if schema is None or not np.all(np.asarray(schema) == CACHE_SCHEMA):
+        raise SystemExit(
+            f"feature cache schema is stale; rebuild with --build-cache")
     required = ("close", "vwap24", "atr", "macro_pass", "lookback_high",
-                "funnel_strict", "funnel_relaxed")
+                "funnel_strict", "funnel_relaxed", "volume_profile_poc",
+                "volume_profile_vah", "volume_profile_poc_prev")
     missing = [name for name in required if name not in cache]
     if missing:
         raise SystemExit(
@@ -506,6 +513,9 @@ async def replay(args) -> dict:
     cache_atr_1d = cache.get("d1_atr")
     cache_low_4h = cache.get("h4_low_20")
     cache_adx = cache.get("adx")
+    cache_vp_poc = cache.get("volume_profile_poc")
+    cache_vp_vah = cache.get("volume_profile_vah")
+    cache_vp_poc_prev = cache.get("volume_profile_poc_prev")
     cache_macro = cache["macro_pass"]
     cache_short_ok = cache.get("short_entry_ok")
     cache_bull = cache.get("bull_regime")
@@ -603,6 +613,12 @@ async def replay(args) -> dict:
             engine.macro_low_4h = float(cache_low_4h[i])
         if cache_adx is not None:
             engine.macro_adx_1h = float(cache_adx[i])
+        if cache_vp_poc is not None:
+            engine.volume_profile_poc_1h = float(cache_vp_poc[i])
+        if cache_vp_vah is not None:
+            engine.volume_profile_vah_1h = float(cache_vp_vah[i])
+        if cache_vp_poc_prev is not None:
+            engine.volume_profile_poc_prev_1h = float(cache_vp_poc_prev[i])
         engine.rolling_vwap_24h = float(cache_vwap[i])
         if "rsi" in cache:
             engine.rsi_1h = float(cache["rsi"][i])
@@ -633,18 +649,24 @@ async def replay(args) -> dict:
         short_regime_ok = bool(cache_macro[i]) and (
             cache_short_ok is None or bool(cache_short_ok[i])
         )
-        # RSI oversold policy (1H RSI): <=20 extreme oversold pauses shorts;
-        # 21-30 oversold allows entries but probe (1x) only because a pullback
-        # bounce may follow; >30 uses the normal macro decision.
+        # 1H RSI policy is owned by the base engine, shared verbatim with live.
         rsi_now = float(cache["rsi"][i]) if "rsi" in cache else 50.0
-        oversold_probe_only = False
-        if rsi_now <= 20.0:
+        short_decision = engine.short_entry_decision(close_px)
+        short_entry_ok = short_decision["mode"] != "block"
+        volume_probe = short_decision["mode"] == "volume_probe"
+        engine.volume_probe_active = volume_probe
+        rsi_mode = engine.update_rsi_short_policy(
+            rsi_now,
+            bool(short_entry_ok),
+            bool(funnel_strict[i]),
+            bool(funnel_relaxed[i]),
+        )
+        oversold_probe_only = rsi_mode in ("probe_down", "probe_up")
+        if rsi_mode == "block":
             short_regime_ok = False
-            blocked_counts["rsi_extreme_pause"] += 1
-        elif rsi_now <= 30.0:
-            oversold_probe_only = True
-            # Extreme-oversold pullback risk: allow the entry past the macro
-            # gate, but force probe size downstream.
+            if rsi_now <= 20.0:
+                blocked_counts["rsi_extreme_pause"] += 1
+        elif rsi_mode in ("probe_down", "probe_up"):
             short_regime_ok = True
         # Locked tight-filter preset (validated on 1-year SOL CSV):
         # --no-entry-filters --enable-macro-filter --enable-vwap-filter
@@ -664,6 +686,12 @@ async def replay(args) -> dict:
         if no_filters:
             args.block_relaxed = True
         if no_filters and not args.enable_macro_filter:
+            short_regime_ok = True
+        # RSI policy is applied after the no-filter preset so the locked
+        # preset cannot silently bypass RSI <=20 or the 20-30 transition rule.
+        if rsi_mode == "block":
+            short_regime_ok = False
+        elif rsi_mode in ("probe_down", "probe_up"):
             short_regime_ok = True
         enabled_short_keys = [
             key for key, profile in engine.strategy_pool.items()
@@ -689,6 +717,8 @@ async def replay(args) -> dict:
                 )
             if getattr(args, "enable_vwap_filter", False):
                 entry_filter_ok = engine.short_entry_filter_ok(close_px)
+            else:
+                volume_probe = False
             if getattr(args, "enable_funnel_filter", False):
                 strict = bool(funnel_strict[i])
                 relaxed = bool(funnel_relaxed[i])
@@ -702,6 +732,11 @@ async def replay(args) -> dict:
         )
         consensus_blocked = engine.consensus_requires_entry_block(
             entry_filter_ok, strict or relaxed, args.block_relaxed, strict)
+        if oversold_probe_only or volume_probe:
+            # A 20-30 band or ADX/profile override entry is a 1x probe only.
+            # Consensus cannot upgrade it, so expose no fallback tier here.
+            consensus_lev = 0.0
+            consensus_keys = []
         if consensus_lev > 0 and not consensus_blocked:
             blocked_counts["consensus_unfiltered"] += 1
             consensus_keys = []
@@ -718,6 +753,7 @@ async def replay(args) -> dict:
                 long_blocks_short = True
                 blocked_counts["long_open_blocks_short"] += 1
         engine.oversold_probe_only = oversold_probe_only
+        engine.volume_probe_active = volume_probe
         if not short_regime_ok and consensus_lev <= 0:
             blocked_counts["macro"] += 1
         else:
@@ -730,7 +766,8 @@ async def replay(args) -> dict:
             for slot in engine.slots.values():
                 if slot.occupied and slot.scale_stage == 1 and slot.active_strat_key:
                     p = float(prox[slot.active_strat_key][i])
-                    if strict and 50.0 <= p <= 90.0:
+                    if (strict and not oversold_probe_only and not volume_probe
+                            and 50.0 <= p <= 90.0):
                         await engine.scale_in_slot(slot.slot_no, close_px, float(lookback[i]))
 
             if not (strict or relaxed) and consensus_lev <= 0:
@@ -769,6 +806,7 @@ async def replay(args) -> dict:
             paced = (clock.time() - last_any_entry) < 10.0
 
             engine.oversold_probe_only = oversold_probe_only
+            engine.volume_probe_active = volume_probe
             if consensus_keys:
                 if long_blocks_short:
                     consensus_keys = []
@@ -792,7 +830,7 @@ async def replay(args) -> dict:
                         await engine.allocate_and_enter(
                             target.slot_no, key, close_px, float(lookback[i]),
                             is_strict=strict, consensus_leverage=consensus_lev,
-                            bypass_entry_filter=True,
+                            bypass_entry_filter=True, volume_probe=volume_probe,
                         )
                     finally:
                         exchange.pending_entry_strategy = None
@@ -833,7 +871,7 @@ async def replay(args) -> dict:
                         strat = engine.strategy_pool[key]
                         if clock.time() - strat.last_exit_time < 900:
                             continue
-                        if not engine.short_entry_filter_ok(close_px):
+                        if not entry_filter_ok:
                             blocked_counts["vwap"] += 1
                             continue
                         p = prox_now[key]
@@ -862,7 +900,7 @@ async def replay(args) -> dict:
                         try:
                             await engine.allocate_and_enter(
                                 target.slot_no, key, close_px, float(lookback[i]),
-                            is_strict=strict)
+                                is_strict=strict, volume_probe=volume_probe)
                         finally:
                             exchange.pending_entry_strategy = None
                             exchange.pending_entry_time = None

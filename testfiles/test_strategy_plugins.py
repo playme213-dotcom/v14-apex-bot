@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -605,6 +606,30 @@ def test_dashboard_pool_row_shows_catalog_frequency(
         record.getMessage() for record in caplog.records))
     cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
     assert f"Freq: {expected_freq}" in cvd_row
+
+
+def test_dashboard_standby_slot_has_no_stale_r_tp_be_text(
+        caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path) -> None:
+    import logging
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    slot = engine.slots[1]
+    slot.occupied = True
+    slot.active_strat_key = "CVD_ACCEL_SNIPER"
+    slot.entry_price = 100.0
+    slot.size = 1.0
+    slot.entry_time = time.time()
+    slot.reset()
+    caplog.set_level(logging.INFO, logger="v14_dashboard")
+    engine.render_terminal_dashboard()
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", "\n".join(
+        record.getMessage() for record in caplog.records))
+    standby = next(line for line in plain.splitlines()
+                   if "STANDBY LIQUID" in line and "SLOT-01" in line)
+    assert "TP1" not in standby
+    assert "TP2" not in standby
+    assert "BE" not in standby
+    assert "Targets:" not in standby
 
 
 def test_bulk_disable_keeps_open_strategies_enabled(monkeypatch: pytest.MonkeyPatch,

@@ -88,6 +88,10 @@ def test_stale_feature_cache_is_rejected(tmp_path: Path) -> None:
         "funnel_strict": np.ones(99, dtype=bool),
         "funnel_relaxed": np.ones(99, dtype=bool),
         "ts": np.arange(99),
+        "cache_schema": np.full(99, 2, dtype=np.int16),
+        "volume_profile_poc": np.ones(99),
+        "volume_profile_vah": np.ones(99),
+        "volume_profile_poc_prev": np.ones(99),
     }
     with pytest.raises(SystemExit, match="does not match"):
         runner.validate_cache(cache, df, tmp_path / "bars.csv")
@@ -105,6 +109,39 @@ def test_direction_trade_stats_separate_long_and_short() -> None:
     assert long_stats["unique_trades"] == 1
     assert short_stats["return_pct"] == 0.0
     assert short_stats["win_rate_pct"] == 50.0
+
+
+def test_volume_profile_cache_uses_only_completed_bars() -> None:
+    from sim.feature_cache import build_feature_cache
+    df = _ohlcv(180)
+    full = build_feature_cache(df)
+    cut = build_feature_cache(df.iloc[:-1])
+    # The profile at the last fully known bar must be identical when the
+    # following bar exists or not; otherwise the replay would leak lookahead.
+    assert full["volume_profile_poc"][-2] == pytest.approx(
+        cut["volume_profile_poc"][-1])
+    assert full["volume_profile_vah"][-2] == pytest.approx(
+        cut["volume_profile_vah"][-1])
+
+
+def test_stale_cache_schema_is_rejected(tmp_path: Path) -> None:
+    df = _ohlcv(100)
+    cache = {
+        "close": np.ones(100),
+        "vwap24": np.ones(100),
+        "atr": np.ones(100),
+        "macro_pass": np.ones(100, dtype=bool),
+        "lookback_high": np.ones(100),
+        "funnel_strict": np.ones(100, dtype=bool),
+        "funnel_relaxed": np.ones(100, dtype=bool),
+        "ts": df["timestamp"].to_numpy(),
+        "cache_schema": np.full(100, 1, dtype=np.int16),
+        "volume_profile_poc": np.ones(100),
+        "volume_profile_vah": np.ones(100),
+        "volume_profile_poc_prev": np.ones(100),
+    }
+    with pytest.raises(SystemExit, match="schema is stale"):
+        runner.validate_cache(cache, df, tmp_path / "bars.csv")
 
 
 def test_replay_market_supports_choice_of_timeframes() -> None:

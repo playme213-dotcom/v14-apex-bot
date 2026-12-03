@@ -15,6 +15,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shutil
 import sys
 import asyncio
 from pathlib import Path
@@ -626,7 +628,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._strategy_menu_refresh = False
         sys.stdout.write("\033[2J\033[H")
         sys.stdout.flush()
-        self.render_strategy_menu(getattr(self, "_strategy_menu_sort", ""))
+        sys.stdout._v14_dashboard_passthrough = True
+        try:
+            self.render_strategy_menu(getattr(self, "_strategy_menu_sort", ""))
+        finally:
+            sys.stdout._v14_dashboard_passthrough = False
 
     def vector_cache(self, df_1m: pd.DataFrame,
                      shared_cache: Mapping[str, Any] | None = None) -> Dict[str, Dict[str, Any]]:
@@ -667,7 +673,277 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if getattr(self, "_strategy_menu_open", False):
             self.render_strategy_overlay()
             return
-        super().render_terminal_dashboard()
+        self.render_compact_dashboard()
+
+    @staticmethod
+    def _fit_dashboard_line(text: str, width: int) -> str:
+        """Clip a colored line to the terminal width without cutting ANSI codes."""
+        if width <= 0 or len(text) <= width:
+            return text
+        try:
+            from wcwidth import wcswidth
+        except ImportError:
+            wcswidth = None
+        out = []
+        visible = 0
+        index = 0
+        while index < len(text) and visible < width:
+            if text[index] == "\x1b":
+                match = re.match(r"\x1b\[[0-9;?]*[A-Za-z]", text[index:])
+                if match:
+                    out.append(match.group(0))
+                    index += len(match.group(0))
+                    continue
+            char = text[index]
+            cell_width = (max(0, wcswidth(char)) if wcswidth is not None
+                          else (2 if ord(char) >= 0x1100 else 1))
+            if visible + cell_width > width:
+                break
+            out.append(char)
+            visible += cell_width
+            index += 1
+        return "".join(out) + ENGINE.C_RESET
+
+    def render_compact_dashboard(self) -> None:
+        """Render a fixed-screen TUI that never relies on terminal scrollback."""
+        now = ENGINE.time.time()
+        if (now - self.last_dash_time) < 1.0:
+            return
+        self.last_dash_time = now
+        self.record_notional_peak(self.current_price)
+
+        size = shutil.get_terminal_size(fallback=(160, 40))
+        width = max(60, int(size.columns))
+        max_rows = max(12, int(size.lines) - 1)
+        C = ENGINE
+        bold, reset = C.C_BOLD, C.C_RESET
+        green, red, yellow = C.C_GREEN, C.C_RED, C.C_YELLOW
+        cyan, blue, gray = C.C_CYAN, C.C_BLUE, C.C_GRAY
+
+        occupied_slots = [s for s in self.slots.values()
+                          if s.occupied and not self.is_long_slot(s)]
+        total_risk_in_play = sum(
+            s.budget_pct * ((1.0 if s.scale_stage == 1 else s.max_lev) / self.base_leverage)
+            for s in occupied_slots)
+        current_utc_date = ENGINE.time.strftime("%Y-%m-%d", ENGINE.time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+
+        update_notice = ""
+        status_file = os.path.join(C.LOG_DIR, "pending_update.txt")
+        if os.path.exists(status_file):
+            try:
+                pending_ver = open(status_file, "r").read().strip()
+                if pending_ver and pending_ver != self.engine_version:
+                    update_notice = f" {yellow}>{reset}{bold} WAIT {pending_ver}{reset}"
+                elif pending_ver == self.engine_version:
+                    os.remove(status_file)
+            except Exception:
+                pass
+
+        macro = (f"{green}OPEN{reset}" if self.macro_pass else
+                 f"{yellow}FILTERED{reset}")
+        if (not self.macro_pass
+                and getattr(self, "macro_timing_safeguard_reasons", [])
+                and not getattr(self, "macro_regime_invalidation_reasons", [])):
+            macro = f"{yellow}SAFEGUARD{reset}"
+        entry_gate = self.short_entry_gate_status(self.current_price)
+        gate = (f"{green}PASS{reset}" if entry_gate["ok"] else
+                f"{red}BLOCK {entry_gate['reason']}{reset}")
+        funnel_score = sum([self.funnel_candle_ok, self.funnel_sweep_ok,
+                            self.funnel_volume_ok, self.funnel_m15_ok])
+        funnel_color = green if funnel_score == 4 else (cyan if funnel_score >= 2 else gray)
+        funnel = f"{funnel_color}{funnel_score}/4{reset}"
+        vwap_diff = ((self.current_price / self.rolling_vwap_24h - 1.0) * 100.0
+                     if self.rolling_vwap_24h > 0 else 0.0)
+
+        bot_wr = (self.total_win_trades / self.total_closed_trades * 100.0
+                  if self.total_closed_trades > 0 else 0.0)
+        realized_col = green if self.total_realized_pnl >= 0 else red
+        daily_col = green if self.daily_realized_pnl >= 0 else red
+        start_cap = (f" Start ${self.start_equity:,.2f}"
+                     if self.start_equity_set and self.start_equity > 0 else "")
+        realized_pct = (self.total_realized_pnl / self.start_equity * 100.0
+                        if self.start_equity_set and self.start_equity > 0 else 0.0)
+
+        short_contracts = round(sum(s.size for s in occupied_slots), 2)
+        long_contracts = float(self.long_bull_size) if self.long_bull_active else 0.0
+        total_contracts = short_contracts + long_contracts
+        total_entry_notional = self.current_portfolio_entry_notional()
+        total_notional = self.current_portfolio_notional(self.current_price)
+        total_margin = self.current_portfolio_margin()
+        max_notional = self.portfolio_notional_limit()
+        notional_util = total_notional / max_notional * 100.0 if max_notional > 0 else 0.0
+        short_upnl = sum((s.entry_price - self.current_price) * s.size
+                         for s in occupied_slots)
+        long_upnl = ((self.current_price - self.long_bull_entry) * self.long_bull_size
+                     if self.long_bull_active else 0.0)
+        upnl = short_upnl + long_upnl
+        upnl_pct = upnl / (total_entry_notional + 1e-9) * 100.0
+        upnl_col = green if upnl >= 0 else red
+        notional_col = (green if notional_util < 80.0 else
+                        yellow if notional_util < 100.0 else red)
+
+        header = (
+            f"{bold}{cyan}V14 {self.engine_version}{reset}{update_notice} | "
+            f"{ENGINE.time.strftime('%H:%M:%S')} | {self.market} | "
+            f"{'DRY' if self.dry_run else 'LIVE'} | {self.file_date_str}")
+        market = (
+            f"PX {bold}${self.current_price:,.2f}{reset} | "
+            f"VWAP ${self.rolling_vwap_24h:,.2f} ({vwap_diff:+.2f}%) | "
+            f"1H ATR ${self.macro_atr_1h:,.2f} | ADX {self.macro_adx_1h:.1f}")
+        gates = (
+            f"MACRO {macro} | ENTRY {gate} | FUNNEL {funnel} | "
+            f"RSI {getattr(self, 'rsi_1h', 50.0):.1f} "
+            f"{getattr(self, 'rsi_short_reason', '') or 'normal'}")
+        capital = (
+            f"CAP {bold}${self.account_equity:,.2f}{reset}{start_cap} | "
+            f"REAL {realized_col}${self.total_realized_pnl:+,.2f} "
+            f"({realized_pct:+.2f}%){reset} | DAY {daily_col}${self.daily_realized_pnl:+,.2f}{reset} | "
+            f"UPnL {upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset} | WR {bot_wr:.1f}% "
+            f"({self.total_win_trades}/{self.total_closed_trades})")
+        exposure = (
+            f"RISK {yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}% | "
+            f"SLOTS {bold}{len(occupied_slots)}/{len(self.slots)}{reset} | "
+            f"GROSS {total_contracts:.2f} SOL | NOTIONAL {notional_col}${total_notional:,.2f}{reset} "
+            f"({notional_util:.0f}% cap) | MARGIN ${total_margin:,.2f} | FREE ${self.free_margin:,.2f}")
+        df_1h = getattr(self, "cached_df_1h", None)
+        chart = (self.render_micro_chart(
+            list(df_1h[["open", "high", "low", "close"]].itertuples(
+                index=False, name=None))[-12:], label="1H")
+                 if df_1h is not None else "1H: waiting for candles")
+
+        core = [header, market, gates, capital, exposure, chart]
+
+        slot_lines = []
+        for slot_no in sorted(self.slots):
+            s = self.slots[slot_no]
+            if self.is_long_slot(s):
+                if self.long_bull_active and self.long_bull_slot_no == s.slot_no:
+                    long_pnl = ((self.current_price / self.long_bull_entry - 1.0) * 100.0
+                                if self.long_bull_entry > 0 else 0.0)
+                    long_col = green if long_pnl >= 0 else red
+                    slot_lines.append(
+                        f"{C.C_MAGENTA}SLOT-{s.slot_no:02d} LONG 1x{reset} | "
+                        f"LONG_BULL {long_col}{long_pnl:+.2f}%{reset} | "
+                        f"sz {self.long_bull_size:.2f} | SL ${self.long_bull_sl:.2f} | "
+                        f"TP ${self.long_bull_tp:.2f}")
+                else:
+                    slot_lines.append(
+                        f"{gray}SLOT-{s.slot_no:02d} LONG 1x {reset}| {gray}STANDBY LIQUID{reset} | "
+                        f"reserved | budget {s.budget_pct*100:.1f}% @1x")
+                continue
+            badge = f"SLOT-{s.slot_no:02d} {s.conviction} {s.max_lev:.0f}x"
+            if s.occupied and s.active_strat_key:
+                strat = self.strategy_pool[s.active_strat_key]
+                pnl_pct = ((s.entry_price - self.current_price) / s.entry_price * 100.0
+                           if s.entry_price > 0 else 0.0)
+                pnl_usd = (s.entry_price - self.current_price) * s.size
+                r_mult = ((s.entry_price - self.current_price) / (s.sl_dist + 1e-9))
+                pnl_col = green if pnl_usd >= 0 else red
+                stage = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev:.0f}x FULL"
+                tp1 = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
+                slot_lines.append(
+                    f"{C.C_MAGENTA}{badge}{reset} | {strat.key} {stage} | "
+                    f"sz {s.size:.2f} | {pnl_col}{pnl_pct:+.2f}% (${pnl_usd:+.2f} {r_mult:+.2f}R){reset} | "
+                    f"SL ${s.sl_price:.2f} | T1 {tp1} | T2 ${s.tp2_price:.2f} | "
+                    f"{(now-s.entry_time)/60.0:.0f}m")
+            else:
+                slot_lines.append(
+                    f"{gray}{badge} | STANDBY LIQUID{reset} | "
+                    f"budget {s.budget_pct*100:.1f}% @ {s.max_lev:.0f}x")
+
+        if size.lines < 34 and width >= 100:
+            paired = []
+            half = max(38, (width - 3) // 2)
+            for index in range(0, len(slot_lines), 2):
+                left = self._visible_pad(slot_lines[index], half)
+                right = slot_lines[index + 1] if index + 1 < len(slot_lines) else ""
+                paired.append(f"{left} | {right}")
+            slot_lines = paired
+
+        active_pool = [(key, strat) for key, strat in self.strategy_pool.items()
+                       if strat.enabled]
+        active_pool.sort(key=lambda item: (
+            0 if item[1].in_position else 1 if item[1].proximity_pct >= 50.0 else
+            2 if item[1].proximity_pct >= 0.0 else 3,
+            -float(item[1].proximity_pct), item[0]))
+        strategy_lines = []
+        for key, strat in active_pool:
+            if strat.in_position:
+                state = f"{yellow}OPEN{reset}"
+            elif strat.is_paused:
+                state = f"{yellow}PAUSED{reset}"
+            elif strat.proximity_pct > 90.0:
+                state = f"{red}EXHAUST{reset}"
+            elif strat.proximity_pct >= 50.0:
+                state = f"{green}STRIKE {strat.proximity_pct:+.0f}%{reset}"
+            elif strat.proximity_pct >= 0.0:
+                state = f"{cyan}APPROACH {strat.proximity_pct:+.1f}%{reset}"
+            else:
+                state = f"{gray}{strat.proximity_pct:+.1f}%{reset}"
+            freq = strat.annual_trades if strat.annual_trades is not None else "n/a"
+            strategy_lines.append(
+                f"{key} T{strat.tier} {getattr(strat, 'timeframe', '?')} | "
+                f"Freq: {freq} | WR {strat.win_rate:.1f}% DD {strat.max_dd:.1f}% | "
+                f"R {strat.tp1_r:.1f}/{strat.tp2_r:.1f} | {state}")
+
+        waiting = []
+        if self.waiting_queue:
+            waiting.append(f"WAITING {len(self.waiting_queue)}: " + ", ".join(
+                item['strat'] for item in self.waiting_queue))
+        disabled_count = len(self.strategy_pool) - len(active_pool)
+        strategy_header = (
+            f"{bold}{blue}STRATEGIES {len(active_pool)} ON / {len(self.strategy_pool)}"
+            f"{reset}" + (f" | {disabled_count} off" if disabled_count else ""))
+        recent_events = list(getattr(C, "dash_events", ()).events)
+        event_header = f"{bold}{blue}RECENT EVENTS{reset}"
+        footer = (
+            f"{gray}[1-9,0] close slot  [-] long  [B/X] broker x2  "
+            f"[R] clear stats x2  [G] strategies{reset}")
+
+        fixed_rows = len(core) + 1 + len(slot_lines) + 1
+        room = max_rows - fixed_rows
+        show_events = room >= 4
+        show_strategies = room >= 2
+        if show_events and show_strategies:
+            strategy_room = max(1, int((room - 2) * 0.62))
+            event_room = max(1, room - 2 - strategy_room)
+        elif show_strategies:
+            strategy_room, event_room = room - 1, 0
+        elif show_events:
+            strategy_room, event_room = 0, room - 1
+        else:
+            strategy_room = event_room = 0
+        strategy_room = min(strategy_room, len(strategy_lines))
+        event_room = min(event_room, len(recent_events))
+
+        # The footer is always the last visible row. Build optional sections
+        # inside the space left above it; never append past the viewport.
+        lines = list(core[:max_rows - 1])
+        lines.append(f"{bold}{cyan}SLOTS{reset}")
+        lines.extend(slot_lines[:max(0, max_rows - 1 - len(lines))])
+        if show_strategies and strategy_room > 0:
+            if len(lines) < max_rows - 1:
+                lines.append(strategy_header)
+            room_left = max(0, max_rows - 1 - len(lines))
+            lines.extend(strategy_lines[:min(strategy_room, room_left)])
+            hidden = len(strategy_lines) - strategy_room
+            if hidden > 0 and len(lines) < max_rows - 1:
+                lines.append(f"{gray}+{hidden} more strategies{reset}")
+        if show_events and event_room > 0:
+            if len(lines) < max_rows - 1:
+                lines.append(event_header)
+            room_left = max(0, max_rows - 1 - len(lines))
+            lines.extend(recent_events[-event_room:][-room_left:])
+        room_left = max(0, max_rows - 1 - len(lines))
+        lines.extend(waiting[:room_left])
+        lines.append(footer)
+        lines = lines[:max_rows - 1] + [footer] if len(lines) >= max_rows else lines
+        lines = [self._fit_dashboard_line(line, width) for line in lines]
+        C.dash_logger.info("\033[2J\033[H" + "\n".join(lines),
+                           extra={"dashboard": True})
 
     async def process_control_action(self, action_data: dict) -> dict:
         """Add bulk live toggles used by the strategy overlay and socket menu."""

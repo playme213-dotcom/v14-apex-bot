@@ -292,8 +292,7 @@ def _strategy_detail(key: str, entry: dict) -> str:
     parts = [f"WR={pool.format_optional(metrics['win_rate'], '.1f', '%')}",
              f"DD={pool.format_optional(metrics['drawdown'], '.2f', '%')}",
              f"Freq={metrics['annual_trades'] if metrics.get('annual_trades') is not None else 'n/a'}",
-             f"R={pool.format_reward(metrics['tp1_r'], metrics['tp2_r'])}",
-             f"BE={pool.format_optional(metrics['be_r'], 'g', 'R')}"]
+             f"R={pool.format_reward(metrics['tp1_r'], metrics['tp2_r'])}"]
     extra = pool.format_metrics_extra(metrics)
     if extra:
         parts.append(extra)

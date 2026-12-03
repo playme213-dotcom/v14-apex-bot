@@ -67,6 +67,8 @@ RUNTIME_CACHE_KEYS = [
     "funnel_relaxed", "funnel_strict", "bull_regime", "long_trigger",
     "short_entry_ok", "long_entry_ok", "market_state_code",
     "bull_votes", "bear_votes", "rsi", "atr_ratio", "volume_ratio",
+    "volume_profile_poc", "volume_profile_vah",
+    "volume_profile_poc_prev", "cache_schema",
     *[f"prox__{k}" for k in STRATEGY_KEYS],
     *[f"trig__{k}" for k in STRATEGY_KEYS],
 ]
@@ -87,7 +89,16 @@ def ensure_cache(csv: Path, cache_path: Path, rebuild: bool, keys=None) -> dict:
 
 
 def validate_cache(cache: dict, cache_path: Path, needs_long: bool) -> None:
-    required = ["macro_pass", "funnel_relaxed", "funnel_strict"]
+    from sim.feature_cache import CACHE_SCHEMA
+
+    schema = cache.get("cache_schema")
+    if schema is None or not np.all(np.asarray(schema) == CACHE_SCHEMA):
+        raise SystemExit(
+            f"cache {cache_path} has a stale schema; rebuild it with --build-cache"
+        )
+    required = ["macro_pass", "funnel_relaxed", "funnel_strict",
+                "volume_profile_poc", "volume_profile_vah",
+                "volume_profile_poc_prev"]
     if needs_long:
         required += ["bull_regime", "long_trigger"]
     missing = [key for key in required if key not in cache]
@@ -199,6 +210,9 @@ async def run(args) -> dict:
     cache_short_ok = cache.get("short_entry_ok")
     cache_long_ok = cache.get("long_entry_ok")
     cache_state = cache.get("market_state_code")
+    cache_vp_poc = cache.get("volume_profile_poc")
+    cache_vp_vah = cache.get("volume_profile_vah")
+    cache_vp_poc_prev = cache.get("volume_profile_poc_prev")
     cache_ts = cache.get("ts")
     long_session_ok = np.ones(len(cache_close), dtype=bool)
     if cache_ts is not None:
@@ -254,6 +268,12 @@ async def run(args) -> dict:
             engine.bull_regime = bool(cache_bull[i])
         if cache_state is not None:
             engine.market_state = int(cache_state[i])
+        if cache_vp_poc is not None:
+            engine.volume_profile_poc_1h = float(cache_vp_poc[i])
+        if cache_vp_vah is not None:
+            engine.volume_profile_vah_1h = float(cache_vp_vah[i])
+        if cache_vp_poc_prev is not None:
+            engine.volume_profile_poc_prev_1h = float(cache_vp_poc_prev[i])
         engine.account_equity = max(1.0, exch.equity())
         used_margin = sum(
             s.size * s.entry_price / engine.base_leverage
@@ -284,6 +304,22 @@ async def run(args) -> dict:
             engine._manage_long_bull(close_px, long_ok)
 
         short_regime_ok = bool(cache_macro[i]) and (cache_short_ok is None or bool(cache_short_ok[i]))
+        rsi_now = float(cache["rsi"][i]) if "rsi" in cache else 50.0
+        short_decision = engine.short_entry_decision(close_px)
+        short_entry_ok = short_decision["mode"] != "block"
+        volume_probe = short_decision["mode"] == "volume_probe"
+        engine.volume_probe_active = volume_probe
+        rsi_mode = engine.update_rsi_short_policy(
+            rsi_now,
+            bool(short_entry_ok),
+            bool(funnel_strict[i]),
+            bool(funnel_relaxed[i]),
+        )
+        oversold_probe_only = rsi_mode in ("probe_down", "probe_up")
+        if rsi_mode == "block":
+            short_regime_ok = False
+        elif oversold_probe_only:
+            short_regime_ok = True
         if not short_regime_ok:
             blocked_counts["macro"] += 1
         else:
@@ -301,7 +337,8 @@ async def run(args) -> dict:
             for s in engine.slots.values():
                 if s.occupied and s.scale_stage == 1 and s.active_strat_key:
                     p = float(prox[s.active_strat_key][i])
-                    if strict and 50.0 <= p <= 90.0:
+                    if (strict and not oversold_probe_only and not volume_probe
+                            and 50.0 <= p <= 90.0):
                         await engine.scale_in_slot(s.slot_no, close_px, float(lookback[i]))
 
             if not (strict or relaxed):
@@ -316,7 +353,7 @@ async def run(args) -> dict:
                     continue
                 if strat.in_position:
                     continue
-                if not engine.short_entry_filter_ok(close_px):
+                if not short_entry_ok:
                     blocked_counts["vwap"] += 1
                     continue
                 p = float(prox[key][i])
@@ -361,7 +398,7 @@ async def run(args) -> dict:
                         strat = engine.strategy_pool[key]
                         if clock.time() - strat.last_exit_time < 900:
                             continue
-                        if not engine.short_entry_filter_ok(close_px):
+                        if not short_entry_ok:
                             blocked_counts["vwap"] += 1
                             continue
                         p = float(prox[key][i])
@@ -387,7 +424,9 @@ async def run(args) -> dict:
                         exch.pending_entry_time = clock.time()
                         try:
                             await engine.allocate_and_enter(target.slot_no, key, close_px,
-                                                            float(lookback[i]), is_strict=strict)
+                                                            float(lookback[i]),
+                                                            is_strict=strict,
+                                                            volume_probe=volume_probe)
                         finally:
                             exch.pending_entry_strategy = None
                             exch.pending_entry_time = None
@@ -540,8 +579,9 @@ def main():
                     help="Comma-separated strategies to disable; defaults to the legacy pool for the archive engine and to the selected plugin pool for slot_engine.py")
     ap.add_argument("--block-relaxed", action="store_true")
     ap.add_argument("--conviction-routing", action=argparse.BooleanOptionalAction,
-                    default=False,
-                    help="Route triggered signals by broker-computed conviction slots")
+                    default=None,
+                    help="Route triggered signals by broker-computed conviction slots "
+                         "(default: the live engine setting)")
     ap.add_argument("--slot-layout", default="",
                     help="Slot book: conviction, 10, or 5 (legacy layouts remain reproducible)")
     ap.add_argument("--enable-long-bull", action=argparse.BooleanOptionalAction, default=True)
@@ -597,12 +637,12 @@ def main():
     os.environ["STRATEGY_TIER_OVERRIDES"] = args.strategy_tier_overrides
     os.environ["SKIP_TP1_SMALL"] = "true" if args.skip_tp1_small else "false"
     os.environ["BE_LOCK_R"] = str(args.be_lock_r)
-    os.environ["TP1_LOCK_R"] = str(args.tp1_lock_r)
     os.environ["MIN_ENTRY_QTY"] = str(args.min_qty)
     os.environ["MIN_ENTRY_NOTIONAL"] = str(args.min_notional)
     os.environ["TIME_STOP_MINUTES"] = str(args.time_stop)
     os.environ["EARLY_TIME_STOP_MINUTES"] = str(args.early_time_stop)
-    os.environ["CONVICTION_ROUTING"] = "true" if args.conviction_routing else "false"
+    if args.conviction_routing is not None:
+        os.environ["CONVICTION_ROUTING"] = "true" if args.conviction_routing else "false"
     if args.slot_layout:
         os.environ["SLOT_LAYOUT"] = args.slot_layout
     asyncio.run(run(args))

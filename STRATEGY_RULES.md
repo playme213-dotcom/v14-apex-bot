@@ -17,14 +17,23 @@ engine is a bug.
 - **Trailing stop** (`TRAIL_START_R`, `TRAIL_DISTANCE_R`, plus the universal
   post-TP1 trail measured from the TP1 distance).
 - **Entry filter** (funnel, macro regime, VWAP/ADX, Supertrend gate).
+- **1H RSI short policy**: normal above 30; 20-30 is a latched 1x probe band
+  (falling from >30 needs short-entry + relaxed 2/4; rising from <20 needs
+  short-entry + strict 4/4); <=20 blocks new shorts.
+- **1H volume profile**: a bearish POC/VAH profile may override an ADX block,
+  but only as a cautious 1x continuation probe. VWAP and market-state blocks
+  still apply.
 - **Slots, tiers and budget** (the 10-slot short book + slot 11 long).
-- **Leverage and sizing** (stage-1 probe / stage-2 full, risk caps).
+- **Leverage and sizing** (stage-1 probe / stage-2 full, risk caps). Probe
+  entries halve the strategy's recommended TP1 (`PROBE_TP1_HALF`) so BE and
+  trailing arm early; TP2 remains the strategy's recommendation.
 - **The long overlay** (entry, SL, TP1, TP, BE, trailing, regime exit).
 
 ### The strategy owns
 - **Identity**: `key`, `name`, `tier`, `weight`.
 - **Short signal**: `evaluate()` / `vectorize()` returning trigger + proximity.
-- **Reward multiples**: `tp1_r`, `tp2_r`.
+- **Reward multiples**: recommended `tp1_r`, `tp2_r`. The engine may halve TP1
+  for a probe entry; it never changes the recommendation itself.
 - **Time stop**: `time_stop_min` (how long the setup may run before TP1).
 - **Timeframe(s)**: `timeframe` (the candle the signal arms on) and optional
   `confirm_timeframes` it reads for verification. Both can be more than one.

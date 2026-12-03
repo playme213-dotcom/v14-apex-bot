@@ -3,6 +3,35 @@
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+
+## v14.9.8 - 2026-12-03
+
+- 1H RSI short policy: >30 normal; falling from >30 into 20-30 is a 1x probe
+  when short entry passes and the funnel is at least relaxed; rising from <20
+  into 20-30 needs short entry plus strict 4/4. <=20 always blocks new shorts.
+- The 20-30 direction is latched for the whole band, and scale-in/consensus
+  cannot upgrade it beyond 1x.
+- Bearish 1H volume profile (causal POC/VAH) may override an ADX block as a
+  cautious 1x continuation probe. VWAP and market-state blocks still apply.
+- Probe entries halve the strategy's recommended TP1 in the engine so BE and
+  trailing arm early; TP2 remains the strategy's recommendation.
+- Replay and live share `short_entry_decision()` and the same profile helper;
+  both offline entry points now use the same RSI/volume-probe decision. Removed
+  stale R/TP/BE text from standby slot displays and the live strategy menu.
+- Feature-cache schema now invalidates older POC/VAH arrays, so replay cannot
+  silently mix the previous one-bar-shifted profile with live's alignment.
+- Conviction-first routing makes every slot class reachable: HIGH -> 5x,
+  NORMAL -> 4x, BALANCED -> 2x, RISKY -> 1x, with fallback only downward.
+  20-30 RSI and volume-profile probes lease only physical 1x slots.
+- Dashboard is now a viewport-aware fixed-screen TUI: compact market header,
+  1H micro-chart, one/two-column slot ledger, bounded strategy window, recent
+  events, and shortcuts. Operational messages stay in the log/event pane
+  instead of printing below the frame and forcing terminal scrollback.
+- Catalog refreshed from isolated routed 1Y runs: 25 installed, 17 tested-only;
+  10 installed strategies recorded 5x entries and 11 recorded 4x entries. Rows
+  with zero short entries are signal-side outcomes (no trigger or proximity
+  outside 0-90), not slot-routing failures.
+
 ## v14.9.7 - 2026-12-03
 
 - Long overlay pure-runner: no TP1 trim, no hard TP; trailing stop arms early

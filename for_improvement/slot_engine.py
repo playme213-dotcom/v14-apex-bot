@@ -38,6 +38,7 @@ import time
 import shutil
 import asyncio
 import logging
+from collections import deque
 from typing import Dict, Any, Iterable, List, Optional
 from dataclasses import dataclass, field
 import numpy as np
@@ -57,7 +58,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.7"
+ENGINE_VERSION = "v14.9.8"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -212,9 +213,45 @@ SHORT_ADX_MAX = float(os.getenv("SHORT_ADX_MAX", "40.0"))
 SHORT_ALLOWED_STATES = {
     int(x) for x in os.getenv("SHORT_ALLOWED_STATES", "").split(",") if x.strip()
 }
+# 1H volume-profile gate. The repo's VWAP sprints use 1H VWAP as the POC
+# centroid and VAH = POC + 1.04 * volume-weighted std. A bearish profile may
+# override an ADX block, but only for a 1x probe.
+SHORT_VOLUME_PROFILE_LOOKBACK = max(2, int(os.getenv("SHORT_VOLUME_PROFILE_LOOKBACK", "60")))
+SHORT_VOLUME_PROFILE_VAH_STD = max(0.0, float(os.getenv("SHORT_VOLUME_PROFILE_VAH_STD", "1.04")))
+SHORT_VOLUME_PROFILE_OVERRIDE = os.getenv(
+    "SHORT_VOLUME_PROFILE_OVERRIDE", "true").lower() == "true"
+
+
+def short_volume_profile_from_bars(bars: pd.DataFrame,
+                                   lookback: Optional[int] = None) -> Optional[Dict[str, float]]:
+    """Return the causal 1H POC/VAH proxy for the supplied completed bars.
+
+    The repo's VWAP sprints define the 1H POC as the volume-weighted typical
+    price of a rolling 60-minute window and VAH as POC + 1.04 * weighted std.
+    Callers must pass completed bars only; no forming candle may be included.
+    """
+    if bars is None or len(bars) == 0:
+        return None
+    window = int(lookback or SHORT_VOLUME_PROFILE_LOOKBACK)
+    bars = bars.tail(window)
+    if len(bars) < 2:
+        return None
+    typical = (bars["high"].astype(float) + bars["low"].astype(float)
+               + bars["close"].astype(float)) / 3.0
+    volume = bars["volume"].astype(float)
+    total_volume = float(volume.sum())
+    if total_volume <= 0:
+        return None
+    poc = float((typical * volume).sum() / total_volume)
+    variance = float(((typical ** 2) * volume).sum() / total_volume - poc ** 2)
+    std = float(np.sqrt(max(0.0, variance)))
+    return {"poc": poc, "vah": poc + SHORT_VOLUME_PROFILE_VAH_STD * std}
+
+
 # Stage-1 probe exposure. 1.0 keeps the existing behavior. This is the floor
 # used when a signal does not qualify for stage-2 full slot leverage.
 PROBE_LEVERAGE_MULT = max(0.0, float(os.getenv("PROBE_LEVERAGE_MULT", "1.0")))
+PROBE_TP1_HALF = os.getenv("PROBE_TP1_HALF", "true").lower() == "true"
 CONVICTION_ROUTING = os.getenv("CONVICTION_ROUTING", "true").lower() == "true"
 # Broker consensus override for filtered signals. Agreement is measured over
 # currently triggered, enabled short signals. A 50% majority permits a 1x
@@ -348,8 +385,45 @@ d_handler = logging.FileHandler(f"{LOG_DIR}/terminal_dashboard.log")
 d_handler.setFormatter(logging.Formatter("%(message)s"))
 dash_logger.addHandler(d_handler)
 
+
+class _DashboardTerminalFilter(logging.Filter):
+    """Only let the rendered screen frame reach stdout.
+
+    Operational events still go to the log file and the in-memory event buffer;
+    printing them directly would push the fixed TUI frame off-screen.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return bool(getattr(record, "dashboard", False)
+                    or getattr(sys.stdout, "_v14_dashboard_passthrough", False))
+
+
+class _DashboardEventBuffer(logging.Handler):
+    """Keep the most recent operational messages for the dashboard event pane."""
+
+    def __init__(self, maxlen: int = 120):
+        super().__init__()
+        self.events = deque(maxlen=maxlen)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "dashboard", False):
+            return
+        try:
+            message = record.getMessage()
+        except Exception:
+            return
+        for line in message.splitlines():
+            line = line.strip()
+            if line:
+                self.events.append(line)
+
+
+dash_events = _DashboardEventBuffer()
+dash_logger.addHandler(dash_events)
+
 s_handler = logging.StreamHandler(sys.stdout)
 s_handler.setFormatter(logging.Formatter("%(message)s"))
+s_handler.addFilter(_DashboardTerminalFilter())
 dash_logger.addHandler(s_handler)
 
 
@@ -411,6 +485,15 @@ class PhysicalSlot:
         self.sl_dist = 0.0
         self.tp1_price = 0.0
         self.tp2_price = 0.0
+        # Exit geometry belongs to the active lease. Leaving the old
+        # strategy's multiples behind makes a freed slot look as though it
+        # still has recommended R/TP/BE values.
+        self.tp1_r = 0.0
+        self.tp2_r = 0.0
+        self.be_r = BE_TRIGGER_R
+        self.time_stop_min = 360.0
+        self.trailing_start_r = TRAIL_START_R
+        self.trailing_distance_r = TRAIL_DISTANCE_R
         self.size = 0.0
         self.entry_time = 0.0
         self.tp1_hit = False
@@ -637,6 +720,15 @@ class V14MultiSlotPortfolioEngine:
         self.macro_low_4h = 0.0
         self.macro_adx_1h = 25.0
         self.rsi_1h = 50.0
+        self.volume_profile_poc_1h = 0.0
+        self.volume_profile_vah_1h = 0.0
+        self.volume_profile_poc_prev_1h = 0.0
+        self.volume_probe_active = False
+        self._prev_rsi_1h = None
+        self._rsi_band = "normal"
+        self._rsi_probe_direction = ""
+        self.rsi_short_mode = "normal"
+        self.rsi_short_reason = ""
         self.atr_ratio = 1.0
         self.market_state = 0
         self.macro_hold_reasons = []
@@ -989,14 +1081,126 @@ class V14MultiSlotPortfolioEngine:
 
     def short_quality_filter_ok(self) -> bool:
         """ADX band and optional market-state gate for short entries."""
-        if self.macro_adx_1h < SHORT_ADX_MIN or self.macro_adx_1h > SHORT_ADX_MAX:
+        return self.short_adx_filter_ok() and self.short_state_filter_ok()
+
+    def short_adx_filter_ok(self) -> bool:
+        return SHORT_ADX_MIN <= float(self.macro_adx_1h) <= SHORT_ADX_MAX
+
+    def short_state_filter_ok(self) -> bool:
+        return not SHORT_ALLOWED_STATES or int(self.market_state) in SHORT_ALLOWED_STATES
+
+    def short_volume_profile_ok(self, price: float) -> bool:
+        """True when the completed 1H profile supports bearish continuation."""
+        poc = float(getattr(self, "volume_profile_poc_1h", 0.0) or 0.0)
+        vah = float(getattr(self, "volume_profile_vah_1h", 0.0) or 0.0)
+        poc_prev = float(getattr(self, "volume_profile_poc_prev_1h", 0.0) or 0.0)
+        if poc <= 0 or vah <= 0:
             return False
-        if SHORT_ALLOWED_STATES and int(self.market_state) not in SHORT_ALLOWED_STATES:
-            return False
-        return True
+        # Cautious continuation, not a chase: price must still sit inside the
+        # lower part of the current 1H value area, and POC must not be rising.
+        inside_value = float(price) <= poc or float(price) <= vah
+        poc_not_rising = poc_prev <= 0 or poc <= poc_prev * 1.0005
+        return bool(inside_value and poc_not_rising)
+
+    def short_entry_decision(self, price: float) -> Dict[str, Any]:
+        """Single shared short-entry decision for live and offline.
+
+        Modes:
+        - ``allow``: the normal VWAP/ADX/state gate passed.
+        - ``volume_probe``: ADX alone blocked, but the 1H volume profile
+          confirms bearish continuation; this is a cautious 1x-only entry.
+        - ``block``: VWAP, state, or no corroborating profile; no entry.
+        """
+        vwap_ok = self.short_vwap_filter_ok(price)
+        adx_ok = self.short_adx_filter_ok()
+        state_ok = self.short_state_filter_ok()
+        if not vwap_ok:
+            return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
+        if not state_ok:
+            return {"mode": "block", "reason": "market state", "volume_profile": False}
+        if adx_ok:
+            return {"mode": "allow", "reason": "ADX", "volume_profile": False}
+        profile_ok = bool(SHORT_VOLUME_PROFILE_OVERRIDE
+                          and self.short_volume_profile_ok(price))
+        if profile_ok:
+            return {
+                "mode": "volume_probe",
+                "reason": f"ADX {self.macro_adx_1h:.1f} blocked; 1H profile bearish",
+                "volume_profile": True,
+            }
+        return {"mode": "block", "reason": "ADX", "volume_profile": False}
 
     def short_entry_filter_ok(self, price: float) -> bool:
-        return self.short_vwap_filter_ok(price) and self.short_quality_filter_ok()
+        return self.short_entry_decision(price)["mode"] != "block"
+
+    def update_rsi_short_policy(self, rsi: float, short_entry_ok: bool,
+                                funnel_strict: bool, funnel_relaxed: bool,
+                                *, latch: bool = True) -> str:
+        """Apply the shared 1H RSI short-entry policy.
+
+        Returns one of ``normal``, ``probe_down``, ``probe_up``, or ``block``.
+
+        - RSI > 30: no RSI override; the normal macro gate decides.
+        - RSI 20-30 after falling from > 30: allow a 1x probe when the short
+          entry filter passes and the funnel is at least relaxed (2/4).
+        - RSI 20-30 after rising from < 20: allow a 1x probe only when the
+          short entry filter passes and the funnel is strict (4/4).
+        - RSI <= 20: block new shorts, including consensus fallbacks.
+
+        The transition direction is latched for the whole 20-30 band so a
+        bounce that stalls inside the band cannot switch to the easier
+        descending rule without first leaving the band. The 5-second macro
+        refresh passes ``latch=False`` because the signal pass, which has the
+        current funnel score, owns the transition and the trade decision.
+        """
+        rsi = float(rsi)
+        prev_rsi = getattr(self, "_prev_rsi_1h", None)
+        prev_band = getattr(self, "_rsi_band", "normal")
+        if rsi <= 20.0:
+            band = "extreme"
+        elif rsi <= 30.0:
+            band = "probe"
+        else:
+            band = "normal"
+
+        direction = getattr(self, "_rsi_probe_direction", "")
+        if band == "probe":
+            if prev_band == "normal" or (prev_rsi is not None and prev_rsi > 30.0):
+                direction = "down"
+            elif prev_band == "extreme" or (prev_rsi is not None and prev_rsi <= 20.0):
+                direction = "up"
+            elif not direction:
+                # No prior sample: use the conservative strict path.
+                direction = "up"
+        else:
+            direction = ""
+
+        if band == "extreme":
+            mode = "block"
+            reason = f"1H RSI {rsi:.1f} <= 20: new shorts blocked"
+        elif band == "probe" and direction == "down":
+            allowed = bool(short_entry_ok and (funnel_strict or funnel_relaxed))
+            mode = "probe_down" if allowed else "block"
+            reason = (f"1H RSI {rsi:.1f} falling into 20-30: "
+                      f"{'1x probe' if allowed else 'blocked (short entry/funnel)'}")
+        elif band == "probe":
+            allowed = bool(short_entry_ok and funnel_strict)
+            mode = "probe_up" if allowed else "block"
+            reason = (f"1H RSI {rsi:.1f} rising into 20-30: "
+                      f"{'1x probe (4/4)' if allowed else 'blocked (needs short entry + 4/4)'}")
+        else:
+            mode = "normal"
+            reason = ""
+
+        self.rsi_1h = rsi
+        if latch:
+            self._prev_rsi_1h = rsi
+            self._rsi_band = band
+            self._rsi_probe_direction = direction
+            self.rsi_short_mode = mode
+            self.rsi_short_reason = reason
+            self.oversold_probe_only = mode in ("probe_down", "probe_up")
+        return mode
 
     def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
         """Explain the non-signal filters that can block an otherwise valid strike."""
@@ -1040,22 +1244,20 @@ class V14MultiSlotPortfolioEngine:
 
     def select_conviction_slot(self, strat_key: str, price: float,
                                strict: bool = False, relaxed: bool = False) -> Optional[PhysicalSlot]:
-        """Broker policy: keep the strategy's tier unless conviction overrides it.
+        """Broker policy: conviction selects the slot class, not the strategy tier.
 
-        The strategy tier remains the preferred slot class. Conviction acts as
-        an override: it caps the leverage the signal may use (RISKY cannot take
-        a 5x slot), and lets a signal fall back to the nearest permitted tier
-        when its preferred tier is unavailable.
+        HIGH routes to 5x, NORMAL to 4x, BALANCED to 2x, and RISKY to 1x. When
+        the preferred class is full, the signal may fall back to any lower
+        class permitted by its conviction, never to a higher one. A 20-30 RSI
+        band or a volume-profile override is a 1x probe and may only lease a
+        physical 1x slot; it must not occupy a 4x/5x slot at probe size.
         """
         # Every dispatch computes conviction so same-tier preemption can work
         # even when slot routing remains on the legacy layout.
-        self.conviction_for_signal(strat_key, price, strict, relaxed)
         if not CONVICTION_ROUTING:
+            self.conviction_for_signal(strat_key, price, strict, relaxed)
             strat = self.strategy_pool[strat_key]
-            # A strategy owns its tier first, then may fall back to lower
-            # leverage. It must never squat on a higher tier: that would let a
-            # 3x signal consume the 5x budget reserved for high-conviction
-            # entries. Exact tier, then lower tiers only.
+            # Legacy layout: keep the strategy tier, with lower-tier spillover.
             for tier in [t for t in (1, 2, 3, 4, 5) if t >= strat.tier]:
                 free = [s for s in self.slots.values()
                         if not s.occupied and not s.reserved_for
@@ -1064,24 +1266,26 @@ class V14MultiSlotPortfolioEngine:
                     return free[0]
             return None
         conviction = self.conviction_for_signal(strat_key, price, strict, relaxed)
+        probe_mode = (
+            bool(getattr(self, "oversold_probe_only", False))
+            or bool(getattr(self, "volume_probe_active", False))
+            or str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up")
+        )
+        if probe_mode:
+            one_x = [
+                s for s in self.slots.values()
+                if not s.occupied and not s.reserved_for
+                and not self.is_long_slot(s) and float(s.max_lev) <= 1.0
+            ]
+            return sorted(one_x, key=lambda s: s.slot_no)[0] if one_x else None
         rank = CONVICTION_RANK[conviction]
-        strat = self.strategy_pool[strat_key]
         allowed = [
             s for s in self.slots.values()
             if not s.occupied and not s.reserved_for
             and not self.is_long_slot(s)
             and CONVICTION_RANK.get(s.conviction, 0) <= rank
         ]
-        if not allowed:
-            return None
-        preferred = [s for s in allowed if s.tier == strat.tier]
-        if preferred:
-            return sorted(preferred, key=lambda s: (-s.max_lev, s.slot_no))[0]
-        base_lev = {1: 5.0, 2: 4.0, 3: 3.0, 4: 2.0, 5: 1.0}.get(strat.tier, 1.0)
-        return sorted(
-            allowed,
-            key=lambda s: (abs(s.max_lev - base_lev), -s.max_lev, s.slot_no),
-        )[0]
+        return sorted(allowed, key=lambda s: (-float(s.max_lev), s.slot_no))[0] if allowed else None
 
     def _effective_slot_leverage(self, slot: PhysicalSlot, is_strict: bool) -> float:
         if CONVICTION_ROUTING:
@@ -1686,14 +1890,6 @@ class V14MultiSlotPortfolioEngine:
                 regime_reasons.append(f"Price > 24H VWAP (${self.rolling_vwap_24h:.2f})")
 
             safeguard_reasons = []
-            # 1H RSI bands: <=20 extreme oversold pauses shorts; 21-30 oversold
-            # allows entries at probe (1x) only; >30 normal.
-            self.oversold_probe_only = False
-            if rsi_val <= 20.0:
-                safeguard_reasons.append(
-                    f"1H RSI Extreme Oversold ({rsi_val:.1f} <= 20) [Pause]")
-            elif rsi_val <= 30.0:
-                self.oversold_probe_only = True
             if adx_val < 18.0:
                 safeguard_reasons.append(f"ADX Low ({adx_val:.1f} < 18)")
             if self.macro_atr_1h < 0.20:
@@ -1703,6 +1899,15 @@ class V14MultiSlotPortfolioEngine:
             self.macro_timing_safeguard_reasons = safeguard_reasons
             self.macro_hold_reasons = regime_reasons + safeguard_reasons
             self.macro_pass = len(self.macro_hold_reasons) == 0
+            # RSI is a separate short-entry policy, not a macro-regime reason.
+            # This lets 20-30 act as its own 1x probe band on both paths.
+            self.update_rsi_short_policy(
+                rsi_val,
+                bool(self.short_entry_filter_ok(self.current_price)),
+                bool(getattr(self, "funnel_pass_strict", False)),
+                bool(getattr(self, "funnel_pass_relaxed", False)),
+                latch=False,
+            )
             # Bull regime for the fixed-1x long overlay: mirror of the short
             # macro ceiling, but requiring confirmation above trend and VWAP.
             ema20_4h_slope = float(ema20_4h.iloc[-1] - ema20_4h.iloc[-2]) if len(ema20_4h) >= 2 else 0.0
@@ -1722,6 +1927,48 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.error(f"Error evaluating macro gates: {e}")
             self.macro_pass = False
+
+    @staticmethod
+    def render_micro_chart(candles, width: int = 12, label: str = "1H") -> str:
+        """Return a compact one-row OHLC strip for the last completed candles.
+
+        Each candle is ``upper-wick + body + lower-wick``: the body is a green
+        or red ``|``; an upper wick is ``:`` and a lower wick is ``.``. Missing
+        wicks are blank, so a doji still reads as a colored body. The helper is
+        display-only and never feeds signals or sizing.
+        """
+        rows = []
+        for candle in list(candles)[-max(1, int(width)):]:
+            try:
+                if isinstance(candle, dict):
+                    o = float(candle["open"])
+                    h = float(candle["high"])
+                    lo = float(candle["low"])
+                    c = float(candle["close"])
+                else:
+                    values = list(candle)
+                    start = 1 if len(values) >= 5 else 0
+                    o = float(values[start])
+                    h = float(values[start + 1])
+                    lo = float(values[start + 2])
+                    c = float(values[start + 3])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            if all(np.isfinite(v) for v in (o, h, lo, c)):
+                rows.append((o, h, lo, c))
+        if not rows:
+            return f"{label}: waiting for completed candles"
+        tokens = []
+        for o, h, lo, c in rows:
+            body_col = C_GREEN if c >= o else C_RED
+            upper = C_GRAY + ":" + C_RESET if h > max(o, c) else " "
+            lower = C_GRAY + "." + C_RESET if lo < min(o, c) else " "
+            tokens.append(upper + body_col + "|" + C_RESET + lower)
+        high = max(r[1] for r in rows)
+        low = min(r[2] for r in rows)
+        return (f"{label} {len(rows)}x | H ${high:.2f} L ${low:.2f} | "
+                + " ".join(tokens)
+                + f" | last ${rows[-1][3]:.2f}")
 
     def render_terminal_dashboard(self):
         """Renders live terminal dashboard showing 10 Sovereign Physical Slots and Pluggable Pool."""
@@ -1769,6 +2016,11 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"Asset: {self.market} | Price: ${self.current_price:.2f} | 24H VWAP: {vwap_col}${self.rolling_vwap_24h:.2f} ({vwap_diff_pct:+.2f}%){C_RESET} | 1H ATR: ${self.macro_atr_1h:.2f}")
         dash_logger.info(f"Macro Gate Status: {macro_status_str}")
         dash_logger.info(f"Short Entry Gate: {entry_gate_str} | ADX 1H: {self.macro_adx_1h:.1f} (band {SHORT_ADX_MIN:.0f}-{SHORT_ADX_MAX:.0f})")
+        df_1h = getattr(self, "cached_df_1h", None)
+        if df_1h is not None:
+            candles = list(df_1h[["open", "high", "low", "close"]].itertuples(
+                index=False, name=None))[-12:]
+            dash_logger.info("  " + self.render_micro_chart(candles, label="1H"))
 
         # Execution Funnel
         c_sym = f"{C_GREEN}🟢 Rejection Pin/Engulf{C_RESET}" if self.funnel_candle_ok else f"{C_GRAY}⚪ Candle Shape{C_RESET}"
@@ -1924,7 +2176,8 @@ class V14MultiSlotPortfolioEngine:
                 )
             else:
                 dash_logger.info(
-                    f"  ⚪ {C_GRAY}{slot_badge}{C_RESET} -> {C_GRAY}STANDBY LIQUID (Budget: {s.budget_pct*100:.1f}% @ {s.max_lev:.0f}x | TP1 {s.tp1_r}R / TP2 {s.tp2_r}R / BE {s.be_r}R){C_RESET}"
+                    f"  ⚪ {C_GRAY}{slot_badge}{C_RESET} -> {C_GRAY}STANDBY LIQUID "
+                    f"(Budget: {s.budget_pct*100:.1f}% @ {s.max_lev:.0f}x){C_RESET}"
                 )
 
         # STRATEGY POOL PROXIMITY & SPECTRUM
@@ -2797,7 +3050,28 @@ class V14MultiSlotPortfolioEngine:
             self._manage_long_bull(current_price, long_trigger)
 
         # --- DISPATCH TO SOVEREIGN SLOTS ---
-        if not self.macro_pass:
+        # RSI >30 keeps the normal macro rule. Inside 20-30 the shared RSI
+        # policy may replace the macro gate with a 1x probe when the required
+        # short-entry and funnel conditions pass. RSI <=20 blocks outright.
+        profile = short_volume_profile_from_bars(df_1m.iloc[:-1])
+        profile_prev = short_volume_profile_from_bars(df_1m.iloc[:-2])
+        if profile is not None:
+            self.volume_profile_poc_1h = profile["poc"]
+            self.volume_profile_vah_1h = profile["vah"]
+            self.volume_profile_poc_prev_1h = (
+                profile_prev["poc"] if profile_prev is not None else 0.0)
+        short_decision = self.short_entry_decision(current_price)
+        short_entry_ok = short_decision["mode"] != "block"
+        self.volume_probe_active = short_decision["mode"] == "volume_probe"
+        rsi_mode = self.update_rsi_short_policy(
+            float(self.rsi_1h),
+            bool(short_entry_ok),
+            bool(self.funnel_pass_strict),
+            bool(self.funnel_pass_relaxed),
+        )
+        if rsi_mode == "block":
+            return
+        if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
             return
 
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
@@ -2812,13 +3086,16 @@ class V14MultiSlotPortfolioEngine:
         for s in self.slots.values():
             if s.occupied and s.scale_stage == 1 and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]
-                if (s.max_lev > 1.0 and self.funnel_pass_strict
+                if (rsi_mode not in ("probe_down", "probe_up") and not self.volume_probe_active
+                        and s.max_lev > 1.0 and self.funnel_pass_strict
                         and (STAGE2_PROX_MIN <= strat.proximity_pct <= STAGE2_PROX_MAX)):
                     dash_logger.info(f"🚀 [SCALE-IN TRIGGERED: SLOT-{s.slot_no:02d} | {strat.key}] Strict 4-4 confirmed & Proximity +{strat.proximity_pct:.0f}% in [50%, 90%]. Upgrading from 1x Probe to Full {s.max_lev:.0f}x Leverage!")
                     asyncio.create_task(self.scale_in_slot(s.slot_no, current_price, anchor_high))
 
         # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
-        if BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict:
+        if (BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
+                and rsi_mode not in ("probe_down", "probe_up")
+                and not self.volume_probe_active):
             return
         triggers = []
         # Microstructure Round-Number sweeps (self-contained order-book sweeps)
@@ -2921,7 +3198,7 @@ class V14MultiSlotPortfolioEngine:
                     continue
                 if chosen_strat.proximity_pct > 90.0 or chosen_strat.proximity_pct < 0.0:
                     continue
-                if not self.short_entry_filter_ok(current_price):
+                if not short_entry_ok:
                     continue
 
                 if not self.has_free_short_slot():
@@ -2953,7 +3230,10 @@ class V14MultiSlotPortfolioEngine:
                 if target_slot:
                     target_slot.conviction_score = chosen_strat.last_conviction_score
                     dash_logger.info(f"🎯 [CONVICTION DISPATCH] [{chosen_strat_key}] -> {chosen_strat.last_conviction} (score {chosen_strat.last_conviction_score:.1f}) -> [SLOT-{target_slot.slot_no:02d} | {target_slot.conviction} {target_slot.max_lev:.0f}x].")
-                    asyncio.create_task(self.allocate_and_enter(target_slot.slot_no, chosen_strat_key, current_price, anchor_high, is_strict=self.funnel_pass_strict))
+                    asyncio.create_task(self.allocate_and_enter(
+                        target_slot.slot_no, chosen_strat_key, current_price,
+                        anchor_high, is_strict=self.funnel_pass_strict,
+                        volume_probe=self.volume_probe_active))
                     break
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
@@ -2970,7 +3250,8 @@ class V14MultiSlotPortfolioEngine:
             return
         slot.conviction_score = score
         await self.allocate_and_enter(slot.slot_no, strat_key, price, lookback_high,
-                                      is_strict=strict)
+                                      is_strict=strict,
+                                      volume_probe=bool(self.volume_probe_active))
 
     def manage_long_bull_exits(self, price: float) -> None:
         """Intrabar exit check for the fixed-1x long overlay."""
@@ -3310,6 +3591,18 @@ class V14MultiSlotPortfolioEngine:
         if strat.reduced:
             dash_logger.info(f"🛡️  [SCALE-IN BLOCKED: SLOT-{slot.slot_no:02d} | {strat.key}] Strategy in REDUCED 1x probe mode. Scale-in disallowed.")
             return
+        if str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up"):
+            dash_logger.info(
+                f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
+                f"RSI 20-30 probe band ({self.rsi_short_reason}); scale-in stays at 1x."
+            )
+            return
+        if getattr(self, "volume_probe_active", False):
+            dash_logger.info(
+                f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
+                "Volume-profile override is a cautious 1x probe; scale-in stays disabled."
+            )
+            return
 
         # Enforce Rule: "only if it pass strict allow full if not above 90 and not below 50"
         if not self.funnel_pass_strict:
@@ -3389,7 +3682,8 @@ class V14MultiSlotPortfolioEngine:
     async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float,
                                  lookback_high: float, is_strict: bool = False,
                                  consensus_leverage: float = 0.0,
-                                 bypass_entry_filter: bool = False):
+                                 bypass_entry_filter: bool = False,
+                                 volume_probe: bool = False):
         """Leases physical slot to strategy, setting isolated position size by slot's budget & leverage."""
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
@@ -3441,12 +3735,16 @@ class V14MultiSlotPortfolioEngine:
             return
         if now - strat.last_exit_time < 900:
             return
-        if not bypass_entry_filter and not self.short_entry_filter_ok(current_price):
-            dash_logger.info(
-                f"🚫 [{strat_key}] Entry Blocked: price ${current_price:.2f} is within "
-                f"{SHORT_MIN_VWAP_DIST_PCT:.2f}% of 24H VWAP ${self.rolling_vwap_24h:.2f}."
-            )
-            return
+        if not bypass_entry_filter:
+            decision = self.short_entry_decision(current_price)
+            if decision["mode"] == "block":
+                dash_logger.info(
+                    f"🚫 [{strat_key}] Entry Blocked: {decision['reason']} "
+                    f"(price ${current_price:.2f}, 24H VWAP ${self.rolling_vwap_24h:.2f})."
+                )
+                return
+            volume_probe = bool(volume_probe or decision["mode"] == "volume_probe")
+        self.volume_probe_active = bool(volume_probe)
 
         # Dedicated Slot Margin Budget (10.0% fixed per slot)
         allocated_margin = round(self.account_equity * slot.budget_pct, 2)
@@ -3481,13 +3779,23 @@ class V14MultiSlotPortfolioEngine:
         # If strategy is reduced: probe 1x only (never scale in)
         # Strict 4-4: stage 2 (full dedicated leverage)
         # Relaxed: stage 1 (1x probe)
-        oversold_probe = bool(getattr(self, "oversold_probe_only", False))
-        if oversold_probe and consensus_leverage <= 0:
-            # Oversold band (1H RSI 21-30): probe at 1x only; a pullback bounce
+        oversold_probe = str(getattr(self, "rsi_short_mode", "")) in (
+            "probe_down", "probe_up")
+        if oversold_probe or volume_probe:
+            # The 20-30 band is always a 1x probe. A consensus 2x fallback must
+            # not upgrade it, and scale-in stays disabled while the band holds.
+            consensus_leverage = 0.0
+        if volume_probe:
+            effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
+            stage_num = 1
+            stage_name = "Stage 1 (volume-profile continuation probe 1x)"
+        elif oversold_probe:
+            # Oversold band (1H RSI 20-30): probe at 1x only; a pullback bounce
             # is likely, so never commit full tier leverage.
             effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
             stage_num = 1
-            stage_name = "Stage 1 (Oversold Probe 1x)"
+            stage_name = (f"Stage 1 (RSI {self.rsi_short_mode.replace('probe_', '')} "
+                          "probe 1x)")
         elif consensus_leverage > 0:
             effective_lev = min(float(consensus_leverage), slot.max_lev)
             stage_num = 2
@@ -3671,7 +3979,9 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"🚨 [ENTRY TRIGGERED: {stage_name}] >>> [SLOT-{slot.slot_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat_key}] ({strat.name}) <<<")
         dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin @ {effective_margin_lev:.0f}x Market Lev) | Entry: ${current_price:.2f}")
         dash_logger.info(f"   Slot Budget: {budget_share*100:.1f}% (${allocated_margin:,.2f}) | SL: ${sl_price:.2f} (-${safe_sl_dist:.2f})")
-        dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{slot.tp1_r}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
+        display_tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9) if (
+            stage_num == 1 and PROBE_TP1_HALF) else float(slot.tp1_r)
+        dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{display_tp1_r:g}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************")
 
         # Flatten the long only after every strategy and risk check has passed.
@@ -3702,6 +4012,11 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = current_price
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist
+        if stage_num == 1 and PROBE_TP1_HALF:
+            # Probe entries are cautious: take the first half of the
+            # strategy's TP1 distance so BE/trailing arm earlier. TP2 and
+            # the strategy's original TP1 remain unchanged in its metadata.
+            slot.tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9)
         slot.tp1_price = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
         slot.tp2_price = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
         slot.size = target_qty

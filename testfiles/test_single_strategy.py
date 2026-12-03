@@ -47,8 +47,6 @@ def isolation_env(strategy: str, tier: int) -> dict[str, str]:
     return {
         "DISABLED_STRATEGIES": disabled,
         "STRATEGY_TIER_OVERRIDES": f"{strategy}:{tier}",
-        "SLOT_LAYOUT": "10",
-        "CONVICTION_ROUTING": "false",
         "ENABLE_LONG_BULL": "false",
         "LONG_ONLY_1X_SLOT": "false",
         "MAX_TRADE_RISK_PCT": "2.25",
@@ -70,7 +68,6 @@ def replay_command(strategy: str, tier: int, run_id: str) -> list[str]:
         "--cache", str(CACHE),
         "--quiet",
         "--disable-strats", disabled,
-        "--slot-layout", "10",
         "--short-min-vwap-dist-pct", "1.0",
         "--short-adx-min", "22",
         "--short-adx-max", "40",
@@ -231,6 +228,8 @@ def test_isolation_env_contains_exactly_one_strategy() -> None:
     assert env["STRATEGY_TIER_OVERRIDES"] == "PROP_VWAS:3"
     assert env["ENABLE_LONG_BULL"] == "false"
     assert env["LONG_ONLY_1X_SLOT"] == "false"
+    assert "SLOT_LAYOUT" not in env
+    assert "CONVICTION_ROUTING" not in env
     assert "PROP_VWAS:3" in replay_command("PROP_VWAS", 3, "x")
     assert "--no-enable-long-bull" in replay_command("PROP_VWAS", 3, "x")
 

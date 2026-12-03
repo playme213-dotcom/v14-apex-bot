@@ -231,3 +231,222 @@ def test_short_override_aborts_if_long_remains_open() -> None:
         slot_engine.V14MultiSlotPortfolioEngine._release_long_for_short(
             engine, 101.0, "TEST_STRAT", "CONSENSUS"))
     assert not result
+
+
+def _short_policy_engine() -> SimpleNamespace:
+    engine = SimpleNamespace(
+        _prev_rsi_1h=None,
+        _rsi_band="normal",
+        _rsi_probe_direction="",
+        rsi_short_mode="normal",
+        rsi_short_reason="",
+        oversold_probe_only=False,
+        rsi_1h=50.0,
+    )
+    engine.update_rsi_short_policy = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.update_rsi_short_policy, engine)
+    return engine
+
+
+def test_rsi_probe_coming_down_needs_relaxed_short_entry() -> None:
+    engine = _short_policy_engine()
+    assert engine.update_rsi_short_policy(35.0, True, False, False) == "normal"
+    assert engine.update_rsi_short_policy(28.0, True, False, True) == "probe_down"
+    assert engine.oversold_probe_only
+
+
+def test_rsi_probe_coming_up_needs_strict_four_of_four() -> None:
+    engine = _short_policy_engine()
+    assert engine.update_rsi_short_policy(15.0, True, False, False) == "block"
+    assert engine.update_rsi_short_policy(25.0, True, False, True) == "block"
+    assert engine.update_rsi_short_policy(25.0, True, True, True) == "probe_up"
+
+
+def test_rsi_below_twenty_always_blocks_new_shorts() -> None:
+    engine = _short_policy_engine()
+    assert engine.update_rsi_short_policy(19.9, True, True, True) == "block"
+
+
+def test_rsi_probe_direction_stays_latched_inside_band() -> None:
+    engine = _short_policy_engine()
+    assert engine.update_rsi_short_policy(35.0, True, False, False) == "normal"
+    assert engine.update_rsi_short_policy(28.0, True, False, True) == "probe_down"
+    # A bounce inside the band cannot switch to the easier rising rule.
+    assert engine.update_rsi_short_policy(29.0, True, False, True) == "probe_down"
+
+
+def test_rsi_macro_refresh_does_not_latch_transition() -> None:
+    engine = _short_policy_engine()
+    assert engine.update_rsi_short_policy(35.0, True, False, False) == "normal"
+    # Live refreshes macro RSI before signal evaluation. That early call has
+    # stale funnel state and must not consume the 20-30 transition.
+    assert engine.update_rsi_short_policy(
+        28.0, True, False, False, latch=False) == "block"
+    assert engine._rsi_band == "normal"
+    assert engine.update_rsi_short_policy(28.0, True, False, True) == "probe_down"
+
+
+def test_slot_reset_clears_stale_exit_geometry() -> None:
+    slot = slot_engine.PhysicalSlot(
+        slot_no=1, tier=1, max_lev=5.0, budget_pct=0.1,
+        conviction="HIGH", tp1_r=1.0, tp2_r=4.0, be_r=0.9)
+    slot.reset()
+    assert slot.tp1_r == 0.0
+    assert slot.tp2_r == 0.0
+    assert slot.be_r == slot_engine.BE_TRIGGER_R
+
+
+def test_volume_profile_can_override_only_adx_and_forces_probe_mode() -> None:
+    engine = SimpleNamespace(
+        rolling_vwap_24h=100.0,
+        macro_adx_1h=45.0,
+        market_state=4,
+        volume_profile_poc_1h=98.0,
+        volume_profile_vah_1h=101.0,
+        volume_profile_poc_prev_1h=99.0,
+    )
+    engine.short_vwap_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_vwap_filter_ok, engine)
+    engine.short_adx_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_adx_filter_ok, engine)
+    engine.short_state_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_state_filter_ok, engine)
+    engine.short_volume_profile_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_volume_profile_ok, engine)
+    decision = slot_engine.V14MultiSlotPortfolioEngine.short_entry_decision(
+        engine, 97.0)
+    assert decision["mode"] == "volume_probe"
+    # VWAP still blocks even with a bearish profile.
+    assert slot_engine.V14MultiSlotPortfolioEngine.short_entry_decision(
+        engine, 99.5)["mode"] == "block"
+
+
+def test_bearish_profile_requires_price_at_or_below_value_area() -> None:
+    engine = SimpleNamespace(
+        rolling_vwap_24h=100.0,
+        macro_adx_1h=45.0,
+        market_state=4,
+        volume_profile_poc_1h=98.0,
+        volume_profile_vah_1h=101.0,
+        volume_profile_poc_prev_1h=99.0,
+    )
+    engine.short_vwap_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_vwap_filter_ok, engine)
+    engine.short_adx_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_adx_filter_ok, engine)
+    engine.short_state_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_state_filter_ok, engine)
+    engine.short_volume_profile_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_volume_profile_ok, engine)
+    decide = slot_engine.V14MultiSlotPortfolioEngine.short_entry_decision
+    assert decide(engine, 99.5)["mode"] == "block"
+    assert decide(engine, 98.0)["mode"] == "volume_probe"
+    assert decide(engine, 100.1)["mode"] == "block"
+
+
+def test_volume_probe_still_requires_normal_macro_regime() -> None:
+    assert slot_engine.V14MultiSlotPortfolioEngine.short_may_override_long(
+        is_strict=False, consensus_leverage=0.0, funnel_ok=False) is False
+
+
+class _ProbeExchange:
+    def __init__(self):
+        self.orders = []
+
+    async def create_order(self, *args, **kwargs):
+        self.orders.append((args, kwargs))
+        return {"id": "probe-order"}
+
+    def close_long(self, *args, **kwargs):
+        return None
+
+
+def _probe_entry_engine(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    slot = slot_engine.PhysicalSlot(
+        slot_no=1, tier=1, max_lev=5.0, budget_pct=0.1,
+        conviction="HIGH", tp1_r=2.0, tp2_r=4.0)
+    strat = SimpleNamespace(
+        key="PROBE", name="Probe", enabled=True, is_paused=False, in_position=False,
+        last_margin_reject_time=0.0, last_margin_reject_msg="", proximity_pct=80.0,
+        last_exit_time=0.0, last_conviction_score=70.0, conviction="HIGH",
+        tp1_r=2.0, tp2_r=4.0, time_stop_min=360.0, reduced=False,
+    )
+    engine = SimpleNamespace(
+        slots={1: slot}, strategy_pool={"PROBE": strat},
+        account_equity=10000.0, daily_pnl_date="", daily_realized_pnl=0.0,
+        macro_atr_1h=2.0, macro_atr_4h=0.0, macro_atr_1d=0.0,
+        rolling_vwap_24h=100.0, macro_adx_1h=45.0, market_state=4,
+        volume_profile_poc_1h=98.0, volume_profile_vah_1h=101.0,
+        volume_profile_poc_prev_1h=99.0,
+        rsi_short_mode="normal", volume_probe_active=False,
+        base_leverage=5.0, dry_run=True, free_margin=10000.0,
+        max_slot_notional_pct=0.0, max_portfolio_notional_pct=0.0,
+        exchange=_ProbeExchange(), stats_calls=0,
+    )
+    engine.short_entry_decision = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_entry_decision, engine)
+    engine.short_vwap_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_vwap_filter_ok, engine)
+    engine.short_adx_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_adx_filter_ok, engine)
+    engine.short_state_filter_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_state_filter_ok, engine)
+    engine.short_volume_profile_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.short_volume_profile_ok, engine)
+    engine.short_may_override_long = staticmethod(
+        slot_engine.V14MultiSlotPortfolioEngine.short_may_override_long)
+    engine.long_short_conflict = lambda direction: False
+    engine._configure_strategy_slot = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._configure_strategy_slot, engine)
+    engine._configure_consensus_slot = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._configure_consensus_slot, engine)
+    engine.has_free_short_slot = lambda: False
+    engine.tier_rank = lambda _slot: 1
+    engine.tier_target_notional = lambda _tier: 1000.0
+    engine.tier_notional_capacity = lambda _tier: 1000.0
+    engine.tier_stop_risk = lambda _tier: 0.0
+    engine.stage_notional_factor = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine.stage_notional_factor, engine)
+    engine.long_entry_notional = lambda: 0.0
+    engine.portfolio_notional_limit = lambda: 50000.0
+    engine.slot_notional_limit = lambda: 50000.0
+    engine.current_portfolio_notional = lambda _price: 0.0
+    engine.slot_entry_notional = lambda _slot: 0.0
+    engine._conviction_score = lambda *_args, **_kwargs: 70.0
+    engine._release_long_for_short = lambda *_args, **_kwargs: asyncio.sleep(
+        0, result=True)
+    engine.record_notional_peak = lambda *_args, **_kwargs: None
+    engine.arm_slot_exchange_stop = lambda *_args, **_kwargs: asyncio.sleep(0)
+    engine.rearm_exchange_master_stop_loss = lambda *_args, **_kwargs: asyncio.sleep(0)
+    engine.save_statistics = lambda: setattr(
+        engine, "stats_calls", engine.stats_calls + 1)
+    monkeypatch.setattr(slot_engine, "PROBE_TP1_HALF", True)
+    return engine
+
+
+def test_volume_probe_entry_is_one_x_and_halves_probe_tp1(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _probe_entry_engine(monkeypatch)
+    asyncio.run(slot_engine.V14MultiSlotPortfolioEngine.allocate_and_enter(
+        engine, 1, "PROBE", 97.0, 98.0, is_strict=True,
+        volume_probe=True))
+    slot = engine.slots[1]
+    assert slot.occupied
+    assert slot.scale_stage == 1
+    assert slot.tp1_r == pytest.approx(1.0)
+    assert slot.tp2_r == pytest.approx(4.0)
+    assert slot.size > 0
+    # 1x investor exposure, not the slot's 5x tier.
+    assert not engine.exchange.orders
+
+
+def test_full_entry_keeps_strategy_tp1(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _probe_entry_engine(monkeypatch)
+    engine.macro_adx_1h = 25.0
+    asyncio.run(slot_engine.V14MultiSlotPortfolioEngine.allocate_and_enter(
+        engine, 1, "PROBE", 97.0, 98.0, is_strict=True))
+    slot = engine.slots[1]
+    assert slot.occupied
+    assert slot.scale_stage == 2
+    assert slot.tp1_r == pytest.approx(2.0)
+    assert slot.tp2_r == pytest.approx(4.0)

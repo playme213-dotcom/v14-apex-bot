@@ -19,6 +19,9 @@ except ImportError:  # pragma: no cover
     from .replay_market import SynchronizedMarket, TF_SECONDS
 
 MARKET_STATES = ("RANGE", "BULL_TRANSITION", "BEAR_TRANSITION", "BULL_TREND", "BEAR_TREND")
+# Bump this whenever a cached column's alignment or formula changes. Replay
+# entry points reject older files instead of silently mixing cache schemas.
+CACHE_SCHEMA = 2
 
 
 @dataclass
@@ -520,6 +523,22 @@ def build_feature_cache(df: pd.DataFrame) -> dict:
     out = _macro_state(df, market=market)
 
     out["open"], out["high"], out["low"], out["close"], out["volume"] = o, h, l, c, v
+    # ---- causal 1H volume-profile proxy (POC / VAH) ----
+    # Match the engine's helper: 60-bar typical-price VWAP is the POC centroid,
+    # VAH = POC + 1.04 * volume-weighted std. At the close of bar ``i`` that
+    # bar is completed, so the profile includes bar ``i`` exactly as live's
+    # ``df_1m.iloc[:-1]`` does when the fetch also contains a forming bar.
+    tp1h = (h + l + c) / 3.0
+    sum_v_1h = pd.Series(v).rolling(60, min_periods=2).sum()
+    sum_tpv_1h = pd.Series(tp1h * v).rolling(60, min_periods=2).sum()
+    sum_tp2v_1h = pd.Series((tp1h ** 2) * v).rolling(60, min_periods=2).sum()
+    poc_1h = sum_tpv_1h / (sum_v_1h + 1e-9)
+    var_1h = sum_tp2v_1h / (sum_v_1h + 1e-9) - poc_1h ** 2
+    out["volume_profile_poc"] = poc_1h.to_numpy(float)
+    out["volume_profile_vah"] = (
+        poc_1h + 1.04 * np.sqrt(np.maximum(var_1h, 0.0))).to_numpy(float)
+    out["volume_profile_poc_prev"] = poc_1h.shift(1).to_numpy(float)
+    out["cache_schema"] = np.full(n, CACHE_SCHEMA, dtype=np.int16)
     out["lookback_high"] = pd.Series(h).rolling(60).max().shift(1).to_numpy(float)
     out["vol_ma20"] = pd.Series(v).rolling(20).mean().shift(1).to_numpy(float)
     body = np.abs(c - o); rng = h - l
