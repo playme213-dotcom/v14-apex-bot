@@ -70,3 +70,22 @@ def test_dashboard_events_do_not_print_outside_the_frame(
     record.dashboard = True
     assert stream.filter(record)
     assert engine
+
+
+def test_panel_layout_keeps_borders_and_footer_on_narrow_terminal(
+        caplog, monkeypatch, tmp_path) -> None:
+    frame = _frame(caplog, monkeypatch, tmp_path, 90, 30)
+    plain = _plain(frame)
+    assert "┌" in plain and "┐" in plain
+    assert "└" in plain and "┘" in plain
+    assert plain.splitlines()[-1].strip().startswith("[1-0]")
+    assert len(frame.splitlines()) <= 29
+
+
+def test_panel_layout_has_no_cut_box_in_short_terminal(
+        caplog, monkeypatch, tmp_path) -> None:
+    frame = _plain(_frame(caplog, monkeypatch, tmp_path, 120, 24))
+    assert len(frame.splitlines()) <= 23
+    assert all(line.count("┌") == line.count("┐") for line in frame.splitlines())
+    assert sum(line.count("┌") for line in frame.splitlines()) == sum(
+        line.count("└") for line in frame.splitlines())

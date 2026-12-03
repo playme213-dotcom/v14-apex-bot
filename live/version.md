@@ -4,6 +4,22 @@ This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
 
+## v14.9.10 - 2026-12-04
+
+- `connect.sh` option `5` now kills and recreates the `v14bot` tmux session
+  after deploying. It no longer attaches to an old process that still has the
+  previous engine loaded.
+- `live/start.py` compares the remote updater's embedded `FILES` manifest with
+  local hashes every 60 seconds. A matching `VERSION` alone no longer hides a
+  stale or partially copied engine; drift is repaired through the one-shot
+  updater and the bot is restarted.
+- Dashboard is now a panelized TUI: bordered MARKET, CAPITAL, GATES,
+  EXECUTION, SLOT LEDGER, STRATEGY DESK, and EVENT STREAM panels. Complete
+  panels are added only when they fit, so boxes are never cut off and the
+  terminal stays fixed-screen.
+- Version `v14.9.10` confirms the dashboard header comes from the loaded
+  `for_improvement/slot_engine.py` engine, not only the root `VERSION` file.
+
 ## v14.9.9 - 2026-12-04
 
 - `live/start.py` is the first and only persistent process. It supervises the

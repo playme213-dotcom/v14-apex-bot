@@ -135,6 +135,36 @@ def test_start_py_uses_a_temporary_one_shot_updater() -> None:
     assert "fetch_remote_updater" in text
 
 
+def test_start_py_reads_remote_manifest_and_detects_drift() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "live_start_manifest_test", ROOT / "live" / "start.py")
+    start = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(start)
+    source = ('VERSION = "v99.0.0"\n'
+              'FILES: dict[str, str] = {"a.txt": "abc", '
+              '"../escape.txt": "bad"}\n')
+    manifest = start.embedded_manifest(source)
+    assert manifest == {"a.txt": "abc"}
+    original = start.ROOT_DIR
+    start.ROOT_DIR = ROOT
+    try:
+        assert "for_improvement/slot_engine.py" not in start.drifted_files(
+            {name: updater.FILES[name]
+             for name in ("for_improvement/slot_engine.py",)})
+        assert start.drifted_files({"for_improvement/slot_engine.py": "0"})
+    finally:
+        start.ROOT_DIR = original
+
+
+def test_connect_launcher_restarts_instead_of_reattaching() -> None:
+    text = (ROOT / "connect.sh").read_text(encoding="utf-8")
+    assert "tmux new -A -s v14bot" not in text
+    assert "restart_remote_bot" in text
+    assert "tmux kill-session -t v14bot" in text
+
+
 def test_one_shot_runner_is_deleted_even_when_patching(tmp_path: Path) -> None:
     import importlib.util
 

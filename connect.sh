@@ -160,6 +160,22 @@ auto_fetch_latest_bot() {
     echo "=========================================================================="
 }
 
+restart_remote_bot() {
+    echo "   🔄 Restarting the live process so it loads the deployed engine..."
+    ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'
+        tmux kill-session -t v14bot 2>/dev/null || true
+        sleep 1
+        tmux new-session -d -s v14bot 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        sleep 2
+        if tmux has-session -t v14bot 2>/dev/null; then
+            echo "   ✅ v14bot restarted."
+        else
+            echo "   ❌ v14bot failed to start; check /root/v14-bot/logs/start.log"
+            exit 1
+        fi
+RESTART_BOT
+}
+
 REMOTE_VER=$(get_remote_version)
 
 echo "=========================================================================="
@@ -284,9 +300,10 @@ REMOTE_SETUP
     5)
         # Always auto-fetch and deploy the latest bot code before launching
         auto_fetch_latest_bot
+        restart_remote_bot
         
-        echo "Launching bot supervisor & auto-updater in tmux session on $SERVER..."
-        ssh -t -i "$KEY_PATH" "$SERVER" "tmux new -A -s v14bot '/root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'"
+        echo "Attaching to restarted tmux session on $SERVER (Ctrl+b d to detach)..."
+        ssh -t -i "$KEY_PATH" "$SERVER" "tmux attach -t v14bot"
         ;;
     6)
         echo "Attaching to running bot tmux session on $SERVER..."
@@ -333,13 +350,7 @@ REMOTE_SETUP
         deploy_local_files
         
         echo "3) Restarting bot inside tmux session 'v14bot'..."
-        ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'
-            tmux kill-session -t v14bot 2>/dev/null || true
-            sleep 1
-            tmux new-session -d -s v14bot 'cd /root/v14-bot && /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
-            sleep 2
-            echo "Restarted v14bot tmux session!"
-RESTART_BOT
+        restart_remote_bot
         echo ""
         echo "🎉 Engine Successfully Deployed & Running Version: $(get_remote_version)!"
         echo "Run option [6] in connect.sh to view your live dashboard."

@@ -8,6 +8,7 @@ the temporary runner, and restarts the bot.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import re
@@ -76,6 +77,45 @@ def fetch_remote_updater() -> tuple[str, str]:
     if not match:
         raise ValueError("remote updater.py has no VERSION constant")
     return match.group(1).strip(), text
+
+
+def embedded_manifest(source: str) -> dict[str, str]:
+    """Read the remote updater's FILES map without executing it."""
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target = node.target.id
+            value = node.value
+        elif isinstance(node, ast.Assign):
+            names = [item.id for item in node.targets
+                     if isinstance(item, ast.Name)]
+            if "FILES" not in names:
+                continue
+            target = "FILES"
+            value = node.value
+        else:
+            continue
+        if target != "FILES" or value is None:
+            continue
+        files = ast.literal_eval(value)
+        if not isinstance(files, dict):
+            raise ValueError("remote updater FILES is not a dict")
+        manifest = {}
+        for name, digest in files.items():
+            if not isinstance(name, str) or not isinstance(digest, str):
+                raise ValueError("remote updater FILES has invalid entries")
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                continue
+            manifest[name] = digest
+        return manifest
+    raise ValueError("remote updater.py has no FILES manifest")
+
+
+def drifted_files(manifest: dict[str, str]) -> list[str]:
+    """Return deployable files that no longer match the remote release."""
+    return sorted(name for name, digest in manifest.items()
+                  if file_hash(ROOT_DIR / name) != digest)
 
 
 def stop_bot(process: subprocess.Popen | None, timeout: int = 25) -> None:
@@ -157,10 +197,26 @@ def main() -> int:
         except Exception as exc:
             log(f"Version check unavailable: {exc}")
             continue
-        if parse_version(remote_version) <= parse_version(local_version()):
-            continue
+        try:
+            manifest = embedded_manifest(source)
+        except Exception as exc:
+            log(f"Remote manifest unavailable: {exc}; using version check")
+            if parse_version(remote_version) <= parse_version(local_version()):
+                continue
+            drift: list[str] = []
+        else:
+            drift = drifted_files(manifest)
+            if (parse_version(remote_version) <= parse_version(local_version())
+                    and not drift):
+                continue
 
-        log(f"New release {remote_version} > {local_version()}; applying patch")
+        if drift:
+            preview = ", ".join(drift[:4])
+            if len(drift) > 4:
+                preview += f", +{len(drift) - 4} more"
+            log(f"Local release drift in {len(drift)} file(s): {preview}")
+        else:
+            log(f"New release {remote_version} > {local_version()}; applying patch")
         stop_bot(process)
         process = None
         start_hash = file_hash(Path(__file__))

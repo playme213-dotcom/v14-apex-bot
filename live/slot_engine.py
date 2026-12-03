@@ -704,6 +704,65 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             index += 1
         return "".join(out) + ENGINE.C_RESET
 
+    @staticmethod
+    def _visible_len(text: str) -> int:
+        """Return printable terminal cells, ignoring ANSI control sequences."""
+        plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", str(text))
+        try:
+            from wcwidth import wcswidth
+            value = wcswidth(plain)
+            return max(0, value)
+        except ImportError:
+            return len(plain)
+
+    @classmethod
+    def _pad_dashboard_line(cls, text: str, width: int) -> str:
+        """Right-pad a colored line to an exact visible cell width."""
+        return str(text) + " " * max(0, width - cls._visible_len(text))
+
+    @classmethod
+    def _panel(cls, title: str, body: list[str], width: int,
+               border: str = "", title_color: str = "",
+               reset: str = "", minimum_body_rows: int = 0) -> list[str]:
+        """Draw a bordered panel with clipped, padded body rows."""
+        inner = max(4, width - 4)
+        body_rows = [cls._fit_dashboard_line(line, inner) for line in body]
+        if not body_rows:
+            body_rows = [""]
+        while len(body_rows) < minimum_body_rows:
+            body_rows.append("")
+        top = f"{border}┌─{title_color}{title}{reset}{border} " + "─" * max(
+            0, width - cls._visible_len(title) - 4) + "┐" + reset
+        rows = [top]
+        for line in body_rows:
+            rows.append(f"{border}│{reset} " + cls._pad_dashboard_line(
+                line, inner) + f" {border}│{reset}")
+        rows.append(f"{border}└" + "─" * (width - 2) + "┘" + reset)
+        return [cls._fit_dashboard_line(row, width) for row in rows]
+
+    @classmethod
+    def _two_panels(cls, left: list[str], right: list[str], width: int,
+                    gutter: int = 1) -> list[str]:
+        """Place two panels side by side, padding the shorter one with blanks."""
+        left_width = (width - gutter) // 2
+        right_width = width - gutter - left_width
+        left = cls._resize_panel(left, left_width)
+        right = cls._resize_panel(right, right_width)
+        rows = []
+        for index in range(max(len(left), len(right))):
+            left_row = left[index] if index < len(left) else " " * left_width
+            right_row = right[index] if index < len(right) else " " * right_width
+            rows.append(cls._pad_dashboard_line(left_row, left_width) + " " * gutter + right_row)
+        return [cls._fit_dashboard_line(row, width) for row in rows]
+
+    @classmethod
+    def _resize_panel(cls, rows: list[str], width: int) -> list[str]:
+        resized = []
+        for row in rows:
+            text = cls._fit_dashboard_line(row, width)
+            resized.append(cls._pad_dashboard_line(text, width))
+        return resized
+
     def render_compact_dashboard(self) -> None:
         """Render a fixed-screen TUI that never relies on terminal scrollback."""
         now = ENGINE.time.time()
@@ -788,33 +847,33 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         header = (
             f"{bold}{cyan}V14 {self.engine_version}{reset}{update_notice} | "
             f"{ENGINE.time.strftime('%H:%M:%S')} | {self.market} | "
-            f"{'DRY' if self.dry_run else 'LIVE'} | {self.file_date_str}")
-        market = (
-            f"PX {bold}${self.current_price:,.2f}{reset} | "
-            f"VWAP ${self.rolling_vwap_24h:,.2f} ({vwap_diff:+.2f}%) | "
-            f"1H ATR ${self.macro_atr_1h:,.2f} | ADX {self.macro_adx_1h:.1f}")
-        gates = (
-            f"MACRO {macro} | ENTRY {gate} | FUNNEL {funnel} | "
-            f"RSI {getattr(self, 'rsi_1h', 50.0):.1f} "
-            f"{getattr(self, 'rsi_short_reason', '') or 'normal'}")
-        capital = (
-            f"CAP {bold}${self.account_equity:,.2f}{reset}{start_cap} | "
-            f"REAL {realized_col}${self.total_realized_pnl:+,.2f} "
-            f"({realized_pct:+.2f}%){reset} | DAY {daily_col}${self.daily_realized_pnl:+,.2f}{reset} | "
+            f"{'DRY RUN' if self.dry_run else 'LIVE'} | {self.file_date_str}")
+        market_lines = [
+            f"PX {bold}${self.current_price:,.2f}{reset}  VWAP ${self.rolling_vwap_24h:,.2f} ({vwap_diff:+.2f}%)",
+            f"1H ATR ${self.macro_atr_1h:,.2f} | ADX {self.macro_adx_1h:.1f} | RSI {getattr(self, 'rsi_1h', 50.0):.1f}",
+        ]
+        capital_lines = [
+            f"EQUITY {bold}${self.account_equity:,.2f}{reset}{start_cap}",
+            f"REAL {realized_col}${self.total_realized_pnl:+,.2f} ({realized_pct:+.2f}%){reset} | "
+            f"DAY {daily_col}${self.daily_realized_pnl:+,.2f}{reset}",
             f"UPnL {upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset} | WR {bot_wr:.1f}% "
-            f"({self.total_win_trades}/{self.total_closed_trades})")
-        exposure = (
+            f"({self.total_win_trades}/{self.total_closed_trades})",
             f"RISK {yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}% | "
+            f"NOTIONAL {notional_col}${total_notional:,.2f}{reset} ({notional_util:.0f}% cap)",
+        ]
+        gate_lines = [
+            f"MACRO {macro} | ENTRY {gate}",
+            f"FUNNEL {funnel} | RSI {getattr(self, 'rsi_1h', 50.0):.1f} "
+            f"{getattr(self, 'rsi_short_reason', '') or 'normal'}",
             f"SLOTS {bold}{len(occupied_slots)}/{len(self.slots)}{reset} | "
-            f"GROSS {total_contracts:.2f} SOL | NOTIONAL {notional_col}${total_notional:,.2f}{reset} "
-            f"({notional_util:.0f}% cap) | MARGIN ${total_margin:,.2f} | FREE ${self.free_margin:,.2f}")
+            f"GROSS {total_contracts:.2f} SOL | MARGIN ${total_margin:,.2f} | FREE ${self.free_margin:,.2f}",
+        ]
         df_1h = getattr(self, "cached_df_1h", None)
         chart = (self.render_micro_chart(
             list(df_1h[["open", "high", "low", "close"]].itertuples(
                 index=False, name=None))[-12:], label="1H")
                  if df_1h is not None else "1H: waiting for candles")
-
-        core = [header, market, gates, capital, exposure, chart]
+        market_lines.append(chart)
 
         slot_lines = []
         for slot_no in sorted(self.slots):
@@ -856,7 +915,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         if size.lines < 34 and width >= 100:
             paired = []
-            half = max(38, (width - 3) // 2)
+            half = max(38, (width - 5) // 2)
             for index in range(0, len(slot_lines), 2):
                 left = self._visible_pad(slot_lines[index], half)
                 right = slot_lines[index + 1] if index + 1 < len(slot_lines) else ""
@@ -895,52 +954,77 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 item['strat'] for item in self.waiting_queue))
         disabled_count = len(self.strategy_pool) - len(active_pool)
         strategy_header = (
-            f"{bold}{blue}STRATEGIES {len(active_pool)} ON / {len(self.strategy_pool)}"
-            f"{reset}" + (f" | {disabled_count} off" if disabled_count else ""))
+            f"STRATEGIES {len(active_pool)} ON / {len(self.strategy_pool)}"
+            + (f" | {disabled_count} off" if disabled_count else ""))
         recent_events = list(getattr(C, "dash_events", ()).events)
-        event_header = f"{bold}{blue}RECENT EVENTS{reset}"
         footer = (
-            f"{gray}[1-9,0] close slot  [-] long  [B/X] broker x2  "
-            f"[R] clear stats x2  [G] strategies{reset}")
+            f"{gray}[1-0] close slot | [-] long | [B/X] broker x2 | "
+            f"[R] reset x2 | [G] strategies{reset}")
 
-        fixed_rows = len(core) + 1 + len(slot_lines) + 1
-        room = max_rows - fixed_rows
-        show_events = room >= 4
-        show_strategies = room >= 2
-        if show_events and show_strategies:
-            strategy_room = max(1, int((room - 2) * 0.62))
-            event_room = max(1, room - 2 - strategy_room)
-        elif show_strategies:
-            strategy_room, event_room = room - 1, 0
-        elif show_events:
-            strategy_room, event_room = 0, room - 1
+        border = f"{C.C_BLUE}"
+        ledger_body = slot_lines or [f"{gray}no physical slots registered{reset}"]
+        body_limit = max(1, max_rows - 1)
+
+        def add_block(block: list[str]) -> bool:
+            """Append a complete panel only when it fits above the footer."""
+            if len(lines) + len(block) > body_limit:
+                return False
+            lines.extend(block)
+            return True
+
+        # A masthead plus two data rows keeps the most useful numbers on screen
+        # even in a very short terminal. Panels collapse from the bottom up.
+        lines = [self._fit_dashboard_line(header, width)]
+        if width >= 110:
+            add_block(self._two_panels(
+                self._panel("MARKET", market_lines, (width - 1) // 2,
+                            border=border, title_color=f"{bold}{cyan}", reset=reset),
+                self._panel("CAPITAL", capital_lines, width - 1 - (width - 1) // 2,
+                            border=border, title_color=f"{bold}{cyan}", reset=reset),
+                width))
+            add_block(self._two_panels(
+                self._panel("GATES", gate_lines, (width - 1) // 2,
+                            border=border, title_color=f"{bold}{cyan}", reset=reset),
+                self._panel("EXECUTION", [
+                    f"LONG {'ACTIVE' if self.long_bull_active else 'STANDBY'} | "
+                    f"OPEN {len(occupied_slots)} | WAITING {len(self.waiting_queue)}",
+                    f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
+                ], width - 1 - (width - 1) // 2,
+                    border=border, title_color=f"{bold}{cyan}", reset=reset),
+                width))
         else:
-            strategy_room = event_room = 0
-        strategy_room = min(strategy_room, len(strategy_lines))
-        event_room = min(event_room, len(recent_events))
+            add_block(self._panel("MARKET", market_lines + capital_lines, width,
+                                  border=border, title_color=f"{bold}{cyan}", reset=reset))
+            add_block(self._panel("GATES", gate_lines, width,
+                                  border=border, title_color=f"{bold}{cyan}", reset=reset))
+        add_block(self._panel("SLOT LEDGER", ledger_body, width,
+                              border=border, title_color=f"{bold}{cyan}", reset=reset))
 
-        # The footer is always the last visible row. Build optional sections
-        # inside the space left above it; never append past the viewport.
-        lines = list(core[:max_rows - 1])
-        lines.append(f"{bold}{cyan}SLOTS{reset}")
-        lines.extend(slot_lines[:max(0, max_rows - 1 - len(lines))])
+        room = body_limit - len(lines)
+        strategy_room = min(len(strategy_lines), max(0, room - 2))
+        event_room = min(len(recent_events), max(0, room - 2))
+        show_strategies = strategy_room > 0
+        show_events = event_room > 0
         if show_strategies and strategy_room > 0:
-            if len(lines) < max_rows - 1:
-                lines.append(strategy_header)
-            room_left = max(0, max_rows - 1 - len(lines))
-            lines.extend(strategy_lines[:min(strategy_room, room_left)])
+            strategy_body = [strategy_header] + strategy_lines[:strategy_room - 1]
             hidden = len(strategy_lines) - strategy_room
-            if hidden > 0 and len(lines) < max_rows - 1:
-                lines.append(f"{gray}+{hidden} more strategies{reset}")
+            if hidden > 0:
+                strategy_body.append(f"{gray}+{hidden} more strategies{reset}")
+            if not add_block(self._panel("STRATEGY DESK", strategy_body, width,
+                                         border=border, title_color=f"{bold}{cyan}", reset=reset)):
+                strategy_body = [strategy_header]
+                add_block(self._panel("STRATEGY DESK", strategy_body, width,
+                                      border=border, title_color=f"{bold}{cyan}", reset=reset))
         if show_events and event_room > 0:
-            if len(lines) < max_rows - 1:
-                lines.append(event_header)
-            room_left = max(0, max_rows - 1 - len(lines))
-            lines.extend(recent_events[-event_room:][-room_left:])
-        room_left = max(0, max_rows - 1 - len(lines))
-        lines.extend(waiting[:room_left])
-        lines.append(footer)
-        lines = lines[:max_rows - 1] + [footer] if len(lines) >= max_rows else lines
+            add_block(self._panel("EVENT STREAM", recent_events[-event_room:], width,
+                                  border=border, title_color=f"{bold}{cyan}", reset=reset))
+        for notice in waiting:
+            if len(lines) < body_limit:
+                lines.append(self._fit_dashboard_line(notice, width))
+        lines = lines[:body_limit]
+        footer_line = self._fit_dashboard_line(footer, width)
+        lines.extend("" for _ in range(max(0, body_limit - len(lines))))
+        lines.append(footer_line)
         lines = [self._fit_dashboard_line(line, width) for line in lines]
         C.dash_logger.info("\033[2J\033[H" + "\n".join(lines),
                            extra={"dashboard": True})
