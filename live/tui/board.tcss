@@ -19,6 +19,33 @@ Footer {
     padding: 0 1;
     overflow: hidden;
 }
+#grid-view, #compact-view {
+    width: 1fr;
+    height: 1fr;
+}
+#top, #mid, #ledger {
+    layout: horizontal;
+    width: 1fr;
+}
+#top { height: 9; min-height: 9; max-height: 9; }
+#mid { height: 6; min-height: 6; max-height: 6; }
+#ledger { height: 11; min-height: 11; max-height: 11; }
+#market { width: 1.1fr; }
+#capital { width: 1fr; }
+#gates { width: 1.35fr; }
+#status { width: 1fr; }
+#chart { width: 1.7fr; }
+#slots { width: 1fr; }
+#strategies, #strategies-compact {
+    height: 1fr;
+    min-height: 5;
+    width: 1fr;
+}
+#events {
+    height: 7;
+    min-height: 5;
+    width: 1fr;
+}
 #overview {
     height: 9;
     min-height: 9;
@@ -36,12 +63,7 @@ Footer {
     border-right: solid #1d3a4d;
     overflow: hidden;
 }
-#status-text { border-right: none; }
-#strategies {
-    height: 1fr;
-    min-height: 12;
-    width: 1fr;
-}
+#overview-status-text { border-right: none; }
 #details {
     height: 5;
     width: 1fr;
@@ -61,14 +83,8 @@ Footer {
     border-title-style: bold;
     padding: 0 1;
     height: 100%;
-    min-width: 18;
+    min-width: 10;
     overflow: hidden;
-}
-.body {
-    height: 1fr;
-    width: 1fr;
-    overflow: auto auto;
-    scrollbar-size: 1 1;
 }
 .waiting { color: #e2b34b; }
 .good { color: #54d18c; }
@@ -83,15 +99,27 @@ Footer {
     color: #738794;
     background: #0b0f14;
 }
-#slot-table {
+#view-toggle {
+    height: 1;
+    width: 1fr;
+    align: right middle;
+}
+#view-toggle Button {
+    height: 1;
+    min-width: 7;
+    border: none;
+    background: #101821;
+    color: #8fd7ff;
+}
+#slot-table, #slot-table-compact {
     height: 1fr;
-    max-height: 11;
+    max-height: 9;
     min-height: 6;
     width: 1fr;
 }
-#strategy-table {
+#strategy-table, #strategy-table-compact {
     height: 1fr;
-    min-height: 6;
+    min-height: 3;
     width: 1fr;
 }
 DataTable {
@@ -109,15 +137,22 @@ DataTable > .datatable--cursor {
     background: #1d3a4d;
 }
 
+Screen.view-grid #compact-view { display: none; }
+Screen.view-compact #grid-view { display: none; }
+
 Screen.compact #overview {
     height: 4;
     min-height: 4;
     max-height: 4;
 }
-Screen.compact #strategies {
-    height: 7;
-    min-height: 7;
-    max-height: 7;
+Screen.compact #overview-cols {
+    height: 2;
+    min-height: 2;
+    max-height: 2;
+}
+Screen.compact #strategies-compact {
+    height: 1fr;
+    min-height: 4;
 }
 Screen.compact #details {
     height: 12;
@@ -129,17 +164,17 @@ Screen.compact #details ContentTabs {
     min-height: 1;
     max-height: 1;
 }
-Screen.compact #details .tabs-list-bar {
-    height: 1;
-}
-Screen.compact #overview-cols {
-    height: 2;
-    min-height: 2;
-    max-height: 2;
-}
-Screen.compact #slot-table {
-    min-height: 1;
-}
-Screen.compact .panel {
-    padding: 0 1;
-}
+Screen.compact #details .tabs-list-bar { height: 1; }
+Screen.compact .panel { padding: 0; }
+Screen.compact #strategy-table-compact { min-height: 1; }
+
+Screen.view-grid #top { height: 5; min-height: 5; max-height: 5; }
+Screen.view-grid #mid { height: 4; min-height: 4; max-height: 4; }
+Screen.view-grid #ledger { height: 10; min-height: 10; max-height: 10; }
+Screen.view-grid #events { height: 4; min-height: 3; }
+Screen.view-grid .panel { padding: 0; }
+Screen.compact.view-grid #top { height: 4; min-height: 4; max-height: 4; }
+Screen.compact.view-grid #mid { height: 3; min-height: 3; max-height: 3; }
+Screen.compact.view-grid #ledger { height: 9; min-height: 9; max-height: 9; }
+Screen.compact.view-grid #strategies { min-height: 6; }
+Screen.compact.view-grid #events { height: 3; min-height: 0; }

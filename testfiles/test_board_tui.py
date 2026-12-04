@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
 textual = pytest.importorskip("textual")
 
-from live.tui.app import Board, _markup  # noqa: E402
+from live.tui.app import Board, ModeScreen, _markup  # noqa: E402
 
 
 SAMPLE = {
@@ -73,10 +73,10 @@ def test_board_renders_all_rows_on_short_terminal() -> None:
     async def run():
         app, pilot, context = await _mounted((120, 24))
         try:
-            assert app.query_one("#slot-table").row_count == 8
-            assert app.query_one("#strategy-table").row_count == 1
-            assert app.query_one("#strategies").size.height >= 8
-            assert app.query_one("#overview").size.height <= 12
+            assert app._resolved_layout() == "compact"
+            assert app.query_one("#slot-table-compact").row_count == 8
+            assert app.query_one("#strategy-table-compact").row_count == 1
+            assert app.query_one("#compact-view").size.height > 0
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
@@ -99,12 +99,12 @@ def test_strategy_desk_is_always_visible_and_uses_aligned_columns() -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
         try:
-            desk = app.query_one("#strategies")
-            assert desk.size.height > 12
-            assert app.query_one("#strategies").border_title == "◉ STRATEGY DESK"
-            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            desk = app.query_one("#strategies-compact")
+            assert desk.size.height > 4
+            assert desk.border_title == "◉ STRATEGY DESK"
+            table = app.query_one("#strategy-table-compact", textual.widgets.DataTable)
             assert table.get_column_index("KEY") < table.get_column_index("WR")
-            assert table.get_column_index("WR") < table.get_column_index("NOTE")
+            assert table.get_column_index("WR") < table.get_column_index("PROX")
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
@@ -133,16 +133,64 @@ def test_compact_board_fits_80x24_and_keeps_columns_aligned() -> None:
         try:
             assert app.compact
             assert app.query_one("#overview").size.height <= 8
-            assert app.query_one("#strategies").size.height >= 4
-            assert app.query_one("#slot-table").row_count == 8
-            assert app.query_one("#slot-table").virtual_size.width <= 74
-            assert app.query_one("#slot-table").size.height >= 8
+            assert app.query_one("#strategies-compact").size.height >= 4
+            slot_table = app.query_one("#slot-table-compact")
+            assert slot_table.row_count == 8
+            assert slot_table.virtual_size.width <= 74
+            assert slot_table.size.height >= 8
+            assert slot_table.cell_padding == 0
             assert not app.query_one("Header").display
-            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            assert app._resolved_layout() == "compact"
+            table = app.query_one("#strategy-table-compact", textual.widgets.DataTable)
             row = table.get_row_at(0)
             assert len(row[0]) == 3
             assert len(row[1]) == 18
             assert row[0] == " ON"
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_shortcuts_switch_between_cell_and_consolidated_views() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            assert app._resolved_layout() == "compact"
+            assert app.query_one("#compact-view").display
+            assert not app.query_one("#grid-view").display
+            await pilot.press("g")
+            await pilot.pause()
+            assert app._resolved_layout() == "grid"
+            assert app.query_one("#grid-view").display
+            assert not app.query_one("#compact-view").display
+            await pilot.press("c")
+            await pilot.pause()
+            assert app._resolved_layout() == "compact"
+            assert app.query_one("#compact-view").display
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_live_and_dry_shortcuts_open_guarded_mode_flow() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        screens: list[ModeScreen] = []
+        try:
+            def capture(screen, callback=None):
+                screens.append(screen)
+
+            app.push_screen = capture
+            app.last_snapshot = {**SAMPLE, "dry_run": True}
+            app.action_set_live()
+            assert screens[-1].target == "live"
+            screens.clear()
+            app.action_set_dry()
+            assert not screens
+            app.last_snapshot = {**SAMPLE, "dry_run": False}
+            app.action_set_dry()
+            assert screens[-1].target == "dry"
+            assert app.last_snapshot["dry_run"] is False
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

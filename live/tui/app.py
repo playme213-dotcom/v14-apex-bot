@@ -11,7 +11,7 @@ from rich.markup import escape
 from textual import events
 from textual.app import App, ComposeResult
 from textual.coordinate import Coordinate
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Static,
                              TabbedContent, TabPane)
@@ -120,16 +120,19 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
 
     BINDINGS = [("escape", "cancel", "Cancel")]
 
-    def __init__(self, current_mode: str) -> None:
+    def __init__(self, current_mode: str, target: str = "") -> None:
         super().__init__()
         self.current_mode = current_mode
+        self.target = target
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="mode-dialog"):
             yield Static("RUN MODE", id="mode-title")
+            prompt = (f"Confirm switch to {self.target.upper()}. "
+                      if self.target else "")
             yield Static(
-                f"Current: {self.current_mode}. Switching is refused while a "
-                "position is open. LIVE requires valid Gate credentials.",
+                f"Current: {self.current_mode}. {prompt}Switching is refused "
+                "while a position is open. LIVE requires valid Gate credentials.",
                 id="mode-copy", markup=False)
             yield Input(placeholder="Gate API key (blank = use saved .env)",
                         id="api-key")
@@ -162,8 +165,8 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
 
 
 class Panel(VerticalScroll):
-    def __init__(self, title: str, *, id: str) -> None:
-        super().__init__(id=id, classes="panel")
+    def __init__(self, title: str, *, id: str, classes: str = "") -> None:
+        super().__init__(id=id, classes=f"panel {classes}".strip())
         self.border_title = title
 
 
@@ -196,6 +199,11 @@ class Board(App):
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
+        ("g", "show_grid", "Consolidated"),
+        ("c", "show_cell", "Cell"),
+        ("v", "toggle_layout", "View"),
+        ("L", "set_live", "Live"),
+        ("D", "set_dry", "Dry"),
         ("m", "run_mode", "Live/Dry"),
         ("t", "toggle_strategy", "Toggle strategy"),
         ("x", "close_broker", "Close all"),
@@ -216,27 +224,46 @@ class Board(App):
         self.last_snapshot: dict[str, Any] = {}
         self.last_error = "connecting to engine"
         self.compact = False
+        self.layout_mode = "compact"
+        self.narrow = False
         self.strategy_sort = "default"
         self.strategy_sort_reverse = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with VerticalScroll(id="board"):
-            with Panel("◈ SYSTEM OVERVIEW", id="overview"):
-                with Horizontal(id="overview-cols"):
-                    yield Static("", id="market-text", classes="summary-cell")
-                    yield Static("", id="capital-text", classes="summary-cell")
-                    yield Static("", id="status-text", classes="summary-cell")
-            with Panel("◉ STRATEGY DESK", id="strategies"):
-                pass
-            with TabbedContent(id="details", initial="tab-slots"):
-                with TabPane("▤ SLOTS", id="tab-slots"):
-                    yield Panel("▤ SLOT LEDGER", id="slots")
-                with TabPane("⚑ GATES", id="tab-gates"):
-                    yield Panel("⚑ GATE DETAILS", id="gates")
-                with TabPane("◷ EVENTS", id="tab-events"):
-                    yield Panel("◷ EVENT STREAM", id="events")
+            with Vertical(id="grid-view"):
+                with Horizontal(id="top"):
+                    yield Panel("◈ MARKET", id="market", classes="market")
+                    yield Panel("◆ CAPITAL", id="capital", classes="capital")
+                    yield Panel("⚑ GATES", id="gates", classes="gates")
+                with Horizontal(id="mid"):
+                    yield Panel("▶ EXECUTION", id="status", classes="execution")
+                    yield Panel("◷ 1H CANDLES", id="chart", classes="chart")
+                with Horizontal(id="ledger"):
+                    yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                with Panel("◉ STRATEGY DESK", id="strategies"):
+                    pass
+                with Panel("◷ EVENT STREAM", id="events"):
+                    pass
+            with Vertical(id="compact-view"):
+                with Panel("◈ SYSTEM OVERVIEW", id="overview"):
+                    with Horizontal(id="overview-cols"):
+                        yield Static("", id="overview-market-text", classes="summary-cell")
+                        yield Static("", id="overview-capital-text", classes="summary-cell")
+                        yield Static("", id="overview-status-text", classes="summary-cell")
+                with Panel("◉ STRATEGY DESK", id="strategies-compact"):
+                    pass
+                with TabbedContent(id="details", initial="tab-slots"):
+                    with TabPane("▤ SLOTS", id="tab-slots"):
+                        yield Panel("▤ SLOT LEDGER", id="slots-compact")
+                    with TabPane("⚑ GATES", id="tab-gates"):
+                        yield Panel("⚑ GATE DETAILS", id="gates-compact")
+                    with TabPane("◷ EVENTS", id="tab-events"):
+                        yield Panel("◷ EVENT STREAM", id="events-compact")
         yield Static("", id="footerbar")
+        with Horizontal(id="view-toggle"):
+            yield Button("CONSOLIDATED", id="view-btn", variant="primary")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -249,48 +276,34 @@ class Board(App):
         self._sync_layout()
 
     def _sync_layout(self) -> None:
-        compact = self.size.width <= 90
+        self.narrow = self.size.width <= 90
+        compact = self._resolved_layout() == "compact"
+        compact_chrome = compact or self.narrow
         try:
-            self.query_one("#strategy-table", DataTable)
-        except Exception:
-            return
-        try:
-            self.screen.set_class(compact, "compact")
+            self.screen.set_class(compact_chrome, "compact")
         except Exception:
             pass
         footers = self.query(Footer)
         if footers:
-            footers.first().display = not compact
+            footers.first().display = not compact_chrome
         headers = self.query(Header)
         if headers:
-            headers.first().display = not compact
+            headers.first().display = not compact_chrome
         self.compact = compact
-        strategy_columns = COMPACT_STRATEGY_COLUMNS if compact else STRATEGY_COLUMNS
-        table = self.query_one("#strategy-table", DataTable)
-        current = [(column.label.plain.strip(), column.width)
-                   for column in table.columns.values()]
-        wanted = [(label, width) for label, width, _ in strategy_columns]
-        if current == wanted:
-            return
-        table.clear(columns=True)
-        for label, width, align in strategy_columns:
-            table.add_column(_align(label, width, align), key=label, width=width)
-        slot_columns = COMPACT_SLOT_COLUMNS if compact else SLOT_COLUMNS
-        slot_table = self.query_one("#slot-table", DataTable)
-        slot_table.clear(columns=True)
-        for label, width, align in slot_columns:
-            slot_table.add_column(_align(label, width, align), key=label,
-                                  width=width)
-        self.details_display = False
+        self._apply_layout_mode()
         if self.last_snapshot:
             self._render(self.last_snapshot)
 
     def _build_tables(self) -> None:
-        for panel_id in ("gates", "events"):
+        for panel_id in ("market", "capital", "gates", "status", "chart", "events"):
+            self.query_one(f"#{panel_id}", Panel).mount(
+                Static("", id=f"{panel_id}-text"))
+        for panel_id in ("gates-compact", "events-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         slots = self.query_one("#slots", Panel)
-        table = DataTable(id="slot-table", zebra_stripes=True, show_cursor=True)
+        table = DataTable(id="slot-table", zebra_stripes=True, show_cursor=True,
+                          cell_padding=1)
         for label, width, align in SLOT_COLUMNS:
             table.add_column(_align(label, width, align), key=label, width=width)
         slots.mount(table)
@@ -302,6 +315,20 @@ class Board(App):
             strategy_table.add_column(_align(label, width, align), key=label,
                                       width=width)
         strategies.mount(strategy_table)
+        slots_compact = self.query_one("#slots-compact", Panel)
+        slots_compact_table = DataTable(id="slot-table-compact", zebra_stripes=True,
+                                        show_cursor=True, cell_padding=0)
+        for label, width, align in COMPACT_SLOT_COLUMNS:
+            slots_compact_table.add_column(_align(label, width, align), key=label,
+                                           width=width)
+        slots_compact.mount(slots_compact_table)
+        strategies_compact = self.query_one("#strategies-compact", Panel)
+        strategy_compact_table = StrategyTable(id="strategy-table-compact",
+                                               zebra_stripes=True, show_cursor=True)
+        for label, width, align in COMPACT_STRATEGY_COLUMNS:
+            strategy_compact_table.add_column(_align(label, width, align), key=label,
+                                              width=width)
+        strategies_compact.mount(strategy_compact_table)
         self.set_interval(1.0, self._update_clock)
 
     def _update_clock(self) -> None:
@@ -310,12 +337,64 @@ class Board(App):
             return
         self._render_footer(data)
 
-    def _query_text(self, widget_id: str, value: Any) -> None:
+    def _active_strategy_table(self) -> DataTable | None:
+        widget_id = ("#strategy-table-compact" if self._resolved_layout() == "compact"
+                     else "#strategy-table")
         try:
-            widget = self.query_one(f"#{widget_id}-text", Static)
+            return self.query_one(widget_id, DataTable)
         except Exception:
-            widget = self.query_one(f"#{widget_id}", Static)
-        widget.update(value)
+            return None
+
+    def action_toggle_layout(self) -> None:
+        self._set_layout("grid" if self._resolved_layout() == "compact" else "compact")
+
+    def action_show_grid(self) -> None:
+        self._set_layout("grid")
+
+    def action_show_cell(self) -> None:
+        self._set_layout("compact")
+
+    def _set_layout(self, layout: str) -> None:
+        self.layout_mode = "grid" if layout == "grid" else "compact"
+        self._sync_layout()
+        label = "CONSOLIDATED" if self.layout_mode == "grid" else "CELL"
+        self.notify(f"View: {label}", severity="information")
+
+    def _resolved_layout(self) -> str:
+        return "grid" if self.layout_mode == "grid" else "compact"
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "view-btn":
+            self.action_toggle_layout()
+
+    def _apply_layout_mode(self) -> None:
+        layout = self._resolved_layout()
+        try:
+            self.screen.set_class(layout == "compact", "view-compact")
+            self.screen.set_class(layout == "grid", "view-grid")
+        except Exception:
+            pass
+        try:
+            self.query_one("#view-btn", Button).label = (
+                "CONSOLIDATED" if layout == "compact" else "CELL")
+        except Exception:
+            pass
+
+    def _query_text(self, widget_id: str, value: Any) -> None:
+        targets = [widget_id]
+        if widget_id in ("market", "capital", "status"):
+            targets.append(f"overview-{widget_id}")
+        if widget_id in ("gates", "events"):
+            targets.append(f"{widget_id}-compact")
+        for target in targets:
+            try:
+                widget = self.query_one(f"#{target}-text", Static)
+            except Exception:
+                try:
+                    widget = self.query_one(f"#{target}", Static)
+                except Exception:
+                    continue
+            widget.update(value)
 
     def refresh_snapshot(self) -> None:
         data = snapshot(self.sock_path)
@@ -466,7 +545,7 @@ class Board(App):
             _kv("OPEN", str(data.get('occupied_count', 0))),
             _kv("WAIT", f"{len(waiting)}  {wait_text}"),
             _kv("LPNL", _money(long_data.get('upnl'), True)),
-            _kv("KEYS", "R refresh · M mode · X broker · Q quit"),
+            _kv("KEYS", "G consolidated · C cell · L live · D dry · Q quit"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
 
@@ -519,11 +598,14 @@ class Board(App):
         self._query_text("gates", Text.from_markup("\n".join(lines)))
 
     def _render_slots(self, data: dict[str, Any]) -> None:
-        try:
-            table = self.query_one("#slot-table", DataTable)
-        except Exception:
-            return
-        table.clear()
+        tables = []
+        for widget_id in ("#slot-table", "#slot-table-compact"):
+            try:
+                tables.append(self.query_one(widget_id, DataTable))
+            except Exception:
+                continue
+        for table in tables:
+            table.clear()
         price = float(data.get("price") or 0.0)
         for slot in data.get("slots") or []:
             occupied = bool(slot.get("occupied"))
@@ -560,32 +642,33 @@ class Board(App):
                 "TP2": tp2, "AGE": age, "STAGE": stage, "BE": be,
                 "T1": "YES" if slot.get("tp1_hit") else "no",
             }
-            slots_columns = COMPACT_SLOT_COLUMNS if self.compact else SLOT_COLUMNS
-            table.add_row(*(_cell(slots_values[key], width, align)
-                            for key, width, align in slots_columns))
-            try:
-                row_key = table.last_row_key
-                if occupied:
-                    state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
-                    table.update_cell(row_key, "STATE", Text(
-                        _cell(state, state_width, "center"), style="bold #e2b34b"))
-                    if float(slot.get("pnl_pct") or 0.0) >= 0:
+            for table in tables:
+                slots_columns = (COMPACT_SLOT_COLUMNS
+                                 if table.id == "slot-table-compact" else SLOT_COLUMNS)
+                table.add_row(*(_cell(slots_values[key], width, align)
+                                for key, width, align in slots_columns))
+                try:
+                    row_key = table.last_row_key
+                    if occupied:
+                        state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
+                        table.update_cell(row_key, "STATE", Text(
+                            _cell(state, state_width, "center"), style="bold #e2b34b"))
                         pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
+                        pnl_style = "#54d18c" if float(slot.get("pnl_pct") or 0.0) >= 0 else "#ef6b6b"
                         table.update_cell(row_key, "PNL", Text(
-                            _cell(pnl_text, pnl_width, "right"), style="#54d18c"))
-                    else:
-                        pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
-                        table.update_cell(row_key, "PNL", Text(
-                            _cell(pnl_text, pnl_width, "right"), style="#ef6b6b"))
-            except Exception:
-                pass
+                            _cell(pnl_text, pnl_width, "right"), style=pnl_style))
+                except Exception:
+                    pass
 
     def _render_strategies(self, data: dict[str, Any]) -> None:
-        try:
-            table = self.query_one("#strategy-table", DataTable)
-        except Exception:
-            return
-        table.clear()
+        tables = []
+        for widget_id in ("#strategy-table", "#strategy-table-compact"):
+            try:
+                tables.append(self.query_one(widget_id, DataTable))
+            except Exception:
+                continue
+        for table in tables:
+            table.clear()
         strategies = list(data.get("strategies") or [])
         sort_key = self.strategy_sort
         if sort_key == "default":
@@ -642,35 +725,33 @@ class Board(App):
                 "LIVE PNL": _money(row.get("live_realized_pnl"), True),
                 "NOTE": note,
             }
-            columns = COMPACT_STRATEGY_COLUMNS if self.compact else STRATEGY_COLUMNS
             key = _plain(row.get("key"))
-            table.add_row(*(_cell(values[column], width, align)
-                            for column, width, align in columns), key=key)
-            try:
-                row_key = table.last_row_key
-                on_style = "#54d18c" if row.get("enabled") else "#ef6b6b"
-                on_width = dict((k, w) for k, w, _ in columns)["ON"]
-                table.update_cell(row_key, "ON", Text(
-                    _cell("ON" if row.get("enabled") else "OFF", on_width, "center"),
-                    style=f"bold {on_style}"))
-                if state == "OPEN":
-                    state_width = dict((k, w) for k, w, _ in columns)["STATE"]
-                    table.update_cell(row_key, "STATE", Text(
-                        _cell(state, state_width, "center"), style="bold #e2b34b"))
-                elif state in ("ARMED", "IDLE"):
-                    state_width = dict((k, w) for k, w, _ in columns)["STATE"]
-                    table.update_cell(row_key, "STATE", Text(
-                        _cell(state, state_width, "center"), style="#61c7ff"))
-            except Exception:
-                pass
+            for table in tables:
+                columns = (COMPACT_STRATEGY_COLUMNS
+                           if table.id == "strategy-table-compact" else STRATEGY_COLUMNS)
+                table.add_row(*(_cell(values[column], width, align)
+                                for column, width, align in columns), key=key)
+                try:
+                    row_key = table.last_row_key
+                    on_style = "#54d18c" if row.get("enabled") else "#ef6b6b"
+                    on_width = dict((k, w) for k, w, _ in columns)["ON"]
+                    table.update_cell(row_key, "ON", Text(
+                        _cell("ON" if row.get("enabled") else "OFF", on_width, "center"),
+                        style=f"bold {on_style}"))
+                    if state in ("OPEN", "ARMED", "IDLE"):
+                        state_width = dict((k, w) for k, w, _ in columns)["STATE"]
+                        state_style = "bold #e2b34b" if state == "OPEN" else "#61c7ff"
+                        table.update_cell(row_key, "STATE", Text(
+                            _cell(state, state_width, "center"), style=state_style))
+                except Exception:
+                    pass
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """Click a Strategy Desk header to sort; click again to reverse."""
-        if event.data_table.id != "strategy-table":
+        if event.data_table.id not in ("strategy-table", "strategy-table-compact"):
             return
         key = str(getattr(event.column_key, "value", ""))
-        if not key or key == "STATE" and self.compact and key not in {
-                label for label, _width, _align in COMPACT_STRATEGY_COLUMNS}:
+        if not key:
             return
         if key == self.strategy_sort:
             self.strategy_sort_reverse = not self.strategy_sort_reverse
@@ -684,7 +765,7 @@ class Board(App):
 
     def on_data_table_cell_selected(self, event: DataTable.CellSelected) -> None:
         """Clicking the ON/OFF cell toggles that strategy immediately."""
-        if event.data_table.id != "strategy-table":
+        if event.data_table.id not in ("strategy-table", "strategy-table-compact"):
             return
         column_key = str(getattr(event.cell_key.column_key, "value", ""))
         if column_key != "ON":
@@ -704,14 +785,18 @@ class Board(App):
         if not row:
             return
         target = not bool(row.get("enabled"))
-        try:
-            table = self.query_one("#strategy-table", DataTable)
-            columns = COMPACT_STRATEGY_COLUMNS if self.compact else STRATEGY_COLUMNS
-            on_width = dict((name, width) for name, width, _ in columns)["ON"]
-            table.update_cell(key, "ON", Text(
-                _cell("...", on_width, "center"), style="bold #e2b34b"))
-        except Exception:
-            pass
+        layout = self._resolved_layout()
+        table_specs = ([("#strategy-table", STRATEGY_COLUMNS)]
+                       if layout == "grid" else
+                       [("#strategy-table-compact", COMPACT_STRATEGY_COLUMNS)])
+        for widget_id, columns in table_specs:
+            try:
+                table = self.query_one(widget_id, DataTable)
+                on_width = dict((name, width) for name, width, _ in columns)["ON"]
+                table.update_cell(key, "ON", Text(
+                    _cell("...", on_width, "center"), style="bold #e2b34b"))
+            except Exception:
+                pass
         response = await asyncio.to_thread(
             request, "strategy_enable" if target else "strategy_disable",
             sock_path=self.sock_path, strategy=key)
@@ -729,7 +814,7 @@ class Board(App):
         events = list(data.get("events") or [])
         if events:
             try:
-                self.query_one("#status-text", Static).border_subtitle = (
+                self.query_one("#overview-status-text", Static).border_subtitle = (
                     _plain(events[-1])[:42])
             except Exception:
                 pass
@@ -741,22 +826,21 @@ class Board(App):
                 f"[#738794]{stamp:%H:%M} UTC[/] [#54d18c]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'} "
-                f"[#738794]R refresh  M mode  T toggle  Q quit[/]"))
+                f"[#738794]G grid  C cell  L live  D dry  Q quit[/]"))
             return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            "[#738794]R refresh  M mode  T toggle  X close broker  1-7 slot  Q quit[/]"))
+            "[#738794]G grid  C cell  L live  D dry  T toggle  X broker  Q quit[/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
 
     def action_toggle_strategy(self) -> None:
         """Toggle the selected Strategy Desk row from the keyboard."""
-        try:
-            table = self.query_one("#strategy-table", DataTable)
-        except Exception:
+        table = self._active_strategy_table()
+        if table is None:
             return
         if table.row_count == 0:
             return
@@ -776,6 +860,24 @@ class Board(App):
             return
         current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
         self.push_screen(ModeScreen(current), self._mode_selected)
+
+    def action_set_live(self) -> None:
+        self._open_mode("live")
+
+    def action_set_dry(self) -> None:
+        self._open_mode("dry")
+
+    def _open_mode(self, target: str) -> None:
+        if not self.last_snapshot:
+            self.notify("Engine snapshot unavailable; cannot switch mode",
+                        severity="warning")
+            return
+        if bool(self.last_snapshot.get("dry_run")) == (target == "dry"):
+            self.notify(f"Already in {'DRY RUN' if target == 'dry' else 'LIVE'} mode",
+                        severity="information")
+            return
+        current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
+        self.push_screen(ModeScreen(current, target), self._mode_selected)
 
     def _mode_selected(self, result: dict[str, str] | None) -> None:
         if result:

@@ -1,5 +1,15 @@
 # Live Package Versions
 
+## v14.9.30 - 2026-12-04
+
+- Make the cell layout the Board's default dashboard; switch directly with `G`
+  (consolidated) or `C` (cell), while `V` cycles.
+- Add `L` Live and `D` Dry Run shortcuts that keep the guarded credential and
+  open-position checks. Lowercase `l` still closes the long slot.
+- Remove per-cell padding from the compact slot ledger, tightening its reserved
+  width from 74 to 60 columns while keeping every field aligned and all eight
+  slots visible at 80x24.
+
 ## v14.9.29 - 2026-12-04
 
 - Rebalance compact heights so the Strategy Desk shows five rows while all
