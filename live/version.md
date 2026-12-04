@@ -1,5 +1,16 @@
 # Live Package Versions
 
+## v14.9.24 - 2026-12-04
+
+- Fit the consolidated Board into an 80x24 Vultr console: SYSTEM OVERVIEW is a
+  compact four-line summary, STRATEGY DESK owns the most height, and Slots,
+  Gates, and Events remain available in the lower tab strip.
+- Pad every table cell to its declared width so headers and values stay in
+  aligned columns; add compact slot and strategy column sets with no overflow.
+- Add a guarded `M` Live/Dry switch on the Board. It collects Gate credentials,
+  verifies them, refuses to switch while any position is open, and persists the
+  chosen mode for supervisor restarts.
+
 ## v14.9.23 - 2026-12-04
 
 - Read the updater through GitHub's Contents API before falling back to

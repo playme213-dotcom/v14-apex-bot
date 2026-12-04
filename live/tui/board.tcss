@@ -20,7 +20,7 @@ Footer {
     overflow: hidden;
 }
 #overview {
-    height: auto;
+    height: 9;
     min-height: 9;
     max-height: 12;
     width: 1fr;
@@ -43,14 +43,15 @@ Footer {
     width: 1fr;
 }
 #details {
-    height: 6;
+    height: 5;
     width: 1fr;
 }
 #details TabPane {
     padding: 0;
+    height: 1fr;
 }
 #details .panel {
-    height: 1fr;
+    height: 100%;
     width: 1fr;
 }
 .panel {
@@ -83,7 +84,7 @@ Footer {
     background: #0b0f14;
 }
 #slot-table {
-    height: auto;
+    height: 1fr;
     max-height: 11;
     min-height: 6;
     width: 1fr;
@@ -104,4 +105,26 @@ DataTable > .datatable--header {
 }
 DataTable > .datatable--cursor {
     background: #1d3a4d;
+}
+
+Screen.compact #overview {
+    height: 6;
+    min-height: 6;
+    max-height: 6;
+}
+Screen.compact #strategies {
+    height: 9;
+    min-height: 9;
+    max-height: 9;
+}
+Screen.compact #details {
+    height: 7;
+    min-height: 7;
+    max-height: 7;
+}
+Screen.compact #slot-table {
+    min-height: 1;
+}
+Screen.compact .panel {
+    padding: 0 1;
 }

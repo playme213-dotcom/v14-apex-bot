@@ -92,3 +92,30 @@ def test_close_long_is_confirmed_and_not_misrouted_as_short_slot(
     second = asyncio.run(engine.process_control_action({"action": "close_long"}))
     assert second["status"] == "ok"
     assert closed and closed[0][1] == "SHORTCUT_CLOSE_LONG_SLOT"
+
+
+def test_mode_switch_refuses_open_exposure(monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.dry_run = True
+    engine.slots[1].occupied = True
+    result = asyncio.run(engine.set_run_mode("live"))
+    assert result["status"] == "error"
+    assert "close every slot" in result["message"].lower()
+    assert engine.dry_run
+
+
+def test_mode_switch_to_dry_persists_supervisor_state(
+        monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.dry_run = False
+    persisted = []
+    engine._persist_run_mode = lambda live, key="", secret="": persisted.append(live)
+    engine.cleanup_all_exchange_triggers = lambda: asyncio.sleep(0)
+    result = asyncio.run(engine.set_run_mode("dry"))
+    assert result["status"] == "ok"
+    assert engine.dry_run
+    assert persisted == [False]

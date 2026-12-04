@@ -61,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.23"
+ENGINE_VERSION = "v14.9.24"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -4193,6 +4193,12 @@ class V14MultiSlotPortfolioEngine:
         if action in ("dashboard_snapshot", "snapshot", "status_snapshot"):
             return {"status": "ok", "snapshot": self.dashboard_snapshot()}
 
+        if action == "set_mode":
+            return await self.set_run_mode(
+                str(action_data.get("mode", "")).strip().lower(),
+                str(action_data.get("api_key", "")).strip(),
+                str(action_data.get("api_secret", "")).strip())
+
         if action == "close_long":
             if not self.long_bull_active:
                 return {"status": "noop", "message": "Long slot is already STANDBY LIQUID"}
@@ -4295,6 +4301,120 @@ class V14MultiSlotPortfolioEngine:
                     "strategy": key, "enabled": enable}
 
         return {"status": "error", "message": f"Unknown action {action}"}
+
+    def _has_open_exposure(self) -> bool:
+        return bool(self.long_bull_active or any(
+            slot.occupied for slot in self.slots.values()))
+
+    def _persist_run_mode(self, live: bool, api_key: str = "",
+                          api_secret: str = "") -> None:
+        """Persist the mode for the next supervised restart without losing keys.
+
+        The updater preserves ``.env``. Only credentials explicitly supplied by
+        the operator are written, and the file is always mode 0600.
+        """
+        path = Path(__file__).resolve().parent.parent / ".env"
+        values: Dict[str, str] = {}
+        if path.is_file():
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#") or "=" not in stripped:
+                        continue
+                    key, value = stripped.split("=", 1)
+                    values[key.strip()] = value.strip()
+            except OSError:
+                pass
+        values["DRY_RUN"] = "false" if live else "true"
+        values["AUTO_LIVE"] = "true" if live else "false"
+        if api_key:
+            values["GATE_API_KEY"] = api_key
+        if api_secret:
+            values["GATE_API_SECRET"] = api_secret
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            text = "\n".join(f"{key}={value}" for key, value in values.items())
+            path.write_text(text + "\n", encoding="utf-8")
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            logger.warning(f"Could not persist run mode: {exc}")
+
+    async def _validate_live_credentials(self, api_key: str,
+                                         api_secret: str) -> tuple[bool, str]:
+        if not api_key or not api_secret:
+            return False, "LIVE requires Gate API key and secret"
+
+        def check() -> tuple[bool, str]:
+            client = None
+            try:
+                client = ccxt.gate({
+                    "apiKey": api_key, "secret": api_secret,
+                    "enableRateLimit": True,
+                    "options": {"defaultType": "swap"},
+                })
+                client.fetch_balance({"settle": self.settle})
+                return True, "credentials verified"
+            except Exception as exc:
+                return False, f"Gate credential check failed: {exc}"
+            finally:
+                try:
+                    if client is not None:
+                        client.close()
+                except Exception:
+                    pass
+
+        return await asyncio.to_thread(check)
+
+    async def set_run_mode(self, mode: str, api_key: str = "",
+                           api_secret: str = "") -> dict:
+        """Switch DRY/LIVE only while flat, verifying live credentials first."""
+        if mode in ("dry", "dry_run", "paper", "paper_trading"):
+            target_live = False
+        elif mode in ("live", "production", "real"):
+            target_live = True
+        else:
+            return {"status": "error", "message": "mode must be live or dry"}
+        if target_live == (not self.dry_run):
+            return {"status": "noop",
+                    "message": f"Already in {'LIVE' if target_live else 'DRY RUN'} mode"}
+        if self._has_open_exposure():
+            return {"status": "error",
+                    "message": "Close every slot and the long position before switching mode"}
+
+        if target_live:
+            key = api_key or os.getenv("GATE_API_KEY", "") or getattr(
+                self.exchange, "apiKey", "") or ""
+            secret = api_secret or os.getenv("GATE_API_SECRET", "") or getattr(
+                self.exchange, "secret", "") or ""
+            ok, detail = await self._validate_live_credentials(key, secret)
+            if not ok:
+                return {"status": "error", "message": detail}
+            try:
+                self.exchange.apiKey = key
+                self.exchange.secret = secret
+                await self.exchange.set_leverage(int(self.base_leverage), self.market)
+                self.dry_run = False
+                await self.update_account_balance()
+            except Exception as exc:
+                self.dry_run = True
+                return {"status": "error",
+                        "message": f"LIVE switch failed: {exc}"}
+            os.environ["DRY_RUN"] = "false"
+            os.environ["GATE_API_KEY"] = key
+            os.environ["GATE_API_SECRET"] = secret
+            self._persist_run_mode(True, key, secret)
+            dash_logger.info("🔴 [MODE] Dashboard switched to LIVE production")
+            return {"status": "ok", "message": "LIVE mode enabled; credentials verified"}
+
+        try:
+            await self.cleanup_all_exchange_triggers()
+        except Exception as exc:
+            logger.warning(f"Could not clear exchange triggers before DRY: {exc}")
+        self.dry_run = True
+        os.environ["DRY_RUN"] = "true"
+        self._persist_run_mode(False)
+        dash_logger.info("🟢 [MODE] Dashboard switched to DRY RUN")
+        return {"status": "ok", "message": "DRY RUN mode enabled; no orders will be sent"}
 
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.

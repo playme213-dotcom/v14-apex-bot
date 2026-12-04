@@ -777,6 +777,18 @@ class BotSupervisor:
 
     def start_engine_process(self):
         """Starts the trading engine as a child subprocess."""
+        # The Board can switch DRY/LIVE at runtime and persists that choice in
+        # .env. Refresh the supervisor's copy before every respawn so a crash
+        # cannot silently bring the engine back in the previous mode.
+        try:
+            from dotenv import load_dotenv
+            load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
+            load_dotenv(os.path.join(SCRIPT_DIR, ".env"), override=True)
+        except Exception:
+            pass
+        for name in ("DRY_RUN", "AUTO_LIVE", "GATE_API_KEY", "GATE_API_SECRET"):
+            if os.getenv(name) is not None:
+                self.env[name] = os.getenv(name, "")
         cmd = [sys.executable, ENGINE_PATH]
         log_daemon(f"Starting engine process ({self.current_version}): {' '.join(cmd)}")
         self.process = subprocess.Popen(

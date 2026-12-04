@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -9,9 +10,11 @@ from rich.text import Text
 from rich.markup import escape
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import DataTable, Footer, Header, Static, TabbedContent, TabPane
+from textual.screen import ModalScreen
+from textual.widgets import (Button, DataTable, Footer, Header, Input, Static,
+                             TabbedContent, TabPane)
 
-from .client import DEFAULT_SOCKET, request, snapshot
+from .client import DEFAULT_SOCKET, mode_request, request, snapshot
 
 
 def _money(value: Any, signed: bool = False, digits: int = 2) -> str:
@@ -54,6 +57,15 @@ def _align(label: str, width: int, align: str) -> str:
     return label.ljust(width)
 
 
+def _cell(value: Any, width: int, align: str) -> str:
+    """Pad a table cell exactly like its header so columns stay aligned."""
+    width = max(1, int(width))
+    text = _plain(value)
+    if len(text) > width:
+        text = text[:max(0, width - 1)] + "…" if width > 1 else text[:width]
+    return _align(text, width, align)
+
+
 SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
@@ -62,6 +74,8 @@ SLOT_COLUMNS = (
     ("STAGE", 9, "center"), ("BE", 4, "center"), ("T1", 4, "center"),
 )
 
+COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
+
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
     ("TF", 4, "center"), ("NAME", 25, "left"), ("WR", 7, "right"),
@@ -69,6 +83,80 @@ STRATEGY_COLUMNS = (
     ("PROX", 10, "right"), ("STATE", 9, "center"), ("WEIGHT", 6, "right"),
     ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("NOTE", 24, "left"),
 )
+
+# The Vultr console is commonly an 80-column tmux pane. At that width only the
+# decision fields fit without horizontal scrolling; full details remain
+# available through the wider layout and the Events tab.
+COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
+COMPACT_STRATEGY_COLUMNS = (
+    ("ON", 3, "center"), ("KEY", 18, "left"), ("TF", 4, "center"),
+    ("WR", 7, "right"), ("R", 10, "center"), ("PROX", 9, "right"),
+    ("STATE", 9, "center"),
+)
+COMPACT_SLOT_COLUMNS = (
+    ("SLOT", 7, "left"), ("STATE", 7, "center"), ("STRATEGY", 18, "left"),
+    ("SIZE", 7, "right"), ("ENTRY", 10, "right"), ("PNL", 15, "right"),
+    ("R", 7, "right"),
+)
+
+
+class ModeScreen(ModalScreen[dict[str, str] | None]):
+    """Confirm a Live/Dry switch and collect credentials when needed."""
+
+    CSS = """
+    ModeScreen { align: center middle; background: #0b0f14 70%; }
+    #mode-dialog {
+        width: 68; height: auto; max-height: 16;
+        padding: 1 2; border: thick #2b6f92; background: #0e151c;
+    }
+    #mode-title { color: #8fd7ff; text-style: bold; }
+    #mode-copy { color: #d6e2ea; height: auto; }
+    #mode-dialog Input { margin: 1 0 0 0; }
+    #mode-buttons { height: 3; margin-top: 1; }
+    #mode-buttons Button { margin-right: 1; min-width: 10; }
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, current_mode: str) -> None:
+        super().__init__()
+        self.current_mode = current_mode
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="mode-dialog"):
+            yield Static("RUN MODE", id="mode-title")
+            yield Static(
+                f"Current: {self.current_mode}. Switching is refused while a "
+                "position is open. LIVE requires valid Gate credentials.",
+                id="mode-copy", markup=False)
+            yield Input(placeholder="Gate API key (blank = use saved .env)",
+                        id="api-key")
+            yield Input(placeholder="Gate API secret (blank = use saved .env)",
+                        id="api-secret", password=True)
+            with Horizontal(id="mode-buttons"):
+                yield Button("LIVE", id="live", variant="error")
+                yield Button("DRY RUN", id="dry")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.dismiss(None)
+            return
+        if event.button.id == "live":
+            key = self.query_one("#api-key", Input).value.strip()
+            secret = self.query_one("#api-secret", Input).value.strip()
+            if not key and not secret:
+                # An empty pair is allowed only when the supervisor already
+                # holds credentials; the engine gives the definitive answer.
+                pass
+        self.dismiss({
+            "mode": "live" if event.button.id == "live" else "dry",
+            "api_key": self.query_one("#api-key", Input).value.strip(),
+            "api_secret": self.query_one("#api-secret", Input).value.strip(),
+        })
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class Panel(VerticalScroll):
@@ -85,6 +173,7 @@ class Board(App):
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
         ("g", "strategy_desk", "Strategies"),
+        ("m", "run_mode", "Live/Dry"),
         ("x", "close_broker", "Close all"),
         ("1", "close_slot(1)", "Slot 1"),
         ("2", "close_slot(2)", "Slot 2"),
@@ -102,6 +191,7 @@ class Board(App):
         self.interval = max(0.25, float(interval))
         self.last_snapshot: dict[str, Any] = {}
         self.last_error = "connecting to engine"
+        self.compact = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -125,8 +215,46 @@ class Board(App):
 
     def on_mount(self) -> None:
         self._build_tables()
+        self._sync_layout()
         self.set_interval(self.interval, self.refresh_snapshot)
         self.refresh_snapshot()
+
+    def on_resize(self, event) -> None:
+        self._sync_layout()
+
+    def _sync_layout(self) -> None:
+        compact = self.size.width <= 90
+        try:
+            self.query_one("#strategy-table", DataTable)
+        except Exception:
+            return
+        try:
+            self.screen.set_class(compact, "compact")
+        except Exception:
+            pass
+        footers = self.query(Footer)
+        if footers:
+            footers.first().display = not compact
+        self.compact = compact
+        strategy_columns = COMPACT_STRATEGY_COLUMNS if compact else STRATEGY_COLUMNS
+        table = self.query_one("#strategy-table", DataTable)
+        current = [(column.label.plain.strip(), column.width)
+                   for column in table.columns.values()]
+        wanted = [(label, width) for label, width, _ in strategy_columns]
+        if current == wanted:
+            return
+        table.clear(columns=True)
+        for label, width, align in strategy_columns:
+            table.add_column(_align(label, width, align), key=label, width=width)
+        slot_columns = COMPACT_SLOT_COLUMNS if compact else SLOT_COLUMNS
+        slot_table = self.query_one("#slot-table", DataTable)
+        slot_table.clear(columns=True)
+        for label, width, align in slot_columns:
+            slot_table.add_column(_align(label, width, align), key=label,
+                                  width=width)
+        self.details_display = False
+        if self.last_snapshot:
+            self._render(self.last_snapshot)
 
     def _build_tables(self) -> None:
         for panel_id in ("gates", "events"):
@@ -195,6 +323,8 @@ class Board(App):
         self._render_slots(data)
         self._render_strategies(data)
         self._render_events(data)
+        if self.compact and data.get("events"):
+            self._render_compact_events(data)
         self._render_footer(data)
 
     def _render_market(self, data: dict[str, Any]) -> None:
@@ -205,6 +335,24 @@ class Board(App):
         vwap_col = "#54d18c" if vwap_diff >= 0 else "#ef6b6b"
         rsi = float(data.get("rsi_1h") or 0)
         rsi_col = "#ef6b6b" if rsi <= 20 or rsi > 70 else "#e2b34b" if rsi <= 30 else "#54d18c"
+        if self.compact:
+            chart = data.get("chart") or []
+            last = float(chart[-1][3]) if chart and len(chart[-1]) >= 4 else price
+            glyphs = "".join("🟩" if row[3] >= row[0] else "🟥"
+                             for row in chart[-5:] if len(row) >= 4)
+            lines = [
+                f"[bold {price_col}]{_money(price)}[/] [#738794]VW[/] {_money(vwap)} "
+                f"[{vwap_col}]{_pct(vwap_diff)}[/]",
+                f"[#738794]RSI[/] [{rsi_col}]{rsi:.1f}[/] [#738794]ADX[/] "
+                f"{float(data.get('adx_1h') or 0):.0f} [#738794]ATR[/] "
+                f"{float(data.get('atr_1h') or 0):.2f}",
+                f"[#738794]M{data.get('market_state', 0)}[/] "
+                f"{'DRY' if data.get('dry_run') else 'LIVE'} "
+                f"[#738794]{_markup(data.get('rsi_mode')) or 'normal'}[/]",
+                f"[#738794]1H[/] {_money(last)} {glyphs}",
+            ]
+            self._query_text("market", Text.from_markup("\n".join(lines)))
+            return
         lines = [
             f"[bold {price_col}]{_money(price)}[/]   [#738794]VWAP[/] {_money(vwap)} "
             f"[{vwap_col}]{_pct(vwap_diff)}[/]",
@@ -237,6 +385,17 @@ class Board(App):
         util = float(totals.get("notional_util_pct") or 0.0)
         def col(value: float) -> str:
             return "#54d18c" if value >= 0 else "#ef6b6b"
+        if self.compact:
+            lines = [
+                f"[bold #8fd7ff]{_money(equity)}[/] [#738794]free[/] {_money(data.get('free_margin'))}",
+                f"[#738794]REAL[/] [{col(realized)}]{_money(realized, True)}[/] "
+                f"[#738794]DAY[/] [{col(daily)}]{_money(daily, True)}[/]",
+                f"[#738794]UPNL[/] [{col(upnl)}]{_money(upnl, True)}[/] "
+                f"[#738794]WIN[/] {wr:.0f}% {wins}/{closed}",
+                f"[#738794]NOT[/] {util:.0f}% [#738794]MRG[/] {_money(totals.get('margin'))}",
+            ]
+            self._query_text("capital", Text.from_markup("\n".join(lines)))
+            return
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
             _kv("REAL", f"[{col(realized)}]{_money(realized, True)} ({_pct(realized_pct)})[/]"),
@@ -261,6 +420,19 @@ class Board(App):
         waiting = list(data.get("waiting") or [])
         wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
         long_data = data.get("long") or {}
+        if self.compact:
+            mode = "DRY" if data.get("dry_run") else "LIVE"
+            lines = [
+                f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILT'}[/] "
+                f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
+                f"[#738794]FUNNEL[/] {score}/4 {steps}",
+                f"[#738794]LONG[/] {'ACT' if data.get('long_active') else 'STBY'} "
+                f"[#738794]OPEN[/] {data.get('occupied_count', 0)} "
+                f"[#738794]WAIT[/] {len(waiting)}",
+                f"[#738794]MODE[/] [bold]{mode}[/] [#738794]M switch[/]",
+            ]
+            self._query_text("status", Text.from_markup("\n".join(lines)))
+            return
         lines = [
             _kv("MACRO", f"[{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]") + "  " +
             _kv("ENTRY", f"[{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]"),
@@ -356,20 +528,31 @@ class Board(App):
             class_name = "LONG 1x" if long_slot else f"{slot.get('conviction', '')} {float(slot.get('max_lev') or 0):.0f}x"
             stage = ("LONG" if long_slot else
                      ("1x PROBE" if int(slot.get("stage") or 0) == 1 else "FULL" if occupied else "—"))
-            table.add_row(
-                f"SLOT-{int(slot.get('slot_no') or 0):02d}", class_name, state, strategy,
-                f"{float(slot.get('size') or 0):.2f}", entry,
-                pnl_text, r_text, sl, tp1, tp2, age, stage, be,
-                "YES" if slot.get("tp1_hit") else "no",
-            )
+            slots_values = {
+                "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
+                "CLASS": class_name, "STATE": state, "STRATEGY": strategy,
+                "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
+                "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
+                "TP2": tp2, "AGE": age, "STAGE": stage, "BE": be,
+                "T1": "YES" if slot.get("tp1_hit") else "no",
+            }
+            slots_columns = COMPACT_SLOT_COLUMNS if self.compact else SLOT_COLUMNS
+            table.add_row(*(_cell(slots_values[key], width, align)
+                            for key, width, align in slots_columns))
             try:
                 row_key = table.last_row_key
                 if occupied:
-                    table.update_cell(row_key, "STATE", Text(state, style="bold #e2b34b"))
+                    state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
+                    table.update_cell(row_key, "STATE", Text(
+                        _cell(state, state_width, "center"), style="bold #e2b34b"))
                     if float(slot.get("pnl_pct") or 0.0) >= 0:
-                        table.update_cell(row_key, "PNL", Text(pnl_text, style="#54d18c"))
+                        pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
+                        table.update_cell(row_key, "PNL", Text(
+                            _cell(pnl_text, pnl_width, "right"), style="#54d18c"))
                     else:
-                        table.update_cell(row_key, "PNL", Text(pnl_text, style="#ef6b6b"))
+                        pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
+                        table.update_cell(row_key, "PNL", Text(
+                            _cell(pnl_text, pnl_width, "right"), style="#ef6b6b"))
             except Exception:
                 pass
 
@@ -392,27 +575,41 @@ class Board(App):
             freq = row.get("annual_trades")
             note = _plain(row.get("margin_reject")) or (
                 "reduced" if row.get("reduced") else "")
-            table.add_row(
-                "ON" if row.get("enabled") else "OFF",
-                _plain(row.get("key")), f"T{row.get('tier', '?')}",
-                _plain(row.get("timeframe")), _plain(row.get("name")),
-                f"{float(row.get('win_rate') or 0):.1f}%",
-                f"{float(row.get('max_dd') or 0):.1f}%",
-                "n/a" if freq is None else str(freq),
-                f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
-                f"{proximity:+.1f}%", state, str(row.get("weight", "")),
-                str(row.get("live_closed_trades", 0)),
-                _money(row.get("live_realized_pnl"), True), note,
-            )
+            values = {
+                "ON": "ON" if row.get("enabled") else "OFF",
+                "KEY": _plain(row.get("key")),
+                "TIER": f"T{row.get('tier', '?')}",
+                "TF": _plain(row.get("timeframe")),
+                "NAME": _plain(row.get("name")),
+                "WR": f"{float(row.get('win_rate') or 0):.1f}%",
+                "DD": f"{float(row.get('max_dd') or 0):.1f}%",
+                "FREQ": "n/a" if freq is None else str(freq),
+                "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
+                "PROX": f"{proximity:+.1f}%",
+                "STATE": state,
+                "WEIGHT": str(row.get("weight", "")),
+                "LIVE": str(row.get("live_closed_trades", 0)),
+                "LIVE PNL": _money(row.get("live_realized_pnl"), True),
+                "NOTE": note,
+            }
+            columns = COMPACT_STRATEGY_COLUMNS if self.compact else STRATEGY_COLUMNS
+            table.add_row(*(_cell(values[key], width, align)
+                            for key, width, align in columns))
             try:
                 row_key = table.last_row_key
                 on_style = "#54d18c" if row.get("enabled") else "#ef6b6b"
-                table.update_cell(row_key, "ON", Text("ON" if row.get("enabled") else "OFF",
-                                                      style=f"bold {on_style}"))
+                on_width = dict((k, w) for k, w, _ in columns)["ON"]
+                table.update_cell(row_key, "ON", Text(
+                    _cell("ON" if row.get("enabled") else "OFF", on_width, "center"),
+                    style=f"bold {on_style}"))
                 if state == "OPEN":
-                    table.update_cell(row_key, "STATE", Text(state, style="bold #e2b34b"))
+                    state_width = dict((k, w) for k, w, _ in columns)["STATE"]
+                    table.update_cell(row_key, "STATE", Text(
+                        _cell(state, state_width, "center"), style="bold #e2b34b"))
                 elif state in ("ARMED", "IDLE"):
-                    table.update_cell(row_key, "STATE", Text(state, style="#61c7ff"))
+                    state_width = dict((k, w) for k, w, _ in columns)["STATE"]
+                    table.update_cell(row_key, "STATE", Text(
+                        _cell(state, state_width, "center"), style="#61c7ff"))
             except Exception:
                 pass
 
@@ -421,13 +618,22 @@ class Board(App):
         text = "\n".join(events[-80:]) if events else "no events yet"
         self._query_text("events", Text.from_ansi(text))
 
+    def _render_compact_events(self, data: dict[str, Any]) -> None:
+        events = list(data.get("events") or [])
+        if events:
+            try:
+                self.query_one("#status-text", Static).border_subtitle = (
+                    _plain(events[-1])[:42])
+            except Exception:
+                pass
+
     def _render_footer(self, data: dict[str, Any]) -> None:
         stamp = datetime.fromtimestamp(float(data.get("timestamp") or 0), timezone.utc)
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            "[#738794]R refresh  G strategies  X close broker  1-7 close slot  Q quit[/]"))
+            "[#738794]R refresh  G strategies  M mode  X close broker  1-7 close slot  Q quit[/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
@@ -437,6 +643,28 @@ class Board(App):
             self.query_one("#strategy-table", DataTable).focus()
         except Exception:
             pass
+
+    def action_run_mode(self) -> None:
+        if not self.last_snapshot:
+            self.notify("Engine snapshot unavailable; cannot switch mode",
+                        severity="warning")
+            return
+        current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
+        self.push_screen(ModeScreen(current), self._mode_selected)
+
+    def _mode_selected(self, result: dict[str, str] | None) -> None:
+        if result:
+            self.run_worker(self._apply_mode(result), exclusive=True)
+
+    async def _apply_mode(self, result: dict[str, str]) -> None:
+        target = result.get("mode", "dry")
+        response = await asyncio.to_thread(
+            mode_request, target, self.sock_path,
+            result.get("api_key", ""), result.get("api_secret", ""))
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") != "ok"
+                    else "information")
+        self.refresh_snapshot()
 
     def _send(self, action: str, **payload: Any) -> None:
         response = request(action, sock_path=self.sock_path, **payload)

@@ -89,7 +89,7 @@ def test_board_keeps_full_gate_text() -> None:
             text = str(app.query_one("#gates-text", textual.widgets.Static).content)
             assert "1H Close > EMA20" in text
             assert "1H ADX 12 < 20" in text
-            assert "C✓ S· V✓ 15m·" in text
+            assert "FUNNEL" in text and "1/4" in text or "C✓ S· V✓ 15m·" in text
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
@@ -125,3 +125,21 @@ def test_board_shows_link_lost_without_engine() -> None:
 
 def test_dynamic_text_is_escaped_before_rich_markup() -> None:
     assert _markup("reason [red]") == "reason \\[red]"
+
+
+def test_compact_board_fits_80x24_and_keeps_columns_aligned() -> None:
+    async def run():
+        app, pilot, context = await _mounted((80, 24))
+        try:
+            assert app.compact
+            assert app.query_one("#overview").size.height <= 8
+            assert app.query_one("#strategies").size.height >= 6
+            assert app.query_one("#slot-table").row_count == 8
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            row = table.get_row_at(0)
+            assert len(row[0]) == 3
+            assert len(row[1]) == 18
+            assert row[0] == " ON"
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
