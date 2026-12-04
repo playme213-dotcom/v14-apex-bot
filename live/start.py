@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import json
 import urllib.request
+import base64
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -27,6 +29,9 @@ BASE_URL = os.getenv("V14_UPDATE_BASE",
                      "https://raw.githubusercontent.com/playme213-dotcom/"
                      "v14-apex-bot/main/")
 UPDATER_URL = BASE_URL + "live/updater.py"
+GITHUB_API = os.getenv(
+    "V14_GITHUB_API",
+    "https://api.github.com/repos/playme213-dotcom/v14-apex-bot/contents/")
 CHECK_INTERVAL_SECONDS = 60
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -67,11 +72,44 @@ def local_version() -> str:
         return "v0.0.0"
 
 
-def fetch_remote_updater() -> tuple[str, str]:
-    request = urllib.request.Request(UPDATER_URL,
-                                     headers={"User-Agent": "Mozilla/5.0"})
+def _github_contents(path: str) -> str:
+    """Read a repository file through the Contents API.
+
+    raw.githubusercontent.com can serve a stale edge cache for several minutes
+    after a push. The API-backed contents endpoint follows the branch head, so
+    use it first and retain the raw URL as a fallback.
+    """
+    url = GITHUB_API + path + "?ref=main"
+    request = urllib.request.Request(url, headers={
+        "User-Agent": "v14-updater",
+        "Accept": "application/vnd.github+json",
+    })
     with urllib.request.urlopen(request, timeout=15) as response:
-        text = response.read().decode("utf-8")
+        payload = json.loads(response.read().decode("utf-8"))
+    content = payload.get("content", "")
+    encoding = payload.get("encoding", "")
+    if encoding == "base64":
+        return base64.b64decode(content).decode("utf-8")
+    return str(content)
+
+
+def fetch_remote_updater() -> tuple[str, str]:
+    errors = []
+    text = ""
+    try:
+        text = _github_contents("live/updater.py")
+    except Exception as exc:
+        errors.append(f"contents API: {exc}")
+    if not text:
+        try:
+            request = urllib.request.Request(
+                UPDATER_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                text = response.read().decode("utf-8")
+        except Exception as exc:
+            errors.append(f"raw: {exc}")
+    if not text:
+        raise RuntimeError("; ".join(errors) or "updater download empty")
     match = re.search(r'^VERSION\s*=\s*["\']([^"\']+)["\']', text,
                       re.MULTILINE)
     if not match:

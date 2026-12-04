@@ -248,6 +248,15 @@ def test_start_py_reads_remote_manifest_and_detects_drift() -> None:
         start.ROOT_DIR = original
 
 
+def test_start_py_reads_github_contents_before_cached_raw_url() -> None:
+    text = (ROOT / "live" / "start.py").read_text(encoding="utf-8")
+    assert "api.github.com/repos/" in text
+    assert '?ref=main' in text
+    assert "base64.b64decode" in text
+    assert "contents API:" in text
+    assert "raw:" in text
+
+
 def test_connect_launcher_restarts_instead_of_reattaching() -> None:
     text = (ROOT / "connect.sh").read_text(encoding="utf-8")
     assert "tmux new -A -s v14bot" not in text

@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.23 - 2026-12-04
+
+- Read the updater through GitHub's Contents API before falling back to
+  `raw.githubusercontent.com`, avoiding stale edge-cache reads after a push.
+
 ## v14.9.22 - 2026-12-04
 
 - Consolidate Market, Capital, Execution, and the candle strip into one compact
