@@ -133,13 +133,39 @@ def test_compact_board_fits_80x24_and_keeps_columns_aligned() -> None:
         try:
             assert app.compact
             assert app.query_one("#overview").size.height <= 8
-            assert app.query_one("#strategies").size.height >= 6
+            assert app.query_one("#strategies").size.height >= 5
             assert app.query_one("#slot-table").row_count == 8
+            assert app.query_one("#slot-table").virtual_size.width <= 74
             table = app.query_one("#strategy-table", textual.widgets.DataTable)
             row = table.get_row_at(0)
             assert len(row[0]) == 3
             assert len(row[1]) == 18
             assert row[0] == " ON"
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_strategy_toggle_key_uses_selected_row(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((80, 24))
+        calls = []
+
+        def fake_request(action, sock_path=None, **payload):
+            calls.append((action, payload))
+            return {"status": "ok", "message": "ok"}
+
+        import live.tui.app as app_module
+        monkeypatch.setattr(app_module, "request", fake_request)
+        try:
+            app.last_snapshot = SAMPLE
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            table.focus()
+            table.cursor_coordinate = (0, 0)
+            app.action_toggle_strategy()
+            await pilot.pause(0.3)
+            assert calls == [("strategy_disable",
+                              {"strategy": "CVD_ACCEL_SNIPER"})]
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

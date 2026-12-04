@@ -1,5 +1,13 @@
 # Live Package Versions
 
+## v14.9.25 - 2026-12-04
+
+- Add single-click strategy enabling from the `ON`/`OFF` cell and `T` to toggle
+  the selected Strategy Desk row, with immediate pending feedback.
+- Add click-to-sort Strategy Desk headers; a second click reverses the order.
+- Reclaim rows for the lower tabs: all eight slots fit at 80x24, while Gates
+  and Events scroll in a taller detail pane.
+
 ## v14.9.24 - 2026-12-04
 
 - Fit the consolidated Board into an 80x24 Vultr console: SYSTEM OVERVIEW is a

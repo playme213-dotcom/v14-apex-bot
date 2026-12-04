@@ -8,7 +8,9 @@ from typing import Any
 
 from rich.text import Text
 from rich.markup import escape
+from textual import events
 from textual.app import App, ComposeResult
+from textual.coordinate import Coordinate
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Static,
@@ -94,9 +96,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("STATE", 9, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("STATE", 7, "center"), ("STRATEGY", 18, "left"),
-    ("SIZE", 7, "right"), ("ENTRY", 10, "right"), ("PNL", 15, "right"),
-    ("R", 7, "right"),
+    ("SLOT", 7, "left"), ("STATE", 6, "center"), ("STRATEGY", 16, "left"),
+    ("SIZE", 4, "right"), ("ENTRY", 8, "right"), ("PNL", 13, "right"),
+    ("R", 6, "right"),
 )
 
 
@@ -165,6 +167,28 @@ class Panel(VerticalScroll):
         self.border_title = title
 
 
+class StrategyTable(DataTable):
+    """Strategy desk table with a true single-click ON/OFF toggle."""
+
+    async def _on_click(self, event: events.Click) -> None:
+        meta = event.style.meta
+        row = meta.get("row")
+        column = meta.get("column")
+        if isinstance(row, int) and row >= 0 and isinstance(column, int) and column >= 0:
+            coordinate = Coordinate(row, column)
+            try:
+                cell = self.coordinate_to_cell_key(coordinate)
+            except Exception:
+                cell = None
+            if cell is not None and str(getattr(cell.column_key, "value", "")) == "ON":
+                self.cursor_coordinate = coordinate
+                self.post_message(DataTable.CellSelected(
+                    self, self.get_cell_at(coordinate), coordinate, cell))
+                event.stop()
+                return
+        await super()._on_click(event)
+
+
 class Board(App):
     TITLE = "V14 APEX"
     SUB_TITLE = "Trading Board"
@@ -172,8 +196,8 @@ class Board(App):
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
-        ("g", "strategy_desk", "Strategies"),
         ("m", "run_mode", "Live/Dry"),
+        ("t", "toggle_strategy", "Toggle strategy"),
         ("x", "close_broker", "Close all"),
         ("1", "close_slot(1)", "Slot 1"),
         ("2", "close_slot(2)", "Slot 2"),
@@ -192,6 +216,8 @@ class Board(App):
         self.last_snapshot: dict[str, Any] = {}
         self.last_error = "connecting to engine"
         self.compact = False
+        self.strategy_sort = "default"
+        self.strategy_sort_reverse = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -267,8 +293,8 @@ class Board(App):
         slots.mount(table)
 
         strategies = self.query_one("#strategies", Panel)
-        strategy_table = DataTable(id="strategy-table", zebra_stripes=True,
-                                   show_cursor=True)
+        strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
+                                       show_cursor=True)
         for label, width, align in STRATEGY_COLUMNS:
             strategy_table.add_column(_align(label, width, align), key=label,
                                       width=width)
@@ -341,15 +367,12 @@ class Board(App):
             glyphs = "".join("🟩" if row[3] >= row[0] else "🟥"
                              for row in chart[-5:] if len(row) >= 4)
             lines = [
-                f"[bold {price_col}]{_money(price)}[/] [#738794]VW[/] {_money(vwap)} "
-                f"[{vwap_col}]{_pct(vwap_diff)}[/]",
-                f"[#738794]RSI[/] [{rsi_col}]{rsi:.1f}[/] [#738794]ADX[/] "
-                f"{float(data.get('adx_1h') or 0):.0f} [#738794]ATR[/] "
-                f"{float(data.get('atr_1h') or 0):.2f}",
-                f"[#738794]M{data.get('market_state', 0)}[/] "
-                f"{'DRY' if data.get('dry_run') else 'LIVE'} "
-                f"[#738794]{_markup(data.get('rsi_mode')) or 'normal'}[/]",
-                f"[#738794]1H[/] {_money(last)} {glyphs}",
+                f"[bold {price_col}]{_money(price)}[/] [{vwap_col}]{_pct(vwap_diff)}[/]",
+                f"[#738794]VW[/] {_money(vwap, digits=0)} "
+                f"[#738794]RSI[/] [{rsi_col}]{rsi:.0f}[/] "
+                f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.0f}",
+                f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.2f} "
+                f"[#738794]1H[/] {glyphs}",
             ]
             self._query_text("market", Text.from_markup("\n".join(lines)))
             return
@@ -387,12 +410,12 @@ class Board(App):
             return "#54d18c" if value >= 0 else "#ef6b6b"
         if self.compact:
             lines = [
-                f"[bold #8fd7ff]{_money(equity)}[/] [#738794]free[/] {_money(data.get('free_margin'))}",
-                f"[#738794]REAL[/] [{col(realized)}]{_money(realized, True)}[/] "
-                f"[#738794]DAY[/] [{col(daily)}]{_money(daily, True)}[/]",
-                f"[#738794]UPNL[/] [{col(upnl)}]{_money(upnl, True)}[/] "
-                f"[#738794]WIN[/] {wr:.0f}% {wins}/{closed}",
-                f"[#738794]NOT[/] {util:.0f}% [#738794]MRG[/] {_money(totals.get('margin'))}",
+                f"[bold #8fd7ff]{_money(equity)}[/] "
+                f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
+                f"[#738794]REAL[/] [{col(realized)}]{float(realized):+,.0f}[/] "
+                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/]",
+                f"[#738794]UPNL[/] [{col(upnl)}]{float(upnl):+,.0f}[/] "
+                f"[#738794]WIN[/] {wr:.0f}%",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
             return
@@ -426,10 +449,9 @@ class Board(App):
                 f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILT'}[/] "
                 f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
                 f"[#738794]FUNNEL[/] {score}/4 {steps}",
-                f"[#738794]LONG[/] {'ACT' if data.get('long_active') else 'STBY'} "
-                f"[#738794]OPEN[/] {data.get('occupied_count', 0)} "
-                f"[#738794]WAIT[/] {len(waiting)}",
-                f"[#738794]MODE[/] [bold]{mode}[/] [#738794]M switch[/]",
+                f"[#738794]LONG[/] {'ACT' if data.get('long_active') else 'STBY'}"
+                f" [#738794]O[/] {data.get('occupied_count', 0)}"
+                f" [#738794]W[/] {len(waiting)} [#738794]{mode}[/]",
             ]
             self._query_text("status", Text.from_markup("\n".join(lines)))
             return
@@ -442,7 +464,7 @@ class Board(App):
             _kv("OPEN", str(data.get('occupied_count', 0))),
             _kv("WAIT", f"{len(waiting)}  {wait_text}"),
             _kv("LPNL", _money(long_data.get('upnl'), True)),
-            _kv("KEYS", "R refresh · G strategies · X broker · Q quit"),
+            _kv("KEYS", "R refresh · M mode · X broker · Q quit"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
 
@@ -562,7 +584,33 @@ class Board(App):
         except Exception:
             return
         table.clear()
-        for row in data.get("strategies") or []:
+        strategies = list(data.get("strategies") or [])
+        sort_key = self.strategy_sort
+        if sort_key == "default":
+            strategies.sort(key=lambda row: (not bool(row.get("enabled")),
+                                             _plain(row.get("key"))))
+        else:
+            def sort_value(row: dict[str, Any]) -> tuple[Any, str]:
+                value: Any
+                if sort_key == "STATE":
+                    value = (bool(row.get("in_position")), bool(row.get("paused")),
+                             bool(row.get("enabled")), float(row.get("proximity_pct") or -100.0))
+                elif sort_key == "PROX":
+                    value = float(row.get("proximity_pct") or -100.0)
+                elif sort_key == "WR":
+                    value = float(row.get("win_rate") or 0.0)
+                elif sort_key == "TF":
+                    value = _plain(row.get("timeframe"))
+                elif sort_key == "R":
+                    value = (float(row.get("tp1_r") or 0.0),
+                             float(row.get("tp2_r") or 0.0))
+                elif sort_key == "ON":
+                    value = not bool(row.get("enabled"))
+                else:
+                    value = _plain(row.get(sort_key.lower(), ""))
+                return (value, _plain(row.get("key")))
+            strategies.sort(key=sort_value, reverse=self.strategy_sort_reverse)
+        for row in strategies:
             proximity = float(row.get("proximity_pct") or -100.0)
             if row.get("in_position"):
                 state = "OPEN"
@@ -593,8 +641,9 @@ class Board(App):
                 "NOTE": note,
             }
             columns = COMPACT_STRATEGY_COLUMNS if self.compact else STRATEGY_COLUMNS
-            table.add_row(*(_cell(values[key], width, align)
-                            for key, width, align in columns))
+            key = _plain(row.get("key"))
+            table.add_row(*(_cell(values[column], width, align)
+                            for column, width, align in columns), key=key)
             try:
                 row_key = table.last_row_key
                 on_style = "#54d18c" if row.get("enabled") else "#ef6b6b"
@@ -612,6 +661,62 @@ class Board(App):
                         _cell(state, state_width, "center"), style="#61c7ff"))
             except Exception:
                 pass
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        """Click a Strategy Desk header to sort; click again to reverse."""
+        if event.data_table.id != "strategy-table":
+            return
+        key = str(getattr(event.column_key, "value", ""))
+        if not key or key == "STATE" and self.compact and key not in {
+                label for label, _width, _align in COMPACT_STRATEGY_COLUMNS}:
+            return
+        if key == self.strategy_sort:
+            self.strategy_sort_reverse = not self.strategy_sort_reverse
+        else:
+            self.strategy_sort = key
+            self.strategy_sort_reverse = False
+        if self.last_snapshot:
+            self._render_strategies(self.last_snapshot)
+        self.notify(f"Sort: {key} {'descending' if self.strategy_sort_reverse else 'ascending'}",
+                    severity="information")
+
+    def on_data_table_cell_selected(self, event: DataTable.CellSelected) -> None:
+        """Clicking the ON/OFF cell toggles that strategy immediately."""
+        if event.data_table.id != "strategy-table":
+            return
+        column_key = str(getattr(event.cell_key.column_key, "value", ""))
+        if column_key != "ON":
+            return
+        row_key = str(getattr(event.cell_key.row_key, "value", ""))
+        if row_key:
+            self.run_worker(self._toggle_strategy(row_key), exclusive=True)
+
+    def _strategy_row(self, key: str) -> dict[str, Any]:
+        for row in self.last_snapshot.get("strategies") or []:
+            if _plain(row.get("key")) == key:
+                return row
+        return {}
+
+    async def _toggle_strategy(self, key: str) -> None:
+        row = self._strategy_row(key)
+        if not row:
+            return
+        target = not bool(row.get("enabled"))
+        try:
+            table = self.query_one("#strategy-table", DataTable)
+            columns = COMPACT_STRATEGY_COLUMNS if self.compact else STRATEGY_COLUMNS
+            on_width = dict((name, width) for name, width, _ in columns)["ON"]
+            table.update_cell(key, "ON", Text(
+                _cell("...", on_width, "center"), style="bold #e2b34b"))
+        except Exception:
+            pass
+        response = await asyncio.to_thread(
+            request, "strategy_enable" if target else "strategy_disable",
+            sock_path=self.sock_path, strategy=key)
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") != "ok"
+                    else "information")
+        self.refresh_snapshot()
 
     def _render_events(self, data: dict[str, Any]) -> None:
         events = list(data.get("events") or [])
@@ -633,16 +738,27 @@ class Board(App):
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            "[#738794]R refresh  G strategies  M mode  X close broker  1-7 close slot  Q quit[/]"))
+            "[#738794]R refresh  M mode  T toggle  X close broker  1-7 slot  Q quit[/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
 
-    def action_strategy_desk(self) -> None:
+    def action_toggle_strategy(self) -> None:
+        """Toggle the selected Strategy Desk row from the keyboard."""
         try:
-            self.query_one("#strategy-table", DataTable).focus()
+            table = self.query_one("#strategy-table", DataTable)
         except Exception:
-            pass
+            return
+        if table.row_count == 0:
+            return
+        coordinate = table.cursor_coordinate
+        try:
+            cell = table.coordinate_to_cell_key(coordinate)
+            key = str(getattr(cell.row_key, "value", ""))
+        except Exception:
+            return
+        if key:
+            self.run_worker(self._toggle_strategy(key), exclusive=True)
 
     def action_run_mode(self) -> None:
         if not self.last_snapshot:
