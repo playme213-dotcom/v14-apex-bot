@@ -678,12 +678,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     @staticmethod
     def _fit_dashboard_line(text: str, width: int) -> str:
         """Clip a colored line to the terminal width without cutting ANSI codes."""
-        if width <= 0 or len(text) <= width:
-            return text
+        if width <= 0:
+            return ""
         try:
             from wcwidth import wcswidth
         except ImportError:
             wcswidth = None
+        text = str(text)
+        if wcswidth is not None:
+            plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+            if wcswidth(plain) <= width:
+                return text
+        elif len(text) <= width:
+            return text
         out = []
         visible = 0
         index = 0
@@ -695,14 +702,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     index += len(match.group(0))
                     continue
             char = text[index]
-            cell_width = (max(0, wcswidth(char)) if wcswidth is not None
-                          else (2 if ord(char) >= 0x1100 else 1))
+            if wcswidth is not None:
+                char_width = wcswidth(char)
+                cell_width = max(0, char_width) if char_width >= 0 else 1
+            else:
+                cell_width = 2 if ord(char) >= 0x1100 else 1
             if visible + cell_width > width:
                 break
             out.append(char)
             visible += cell_width
             index += 1
         return "".join(out) + ENGINE.C_RESET
+
+    @staticmethod
+    def _sanitize_dashboard_text(text: str) -> str:
+        """Collapse text to one physical line while preserving ANSI colors."""
+        ansi = []
+
+        def keep(match: re.Match) -> str:
+            ansi.append(match.group(0))
+            return f"\ue000{len(ansi) - 1}\ue001"
+
+        protected = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", keep, str(text))
+        protected = re.sub(r"[\x00-\x1f\x7f]+", " ", protected).rstrip()
+        for index, sequence in enumerate(ansi):
+            protected = protected.replace(f"\ue000{index}\ue001", sequence)
+        return protected
 
     @staticmethod
     def _visible_len(text: str) -> int:
@@ -723,37 +748,49 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     @classmethod
     def _panel(cls, title: str, body: list[str], width: int,
                border: str = "", title_color: str = "",
-               reset: str = "", minimum_body_rows: int = 0) -> list[str]:
-        """Draw a bordered panel with clipped, padded body rows."""
+               reset: str = "", minimum_body_rows: int = 0,
+               height: int | None = None) -> list[str]:
+        """Draw a fixed-size bordered panel.
+
+        ``width`` and ``height`` are the master frame. The title and body are
+        clipped/padded inside that frame, so changing data never resizes a box
+        or moves its right border.
+        """
+        rows_wanted = max(1, (height - 2) if height is not None else len(body))
+        rows_wanted = max(rows_wanted, int(minimum_body_rows))
         inner = max(4, width - 4)
-        body_rows = [cls._fit_dashboard_line(line, inner) for line in body]
-        if not body_rows:
-            body_rows = [""]
-        while len(body_rows) < minimum_body_rows:
-            body_rows.append("")
-        top = f"{border}┌─{title_color}{title}{reset}{border} " + "─" * max(
-            0, width - cls._visible_len(title) - 4) + "┐" + reset
+        source = [cls._sanitize_dashboard_text(line) for line in body]
+        body_rows = [cls._fit_dashboard_line(line, inner) for line in source[:rows_wanted]]
+        body_rows.extend("" for _ in range(max(0, rows_wanted - len(body_rows))))
+        safe_title = cls._fit_dashboard_line(
+            cls._sanitize_dashboard_text(title), max(0, width - 4))
+        title_cells = cls._visible_len(safe_title)
+        top = f"{border}┌─{title_color}{safe_title}{reset}{border} " + "─" * max(
+            0, width - title_cells - 4) + "┐" + reset
         rows = [top]
         for line in body_rows:
-            rows.append(f"{border}│{reset} " + cls._pad_dashboard_line(
-                line, inner) + f" {border}│{reset}")
-        rows.append(f"{border}└" + "─" * (width - 2) + "┘" + reset)
-        return [cls._fit_dashboard_line(row, width) for row in rows]
+            body = cls._pad_dashboard_line(line, inner)
+            rows.append(f"{border}│{reset} {body} {border}│{reset}")
+        rows.append(f"{border}└" + "─" * max(0, width - 2) + "┘" + reset)
+        return [cls._pad_dashboard_line(row, width) for row in rows]
 
     @classmethod
     def _two_panels(cls, left: list[str], right: list[str], width: int,
-                    gutter: int = 1) -> list[str]:
-        """Place two panels side by side, padding the shorter one with blanks."""
+                    gutter: int = 1, height: int | None = None) -> list[str]:
+        """Place two fixed panels side by side without varying the frame."""
         left_width = (width - gutter) // 2
         right_width = width - gutter - left_width
         left = cls._resize_panel(left, left_width)
         right = cls._resize_panel(right, right_width)
+        row_count = max(len(left), len(right), int(height or 0))
         rows = []
-        for index in range(max(len(left), len(right))):
+        for index in range(row_count):
             left_row = left[index] if index < len(left) else " " * left_width
             right_row = right[index] if index < len(right) else " " * right_width
-            rows.append(cls._pad_dashboard_line(left_row, left_width) + " " * gutter + right_row)
-        return [cls._fit_dashboard_line(row, width) for row in rows]
+            rows.append(cls._pad_dashboard_line(left_row, left_width)
+                        + " " * gutter
+                        + cls._pad_dashboard_line(right_row, right_width))
+        return rows
 
     @classmethod
     def _resize_panel(cls, rows: list[str], width: int) -> list[str]:
@@ -766,21 +803,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     @classmethod
     def _info_grid(cls, rows: list[tuple[str, str, str, str]],
                    panel_width: int, label_width: int = 8) -> list[str]:
-        """Format two aligned label/value cells per row."""
+        """Format two fixed-width label/value cells per row."""
         inner = max(10, panel_width - 4)
         left_width = max(18, (inner - 1) // 2)
-        right_width = max(8, inner - left_width - 1)
+        right_width = max(1, inner - left_width - 1)
         lines = []
         for left_label, left_value, right_label, right_value in rows:
             left = f"{left_label:<{label_width}} {left_value}"
             left = cls._pad_dashboard_line(
-                cls._fit_dashboard_line(left, left_width - 1), left_width)
+                cls._fit_dashboard_line(left, left_width), left_width)
             if right_label:
                 right = f"{right_label:<{label_width}} {right_value}"
-                right = cls._fit_dashboard_line(right, right_width)
+                right = cls._pad_dashboard_line(
+                    cls._fit_dashboard_line(right, right_width), right_width)
                 lines.append(left + right)
             else:
-                lines.append(left.rstrip())
+                lines.append(left)
         return lines
 
     def render_compact_dashboard(self) -> None:
@@ -891,13 +929,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
              "NOTIONAL", f"{notional_col}${total_notional:,.2f}{reset} ({notional_util:.0f}%)"),
         ]
         capital_lines = self._info_grid(capital_rows, capital_width)
+        macro_reasons = list(getattr(self, "macro_hold_reasons", []) or [])
+        funnel_steps = [
+            ("CANDLE", self.funnel_candle_ok),
+            ("SWEEP", self.funnel_sweep_ok),
+            ("VOL", self.funnel_volume_ok),
+            ("15M", self.funnel_m15_ok),
+        ]
+        step_tags = ("C", "S", "V", "15m")
+        funnel_detail = " ".join(
+            f"{tag}{'✓' if ok else '·'}"
+            for tag, (_name, ok) in zip(step_tags, funnel_steps))
+        rsi_mode = getattr(self, "rsi_short_mode", "normal") or "normal"
+        rsi_detail = getattr(self, "rsi_short_reason", "") or rsi_mode
+        entry_detail = entry_gate["reason"] if not entry_gate["ok"] else "all filters pass"
+        macro_detail = macro_reasons[0] if macro_reasons else "regime gate open"
         gate_rows = [
             ("MACRO", macro, "ENTRY", gate),
             ("FUNNEL", funnel, "RSI", f"{getattr(self, 'rsi_1h', 50.0):.1f} "
-             f"{getattr(self, 'rsi_short_reason', '') or 'normal'}"),
+             f"{rsi_detail}"),
+            ("STEPS", funnel_detail, "STATE", f"M{self.market_state}"),
+            ("GATE", entry_detail, "WHY", macro_detail),
             ("SLOTS", f"{bold}{len(occupied_slots)}/{len(self.slots)}{reset}",
-             "GROSS", f"{total_contracts:.2f} SOL"),
-            ("MARGIN", f"${total_margin:,.2f}", "FREE", f"${self.free_margin:,.2f}"),
+             "MARGIN", f"${total_margin:,.2f}"),
         ]
         gate_lines = self._info_grid(gate_rows, market_width)
         df_1h = getattr(self, "cached_df_1h", None)
@@ -998,67 +1052,107 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         border = f"{bold}{C.C_BLUE}"
         ledger_body = slot_lines or [f"{gray}no physical slots registered{reset}"]
         body_limit = max(1, max_rows - 1)
+        lines = [self._pad_dashboard_line(
+            self._fit_dashboard_line(header, width), width)]
 
-        def add_block(block: list[str]) -> bool:
-            """Append a complete panel only when it fits above the footer."""
-            if len(lines) + len(block) > body_limit:
-                return False
-            lines.extend(block)
-            return True
+        def fixed_panel(title: str, body: list[str], panel_width: int,
+                        height: int) -> list[str]:
+            return self._panel(title, body, panel_width, border=border,
+                               title_color=f"{bold}{cyan}", reset=reset,
+                               height=height)
 
-        # A masthead plus two data rows keeps the most useful numbers on screen
-        # even in a very short terminal. Panels collapse from the bottom up.
+        def fixed_pair(left_title: str, left_body: list[str],
+                       right_title: str, right_body: list[str],
+                       height: int) -> list[str]:
+            left_width = (width - 1) // 2
+            right_width = width - 1 - left_width
+            return self._two_panels(
+                fixed_panel(left_title, left_body, left_width, height),
+                fixed_panel(right_title, right_body, right_width, height),
+                width, height=height)
+
+        # Master layout: widths and heights come only from the viewport. Data
+        # is clipped/padded inside each fixed panel, so no row can resize or
+        # open a box while the bot is running.
         icons = {
             "market": "◈", "capital": "◆", "gates": "⚑", "execution": "▶",
             "slots": "▤", "strategies": "◉", "events": "◷",
         }
-        lines = [self._fit_dashboard_line(header, width)]
-        if width >= 110:
-            add_block(self._two_panels(
-                self._panel(f"{icons['market']} MARKET", market_lines, (width - 1) // 2,
-                            border=border, title_color=f"{bold}{cyan}", reset=reset),
-                self._panel(f"{icons['capital']} CAPITAL", capital_lines, width - 1 - (width - 1) // 2,
-                            border=border, title_color=f"{bold}{cyan}", reset=reset),
-                width))
-            add_block(self._two_panels(
-                self._panel(f"{icons['gates']} GATES", gate_lines, (width - 1) // 2,
-                            border=border, title_color=f"{bold}{cyan}", reset=reset),
-                self._panel(f"{icons['execution']} EXECUTION", [
-                    f"LONG {'ACTIVE' if self.long_bull_active else 'STANDBY'} | "
-                    f"OPEN {len(occupied_slots)} | WAITING {len(self.waiting_queue)}",
-                    f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
-                ], width - 1 - (width - 1) // 2,
-                    border=border, title_color=f"{bold}{cyan}", reset=reset),
-                width))
+        execution_body = [
+            f"LONG {'ACTIVE' if self.long_bull_active else 'STANDBY'} | "
+            f"OPEN {len(occupied_slots)} | WAITING {len(self.waiting_queue)}",
+            f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
+        ]
+        wide = width >= 110
+        room = max(0, body_limit - len(lines))
+        if wide:
+            # Fixed heights by terminal class. At 24 rows the compact grid
+            # keeps GATES/EXECUTION alongside the paired slot ledger rather
+            # than dropping a panel.
+            compact = size.lines < 30
+            pair_h = 9 if room >= 36 else 8 if room >= 26 else 6
+            market_h = gate_h = pair_h
+            ledger_h = 8 if compact else min(13, max(5, room - pair_h * 2))
+            if compact:
+                market_h, gate_h, ledger_h = 6, 7, 8
+            layout = [
+                ("pair", f"{icons['market']} MARKET", market_lines,
+                 f"{icons['capital']} CAPITAL", capital_lines, market_h),
+                ("pair", f"{icons['gates']} GATES", gate_lines,
+                 f"{icons['execution']} EXECUTION", execution_body, gate_h),
+                ("single", f"{icons['slots']} SLOT LEDGER", ledger_body, ledger_h),
+            ]
         else:
-            add_block(self._panel(f"{icons['market']} MARKET", market_lines + capital_lines, width,
-                                  border=border, title_color=f"{bold}{cyan}", reset=reset))
-            add_block(self._panel(f"{icons['gates']} GATES", gate_lines, width,
-                                  border=border, title_color=f"{bold}{cyan}", reset=reset))
-        add_block(self._panel(f"{icons['slots']} SLOT LEDGER", ledger_body, width,
-                              border=border, title_color=f"{bold}{cyan}", reset=reset))
+            pair_h = 7 if room >= 32 else 6 if room >= 24 else 5
+            ledger_h = min(8, max(3, room - (pair_h * 2 + 7)))
+            layout = [
+                ("single", f"{icons['market']} MARKET", market_lines + capital_lines,
+                 pair_h + 5),
+                ("single", f"{icons['gates']} GATES", gate_lines, pair_h + 2),
+                ("single", f"{icons['slots']} SLOT LEDGER", ledger_body, ledger_h),
+            ]
 
-        room = body_limit - len(lines)
-        strategy_room = min(len(strategy_lines), max(0, room - 2))
-        event_room = min(len(recent_events), max(0, room - 2))
-        show_strategies = strategy_room > 0
-        show_events = event_room > 0
-        if show_strategies and strategy_room > 0:
-            strategy_body = [strategy_header] + strategy_lines[:strategy_room - 1]
-            hidden = len(strategy_lines) - strategy_room
-            if hidden > 0:
-                strategy_body.append(f"{gray}+{hidden} more strategies{reset}")
-            if not add_block(self._panel(f"{icons['strategies']} STRATEGY DESK", strategy_body, width,
-                                         border=border, title_color=f"{bold}{cyan}", reset=reset)):
+        used = 0
+        for item in layout:
+            if item[0] == "pair":
+                block = fixed_pair(item[1], item[2], item[3], item[4], item[5])
+            else:
+                block = fixed_panel(item[1], item[2], width, item[3])
+            if used + len(block) > room:
+                break
+            lines.extend(block)
+            used += len(block)
+
+        # The remaining fixed-height rows belong to the desk/event stream.
+        room = max(0, body_limit - len(lines))
+        show_strategies = room >= 3
+        show_events = room >= 7
+        if show_strategies:
+            desk_h = room if not show_events else max(3, room // 2)
+            desk_h = min(desk_h, max(3, room))
+            visible_rows = max(1, desk_h - 2)
+            if visible_rows <= 1:
                 strategy_body = [strategy_header]
-                add_block(self._panel(f"{icons['strategies']} STRATEGY DESK", strategy_body, width,
-                                      border=border, title_color=f"{bold}{cyan}", reset=reset))
-        if show_events and event_room > 0:
-            add_block(self._panel(f"{icons['events']} EVENT STREAM", recent_events[-event_room:], width,
-                                  border=border, title_color=f"{bold}{cyan}", reset=reset))
-        for notice in waiting:
+            else:
+                shown = strategy_lines[:visible_rows - 1]
+                hidden = len(strategy_lines) - len(shown)
+                strategy_body = [strategy_header] + shown
+                if hidden > 0:
+                    strategy_body.append(f"{gray}+{hidden} more strategies{reset}")
+            if len(lines) + desk_h <= body_limit:
+                lines.extend(fixed_panel(f"{icons['strategies']} STRATEGY DESK",
+                                         strategy_body, width, desk_h))
+            room = max(0, body_limit - len(lines))
+        if show_events and room >= 3:
+            event_h = room
+            event_rows = recent_events[-max(1, event_h - 2):]
+            lines.extend(fixed_panel(f"{icons['events']} EVENT STREAM",
+                                     event_rows, width, event_h))
+        if waiting:
+            notice = f"{gray}{waiting[0]}{reset}"
             if len(lines) < body_limit:
-                lines.append(self._fit_dashboard_line(notice, width))
+                lines.append(self._pad_dashboard_line(
+                    self._fit_dashboard_line(notice, width), width))
         lines = lines[:body_limit]
         footer_line = self._fit_dashboard_line(footer, width)
         lines.extend("" for _ in range(max(0, body_limit - len(lines))))

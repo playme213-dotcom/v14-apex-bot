@@ -206,6 +206,35 @@ python3 cmd_strategies.py
 - A strategy with an open slot cannot be disabled until that slot is closed.
 - Toggles are saved to `bot_statistics.json` and survive a restart.
 
+### Optional Textual Board (full-screen sidecar)
+
+The optional Board is a separate Textual process. It reads a display-only
+snapshot from `/tmp/v14_engine.sock`, and a crash or disconnect cannot stop the
+trading engine. The engine keeps writing the existing ANSI dashboard as a
+fallback.
+
+Install it once on the VPS without changing the bot's Python environment:
+```bash
+python3 v14_board.py --install
+.venv-tui/bin/python v14_board.py
+```
+
+From tmux, open it in a second pane or attach over SSH and run the same command.
+Use `R` refresh, `G` strategy desk, `X` close broker, `1-0` close a short slot,
+`L` close the long slot, and `Q` quit. Close/broker keys require the existing
+double-tap confirmation inside 3 seconds.
+
+The board keeps full gate reasons, all 11 physical slots, every strategy row,
+and the complete event stream scrollable instead of truncating them. For the
+best colors and glyphs use SSH with:
+```bash
+export TERM=xterm-256color
+export COLORTERM=truecolor
+export LANG=C.UTF-8
+```
+The Vultr browser console also works, but it may fall back to 256 colors and
+simpler borders.
+
 ### Strategy Pool Management
 Choose `[1] Manage strategies` from `start_bot.py` for the catalog view. Each strategy is shown on one line with its tier, WR, DD, and R targets.
 - `[W]`, `[D]`, and `[R]` sort the catalog by win rate, drawdown, or TP2 reward/risk.

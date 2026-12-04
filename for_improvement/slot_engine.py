@@ -38,6 +38,7 @@ import time
 import shutil
 import asyncio
 import logging
+import re
 from collections import deque
 from typing import Dict, Any, Iterable, List, Optional
 from dataclasses import dataclass, field
@@ -58,7 +59,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.11"
+ENGINE_VERSION = "v14.9.15"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -727,6 +728,7 @@ class V14MultiSlotPortfolioEngine:
         self._prev_rsi_1h = None
         self._rsi_band = "normal"
         self._rsi_probe_direction = ""
+        self._rsi_extreme_seen = False
         self.rsi_short_mode = "normal"
         self.rsi_short_reason = ""
         self.atr_ratio = 1.0
@@ -1133,6 +1135,41 @@ class V14MultiSlotPortfolioEngine:
     def short_entry_filter_ok(self, price: float) -> bool:
         return self.short_entry_decision(price)["mode"] != "block"
 
+    @staticmethod
+    def _display_cells(text: str) -> int:
+        """Return the terminal cell width of printable text, ignoring ANSI."""
+        plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", str(text))
+        try:
+            from wcwidth import wcswidth
+            return max(0, wcswidth(plain))
+        except ImportError:
+            return len(plain)
+
+    def _rsi_recovery_long_ok(self, rsi: float, short_entry_ok: bool,
+                              funnel_score: int, *, bullish_bar: bool,
+                              close_above_ema60: bool, adx_ok: bool,
+                              session_ok: bool) -> bool:
+        """Allow a hard-1x long only after an extreme-oversold RSI recovery.
+
+        The latch is set while RSI is at/below 20 and cleared once it leaves the
+        20-30 recovery band. A long is allowed only when shorts are effectively
+        unavailable: the short entry gate is blocked and the funnel has at most
+        one passing step. Normal bull-regime longs are unaffected.
+        """
+        rsi = float(rsi)
+        if not bool(getattr(self, "_rsi_extreme_seen", False)):
+            return False
+        if not (20.0 < rsi <= 30.0):
+            return False
+        return bool(
+            not short_entry_ok
+            and int(funnel_score) <= 1
+            and bullish_bar
+            and close_above_ema60
+            and adx_ok
+            and session_ok
+        )
+
     def update_rsi_short_policy(self, rsi: float, short_entry_ok: bool,
                                 funnel_strict: bool, funnel_relaxed: bool,
                                 *, latch: bool = True) -> str:
@@ -1154,14 +1191,25 @@ class V14MultiSlotPortfolioEngine:
         current funnel score, owns the transition and the trade decision.
         """
         rsi = float(rsi)
+        if not np.isfinite(rsi):
+            # A warm-up or missing RSI must not be interpreted as the 20-30
+            # probe band. Leave the transition latch untouched and fall back
+            # to the normal macro gate.
+            if latch:
+                self.rsi_short_mode = "normal"
+                self.rsi_short_reason = "1H RSI unavailable: macro gate decides"
+                self.oversold_probe_only = False
+            return "normal"
         prev_rsi = getattr(self, "_prev_rsi_1h", None)
         prev_band = getattr(self, "_rsi_band", "normal")
         if rsi <= 20.0:
             band = "extreme"
-        elif rsi <= 30.0:
-            band = "probe"
-        else:
+            self._rsi_extreme_seen = True
+        elif rsi > 30.0:
+            self._rsi_extreme_seen = False
             band = "normal"
+        else:
+            band = "probe"
 
         direction = getattr(self, "_rsi_probe_direction", "")
         if band == "probe":
@@ -1931,10 +1979,11 @@ class V14MultiSlotPortfolioEngine:
     @staticmethod
     def render_micro_chart(candles, width: int = 12, label: str = "1H",
                            max_chars: int | None = None) -> str:
-        """Return a compact, colored block-bar trend for completed candles.
+        """Return a compact, colored candle-emoji trend for completed candles.
 
-        Green/red squares mark each candle direction; the trend, range, and
-        last price provide scale. Display-only and never feeds signals.
+        🟩 marks a green candle and 🟥 a red candle. Each emoji occupies two
+        terminal cells, so fitting uses cell widths rather than string length.
+        Display-only and never feeds signals.
         """
         rows = []
         for candle in list(candles)[-max(1, int(width)):]:
@@ -1957,7 +2006,6 @@ class V14MultiSlotPortfolioEngine:
                 rows.append((o, h, lo, c))
         if not rows:
             return f"{label}: waiting for completed candles"
-        block = "■"
         high = max(r[1] for r in rows)
         low = min(r[2] for r in rows)
         first, last = rows[0][0], rows[-1][3]
@@ -1965,26 +2013,40 @@ class V14MultiSlotPortfolioEngine:
         trend_color = C_GREEN if change >= 0 else C_RED
         arrow = "▲" if change >= 0 else "▼"
 
+        def cells(text: str) -> int:
+            plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", str(text))
+            try:
+                from wcwidth import wcswidth
+                return max(0, wcswidth(plain))
+            except ImportError:
+                return len(plain)
+
         def make():
             count = len(rows)
             prefix = f"{label} {count}x{arrow}{change:+.1f}%"
             suffix = f" L${low:.2f} H${high:.2f} @${last:.2f}"
-            bars = "".join((C_GREEN if c >= o else C_RED) + block + C_RESET
-                           for o, _h, _l, c in rows)
-            return (f"{trend_color}{prefix}{C_RESET} {bars}"
-                    f"{C_GRAY}{suffix}{C_RESET}"), prefix, suffix, bars
+            bars = "".join(
+                (C_GREEN if c >= o else C_RED) + ("🟩" if c >= o else "🟥") + C_RESET
+                for o, _h, _l, c in rows)
+            chart = (f"{trend_color}{prefix}{C_RESET} {bars}"
+                     f"{C_GRAY}{suffix}{C_RESET}")
+            return chart, prefix, suffix, bars
 
         chart, prefix, suffix, bars = make()
         if max_chars is not None:
-            while rows and len(prefix) + 1 + len(rows) + len(suffix) > max_chars:
+            def fits(suffix_text: str) -> bool:
+                return cells(prefix) + 1 + cells(bars) + cells(suffix_text) <= max_chars
+            while rows and not fits(suffix):
                 rows = rows[1:]
                 chart, prefix, suffix, bars = make()
-            if len(prefix) + 1 + len(rows) + len(suffix) > max_chars:
+            if rows and not fits(suffix):
                 short_suffix = f" @${last:.2f}"
-                if len(prefix) + 1 + len(rows) + len(short_suffix) <= max_chars:
+                if fits(short_suffix):
                     suffix = short_suffix
                     chart = (f"{trend_color}{prefix}{C_RESET} {bars}"
                              f"{C_GRAY}{suffix}{C_RESET}")
+            elif not rows:
+                chart = prefix
         return chart
 
     def render_terminal_dashboard(self):
@@ -3053,18 +3115,43 @@ class V14MultiSlotPortfolioEngine:
         sig_obi_1 = bool(dist_10 <= 0.15 and upper_wick >= bar_body * 1.1 and bar_close < bar_open)
 
         # The fixed-1x long overlay trades the opposite regime, so it must be
-        # evaluated before the short-only macro gate.
+        # evaluated before the short-only macro gate. Keep the existing bull
+        # trigger, and add a strict recovery fallback when an extreme-oversold
+        # RSI has risen back into 20-30 while almost every short filter is shut.
+        recovery_long = False
         if ENABLE_LONG_BULL:
             ema60_1m = float(df_1m["close"].iloc[-60:].ewm(span=60, adjust=False).mean().iloc[-1])
             bar_ts = pd.to_datetime(float(df_1m["timestamp"].iloc[-1]), unit="s", utc=True)
             session_ok = LONG_BULL_SESSION_START <= bar_ts.hour < LONG_BULL_SESSION_END
+            bullish_1m = bool(bar_close > bar_open and bar_close > ema60_1m)
             long_trigger = bool(
-                bar_close > bar_open
-                and bar_close > ema60_1m
+                bullish_1m
                 and self.macro_adx_1h >= LONG_BULL_MIN_ADX
                 and session_ok
             )
-            self._manage_long_bull(current_price, long_trigger)
+            short_decision = self.short_entry_decision(current_price)
+            short_entry_ok = short_decision["mode"] != "block"
+            funnel_score = sum([
+                bool(self.funnel_candle_ok), bool(self.funnel_sweep_ok),
+                bool(self.funnel_volume_ok), bool(self.funnel_m15_ok),
+            ])
+            recovery_long = self._rsi_recovery_long_ok(
+                float(self.rsi_1h),
+                short_entry_ok,
+                funnel_score,
+                bullish_bar=bool(bar_close > bar_open),
+                close_above_ema60=bool(bar_close > ema60_1m),
+                adx_ok=bool(self.macro_adx_1h >= LONG_BULL_MIN_ADX),
+                session_ok=bool(session_ok),
+            )
+            if recovery_long:
+                dash_logger.info(
+                    f"🌱 [RSI RECOVERY LONG] 1H RSI {self.rsi_1h:.1f} recovered "
+                    f"from <=20; shorts blocked and funnel {funnel_score}/4. "
+                    f"Opening hard-1x long."
+                )
+            self._manage_long_bull(current_price, bool(long_trigger or recovery_long),
+                                   recovery=bool(recovery_long and not long_trigger))
 
         # --- DISPATCH TO SOVEREIGN SLOTS ---
         # RSI >30 keeps the normal macro rule. Inside 20-30 the shared RSI
@@ -3382,17 +3469,19 @@ class V14MultiSlotPortfolioEngine:
                 self.long_bull_regime_break_bars >= LONG_BULL_REGIME_CONFIRM_BARS):
             self._close_long_bull(price, "LONG_REGIME_EXIT")
 
-    def _manage_long_bull(self, price: float, trigger: bool) -> None:
+    def _manage_long_bull(self, price: float, trigger: bool,
+                          recovery: bool = False) -> None:
         """Fixed-1x spot-style long overlay for confirmed bull regimes.
 
         This deliberately bypasses the slot/leverage machinery: no scaling,
-        no shorts, and a hard 1x notional. It is flat unless the bull regime is
-        confirmed, and exits on stop, target, regime loss, or time stop.
+        no shorts, and a hard 1x notional. Normal entries require the bull
+        regime. The RSI recovery fallback is also allowed without that regime,
+        but remains strictly 1x because the flex path still checks bull_regime.
         """
         if self.long_bull_active:
             self._maybe_replace_long(price, trigger)
             return
-        if not self.bull_regime or not trigger:
+        if not trigger or not (self.bull_regime or recovery):
             return
         if self.long_short_conflict("long"):
             dash_logger.info("⏸️ [LONG HELD] Short slots are open; long and short cannot coexist.")
@@ -4073,6 +4162,25 @@ class V14MultiSlotPortfolioEngine:
         action = action_data.get("action")
         force = bool(action_data.get("force", False))
 
+        if action in ("dashboard_snapshot", "snapshot", "status_snapshot"):
+            return {"status": "ok", "snapshot": self.dashboard_snapshot()}
+
+        if action == "close_long":
+            if not self.long_bull_active:
+                return {"status": "noop", "message": "Long slot is already STANDBY LIQUID"}
+            now = time.time()
+            if not force:
+                if self.last_confirm_action != action or (now - self.last_confirm_time) > CONFIRM_WINDOW_SECS:
+                    self.last_confirm_action = action
+                    self.last_confirm_time = now
+                    dash_logger.info(f"⚠️  [CONFIRMATION REQUIRED] Press [L] again within {CONFIRM_WINDOW_SECS:.0f}s to close the long slot!")
+                    return {"status": "pending_confirmation",
+                            "message": f"Press [L] again within {CONFIRM_WINDOW_SECS:.0f}s to confirm"}
+            self.last_confirm_action = None
+            self.last_confirm_time = 0.0
+            self._close_long_bull(self.current_price, "SHORTCUT_CLOSE_LONG_SLOT")
+            return {"status": "ok", "message": "Long slot closed successfully"}
+
         # Destructive actions require double-tap confirmation within 3.0s
         if action in ("close_broker", "clear_stats", "reset_stats", "clear"):
             now = time.time()
@@ -4092,6 +4200,11 @@ class V14MultiSlotPortfolioEngine:
             if slot_no not in self.slots:
                 return {"status": "error", "message": f"Slot {slot_no} does not exist (valid 1-{len(self.slots)})"}
             slot = self.slots[slot_no]
+            if self.is_long_slot(slot):
+                if not self.long_bull_active:
+                    return {"status": "noop", "message": "Long slot is already STANDBY LIQUID"}
+                self._close_long_bull(self.current_price, "SHORTCUT_CLOSE_LONG_SLOT")
+                return {"status": "ok", "message": "Long slot closed successfully"}
             if not slot.occupied or not slot.active_strat_key:
                 dash_logger.info(f"ℹ️  [SHORTCUT] Slot {slot_no} is already empty / STANDBY LIQUID.")
                 return {"status": "noop", "message": f"Slot {slot_no} is already empty"}
@@ -4147,6 +4260,172 @@ class V14MultiSlotPortfolioEngine:
                     "strategy": key, "enabled": enable}
 
         return {"status": "error", "message": f"Unknown action {action}"}
+
+    def dashboard_snapshot(self) -> Dict[str, Any]:
+        """Return a complete, read-only dashboard snapshot.
+
+        This is display data only. It must never mutate slot state, write
+        statistics, or place orders. Every field is best-effort so a partially
+        initialised engine can still answer the status socket.
+        """
+        def safe(call, default):
+            try:
+                return call()
+            except Exception:
+                return default
+
+        def number(value, default=0.0):
+            try:
+                return float(value)
+            except Exception:
+                return default
+
+        now = time.time()
+        price = number(getattr(self, "current_price", 0.0))
+        equity = number(getattr(self, "account_equity", 0.0))
+        occupied = [s for s in self.slots.values()
+                    if s.occupied and not self.is_long_slot(s)]
+        slots = []
+        for slot_no in sorted(self.slots):
+            slot = self.slots[slot_no]
+            long_slot = self.is_long_slot(slot)
+            row = {
+                "slot_no": int(slot.slot_no), "tier": int(slot.tier),
+                "max_lev": number(slot.max_lev), "budget_pct": number(slot.budget_pct),
+                "conviction": str(slot.conviction), "long": bool(long_slot),
+                "occupied": bool(slot.occupied), "strategy": slot.active_strat_key or "",
+                "entry": number(slot.entry_price), "sl": number(slot.sl_price),
+                "sl_dist": number(slot.sl_dist), "tp1": number(slot.tp1_price),
+                "tp2": number(slot.tp2_price), "size": number(slot.size),
+                "entry_time": number(slot.entry_time), "tp1_hit": bool(slot.tp1_hit),
+                "be_active": bool(slot.be_active), "stage": int(slot.scale_stage),
+                "tp1_r": number(slot.tp1_r), "tp2_r": number(slot.tp2_r),
+                "be_r": number(slot.be_r), "time_stop_min": number(slot.time_stop_min),
+                "trailing_start_r": number(slot.trailing_start_r),
+                "trailing_distance_r": number(slot.trailing_distance_r),
+                "stop_armed_price": number(slot.stop_armed_price),
+                "stop_armed_size": number(slot.stop_armed_size),
+                "conviction_score": number(slot.conviction_score),
+            }
+            if long_slot and self.long_bull_active and self.long_bull_slot_no == slot.slot_no:
+                row.update({
+                    "occupied": True, "strategy": "LONG_BULL",
+                    "entry": number(self.long_bull_entry), "sl": number(self.long_bull_sl),
+                    "tp1": number(self.long_bull_tp1), "tp": number(self.long_bull_tp),
+                    "size": number(self.long_bull_size),
+                    "entry_time": number(self.long_bull_entry_time),
+                    "tp1_hit": bool(self.long_bull_tp1_hit),
+                    "be_active": bool(self.long_bull_be_active),
+                    "trail_active": bool(self.long_bull_trail_active),
+                    "stage": 2, "long_bull": True,
+                })
+            if row["occupied"] and not long_slot and row["entry"] > 0 and price > 0:
+                row["pnl_pct"] = (row["entry"] - price) / row["entry"] * 100.0
+                row["pnl_usd"] = (row["entry"] - price) * row["size"]
+                row["r_mult"] = (row["entry"] - price) / (row["sl_dist"] + 1e-9)
+                row["age_min"] = max(0.0, (now - row["entry_time"]) / 60.0)
+            elif row["occupied"] and row.get("long_bull") and row["entry"] > 0 and price > 0:
+                row["pnl_pct"] = (price / row["entry"] - 1.0) * 100.0
+                row["pnl_usd"] = (price - row["entry"]) * row["size"]
+                row["age_min"] = max(0.0, (now - row["entry_time"]) / 60.0)
+            slots.append(row)
+
+        strategies = []
+        for key, strat in self.strategy_pool.items():
+            strategies.append({
+                "key": key, "name": str(strat.name), "enabled": bool(strat.enabled),
+                "in_position": bool(strat.in_position),
+                "paused": bool(safe(lambda s=strat: s.is_paused, False)),
+                "tier": int(strat.tier),
+                "timeframe": str(getattr(strat, "timeframe", "?")),
+                "tp1_r": number(strat.tp1_r), "tp2_r": number(strat.tp2_r),
+                "win_rate": number(strat.win_rate), "max_dd": number(strat.max_dd),
+                "annual_trades": (None if strat.annual_trades is None
+                                  else int(strat.annual_trades)),
+                "proximity_pct": number(strat.proximity_pct, -100.0),
+                "conviction": str(getattr(strat, "last_conviction", "")),
+                "reduced": bool(getattr(strat, "reduced", False)),
+                "weight": int(getattr(strat, "weight", 0)),
+                "live_closed_trades": int(getattr(strat, "live_closed_trades", 0)),
+                "live_win_trades": int(getattr(strat, "live_win_trades", 0)),
+                "live_realized_pnl": number(getattr(strat, "live_realized_pnl", 0.0)),
+                "time_stop_min": number(getattr(strat, "time_stop_min", 0.0)),
+                "margin_reject": str(getattr(strat, "last_margin_reject_msg", "")),
+            })
+
+        entry_gate = safe(lambda: self.short_entry_gate_status(price),
+                          {"ok": False, "reason": "unavailable"})
+        total_notional = safe(lambda: self.current_portfolio_notional(price), 0.0)
+        max_notional = safe(lambda: self.portfolio_notional_limit(), 0.0)
+        long_upnl = ((price - self.long_bull_entry) * self.long_bull_size
+                     if self.long_bull_active else 0.0)
+        short_upnl = sum((s.entry_price - price) * s.size for s in occupied)
+        macro_reasons = [str(x) for x in getattr(self, "macro_hold_reasons", [])]
+        safeguard = [str(x) for x in getattr(self, "macro_timing_safeguard_reasons", [])]
+        invalidation = [str(x) for x in getattr(self, "macro_regime_invalidation_reasons", [])]
+        rsi = number(getattr(self, "rsi_1h", 50.0), 50.0)
+        snapshot = {
+            "timestamp": now, "engine_version": str(self.engine_version),
+            "market": str(self.market), "dry_run": bool(self.dry_run),
+            "build_date": str(getattr(self, "file_date_str", "")),
+            "price": price, "equity": equity,
+            "start_equity": number(getattr(self, "start_equity", 0.0)),
+            "start_equity_set": bool(getattr(self, "start_equity_set", False)),
+            "free_margin": number(getattr(self, "free_margin", 0.0)),
+            "vwap": number(getattr(self, "rolling_vwap_24h", 0.0)),
+            "atr_1h": number(getattr(self, "macro_atr_1h", 0.0)),
+            "adx_1h": number(getattr(self, "macro_adx_1h", 0.0)),
+            "atr_ratio": number(getattr(self, "atr_ratio", 0.0)),
+            "rsi_1h": rsi, "rsi_mode": str(getattr(self, "rsi_short_mode", "normal")),
+            "rsi_reason": str(getattr(self, "rsi_short_reason", "")),
+            "rsi_extreme_seen": bool(getattr(self, "_rsi_extreme_seen", False)),
+            "market_state": int(getattr(self, "market_state", 0)),
+            "macro_pass": bool(getattr(self, "macro_pass", False)),
+            "macro_reasons": macro_reasons, "safeguard_reasons": safeguard,
+            "invalidation_reasons": invalidation,
+            "entry_gate_ok": bool(entry_gate.get("ok", False)),
+            "entry_gate_reason": str(entry_gate.get("reason", "")),
+            "funnel": {
+                "candle": bool(getattr(self, "funnel_candle_ok", False)),
+                "sweep": bool(getattr(self, "funnel_sweep_ok", False)),
+                "volume": bool(getattr(self, "funnel_volume_ok", False)),
+                "m15": bool(getattr(self, "funnel_m15_ok", False)),
+                "strict": bool(getattr(self, "funnel_pass_strict", False)),
+                "relaxed": bool(getattr(self, "funnel_pass_relaxed", False)),
+            },
+            "slots": slots, "occupied_count": len(occupied),
+            "waiting": [dict(item) for item in getattr(self, "waiting_queue", [])],
+            "long_active": bool(self.long_bull_active),
+            "long": {
+                "entry": number(self.long_bull_entry), "sl": number(self.long_bull_sl),
+                "tp1": number(self.long_bull_tp1), "tp": number(self.long_bull_tp),
+                "size": number(self.long_bull_size),
+                "upnl": number(long_upnl),
+            },
+            "totals": {
+                "realized": number(getattr(self, "total_realized_pnl", 0.0)),
+                "daily": number(getattr(self, "daily_realized_pnl", 0.0)),
+                "upnl": number(short_upnl + long_upnl),
+                "closed_trades": int(getattr(self, "total_closed_trades", 0)),
+                "win_trades": int(getattr(self, "total_win_trades", 0)),
+                "notional": number(total_notional),
+                "max_notional": number(max_notional),
+                "margin": safe(lambda: self.current_portfolio_margin(), 0.0),
+                "notional_util_pct": (number(total_notional) / max_notional * 100.0
+                                      if max_notional > 0 else 0.0),
+            },
+            "strategies": strategies,
+            "events": [str(e) for e in list(getattr(dash_events, "events", ()))[-120:]],
+        }
+        try:
+            snapshot["chart"] = [
+                [number(v) for v in row]
+                for row in self.cached_df_1h[["open", "high", "low", "close"]]
+                .tail(60).itertuples(index=False, name=None)
+            ]
+        except Exception:
+            snapshot["chart"] = []
+        return snapshot
 
     async def clear_statistics(self):
         """Clears/resets all cumulative bot and per-strategy statistics to zero."""

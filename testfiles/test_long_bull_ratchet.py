@@ -238,6 +238,7 @@ def _short_policy_engine() -> SimpleNamespace:
         _prev_rsi_1h=None,
         _rsi_band="normal",
         _rsi_probe_direction="",
+        _rsi_extreme_seen=False,
         rsi_short_mode="normal",
         rsi_short_reason="",
         oversold_probe_only=False,
@@ -284,6 +285,121 @@ def test_rsi_macro_refresh_does_not_latch_transition() -> None:
         28.0, True, False, False, latch=False) == "block"
     assert engine._rsi_band == "normal"
     assert engine.update_rsi_short_policy(28.0, True, False, True) == "probe_down"
+
+
+def test_rsi_recovery_long_requires_prior_extreme_oversold() -> None:
+    engine = _short_policy_engine()
+    engine._rsi_recovery_long_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._rsi_recovery_long_ok, engine)
+    kwargs = dict(
+        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True)
+    # Entering 20-30 without first touching <=20 is not a recovery long.
+    assert engine.update_rsi_short_policy(35.0, False, False, False) == "normal"
+    assert not engine._rsi_recovery_long_ok(
+        25.0, False, 1, **kwargs)
+    assert engine.update_rsi_short_policy(18.0, False, False, False) == "block"
+    assert engine._rsi_recovery_long_ok(25.0, False, 1, **kwargs)
+
+
+def test_rsi_recovery_long_requires_blocked_shorts_and_weak_funnel() -> None:
+    engine = _short_policy_engine()
+    engine._rsi_recovery_long_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._rsi_recovery_long_ok, engine)
+    kwargs = dict(
+        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True)
+    engine.update_rsi_short_policy(18.0, False, False, False)
+    assert not engine._rsi_recovery_long_ok(25.0, True, 1, **kwargs)
+    assert not engine._rsi_recovery_long_ok(25.0, False, 2, **kwargs)
+    assert engine._rsi_recovery_long_ok(25.0, False, 1, **kwargs)
+
+
+def test_rsi_recovery_long_requires_bullish_confirmation() -> None:
+    engine = _short_policy_engine()
+    engine._rsi_recovery_long_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._rsi_recovery_long_ok, engine)
+    base = dict(
+        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True)
+    engine.update_rsi_short_policy(18.0, False, False, False)
+    for key in ("bullish_bar", "close_above_ema60", "adx_ok", "session_ok"):
+        kwargs = dict(base)
+        kwargs[key] = False
+        assert not engine._rsi_recovery_long_ok(25.0, False, 1, **kwargs)
+    # Outside the 20-30 recovery band is not eligible.
+    assert not engine._rsi_recovery_long_ok(19.5, False, 1, **base)
+    assert not engine._rsi_recovery_long_ok(31.0, False, 1, **base)
+
+
+def _manage_long_engine(*, bull_regime: bool, adx: float = 45.0):
+    slot = slot_engine.PhysicalSlot(
+        slot_no=11, tier=5, max_lev=1.0, budget_pct=0.02,
+        conviction="LOW", tp1_r=1.0, tp2_r=3.0)
+    slot.reserved_for = "LONG_ONLY"
+    engine = SimpleNamespace(
+        long_bull_active=False,
+        long_bull_last_exit_time=0.0,
+        bull_regime=bull_regime,
+        macro_adx_1h=adx,
+        account_equity=10000.0,
+        free_margin=10000.0,
+        dry_run=True,
+        max_portfolio_notional_pct=0.0,
+        current_price=100.0,
+        slots={11: slot},
+        exchange=SimpleNamespace(
+            opened=[], open_long=lambda qty, price, strategy=None:
+            engine.exchange.opened.append((qty, price, strategy))),
+        long_bull_entry=0.0,
+        long_bull_peak=0.0,
+        long_bull_size=0.0,
+        long_bull_leverage=0.0,
+        long_bull_sl=0.0,
+        long_bull_initial_sl=0.0,
+        long_bull_tp1=0.0,
+        long_bull_tp=0.0,
+        long_bull_tp1_hit=False,
+        long_bull_tp1_realized=0.0,
+        long_bull_be_active=False,
+        long_bull_trail_active=False,
+        long_bull_entry_time=0.0,
+        long_bull_bars_held=0,
+        long_bull_regime_break_bars=0,
+        long_bull_strat=None,
+        long_bull_slot_no=None,
+        rolling_vwap_24h=100.0,
+        start_equity=10000.0,
+        total_realized_pnl=0.0,
+        total_closed_trades=0,
+        total_win_trades=0,
+        save_statistics=lambda: None,
+    )
+    engine.long_short_conflict = lambda direction: False
+    engine.long_slot_is_free = lambda: True
+    engine.onex_slot = lambda: slot
+    engine.long_only_slot = lambda: slot
+    engine._long_bull_sl_distance = lambda: 5.0
+    engine._long_bull_tp1_price = lambda price: 0.0
+    engine._long_conviction_score = lambda price: 50.0
+    engine._maybe_replace_long = lambda price, trigger: None
+    engine.arm_long_exchange_stop = lambda: asyncio.sleep(0)
+    engine._manage_long_bull = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._manage_long_bull, engine)
+    return engine, slot
+
+
+def test_rsi_recovery_long_enters_hard_one_x_without_bull_regime() -> None:
+    engine, slot = _manage_long_engine(bull_regime=False, adx=50.0)
+    engine._manage_long_bull(100.0, True, recovery=True)
+    assert engine.long_bull_active
+    assert engine.long_bull_leverage == 1.0
+    assert engine.exchange.opened == [(95.0, 100.0, "LONG_BULL")]
+    assert slot.reserved_for == "LONG_ONLY"
+
+
+def test_normal_long_requires_bull_regime() -> None:
+    engine, _ = _manage_long_engine(bull_regime=False)
+    engine._manage_long_bull(100.0, True, recovery=False)
+    assert not engine.long_bull_active
+    assert engine.exchange.opened == []
 
 
 def test_slot_reset_clears_stale_exit_geometry() -> None:

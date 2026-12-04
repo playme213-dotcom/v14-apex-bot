@@ -12,26 +12,39 @@ os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
 from for_improvement.slot_engine import V14MultiSlotPortfolioEngine  # noqa: E402
 
 
-def test_micro_chart_uses_colored_box_bars() -> None:
+def test_micro_chart_uses_colored_candle_emoji() -> None:
     candles = [
-        (100.0, 103.0, 98.0, 102.0),   # green box
-        (102.0, 104.0, 99.0, 100.0),   # red box
-        (100.0, 101.0, 99.0, 100.0),   # flat/green box
+        (100.0, 103.0, 98.0, 102.0),   # green candle
+        (102.0, 104.0, 99.0, 100.0),   # red candle
+        (100.0, 101.0, 99.0, 100.0),   # flat/green candle
     ]
     chart = V14MultiSlotPortfolioEngine.render_micro_chart(candles, width=3)
     assert "1H 3x" in chart
     assert "H$104.00" in chart
     assert "L$98.00" in chart
     assert "@$100.00" in chart
-    assert chart.count("■") == 3
-    assert "\033[32m■" in chart
-    assert "\033[31m■" in chart
+    assert chart.count("🟩") == 2
+    assert chart.count("🟥") == 1
+    assert "■" not in chart
+    assert "\033[32m🟩" in chart
+    assert "\033[31m🟥" in chart
 
 
 def test_micro_chart_is_bounded_to_requested_width() -> None:
+    from wcwidth import wcswidth
     candles = [(100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i) for i in range(30)]
     chart = V14MultiSlotPortfolioEngine.render_micro_chart(candles, width=5)
     assert "1H 5x" in chart
+    assert wcswidth(chart) <= 48
+
+
+def test_micro_chart_cell_budget_accounts_for_two_cell_emoji() -> None:
+    from wcwidth import wcswidth
+    candles = [(100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i) for i in range(12)]
+    chart = V14MultiSlotPortfolioEngine.render_micro_chart(
+        candles, width=12, max_chars=40)
+    assert wcswidth(chart) <= 40
+    assert "1H " in chart
 
 
 def test_micro_chart_handles_missing_candles() -> None:

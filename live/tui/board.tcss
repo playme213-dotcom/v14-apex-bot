@@ -1,0 +1,92 @@
+Screen {
+    background: #0b0f14;
+    color: #d6e2ea;
+    layout: vertical;
+}
+Header {
+    background: #101821;
+    color: #8fd7ff;
+    height: 1;
+}
+Footer {
+    background: #101821;
+    color: #7f95a5;
+    height: 1;
+}
+#board {
+    layout: vertical;
+    height: 1fr;
+    padding: 0 1;
+    overflow-y: auto;
+    scrollbar-size-vertical: 1;
+}
+#top {
+    layout: horizontal;
+    height: 11;
+    width: 1fr;
+}
+#mid {
+    layout: horizontal;
+    height: 7;
+    width: 1fr;
+}
+#slots {
+    height: 9;
+    width: 1fr;
+}
+#strategies {
+    height: 11;
+    width: 1fr;
+}
+#events {
+    height: 7;
+    width: 1fr;
+    min-height: 4;
+}
+.panel {
+    background: #0e151c;
+    border: round #2b6f92;
+    border-title-color: #8fd7ff;
+    border-title-style: bold;
+    padding: 0 1;
+    height: 100%;
+    min-width: 18;
+    overflow: hidden;
+}
+.body {
+    height: 1fr;
+    width: 1fr;
+    overflow: auto auto;
+    scrollbar-size: 1 1;
+}
+#market { width: 1fr; }
+#capital { width: 1fr; }
+#gates { width: 1.15fr; }
+#execution { width: 1fr; }
+#chart { width: 1.6fr; }
+.waiting { color: #e2b34b; }
+.good { color: #54d18c; }
+.bad { color: #ef6b6b; }
+.warn { color: #e2b34b; }
+.muted { color: #738794; }
+.accent { color: #61c7ff; }
+.magenta { color: #d68cff; }
+.section { color: #8fd7ff; text-style: bold; }
+#footerbar {
+    height: 1;
+    color: #738794;
+    background: #0b0f14;
+}
+DataTable {
+    height: 1fr;
+    width: 1fr;
+    background: #0e151c;
+}
+DataTable > .datatable--header {
+    background: #14232e;
+    color: #8fd7ff;
+    text-style: bold;
+}
+DataTable > .datatable--cursor {
+    background: #1d3a4d;
+}

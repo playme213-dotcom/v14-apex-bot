@@ -4,6 +4,49 @@ This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
 
+## v14.9.15 - 2026-12-04
+
+- Treat a missing or non-finite 1H RSI as unavailable instead of classifying
+  it as the 20-30 probe band. Warm-up bars now fall back to the normal macro
+  gate, so an ineligible consensus cannot manufacture a short entry.
+- Include the optional Textual Board, its CSS/client modules, and
+  `requirements-tui.txt` in the release manifest and deploy checks.
+- Add `connect.sh` options to install the Board environment and launch the
+  Board over SSH without touching the trading Python environment.
+
+## v14.9.14 - 2026-12-04
+
+- Add an optional Textual sidecar board with fixed panel geometry, complete
+  gate reasons, all 11 slots, every strategy, and a full scrollable event
+  stream. It talks to the engine through a read-only `dashboard_snapshot` IPC
+  action; the ANSI dashboard remains the fallback.
+- Draw the dashboard candle strip with 🟩/🟥 and budget it by terminal cells,
+  so the two-cell emoji cannot overflow a fixed panel.
+- Preserve ANSI color codes while sanitizing panel text and clip by visible
+  cells; long titles, reasons, and event strings stay inside hard borders.
+- Add a strict RSI recovery long: after 1H RSI touches <=20, a return into
+  20-30 may open a hard-1x long only when shorts are blocked, the funnel has
+  at most one pass, price is above EMA60, ADX passes, and the session is open.
+- Keep the iconized GATES panel and its funnel, state, gate, and reason rows.
+
+## v14.9.13 - 2026-12-04
+
+- Expand the iconized GATES panel with funnel step flags, market state, the
+  entry-gate reason, and the active macro hold reason while retaining SLOTS
+  and MARGIN.
+- Keep the fixed master frame and iconized panel titles; new gate details are
+  clipped and padded inside the existing boxes.
+
+## v14.9.12 - 2026-12-04
+
+- Lock the dashboard's master frame to the viewport. Panel widths, heights,
+  and positions no longer change when prices, balances, strategy names, or
+  event text change length.
+- Clip and pad every title/body cell inside its fixed box, so text adjusts to
+  the panel instead of the panel adjusting to the text.
+- Keep the slot ledger, strategy desk, and event stream in fixed master-grid
+  rows; short terminals still omit whole panels rather than cutting a box.
+
 ## v14.9.11 - 2026-12-04
 
 - Reserve the terminal's final column so the right panel border never wraps

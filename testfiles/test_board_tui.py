@@ -1,0 +1,111 @@
+"""The Textual board must mount at small terminal sizes and render all data."""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
+textual = pytest.importorskip("textual")
+
+from live.tui.app import Board, _markup  # noqa: E402
+
+
+SAMPLE = {
+    "status": "ok", "timestamp": 1700000000, "engine_version": "v14.9.15",
+    "market": "SOL/USDT:USDT", "dry_run": False, "build_date": "2026-12-04",
+    "price": 123.0, "equity": 10000.0, "start_equity": 10000.0,
+    "start_equity_set": True, "free_margin": 5000.0, "vwap": 120.0,
+    "atr_1h": 2.1, "adx_1h": 31.0, "atr_ratio": 1.2, "rsi_1h": 25.0,
+    "rsi_mode": "probe_up", "rsi_reason": "rising into 20-30, full reason",
+    "rsi_extreme_seen": True, "market_state": 2, "macro_pass": False,
+    "macro_reasons": ["1H Close > EMA20"], "safeguard_reasons": [],
+    "invalidation_reasons": [], "entry_gate_ok": False,
+    "entry_gate_reason": "1H ADX 12 < 20",
+    "funnel": {"candle": True, "sweep": False, "volume": True,
+               "m15": False, "strict": False, "relaxed": False},
+    "slots": [{
+        "slot_no": i, "tier": 1, "max_lev": 5.0, "budget_pct": 0.2,
+        "conviction": "HIGH", "long": i == 11, "occupied": i == 1,
+        "strategy": "CVD_ACCEL_SNIPER" if i == 1 else "", "entry": 123.0,
+        "sl": 130.0, "sl_dist": 7.0, "tp1": 110.0, "tp2": 100.0, "size": 2.0,
+        "entry_time": 1699999000, "tp1_hit": False, "be_active": False,
+        "stage": 2, "pnl_pct": 0.37, "pnl_usd": 1.2, "r_mult": 0.1,
+        "age_min": 16.0,
+    } for i in range(1, 12)],
+    "occupied_count": 1, "waiting": [{"strat": "TAKER_DELTA_BURST"}],
+    "long_active": False, "long": {"entry": 0, "sl": 0, "tp1": 0, "tp": 0,
+                                   "size": 0, "upnl": 0},
+    "totals": {"realized": 123.4, "daily": -10.0, "upnl": 1.2,
+               "closed_trades": 4, "win_trades": 3, "notional": 1000.0,
+               "max_notional": 50000.0, "margin": 200.0,
+               "notional_util_pct": 2.0},
+    "strategies": [{
+        "key": "CVD_ACCEL_SNIPER", "name": "CVD Acceleration Sniper",
+        "enabled": True, "in_position": False, "paused": False, "tier": 1,
+        "timeframe": "15m", "tp1_r": 1.5, "tp2_r": 2.8, "win_rate": 69.9,
+        "max_dd": 8.7, "annual_trades": 566, "proximity_pct": 55.0,
+        "conviction": "NORMAL", "reduced": False, "weight": 95,
+        "live_closed_trades": 2, "live_win_trades": 1, "live_realized_pnl": 10.0,
+        "time_stop_min": 360.0, "margin_reject": "",
+    }],
+    "events": ["entry event"], "chart": [[100, 102, 99, 101], [101, 103, 100, 100]],
+}
+
+
+async def _mounted(size: tuple[int, int]):
+    app = Board(sock_path="/tmp/v14-board-does-not-exist", interval=60)
+    app.refresh_snapshot = lambda: None
+    context = app.run_test(size=size)
+    pilot = await context.__aenter__()
+    await pilot.pause()
+    app._render(SAMPLE)
+    await pilot.pause()
+    return app, pilot, context
+
+
+def test_board_renders_all_rows_on_short_terminal() -> None:
+    async def run():
+        app, pilot, context = await _mounted((120, 24))
+        try:
+            assert app.query_one("#slot-table").row_count == 11
+            assert app.query_one("#strategy-table").row_count == 1
+            assert app.query_one("#board").virtual_size.height >= 40
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_board_keeps_full_gate_text() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            text = str(app.query_one("#gates-text", textual.widgets.Static).content)
+            assert "1H Close > EMA20" in text
+            assert "1H ADX 12 < 20" in text
+            assert "C✓ S· V✓ 15m·" in text
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_board_shows_link_lost_without_engine() -> None:
+    async def run():
+        app = Board(sock_path="/tmp/v14-board-does-not-exist", interval=60)
+        app.refresh_snapshot = lambda: None
+        async with app.run_test(size=(80, 20)) as pilot:
+            app.last_error = "engine socket not found"
+            app._render_offline()
+            await pilot.pause()
+            text = str(app.query_one("#market-text", textual.widgets.Static).content)
+            assert "ENGINE LINK LOST" in text
+    asyncio.run(run())
+
+
+def test_dynamic_text_is_escaped_before_rich_markup() -> None:
+    assert _markup("reason [red]") == "reason \\[red]"

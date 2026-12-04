@@ -1,0 +1,2 @@
+# Optional sidecar board only. The trading bot does not require these.
+textual>=1.0,<9

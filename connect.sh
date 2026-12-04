@@ -89,6 +89,8 @@ DEPLOY_PATHS=(
     "for_improvement/slot_engine.py"
     "sim/feature_cache.py"
     "sim/replay_market.py"
+    "v14_board.py"
+    "requirements-tui.txt"
     "live"
 )
 
@@ -101,7 +103,7 @@ PRESERVE_PATHS=(
 
 REMOTE_PACKAGE_CHECK='
 cd /root/v14-bot
-./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/strategies/*.py
+./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py v14_board.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/tui/*.py live/strategies/*.py
 ./venv/bin/python - <<PYCHECK
 import os
 os.environ["V14_LIVE_BUNDLE"] = "1"
@@ -213,8 +215,10 @@ echo "10) 🔑 Show This PC's SSH Public Key / Server Authorization"
 echo "11) 🔑 Install This PC's Key Using the Vultr Root Password"
 echo "12) 🖥️  Install This PC's Key Through the Vultr Web Console"
 echo "13) 💻 Run Bot Locally on This PC (No Vultr Needed)"
+echo "14) 🎛️  Install/Update Optional Textual Board Environment"
+echo "15) 🖥️  Launch Optional Textual Board over SSH"
 echo "=========================================================================="
-read -p "Select action [1-13, default: 1]: " ACTION
+read -p "Select action [1-15, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -491,6 +495,27 @@ PYCHECK
         echo "No Vultr server, SSH key, or remote updater is used here."
         echo "=========================================================================="
         exec "$PYTHON_BIN" "$DIR/start_bot.py"
+        ;;
+    14)
+        echo "=========================================================================="
+        echo "       🎛️  INSTALL OPTIONAL TEXTUAL BOARD ON $SERVER                "
+        echo "=========================================================================="
+        echo "This uses a separate .venv-tui environment; the bot venv is unchanged."
+        ssh -t -i "$KEY_PATH" "$SERVER" \
+            "cd '$APP_DIR' && ./venv/bin/python v14_board.py --install"
+        echo ""
+        echo "Start it with:"
+        echo "   ./connect.sh  ->  option [15]"
+        echo "=========================================================================="
+        ;;
+    15)
+        echo "=========================================================================="
+        echo "       🖥️  LAUNCH OPTIONAL TEXTUAL BOARD ON $SERVER                 "
+        echo "=========================================================================="
+        echo "The Board is read-only and reads /tmp/v14_engine.sock."
+        echo "Press Q to quit; Ctrl+C also exits safely."
+        ssh -t -i "$KEY_PATH" "$SERVER" \
+            "cd '$APP_DIR' && .venv-tui/bin/python v14_board.py"
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."

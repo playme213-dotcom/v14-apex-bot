@@ -1,0 +1,45 @@
+"""Read-only IPC client for the V14 Textual board."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+from typing import Any
+
+DEFAULT_SOCKET = "/tmp/v14_engine.sock"
+
+
+def request(action: str, sock_path: str = DEFAULT_SOCKET, timeout: float = 3.0,
+            **payload: Any) -> dict:
+    """Send one JSON line to the engine and read one JSON line back."""
+    request_data = {"action": action, **payload}
+    if not os.path.exists(sock_path):
+        return {"status": "error", "message": f"engine socket not found: {sock_path}"}
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.settimeout(timeout)
+        client.connect(sock_path)
+        client.sendall(json.dumps(request_data).encode("utf-8") + b"\n")
+        chunks = []
+        while not chunks or not chunks[-1].endswith(b"\n"):
+            piece = client.recv(65536)
+            if not piece:
+                break
+            chunks.append(piece)
+        raw = b"".join(chunks).strip()
+        return json.loads(raw.decode("utf-8")) if raw else {
+            "status": "error", "message": "empty engine reply"}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+    finally:
+        client.close()
+
+
+def snapshot(sock_path: str = DEFAULT_SOCKET) -> dict:
+    """Fetch display-only state. Never raises for a UI refresh."""
+    response = request("dashboard_snapshot", sock_path=sock_path)
+    if response.get("status") != "ok":
+        return {"status": "error", "message": response.get("message", str(response))}
+    data = response.get("snapshot") or {}
+    data["status"] = "ok"
+    return data
