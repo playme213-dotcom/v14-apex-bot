@@ -321,10 +321,10 @@ REMOTE_GIT
             
             echo "[3/3] Installing/upgrading trading and Board libraries..."
             /root/v14-bot/venv/bin/pip install --upgrade pip -qq
-            /root/v14-bot/venv/bin/pip install -qq ccxt pandas numpy python-dotenv websockets wcwidth 'textual>=1.0,<9'
+            /root/v14-bot/venv/bin/pip install -qq ccxt pandas numpy python-dotenv websockets wcwidth rich 'textual>=1.0,<9'
             
             echo "Environment verification complete!"
-            /root/v14-bot/venv/bin/python -c 'import ccxt, pandas, numpy, websockets, dotenv, wcwidth, textual; print("ALL DEPENDENCIES READY OK!")'
+            /root/v14-bot/venv/bin/python -c 'import ccxt, pandas, numpy, websockets, dotenv, wcwidth, rich, textual; print("ALL DEPENDENCIES READY OK!")'
 REMOTE_SETUP
         ;;
     5)
@@ -528,7 +528,7 @@ PYCHECK
         echo "=========================================================================="
         echo "Using the single /root/v14-bot/venv runtime; no second environment."
         ssh -t -i "$KEY_PATH" "$SERVER" \
-            "cd '$APP_DIR' && ./venv/bin/pip install -qq -r requirements-tui.txt && ./venv/bin/python -c 'import textual; print(\"TEXTUAL BOARD READY\")'"
+            "cd '$APP_DIR' && ./venv/bin/pip install -qq -r requirements-tui.txt && ./venv/bin/python -c 'import rich, textual; print(\"TEXTUAL BOARD READY\")'"
         echo ""
         echo "Start it with:"
         echo "   ./connect.sh  ->  option [15]"

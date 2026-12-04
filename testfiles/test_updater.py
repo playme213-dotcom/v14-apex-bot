@@ -72,6 +72,20 @@ def test_updater_downloads_only_changed_files_and_hot_swaps(
     assert (tmp_path / "VERSION").read_text(encoding="utf-8").strip() == updater.VERSION
 
 
+def test_updater_declares_board_runtime_dependencies() -> None:
+    assert updater.REQUIRED_MODULES["rich"] == "rich"
+    assert updater.REQUIRED_MODULES["textual"] == "textual"
+
+
+def test_legacy_supervisor_hands_off_to_resident_watcher() -> None:
+    live = (ROOT / "live" / "start_bot.py").read_text(encoding="utf-8")
+    root = (ROOT / "start_bot.py").read_text(encoding="utf-8")
+    for source in (live, root):
+        assert "V14_LAUNCHER_HANDOFF" in source
+        assert "live/start.py" in source or 'os.path.join(SCRIPT_DIR, "start.py")' in source
+        assert "os.execv" in source
+
+
 def test_unchanged_release_converges_without_retrying(tmp_path: Path,
                                                       monkeypatch) -> None:
     files = _release()

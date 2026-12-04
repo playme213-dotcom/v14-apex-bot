@@ -1133,6 +1133,15 @@ def run_local() -> None:
 
 
 def main():
+    # A legacy --daemon-reloaded supervisor must hand off to the resident
+    # watcher; otherwise it keeps running its old update loop forever.
+    if "--daemon-reloaded" in sys.argv and not os.getenv("V14_UPDATER_MANAGED"):
+        watcher = os.path.join(BASE_DIR, "live", "start.py")
+        if os.path.isfile(watcher):
+            print("   [LAUNCHER] Handing off to resident watcher: live/start.py")
+            os.environ["V14_LAUNCHER_HANDOFF"] = "1"
+            os.execv(sys.executable, [sys.executable, watcher])
+
     # If self-reloaded after an update, bypass prompts and resume seamlessly.
     if "--daemon-reloaded" in sys.argv:
         if not prepare_strategy_launch():

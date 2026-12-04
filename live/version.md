@@ -1,5 +1,15 @@
 # Live Package Versions
 
+## v14.9.17 - 2026-12-04
+
+- Hand a legacy `start_bot.py --daemon-reloaded` supervisor back to the
+  resident `live/start.py` watcher so release checks cannot stay stuck on the
+  old update loop.
+- Repair `rich` alongside Textual and wcwidth in the single bot venv; the Board
+  imports Rich directly and previously failed even after Textual was installed.
+- Keep `connect.sh` environment setup and the Board install checking the full
+  Rich + Textual runtime.
+
 ## v14.9.16 - 2026-12-04
 
 - Reduce the short book to 7 fixed slots: one each at 5x/4x/3x and two each at

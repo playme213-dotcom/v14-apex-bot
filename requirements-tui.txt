@@ -1,3 +1,4 @@
 # Textual Board runtime. connect.sh installs this into the single bot venv.
+rich>=13
 textual>=1.0,<9
 wcwidth>=0.2

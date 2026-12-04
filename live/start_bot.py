@@ -1147,6 +1147,16 @@ def run_local() -> None:
 
 
 def main():
+    # The old supervisor can be left running after an earlier manual restart.
+    # Hand its daemon back to the resident watcher so release checks and
+    # dependency repair are owned by live/start.py, not the legacy loop.
+    if "--daemon-reloaded" in sys.argv and not os.getenv("V14_UPDATER_MANAGED"):
+        watcher = os.path.join(SCRIPT_DIR, "start.py")
+        if os.path.isfile(watcher):
+            print("   [LAUNCHER] Handing off to resident watcher: live/start.py")
+            os.environ["V14_LAUNCHER_HANDOFF"] = "1"
+            os.execv(sys.executable, [sys.executable, watcher])
+
     if os.getenv("V14_UPDATER_MANAGED", "").lower() in ("1", "true", "yes"):
         if not prepare_strategy_launch():
             sys.exit(1)
