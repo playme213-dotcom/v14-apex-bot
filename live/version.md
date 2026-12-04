@@ -1,5 +1,23 @@
 # Live Package Versions
 
+## v14.9.34 - 2026-12-04
+
+- Run `slot_engine.py` with the cell Textual Board by default. Press `A` in the
+  Board to return to the ANSI dashboard, or `T` in ANSI to reopen the Board;
+  `--ansi`, `--textual`, and `V14_ANSI_CONSOLE=1` select the starting mode.
+- Keep trading in the engine process while the Board owns the terminal, so
+  switching views never restarts slots, cooldowns, or the exchange feed.
+- Add a same-strategy re-entry cooldown after every slot close (default 15m,
+  `STRATEGY_REENTRY_COOLDOWN_SECS`). The exit reason and remaining cooldown are
+  persisted and exposed to the Board.
+- Return `needs_credentials` when LIVE is requested without a Gate API key and
+  secret, allowing the Board to reopen its credential dialog instead of only
+  showing an error notification.
+- Add `[M]` LIVE and `[D]` DRY shortcuts to the ANSI engine. LIVE asks for the
+  API key and uses hidden input for the secret when no saved credentials exist.
+- Keep the flat-position guard, Gate credential verification, `.env`
+  persistence, and the existing Textual Board mode controls.
+
 ## v14.9.33 - 2026-12-04
 
 - Make the Textual Board the default dashboard. `start_bot.py` launches a

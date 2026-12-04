@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.9.33-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.9.34-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -215,9 +215,12 @@ Install or update it in the bot venv:
 ./venv/bin/python v14_board.py
 ```
 
-From tmux, `connect.sh` opens the Board in `v14bot` while the headless engine
-continues in `v14engine`. Closing the Board never stops trading. You can also
-open it in a second pane or attach over SSH and run the command above.
+Running `python3 slot_engine.py` starts the cell Board by default. From tmux,
+`connect.sh` opens the Board in `v14bot` while the headless engine continues in
+`v14engine`. Closing the Board never stops trading. You can also open it in a
+second pane or attach over SSH and run the command above. Press `A` in the
+Board to return to ANSI, or `T` in ANSI to reopen it; `--ansi` starts directly
+in ANSI and `--textual` forces the Board.
 Click a Strategy Desk header to sort it; click the same header again to reverse.
 Click `ON`/`OFF` to toggle a strategy immediately, or select a row and press
 `T`. The Board opens in the cell layout. The bottom control strip exposes
@@ -228,6 +231,16 @@ Run, `R` refresh, `X` close broker, `1-7` close a short slot, `l` close the
 long slot, and `Q` quit. Close/broker keys require the existing double-tap
 confirmation inside 3 seconds; Live/Dry changes remain blocked while a position
 is open and Live still requires valid Gate credentials.
+
+After any slot closes, the same strategy waits
+`STRATEGY_REENTRY_COOLDOWN_SECS` (default 900s) before it can enter again. The
+reason for the exit and the remaining cooldown are saved with bot statistics
+and shown in the Board snapshot.
+
+If LIVE is requested without credentials, the engine replies
+`needs_credentials`; the Board reopens its API-key/secret dialog. The ANSI
+engine also prompts directly with `[M]` for LIVE and `[D]` for DRY. The API
+secret input is hidden, and both paths keep the same flat-position guard.
 
 The Strategy Desk shows `TRIGGERED` for a strategy whose signal actually fired,
 separate from `ARMED` (in the proximity zone), `OPEN`, `PAUSED`, `IDLE`, and

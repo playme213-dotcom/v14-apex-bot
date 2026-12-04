@@ -61,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.33"
+ENGINE_VERSION = "v14.9.34"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -130,6 +130,11 @@ DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", "4.0")) / 100.0  
 MIN_FREE_MARGIN_USD = float(os.getenv("MIN_FREE_MARGIN_USD", "2.0"))              # never spend the last $2 of free margin
 ENTRY_MARGIN_BUFFER_PCT = float(os.getenv("ENTRY_MARGIN_BUFFER_PCT", "5.0"))      # keep 5% of required margin unused
 ENTRY_REJECT_BACKOFF_SECS = float(os.getenv("ENTRY_REJECT_BACKOFF_SECS", "300"))  # skip a strategy after a broker reject
+# After a slot exits, its strategy cannot immediately re-enter on the next
+# signal tick. Manual closes and destructive broker flattening obey the same
+# cooldown; this is the primary anti-churn control.
+STRATEGY_REENTRY_COOLDOWN_SECS = max(
+    0.0, float(os.getenv("STRATEGY_REENTRY_COOLDOWN_SECS", "900")))
 CONFIRM_WINDOW_SECS = 3.0                                                         # keyboard: press twice to confirm
 
 # ----------------------------------------------------------------------
@@ -540,7 +545,8 @@ class StrategyProfile:
     proximity_pct: float = -100.0
     proximity_desc: str = "Calibrating"
     triggered_at: float = 0.0      # last time this strategy emitted a fresh trigger
-    last_exit_time: float = 0.0
+    last_exit_time: float = 0.0    # entry cooldown starts at the exit timestamp
+    last_exit_reason: str = ""     # audit/debug for the cooldown
     current_slot_no: Optional[int] = None
     
     # Persistent Live Session Performance
@@ -1535,6 +1541,8 @@ class V14MultiSlotPortfolioEngine:
                     strat.paused_until = float(strat_stats[key].get("paused_until", 0.0))
                     strat.last_margin_reject_time = float(strat_stats[key].get("last_margin_reject_time", 0.0))
                     strat.last_margin_reject_msg = str(strat_stats[key].get("last_margin_reject_msg", ""))
+                    strat.last_exit_time = float(strat_stats[key].get("last_exit_time", 0.0))
+                    strat.last_exit_reason = str(strat_stats[key].get("last_exit_reason", ""))
                     if "enabled" in strat_stats[key]:
                         strat.enabled = bool(strat_stats[key]["enabled"])
             restored_slots_count = len(self._saved_active_slots)
@@ -1557,6 +1565,8 @@ class V14MultiSlotPortfolioEngine:
                     "paused_until": strat.paused_until,
                     "last_margin_reject_time": strat.last_margin_reject_time,
                     "last_margin_reject_msg": strat.last_margin_reject_msg,
+                    "last_exit_time": strat.last_exit_time,
+                    "last_exit_reason": strat.last_exit_reason,
                     "enabled": strat.enabled,
                     "reduced": strat.reduced,
                 }
@@ -2342,6 +2352,7 @@ class V14MultiSlotPortfolioEngine:
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
         dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-7]{C_RESET} | Long: {C_CYAN}[L]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)  |  Strategy Menu: {C_CYAN}{C_BOLD}[G]{C_RESET}")
+        dash_logger.info(f"  ⌨️  Textual Board: {C_CYAN}{C_BOLD}[T]{C_RESET}  |  Live/Dry: {C_CYAN}{C_BOLD}[M]{C_RESET} / {C_CYAN}{C_BOLD}[D]{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
@@ -2680,6 +2691,7 @@ class V14MultiSlotPortfolioEngine:
             await self.cancel_slot_exchange_stop(slot)
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
+            strat.last_exit_reason = reason
             slot.reset()
             return
 
@@ -2752,9 +2764,11 @@ class V14MultiSlotPortfolioEngine:
             except Exception as e:
                 logger.error(f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}")
 
-        # Free the slot and release strategy
+        # Free the slot and release strategy. The same strategy must then wait
+        # out STRATEGY_REENTRY_COOLDOWN_SECS before it can lease another slot.
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
+        strat.last_exit_reason = reason
         slot.reset()
         self.save_statistics()
 
@@ -3341,7 +3355,8 @@ class V14MultiSlotPortfolioEngine:
             for chosen_strat_key in triggers:
                 chosen_strat = self.strategy_pool[chosen_strat_key]
                 # Pre-filter to avoid picking exhausted signals or strategies currently in cooldown
-                if chosen_strat.in_position or (now - chosen_strat.last_exit_time < 900):
+                if chosen_strat.in_position or (
+                        now - chosen_strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS):
                     continue
                 if chosen_strat.proximity_pct > 90.0 or chosen_strat.proximity_pct < 0.0:
                     continue
@@ -3879,7 +3894,12 @@ class V14MultiSlotPortfolioEngine:
         if strat.proximity_pct > 90.0:
             dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
             return
-        if now - strat.last_exit_time < 900:
+        if now - strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS:
+            remaining = STRATEGY_REENTRY_COOLDOWN_SECS - (now - strat.last_exit_time)
+            dash_logger.info(
+                f"⏳ [{strat_key}] Entry Blocked: SAME-STRATEGY COOLDOWN "
+                f"({remaining/60.0:.1f}m remaining; last exit: "
+                f"{strat.last_exit_reason or 'closed'})")
             return
         if not bypass_entry_filter:
             decision = self.short_entry_decision(current_price)
@@ -4398,6 +4418,12 @@ class V14MultiSlotPortfolioEngine:
                 self.exchange, "apiKey", "") or ""
             secret = api_secret or os.getenv("GATE_API_SECRET", "") or getattr(
                 self.exchange, "secret", "") or ""
+            if not key or not secret:
+                return {
+                    "status": "needs_credentials",
+                    "message": "LIVE requires a Gate API key and secret",
+                    "fields": ["api_key", "api_secret"],
+                }
             ok, detail = await self._validate_live_credentials(key, secret)
             if not ok:
                 return {"status": "error", "message": detail}
@@ -4519,6 +4545,12 @@ class V14MultiSlotPortfolioEngine:
                 "live_realized_pnl": number(getattr(strat, "live_realized_pnl", 0.0)),
                 "time_stop_min": number(getattr(strat, "time_stop_min", 0.0)),
                 "margin_reject": str(getattr(strat, "last_margin_reject_msg", "")),
+                "last_exit_time": number(getattr(strat, "last_exit_time", 0.0)),
+                "last_exit_reason": str(getattr(strat, "last_exit_reason", "")),
+                "reentry_cooldown_secs": STRATEGY_REENTRY_COOLDOWN_SECS,
+                "reentry_remaining_secs": max(
+                    0.0, STRATEGY_REENTRY_COOLDOWN_SECS -
+                    (now - number(getattr(strat, "last_exit_time", 0.0)))),
             })
 
         entry_gate = safe(lambda: self.short_entry_gate_status(price),
@@ -4718,6 +4750,8 @@ class V14MultiSlotPortfolioEngine:
 
     def setup_stdin_listener(self):
         """Sets up non-blocking terminal keyboard listener for Ctrl+Shift shortcuts."""
+        if getattr(self, "_display_handoff", False):
+            return
         if not sys.stdin.isatty() or termios is None or tty is None:
             return
         try:
@@ -4749,6 +4783,22 @@ class V14MultiSlotPortfolioEngine:
         try:
             raw_bytes = os.read(sys.stdin.fileno(), 1024)
             if not raw_bytes:
+                return
+
+            # Plugin engines can consume a key before the built-in shortcuts.
+            # The base reader owns the single os.read so no input is lost.
+            interceptor = getattr(self, "intercept_stdin", None)
+            if interceptor is not None and interceptor(raw_bytes):
+                return
+
+            # Run-mode shortcuts. The plugin engine owns the interactive
+            # credential prompt, so these hooks stay no-ops in the archive.
+            mode_handler = getattr(self, "prompt_run_mode", None)
+            if mode_handler is not None and raw_bytes in (b"m", b"M"):
+                asyncio.create_task(mode_handler("live"))
+                return
+            if mode_handler is not None and raw_bytes in (b"d", b"D"):
+                asyncio.create_task(mode_handler("dry"))
                 return
 
             # Special terminal key codes for Ctrl+Shift+Number:

@@ -256,6 +256,44 @@ def test_live_and_dry_controls_open_guarded_mode_flow() -> None:
     asyncio.run(run())
 
 
+def test_board_reopens_credentials_when_engine_needs_them(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        screens: list[ModeScreen] = []
+        try:
+            def fake_mode_request(*args, **kwargs):
+                return {"status": "needs_credentials",
+                        "message": "LIVE requires a Gate API key and secret"}
+
+            import live.tui.app as app_module
+            monkeypatch.setattr(app_module, "mode_request", fake_mode_request)
+            app.push_screen = lambda screen, callback=None: screens.append(screen)
+            app.last_snapshot = {**SAMPLE, "dry_run": True}
+            await app._apply_mode({"mode": "live"})
+            assert screens and screens[-1].target == "live"
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_ansi_switch_only_closes_board_when_parent_engine_requested_it() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            exits = []
+            app.exit = lambda **kwargs: exits.append(kwargs)
+            app.ansi_switch_enabled = False
+            app.action_switch_ansi()
+            assert exits == []
+            app.ansi_switch_enabled = True
+            app.action_switch_ansi()
+            assert exits and exits[-1]["return_code"] == 42
+            assert exits[-1]["result"] == "ansi"
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_strategy_toggle_key_uses_selected_row(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((80, 24))

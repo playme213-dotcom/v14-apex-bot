@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -231,6 +232,7 @@ class Board(App):
         ("g", "show_grid", "Consolidated"),
         ("c", "show_cell", "Cell"),
         ("v", "toggle_layout", "View"),
+        ("a", "switch_ansi", "ANSI"),
         ("L", "set_live", "Live"),
         ("D", "set_dry", "Dry"),
         ("m", "run_mode", "Live/Dry"),
@@ -257,6 +259,7 @@ class Board(App):
         self.narrow = False
         self.strategy_sort = "default"
         self.strategy_sort_reverse = False
+        self.ansi_switch_enabled = bool(os.getenv("V14_BOARD_PARENT"))
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -390,6 +393,14 @@ class Board(App):
 
     def _resolved_layout(self) -> str:
         return "grid" if self.layout_mode == "grid" else "compact"
+
+    def action_switch_ansi(self) -> None:
+        """Ask the parent engine to return to its ANSI dashboard."""
+        if not self.ansi_switch_enabled:
+            self.notify("Set V14_ANSI_CONSOLE=1 to use ANSI from a standalone Board",
+                        severity="information")
+            return
+        self.exit(result="ansi", return_code=42)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         pass
@@ -868,13 +879,13 @@ class Board(App):
                 f"[#738794]{stamp:%H:%M} UTC[/] [#54d18c]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'} "
-                f"[#738794]G grid  C cell  L live  D dry  Q quit[/]"))
+                f"[#738794]G grid  C cell  A ansi  L live  D dry  Q quit[/]"))
             return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            "[#738794]G grid  C cell  L live  D dry  T toggle  X broker  Q quit[/]"))
+            "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  Q quit[/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
@@ -933,6 +944,10 @@ class Board(App):
         message = str(response.get("message", response.get("status", "")))
         self.notify(message, severity="warning" if response.get("status") != "ok"
                     else "information")
+        if response.get("status") == "needs_credentials":
+            current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
+            self.push_screen(ModeScreen(current, target), self._mode_selected)
+            return
         self.refresh_snapshot()
 
     def _send(self, action: str, **payload: Any) -> None:
@@ -956,9 +971,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V14 Textual trading board")
     parser.add_argument("--socket", default=DEFAULT_SOCKET)
     parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--layout", choices=("compact", "grid"), default="compact")
     args = parser.parse_args(argv)
-    Board(sock_path=args.socket, interval=args.interval).run()
-    return 0
+    board = Board(sock_path=args.socket, interval=args.interval)
+    board.layout_mode = "grid" if args.layout == "grid" else "compact"
+    result = board.run()
+    return 42 if result == "ansi" else 0
 
 
 if __name__ == "__main__":

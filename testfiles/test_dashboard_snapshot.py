@@ -89,6 +89,50 @@ def test_snapshot_is_read_only(monkeypatch, tmp_path) -> None:
     assert after == before
 
 
+def test_same_strategy_reentry_cooldown_after_close(monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    key = "CVD_ACCEL_SNIPER"
+    strat = engine.strategy_pool[key]
+    strat.current_slot_no = 1
+    slot = engine.slots[1]
+    slot.occupied = True
+    slot.active_strat_key = key
+    slot.size = 1.0
+    slot.entry_price = 123.0
+    engine._has_open_exposure = lambda: False
+    engine.save_statistics = lambda: None
+    engine.cancel_slot_exchange_stop = lambda _slot: asyncio.sleep(0)
+    asyncio.run(engine.close_slot(slot, reason="SHORTCUT_CLOSE_SLOT_1"))
+    assert not slot.occupied
+    assert strat.last_exit_reason == "SHORTCUT_CLOSE_SLOT_1"
+    assert strat.last_exit_time > 0
+
+    blocked = asyncio.run(engine.allocate_and_enter(
+        1, key, 123.0, 130.0, bypass_entry_filter=True))
+    assert blocked is None
+    assert not engine.slots[1].occupied
+    remaining = (live_engine.ENGINE.STRATEGY_REENTRY_COOLDOWN_SECS -
+                 (live_engine.time.time() - strat.last_exit_time))
+    assert remaining > 800
+
+
+def test_cooldown_expires_and_allows_the_same_strategy(monkeypatch, tmp_path) -> None:
+    import time as _time
+
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    strat = engine.strategy_pool["CVD_ACCEL_SNIPER"]
+    strat.last_exit_time = (_time.time()
+                            - live_engine.ENGINE.STRATEGY_REENTRY_COOLDOWN_SECS - 1)
+    now = _time.time()
+    assert now - strat.last_exit_time > live_engine.ENGINE.STRATEGY_REENTRY_COOLDOWN_SECS
+
+
 def test_snapshot_ipc_status_action(monkeypatch, tmp_path) -> None:
     import asyncio
 
@@ -126,6 +170,47 @@ def test_mode_switch_refuses_open_exposure(monkeypatch, tmp_path) -> None:
     assert result["status"] == "error"
     assert "close every slot" in result["message"].lower()
     assert engine.dry_run
+
+
+def test_live_switch_requests_credentials_when_missing(monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.dry_run = True
+    engine.exchange.apiKey = ""
+    engine.exchange.secret = ""
+    monkeypatch.delenv("GATE_API_KEY", raising=False)
+    monkeypatch.delenv("GATE_API_SECRET", raising=False)
+    result = asyncio.run(engine.set_run_mode("live"))
+    assert result["status"] == "needs_credentials"
+    assert result["fields"] == ["api_key", "api_secret"]
+    assert engine.dry_run
+
+
+def test_engine_live_prompt_reads_credentials_and_switches(
+        monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.dry_run = True
+    engine.exchange.apiKey = ""
+    engine.exchange.secret = ""
+    monkeypatch.delenv("GATE_API_KEY", raising=False)
+    monkeypatch.delenv("GATE_API_SECRET", raising=False)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr(engine, "_read_live_credentials",
+                        lambda: ("key", "secret"))
+    calls = []
+
+    async def fake_set_mode(mode, key="", secret=""):
+        calls.append((mode, key, secret))
+        engine.dry_run = False
+        return {"status": "ok", "message": "LIVE mode enabled"}
+
+    monkeypatch.setattr(engine, "set_run_mode", fake_set_mode)
+    result = asyncio.run(engine.prompt_run_mode("live"))
+    assert result["status"] == "ok"
+    assert calls == [("live", "key", "secret")]
 
 
 def test_mode_switch_to_dry_persists_supervisor_state(

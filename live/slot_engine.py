@@ -13,6 +13,7 @@ Replay one year through the same engine:
 from __future__ import annotations
 
 import importlib.util
+import getpass
 import json
 import os
 import re
@@ -20,6 +21,12 @@ import shutil
 import sys
 import time
 import asyncio
+try:
+    import termios
+    import tty
+except ImportError:
+    termios = None
+    tty = None
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
@@ -33,6 +40,16 @@ else:
 
 ROOT = REPO_ROOT
 BASE_ENGINE = find_base_engine()
+
+
+def _display_mode_default() -> str:
+    """Textual is the default; ANSI is selected by flag or environment."""
+    if os.getenv("V14_ANSI_CONSOLE", "").lower() in ("1", "true", "yes"):
+        return "ansi"
+    return "textual"
+
+
+DISPLAY_MODE = _display_mode_default()
 
 # Full-year replay through this plugin engine validated this hold, risk and
 # exit geometry against the canonical four-strategy core:
@@ -498,6 +515,59 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         dash_logger.info(" Number: toggle ON/OFF | E: enable all | V: disable all | Q: back to dashboard")
         dash_logger.info("=" * 88)
 
+    def _has_live_credentials(self) -> bool:
+        key = os.getenv("GATE_API_KEY", "") or getattr(self.exchange, "apiKey", "")
+        secret = os.getenv("GATE_API_SECRET", "") or getattr(self.exchange, "secret", "")
+        return bool(key and secret)
+
+    @staticmethod
+    def _read_live_credentials() -> tuple[str, str]:
+        print("\n[LIVE] Gate API key (blank = use saved .env): ", end="", flush=True)
+        api_key = input().strip()
+        api_secret = getpass.getpass("[LIVE] Gate API secret (hidden): ").strip()
+        return api_key, api_secret
+
+    async def prompt_run_mode(self, target: str = "live") -> dict:
+        """Switch run mode from the engine, prompting only for missing keys."""
+        target = "dry" if str(target).lower().startswith("d") else "live"
+        if getattr(self, "_run_mode_prompt_active", False):
+            return {"status": "busy", "message": "Run-mode prompt already active"}
+        if self._has_open_exposure():
+            message = "Close every slot and the long position before switching mode"
+            ENGINE.dash_logger.info(f"⛔ [MODE] {message}")
+            return {"status": "error", "message": message}
+
+        api_key = api_secret = ""
+        if target == "live" and not self._has_live_credentials():
+            if not sys.stdin.isatty():
+                message = ("Gate API credentials are required. Use the Textual "
+                           "Board LIVE control or an interactive ANSI terminal.")
+                ENGINE.dash_logger.info(f"🔴 [LIVE] {message}")
+                return {"status": "needs_credentials", "message": message}
+            self._run_mode_prompt_active = True
+            self.cleanup_stdin_listener()
+            ENGINE.dash_logger.info(
+                "🔴 [LIVE] Enter Gate API credentials. The secret is hidden; "
+                "blank fields use saved .env values.")
+            try:
+                api_key, api_secret = await asyncio.to_thread(
+                    self._read_live_credentials)
+            finally:
+                self._run_mode_prompt_active = False
+                self.setup_stdin_listener()
+                self.last_dash_time = 0.0
+            if not api_key and not api_secret:
+                message = "No credentials entered; staying in DRY RUN"
+                ENGINE.dash_logger.info(f"🟢 [LIVE] {message}")
+                return {"status": "cancelled", "message": message}
+
+        result = await self.set_run_mode(target, api_key, api_secret)
+        prefix = "🔴" if target == "live" else "🟢"
+        ENGINE.dash_logger.info(
+            f"{prefix} [MODE] {result.get('message', result.get('status', ''))}")
+        self.last_dash_time = 0.0
+        return result
+
     async def toggle_strategy(self, key: str, enabled: bool) -> dict:
         return await self.process_control_action({
             "action": "strategy_enable" if enabled else "strategy_disable",
@@ -720,12 +790,63 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except Exception as exc:
             ENGINE.logger.error("Error handling strategy menu input: %s", exc)
 
+    def intercept_stdin(self, raw_bytes: bytes) -> bool:
+        """Open the Textual Board from the ANSI dashboard with [T]."""
+        if getattr(self, "_display_handoff", False):
+            return True
+        if raw_bytes in (b"t", b"T"):
+            try:
+                asyncio.get_running_loop().create_task(self.switch_to_textual())
+            except RuntimeError:
+                pass
+            return True
+        return False
+
     def render_terminal_dashboard(self) -> None:
         """Keep the strategy overlay visible instead of repainting the dashboard."""
+        if os.getenv("V14_HEADLESS", "").lower() in ("1", "true", "yes"):
+            return
+        if getattr(self, "_display_handoff", False):
+            return
         if getattr(self, "_strategy_menu_open", False):
             self.render_strategy_overlay()
             return
         self.render_compact_dashboard()
+
+    async def switch_to_textual(self) -> None:
+        """Run the Board in this TTY while the engine keeps trading."""
+        if (getattr(self, "_display_handoff", False)
+                or os.getenv("V14_HEADLESS", "").lower() in ("1", "true", "yes")
+                or os.getenv("V14_BOARD_CHILD")):
+            return
+        self._display_handoff = True
+        self.cleanup_stdin_listener()
+        self._strategy_menu_open = False
+        env = os.environ.copy()
+        env["V14_BOARD_PARENT"] = os.path.abspath(ROOT / "v14_board.py")
+        env["V14_BOARD_CHILD"] = "1"
+        env.pop("V14_ANSI_CONSOLE", None)
+        try:
+            sys.stdout.write("\033[2J\033[H")
+            sys.stdout.flush()
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, str(ROOT / "v14_board.py"),
+                "--socket", self.sock_path,
+                cwd=str(ROOT), env=env,
+            )
+            returncode = await proc.wait()
+            if returncode not in (0, 42):
+                ENGINE.dash_logger.info(
+                    f"Textual Board exited with code {returncode}; "
+                    "returning to ANSI.")
+        except Exception as exc:
+            ENGINE.dash_logger.info(f"Could not start Textual Board: {exc}")
+        finally:
+            self._display_handoff = False
+            self.last_dash_time = 0.0
+            self.setup_stdin_listener()
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
 
     @staticmethod
     def _fit_dashboard_line(text: str, width: int) -> str:
@@ -1099,7 +1220,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         recent_events = list(getattr(C, "dash_events", ()).events)
         footer = (
             f"{gray}[1-7] close slot | [-] long | [B/X] broker x2 | "
-            f"[R] reset x2 | [G] strategies{reset}")
+            f"[R] reset x2 | [G] strategies | [M] live | [D] dry | [T] board{reset}")
 
         border = f"{bold}{C.C_BLUE}"
         ledger_body = slot_lines or [f"{gray}no physical slots registered{reset}"]
@@ -1245,19 +1366,74 @@ V14MultiSlotPortfolioEngine = PluginSlotEngine
 
 async def main_async() -> None:
     engine = PluginSlotEngine()
+    engine_task = None
     try:
         await engine.init()
-        await engine.run()
+        textual_start = (
+            DISPLAY_MODE == "textual"
+            and sys.stdin.isatty()
+            and not os.getenv("V14_HEADLESS")
+            and not os.getenv("V14_BOARD_CHILD"))
+        if textual_start:
+            engine._display_handoff = True
+        engine_task = asyncio.create_task(engine.run())
+        if textual_start:
+            sys.stdout.write("\033[2J\033[H")
+            sys.stdout.flush()
+            env = os.environ.copy()
+            env["V14_BOARD_PARENT"] = os.path.abspath(ROOT / "v14_board.py")
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, str(ROOT / "v14_board.py"),
+                "--socket", engine.sock_path,
+                cwd=str(ROOT), env=env,
+            )
+            try:
+                returncode = await proc.wait()
+            finally:
+                if proc.returncode is None:
+                    proc.terminate()
+                    await proc.wait()
+            engine._display_handoff = False
+            if returncode == 42:
+                ENGINE.dash_logger.info(
+                    "🖥️  [VIEW] Switched to ANSI; press [T] to reopen the Board.")
+            elif returncode != 0:
+                ENGINE.dash_logger.info(
+                    f"🖥️  [VIEW] Textual Board exited ({returncode}); using ANSI.")
+            else:
+                ENGINE.dash_logger.info(
+                    "🖥️  [VIEW] Board closed; engine is still trading. "
+                    "Press [T] to reopen it.")
+            engine.last_dash_time = 0.0
+            engine.setup_stdin_listener()
+        await engine_task
     except KeyboardInterrupt:
         ENGINE.dash_logger.info("Bot stopped by user.")
+        if engine_task is not None:
+            engine_task.cancel()
         engine.save_statistics()
     except Exception as exc:
         ENGINE.logger.critical("Fatal error: %s", exc)
+        if engine_task is not None:
+            engine_task.cancel()
         engine.save_statistics()
 
 
 def main() -> None:
     import asyncio
+    import argparse
+
+    global DISPLAY_MODE
+    parser = argparse.ArgumentParser(description="V14 plugin slot engine")
+    parser.add_argument("--ansi", action="store_true",
+                        help="start with the ANSI console instead of Textual")
+    parser.add_argument("--textual", action="store_true",
+                        help="start with the cell Textual Board (default)")
+    args, _unknown = parser.parse_known_args()
+    if args.ansi:
+        DISPLAY_MODE = "ansi"
+    elif args.textual:
+        DISPLAY_MODE = "textual"
 
     try:
         asyncio.run(main_async())
