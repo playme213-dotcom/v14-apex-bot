@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.30"
+VERSION = "v14.9.31"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,11 +57,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': "0cd846f66302ccefec6116ffc1265b31f7a0f4dedeae0cb6c72c6e967dda0c30",
-    'VERSION': "6a7710b1bfc3479e09043c0f4d10a84c68611b2e6ad5274b72d9305330938ff9",
+    'VERSION': "d6d708c9916047cbb72d56845a0bd6976d7945e08557bc298f7507759a0d2fda",
     'bot.py': "52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502",
     'cmd_close.py': "35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2",
     'cmd_strategies.py': "fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0",
-    'for_improvement/slot_engine.py': "9bb0f4cebb043155f4246bdbfab77957b6790fda0af5966461082828252bf3ea",
+    'for_improvement/slot_engine.py': "aa80b10f85d273df6edfba97d167c0e30b3b5cbdc1593fe296d63dc63b3d2cc3",
     'live/__init__.py': "7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee",
     'live/paths.py': "29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120",
     'live/pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
@@ -116,7 +116,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': "1ed52e86358db678f2455ef35c456a83c3b22552c5f28adfc04b9c2a8ff45ff1",
     'live/tui/board.tcss': "6b4ddd1c85260d52bb3c2c2ed15fc8770b9ac91e8624579ed6238839dd794a81",
     'live/tui/client.py': "8ea807cab3ba18ce523974f002fba2ca0f46dcfb46013a02d0f927a960dda172",
-    'live/version.md': "5860f8aaf6fc22690bfe3f5b91f75f8e9254d3ce7aa517a5428a65313651540f",
+    'live/version.md': "96a5906e6a9d96a54d70e10e9a0995cbe2faf9737693a3be79b0f8a69a624190",
     'pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
     'pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",
