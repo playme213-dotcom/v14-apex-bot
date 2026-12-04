@@ -28,7 +28,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.17"
+VERSION = "v14.9.18"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -54,11 +54,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': "0cd846f66302ccefec6116ffc1265b31f7a0f4dedeae0cb6c72c6e967dda0c30",
-    'VERSION': "ab5dfd52845f6ce12e0db404aa39e3da4ea774b107159a3f2b961a1df1837124",
+    'VERSION': "32e58e49f8b59923dac22973f22911ab687597ac686037ed58300e3d8fd72ef1",
     'bot.py': "52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502",
     'cmd_close.py': "35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2",
     'cmd_strategies.py': "fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0",
-    'for_improvement/slot_engine.py': "32f33ffa5177ac154dbc004d3cb6733eefff6fb093d2a2dfdca1e55f4e131a59",
+    'for_improvement/slot_engine.py': "a6bf60961f8850bc5f67ddfb7f9435c966e59a1c9fd5cb2667a38cdada158058",
     'live/__init__.py': "7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee",
     'live/paths.py': "29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120",
     'live/pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
@@ -111,9 +111,9 @@ FILES: dict[str, str] = {
     'live/strategy_pool/master.json': "4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8",
     'live/tui/__init__.py': "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     'live/tui/app.py': "4c080f36a7d16414693cdf97974c76795fc5e44246d2f05edd901716256881f8",
-    'live/tui/board.tcss': "45e273a0073154f2347f8eef0f389c9c7b03bd0b203fb19e40736547110f0a69",
+    'live/tui/board.tcss': "7938cceb9ac60ce1ee233f91fcab099de40fdd6d457e66429d972991c3b8d0f0",
     'live/tui/client.py': "ae08aa81394e5598e8e55ff117e287c787fc7fe8daed33f83e1c63f857c76316",
-    'live/version.md': "198b38d14797bf698c2e9685395120156701c2a42013d36cec6961108d39ba18",
+    'live/version.md': "6419f163242db14f18c8f914e6e01f6942be6d087fb094fcda705b6cbdc29d03",
     'pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
     'pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",

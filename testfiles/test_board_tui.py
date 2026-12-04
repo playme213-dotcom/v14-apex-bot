@@ -75,7 +75,7 @@ def test_board_renders_all_rows_on_short_terminal() -> None:
         try:
             assert app.query_one("#slot-table").row_count == 8
             assert app.query_one("#strategy-table").row_count == 1
-            assert app.query_one("#details").size.height >= 4
+            assert app.query_one("#details").size.height >= 10
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

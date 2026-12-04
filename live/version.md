@@ -1,5 +1,11 @@
 # Live Package Versions
 
+## v14.9.18 - 2026-12-04
+
+- Give the Textual Board's details section and data tables a usable minimum
+  height, so the SLOT and STRATEGY tabs render all rows instead of collapsing
+  to a single line on short terminals.
+
 ## v14.9.17 - 2026-12-04
 
 - Hand a legacy `start_bot.py --daemon-reloaded` supervisor back to the
