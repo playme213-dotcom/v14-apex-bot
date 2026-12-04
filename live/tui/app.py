@@ -39,6 +39,38 @@ def _markup(value: Any) -> str:
     return escape(_plain(value))
 
 
+def _kv(label: str, value: str) -> str:
+    """Render a fixed-width label so values line up across summary panels."""
+    return f"[#738794]{label:<7}[/] {value}"
+
+
+def _align(label: str, width: int, align: str) -> str:
+    """Pad table headers to the same alignment as their cells."""
+    width = max(1, int(width))
+    if align == "right":
+        return label.rjust(width)
+    if align == "center":
+        return label.center(width)
+    return label.ljust(width)
+
+
+SLOT_COLUMNS = (
+    ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
+    ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
+    ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
+    ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
+    ("STAGE", 9, "center"), ("BE", 4, "center"), ("T1", 4, "center"),
+)
+
+STRATEGY_COLUMNS = (
+    ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
+    ("TF", 4, "center"), ("NAME", 25, "left"), ("WR", 7, "right"),
+    ("DD", 7, "right"), ("FREQ", 6, "right"), ("R", 10, "center"),
+    ("PROX", 10, "right"), ("STATE", 9, "center"), ("WEIGHT", 6, "right"),
+    ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("NOTE", 24, "left"),
+)
+
+
 class Panel(VerticalScroll):
     def __init__(self, title: str, *, id: str) -> None:
         super().__init__(id=id, classes="panel")
@@ -74,18 +106,18 @@ class Board(App):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with VerticalScroll(id="board"):
-            with Horizontal(id="top"):
-                yield Panel("◈ MARKET", id="market")
-                yield Panel("◆ CAPITAL", id="capital")
-                yield Panel("⚑ GATES", id="gates")
-            with Horizontal(id="mid"):
-                yield Panel("▶ EXECUTION", id="execution")
-                yield Panel("◷ 1H CANDLES", id="chart")
+            with Panel("◈ SYSTEM OVERVIEW", id="overview"):
+                with Horizontal(id="overview-cols"):
+                    yield Static("", id="market-text", classes="summary-cell")
+                    yield Static("", id="capital-text", classes="summary-cell")
+                    yield Static("", id="status-text", classes="summary-cell")
+            with Panel("◉ STRATEGY DESK", id="strategies"):
+                pass
             with TabbedContent(id="details", initial="tab-slots"):
                 with TabPane("▤ SLOTS", id="tab-slots"):
                     yield Panel("▤ SLOT LEDGER", id="slots")
-                with TabPane("◉ STRATEGIES", id="tab-strategies"):
-                    yield Panel("◉ STRATEGY DESK", id="strategies")
+                with TabPane("⚑ GATES", id="tab-gates"):
+                    yield Panel("⚑ GATE DETAILS", id="gates")
                 with TabPane("◷ EVENTS", id="tab-events"):
                     yield Panel("◷ EVENT STREAM", id="events")
         yield Static("", id="footerbar")
@@ -97,30 +129,21 @@ class Board(App):
         self.refresh_snapshot()
 
     def _build_tables(self) -> None:
-        for panel_id in ("market", "capital", "gates", "execution", "chart", "events"):
+        for panel_id in ("gates", "events"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         slots = self.query_one("#slots", Panel)
         table = DataTable(id="slot-table", zebra_stripes=True, show_cursor=True)
-        for label, width in (
-            ("SLOT", 8), ("CLASS", 11), ("STATE", 7), ("STRATEGY", 18),
-            ("SIZE", 8), ("ENTRY", 11), ("PNL", 16), ("R", 7),
-            ("SL", 11), ("TP1", 11), ("TP2", 11), ("AGE", 6),
-            ("STAGE", 9), ("BE", 4), ("T1", 4),
-        ):
-            table.add_column(label, key=label, width=width)
+        for label, width, align in SLOT_COLUMNS:
+            table.add_column(_align(label, width, align), key=label, width=width)
         slots.mount(table)
 
         strategies = self.query_one("#strategies", Panel)
         strategy_table = DataTable(id="strategy-table", zebra_stripes=True,
                                    show_cursor=True)
-        for label, width in (
-            ("ON", 3), ("KEY", 20), ("TIER", 4), ("TF", 4), ("NAME", 25),
-            ("WR", 7), ("DD", 7), ("FREQ", 6), ("R", 10),
-            ("PROX", 10), ("STATE", 9), ("WEIGHT", 6),
-            ("LIVE", 6), ("LIVE PNL", 12), ("NOTE", 24),
-        ):
-            strategy_table.add_column(label, key=label, width=width)
+        for label, width, align in STRATEGY_COLUMNS:
+            strategy_table.add_column(_align(label, width, align), key=label,
+                                      width=width)
         strategies.mount(strategy_table)
         self.set_interval(1.0, self._update_clock)
 
@@ -167,9 +190,8 @@ class Board(App):
         self.sub_title = f"{data.get('market', '?')} | {data.get('engine_version', '?')}"
         self._render_market(data)
         self._render_capital(data)
+        self._render_status(data)
         self._render_gates(data)
-        self._render_execution(data)
-        self._render_chart(data)
         self._render_slots(data)
         self._render_strategies(data)
         self._render_events(data)
@@ -186,17 +208,17 @@ class Board(App):
         lines = [
             f"[bold {price_col}]{_money(price)}[/]   [#738794]VWAP[/] {_money(vwap)} "
             f"[{vwap_col}]{_pct(vwap_diff)}[/]",
-            f"[#738794]RSI[/] [{rsi_col}]{rsi:.1f}[/]  "
-            f"[#738794]ATR[/] {_money(data.get('atr_1h'))}  "
-            f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.1f}  "
-            f"[#738794]ATR×[/] {float(data.get('atr_ratio') or 0):.2f}",
-            f"[#738794]STATE[/] M{data.get('market_state', 0)}  "
-            f"[#738794]LATCH[/] {'YES' if data.get('rsi_extreme_seen') else 'no'}  "
-            f"[#738794]{'DRY' if data.get('dry_run') else 'LIVE'}[/]",
-            f"[#8fd7ff]{_markup(data.get('rsi_mode')) or 'normal'}[/]  "
-            f"{_markup(data.get('rsi_reason')) or 'no RSI override'}",
-            f"[#738794]build[/] {_markup(data.get('build_date')) or '—'}",
+            _kv("RSI", f"[{rsi_col}]{rsi:.1f}[/]") + "  " +
+            _kv("ATR", _money(data.get('atr_1h'))) + "  " +
+            _kv("ADX", f"{float(data.get('adx_1h') or 0):.1f}"),
+            _kv("STATE", f"M{data.get('market_state', 0)}") + "  " +
+            _kv("LATCH", "YES" if data.get('rsi_extreme_seen') else "no") + "  " +
+            _kv("MODE", "DRY" if data.get('dry_run') else "LIVE"),
+            _kv("RSI", f"[#8fd7ff]{_markup(data.get('rsi_mode')) or 'normal'}[/] "
+                       f"{_markup(data.get('rsi_reason')) or 'no override'}"),
+            _kv("BUILD", _markup(data.get('build_date')) or "—"),
         ]
+        lines.extend(self._chart_lines(data))
         self._query_text("market", Text.from_markup("\n".join(lines)))
 
     def _render_capital(self, data: dict[str, Any]) -> None:
@@ -217,14 +239,59 @@ class Board(App):
             return "#54d18c" if value >= 0 else "#ef6b6b"
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
-            f"[#738794]REALIZED[/] [{col(realized)}]{_money(realized, True)} ({_pct(realized_pct)})[/]",
-            f"[#738794]TODAY[/] [{col(daily)}]{_money(daily, True)}[/]  "
-            f"[#738794]UPNL[/] [{col(upnl)}]{_money(upnl, True)}[/]",
-            f"[#738794]WIN[/] {wr:.1f}% ({wins}/{closed})  [#738794]START[/] {_money(start)}",
-            f"[#738794]NOTIONAL[/] {_money(notional)}/{_money(max_notional)} {util:.0f}%",
-            f"[#738794]MARGIN[/] {_money(totals.get('margin'))}",
+            _kv("REAL", f"[{col(realized)}]{_money(realized, True)} ({_pct(realized_pct)})[/]"),
+            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
+            _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
+            _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
+            _kv("START", _money(start)),
+            _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
+            _kv("MARGIN", _money(totals.get('margin'))),
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
+
+    def _render_status(self, data: dict[str, Any]) -> None:
+        funnel = data.get("funnel") or {}
+        score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
+        steps = " ".join(
+            f"{label}{'✓' if funnel.get(key) else '·'}"
+            for label, key in (("C", "candle"), ("S", "sweep"), ("V", "volume"), ("15m", "m15"))
+        )
+        macro = "#54d18c" if data.get("macro_pass") else "#e2b34b"
+        gate = "#54d18c" if data.get("entry_gate_ok") else "#ef6b6b"
+        waiting = list(data.get("waiting") or [])
+        wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
+        long_data = data.get("long") or {}
+        lines = [
+            _kv("MACRO", f"[{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]") + "  " +
+            _kv("ENTRY", f"[{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]"),
+            _kv("FUNNEL", f"{score}/4 {steps}"),
+            _kv("GATE", f"[#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]"),
+            _kv("LONG", "ACTIVE" if data.get('long_active') else "STANDBY") + "  " +
+            _kv("OPEN", str(data.get('occupied_count', 0))),
+            _kv("WAIT", f"{len(waiting)}  {wait_text}"),
+            _kv("LPNL", _money(long_data.get('upnl'), True)),
+            _kv("KEYS", "R refresh · G strategies · X broker · Q quit"),
+        ]
+        self._query_text("status", Text.from_markup("\n".join(lines)))
+
+    def _chart_lines(self, data: dict[str, Any]) -> list[str]:
+        candles = data.get("chart") or []
+        rows = [row for row in candles if len(row) >= 4]
+        if not rows:
+            return [_kv("CHART", "waiting for 1H candles")]
+        highs = [float(row[1]) for row in rows]
+        lows = [float(row[2]) for row in rows]
+        closes = [float(row[3]) for row in rows]
+        high, low, last = max(highs), min(lows), closes[-1]
+        glyphs = "".join("🟩" if row[3] >= row[0] else "🟥" for row in rows[-24:])
+        change = (last / closes[0] - 1.0) * 100.0 if closes[0] else 0.0
+        change_col = "#54d18c" if change >= 0 else "#ef6b6b"
+        return [
+            _kv("CHART", f"{len(rows)} × 1H  H {_money(high)}  L {_money(low)}  "
+                         f"last [bold #8fd7ff]{_money(last)}[/] [{change_col}]{_pct(change)}[/]"),
+            glyphs,
+            _kv("RANGE", _money(high - low)),
+        ]
 
     def _render_gates(self, data: dict[str, Any]) -> None:
         funnel = data.get("funnel") or {}
@@ -254,44 +321,6 @@ class Board(App):
             lines.append("[#738794]INVALIDATION[/]")
             lines.extend(f"[#ef6b6b]•[/] {_markup(reason)}" for reason in invalidation)
         self._query_text("gates", Text.from_markup("\n".join(lines)))
-
-    def _render_execution(self, data: dict[str, Any]) -> None:
-        waiting = list(data.get("waiting") or [])
-        wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
-        long_data = data.get("long") or {}
-        lines = [
-            f"[#738794]LONG[/] {'[#54d18c]ACTIVE[/]' if data.get('long_active') else 'STANDBY'}   "
-            f"[#738794]OPEN[/] {data.get('occupied_count', 0)}   "
-            f"[#738794]LONG PNL[/] {_money(long_data.get('upnl'), True)}",
-            f"[#738794]WAITING[/] {len(waiting)}  [#e2b34b]{wait_text}[/]",
-            "",
-            "[bold #8fd7ff]KEYS[/]",
-            "  [bold]R[/] refresh   [bold]G[/] strategies   [bold]Q[/] quit",
-            "  [bold]X[/] close broker (twice)",
-            "  [bold]1-7[/] close slot · [bold]L[/] long slot (twice)",
-        ]
-        self._query_text("execution", Text.from_markup("\n".join(lines)))
-
-    def _render_chart(self, data: dict[str, Any]) -> None:
-        candles = data.get("chart") or []
-        if not candles:
-            self._query_text("chart", Text.from_markup("waiting for 1H candles"))
-            return
-        highs = [float(row[1]) for row in candles if len(row) >= 4]
-        lows = [float(row[2]) for row in candles if len(row) >= 4]
-        closes = [float(row[3]) for row in candles if len(row) >= 4]
-        if not closes:
-            self._query_text("chart", Text.from_markup("waiting for 1H candles"))
-            return
-        high, low, last = max(highs), min(lows), closes[-1]
-        glyphs = "".join("🟩" if row[3] >= row[0] else "🟥" for row in candles[-24:] if len(row) >= 4)
-        change = (last / closes[0] - 1.0) * 100.0 if closes[0] else 0.0
-        change_col = "#54d18c" if change >= 0 else "#ef6b6b"
-        self._query_text("chart", Text.from_markup(
-            f"[#738794]1H[/] {len(closes)} candles   [#738794]H[/] {_money(high)}   "
-            f"[#738794]L[/] {_money(low)}   [#738794]last[/] [bold #8fd7ff]{_money(last)}[/]   "
-            f"[{change_col}]{_pct(change)}[/]\n{glyphs}\n"
-            f"[#738794]range[/] {_money(high - low)}"))
 
     def _render_slots(self, data: dict[str, Any]) -> None:
         try:

@@ -1,5 +1,21 @@
 # Live Package Versions
 
+## v14.9.22 - 2026-12-04
+
+- Consolidate Market, Capital, Execution, and the candle strip into one compact
+  SYSTEM OVERVIEW panel with aligned label/value columns.
+- Make STRATEGY DESK the primary always-visible panel; move Slots, Gates, and
+  Events into a shorter tab strip below so strategies get the remaining height.
+- Align table headers and cells by type: text left, numeric right, status
+  center, with explicit column widths to prevent drift and collisions.
+
+## v14.9.21 - 2026-12-04
+
+- Compile staged Python into a separate temporary directory so release checks
+  cannot create `__pycache__` files inside staging.
+- Reject runtime artifacts and `.pyc`/`.pyo` files in `hot_swap`, so compiled
+  bytecode can never be deployed into the live bundle.
+
 ## v14.9.20 - 2026-12-04
 
 - Run watcher-driven updater patches with `--quiet` and send stdout to

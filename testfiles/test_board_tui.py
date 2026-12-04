@@ -75,8 +75,8 @@ def test_board_renders_all_rows_on_short_terminal() -> None:
         try:
             assert app.query_one("#slot-table").row_count == 8
             assert app.query_one("#strategy-table").row_count == 1
-            assert app.query_one("#details").size.height >= 10
-            assert app.query_one("#slot-table").size.height <= 11
+            assert app.query_one("#strategies").size.height >= 8
+            assert app.query_one("#overview").size.height <= 12
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
@@ -90,6 +90,21 @@ def test_board_keeps_full_gate_text() -> None:
             assert "1H Close > EMA20" in text
             assert "1H ADX 12 < 20" in text
             assert "C✓ S· V✓ 15m·" in text
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_strategy_desk_is_always_visible_and_uses_aligned_columns() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            desk = app.query_one("#strategies")
+            assert desk.size.height > 12
+            assert app.query_one("#strategies").border_title == "◉ STRATEGY DESK"
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            assert table.get_column_index("KEY") < table.get_column_index("WR")
+            assert table.get_column_index("WR") < table.get_column_index("NOTE")
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

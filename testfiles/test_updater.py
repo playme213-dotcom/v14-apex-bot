@@ -68,6 +68,8 @@ def test_updater_downloads_only_changed_files_and_hot_swaps(
                                   opener=_opener(files))
     assert result["updated"], result["error"]
     assert "live/slot_engine.py" in result["files"]
+    assert not any(name.endswith((".pyc", ".pyo")) for name in result["files"])
+    assert "__pycache__" not in result["files"]
     assert target.read_text(encoding="utf-8") == "ENGINE = 'new'\n"
     assert (tmp_path / "VERSION").read_text(encoding="utf-8").strip() == updater.VERSION
 
@@ -143,6 +145,20 @@ def test_hot_swap_preserves_operator_selection(tmp_path: Path) -> None:
     updater.hot_swap(staging, target)
     assert (target / "strategy_pool" / "selection.json").read_text() == "live\n"
     assert (target / "live" / "strategy_pool" / "selection.json").read_text() == "live\n"
+
+
+def test_hot_swap_never_copies_compiled_bytecode(tmp_path: Path) -> None:
+    staging = tmp_path / "staging"
+    target = tmp_path / "target"
+    cache = staging / "live" / "__pycache__"
+    cache.mkdir(parents=True)
+    (staging / "live" / "module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (cache / "module.cpython-312.pyc").write_bytes(b"bytecode")
+    (staging / "loose.pyc").write_bytes(b"bytecode")
+    updater.hot_swap(staging, target)
+    assert (target / "live" / "module.py").is_file()
+    assert not (target / "live" / "__pycache__").exists()
+    assert not (target / "loose.pyc").exists()
 
 
 def test_release_rules_validate_slot_book_and_strategy_cap() -> None:

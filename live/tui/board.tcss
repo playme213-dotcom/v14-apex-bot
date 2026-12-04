@@ -17,22 +17,34 @@ Footer {
     layout: vertical;
     height: 1fr;
     padding: 0 1;
-    overflow-y: auto;
-    scrollbar-size-vertical: 1;
+    overflow: hidden;
 }
-#top {
-    layout: horizontal;
-    height: 9;
+#overview {
+    height: auto;
+    min-height: 9;
+    max-height: 12;
     width: 1fr;
 }
-#mid {
-    layout: horizontal;
-    height: 6;
+#overview-cols {
+    height: 1fr;
+    width: 1fr;
+}
+.summary-cell {
+    width: 1fr;
+    height: 1fr;
+    padding: 0 1;
+    border-right: solid #1d3a4d;
+    overflow: hidden;
+}
+#status-text { border-right: none; }
+#strategies {
+    height: 1fr;
+    min-height: 12;
     width: 1fr;
 }
 #details {
-    height: 1fr;
-    min-height: 10;
+    height: 6;
+    width: 1fr;
 }
 #details TabPane {
     padding: 0;
@@ -57,11 +69,6 @@ Footer {
     overflow: auto auto;
     scrollbar-size: 1 1;
 }
-#market { width: 1fr; }
-#capital { width: 1fr; }
-#gates { width: 1.15fr; }
-#execution { width: 1fr; }
-#chart { width: 1.6fr; }
 .waiting { color: #e2b34b; }
 .good { color: #54d18c; }
 .bad { color: #ef6b6b; }
