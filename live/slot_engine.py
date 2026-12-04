@@ -1057,8 +1057,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         daily_col = green if self.daily_realized_pnl >= 0 else red
         start_cap = (f" Start ${self.start_equity:,.2f}"
                      if self.start_equity_set and self.start_equity > 0 else "")
-        realized_pct = (self.total_realized_pnl / self.start_equity * 100.0
-                        if self.start_equity_set and self.start_equity > 0 else 0.0)
+        if self.start_margin_set and self.start_margin > 0:
+            realized_pct = self.total_realized_pnl / self.start_margin * 100.0
+        elif self.start_equity_set and self.start_equity > 0:
+            realized_pct = self.total_realized_pnl / self.start_equity * 100.0
+        else:
+            realized_pct = 0.0
 
         short_contracts = round(sum(s.size for s in occupied_slots), 2)
         long_contracts = float(self.long_bull_size) if self.long_bull_active else 0.0
@@ -1093,7 +1097,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         market_lines = self._info_grid(market_rows, market_width)
         capital_rows = [
             ("EQUITY", f"{bold}${self.account_equity:,.2f}{reset}",
-             "START", f"${self.start_equity:,.2f}" if self.start_equity_set else "—"),
+             "MARGIN", f"${self.start_margin:,.2f}" if self.start_margin_set else
+                       (f"${self.start_equity:,.2f}" if self.start_equity_set else "—")),
             ("REAL", f"{realized_col}${self.total_realized_pnl:+,.2f} ({realized_pct:+.2f}%){reset}",
              "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}{reset}"),
             ("UPNL", f"{upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset}",

@@ -11,7 +11,6 @@ from rich.text import Text
 from rich.markup import escape
 from textual import events
 from textual.app import App, ComposeResult
-from textual.coordinate import Coordinate
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Static,
@@ -101,6 +100,9 @@ COMPACT_SLOT_COLUMNS = (
     ("SIZE", 4, "right"), ("ENTRY", 8, "right"), ("PNL", 13, "right"),
     ("R", 6, "right"),
 )
+
+# Numeric strategy columns read best highest-first; text columns read A-Z.
+STRATEGY_SORT_DESC_FIRST = {"WR", "DD", "FREQ", "R", "PROX", "WEIGHT", "LIVE", "LIVE PNL"}
 
 
 class ModeScreen(ModalScreen[dict[str, str] | None]):
@@ -200,26 +202,26 @@ class ControlBar(Static):
         event.stop()
 
 
-class StrategyTable(DataTable):
-    """Strategy desk table with a true single-click ON/OFF toggle."""
+class QuitButton(Static):
+    """Clickable Quit control pinned to the far-right edge."""
 
-    async def _on_click(self, event: events.Click) -> None:
-        meta = event.style.meta
-        row = meta.get("row")
-        column = meta.get("column")
-        if isinstance(row, int) and row >= 0 and isinstance(column, int) and column >= 0:
-            coordinate = Coordinate(row, column)
-            try:
-                cell = self.coordinate_to_cell_key(coordinate)
-            except Exception:
-                cell = None
-            if cell is not None and str(getattr(cell.column_key, "value", "")) == "ON":
-                self.cursor_coordinate = coordinate
-                self.post_message(DataTable.CellSelected(
-                    self, self.get_cell_at(coordinate), coordinate, cell))
-                event.stop()
-                return
-        await super()._on_click(event)
+    def __init__(self) -> None:
+        super().__init__(" QUIT ", id="quit-toggle")
+
+    def on_click(self, event: events.Click) -> None:
+        self.app.action_quit()
+        event.stop()
+
+
+class ClearStatsButton(Static):
+    """Clickable stats reset; the engine's double-tap guard confirms it."""
+
+    def __init__(self) -> None:
+        super().__init__(" CLEAR ", id="clear-toggle")
+
+    def on_click(self, event: events.Click) -> None:
+        self.app.action_clear_stats()
+        event.stop()
 
 
 class Board(App):
@@ -294,7 +296,11 @@ class Board(App):
                     with TabPane("◷ EVENTS", id="tab-events"):
                         yield Panel("◷ EVENT STREAM", id="events-compact")
         yield Static("", id="footerbar")
-        yield ControlBar()
+        with Horizontal(id="control-row"):
+            yield ControlBar()
+            yield Static("", id="control-spacer")
+            yield ClearStatsButton()
+            yield QuitButton()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -340,8 +346,8 @@ class Board(App):
         slots.mount(table)
 
         strategies = self.query_one("#strategies", Panel)
-        strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
-                                       show_cursor=True)
+        strategy_table = DataTable(id="strategy-table", zebra_stripes=True,
+                                   show_cursor=True)
         for label, width, align in STRATEGY_COLUMNS:
             strategy_table.add_column(_align(label, width, align), key=label,
                                       width=width)
@@ -354,8 +360,8 @@ class Board(App):
                                            width=width)
         slots_compact.mount(slots_compact_table)
         strategies_compact = self.query_one("#strategies-compact", Panel)
-        strategy_compact_table = StrategyTable(id="strategy-table-compact",
-                                               zebra_stripes=True, show_cursor=True)
+        strategy_compact_table = DataTable(id="strategy-table-compact",
+                                           zebra_stripes=True, show_cursor=True)
         for label, width, align in COMPACT_STRATEGY_COLUMNS:
             strategy_compact_table.add_column(_align(label, width, align), key=label,
                                               width=width)
@@ -470,6 +476,7 @@ class Board(App):
     def _render(self, data: dict[str, Any]) -> None:
         self.sub_title = f"{data.get('market', '?')} | {data.get('engine_version', '?')}"
         self._render_market(data)
+        self._render_chart(data)
         self._render_capital(data)
         self._render_status(data)
         self._render_gates(data)
@@ -529,7 +536,13 @@ class Board(App):
         wins = int(totals.get("win_trades") or 0)
         wr = wins / closed * 100.0 if closed else 0.0
         start = float(data.get("start_equity") or 0.0)
-        realized_pct = realized / start * 100.0 if data.get("start_equity_set") and start else 0.0
+        start_margin = float(data.get("start_margin") or 0.0)
+        if data.get("start_margin_set") and start_margin > 0:
+            realized_pct = realized / start_margin * 100.0
+        elif data.get("start_equity_set") and start > 0:
+            realized_pct = realized / start * 100.0
+        else:
+            realized_pct = 0.0
         notional = float(totals.get("notional") or 0.0)
         max_notional = float(totals.get("max_notional") or 0.0)
         util = float(totals.get("notional_util_pct") or 0.0)
@@ -540,6 +553,7 @@ class Board(App):
                 f"[bold #8fd7ff]{_money(equity)}[/] "
                 f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
                 f"[#738794]REAL[/] [{col(realized)}]{float(realized):+,.0f}[/] "
+                f"[#738794]({_pct(realized_pct)})[/] "
                 f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
                 f"[#738794]W[/] {wr:.0f}%",
             ]
@@ -552,8 +566,9 @@ class Board(App):
             _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
             _kv("START", _money(start)),
+            _kv("MARGIN", _money(start_margin)) if start_margin else "",
             _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
-            _kv("MARGIN", _money(totals.get('margin'))),
+            _kv("USED", _money(totals.get('margin'))),
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
 
@@ -612,6 +627,11 @@ class Board(App):
             glyphs,
             _kv("RANGE", _money(high - low)),
         ]
+
+    def _render_chart(self, data: dict[str, Any]) -> None:
+        """Fill the dedicated 1H panel in the consolidated view."""
+        lines = self._chart_lines(data)
+        self._query_text("chart", Text.from_markup("\n".join(lines)))
 
     def _render_gates(self, data: dict[str, Any]) -> None:
         funnel = data.get("funnel") or {}
@@ -810,7 +830,7 @@ class Board(App):
             self.strategy_sort_reverse = not self.strategy_sort_reverse
         else:
             self.strategy_sort = key
-            self.strategy_sort_reverse = False
+            self.strategy_sort_reverse = key in STRATEGY_SORT_DESC_FIRST
         if self.last_snapshot:
             self._render_strategies(self.last_snapshot)
         self.notify(f"Sort: {key} {'descending' if self.strategy_sort_reverse else 'ascending'}",
@@ -965,6 +985,10 @@ class Board(App):
 
     def action_close_broker(self) -> None:
         self._send("close_broker")
+
+    def action_clear_stats(self) -> None:
+        """Reset cumulative stats; the engine requires a second press to confirm."""
+        self._send("clear_stats")
 
 
 def main(argv: list[str] | None = None) -> int:

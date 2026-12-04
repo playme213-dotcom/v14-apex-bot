@@ -61,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.34"
+ENGINE_VERSION = "v14.9.35"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -731,6 +731,12 @@ class V14MultiSlotPortfolioEngine:
         # return on starting capital. Captured once on first real balance load.
         self.start_equity = 0.0
         self.start_equity_set = False
+        # The capital actually at risk at run start: the configured slot margin
+        # budgets, not total account equity. Realized PnL% is measured against
+        # this, so a small balance trading a leveraged book reports a return on
+        # deployed margin rather than an inflated return on idle cash.
+        self.start_margin = 0.0
+        self.start_margin_set = False
         self.free_margin = 10000.0
         self.max_portfolio_notional_pct = max(0.0, MAX_PORTFOLIO_NOTIONAL_PCT)
         self.max_slot_notional_pct = max(0.0, MAX_SLOT_NOTIONAL_PCT)
@@ -954,6 +960,18 @@ class V14MultiSlotPortfolioEngine:
     def current_portfolio_margin(self) -> float:
         """Margin reserved on Gate's fixed-5x market for all live exposure."""
         return self.current_portfolio_entry_notional() / self.base_leverage
+
+    def configured_start_margin(self) -> float:
+        """Total collateral the configured slot book can deploy at start.
+
+        Short tiers carry their own margin pools; the long-only slot carries a
+        separate budget. Gate posts margin at ``base_leverage`` regardless of
+        the slot's investor leverage, so each slot's margin budget is its
+        budget percentage of equity. Tier budgets are stored per slot already
+        split, so summing every slot yields the total deployed margin.
+        """
+        equity = float(self.account_equity)
+        return max(0.0, sum(float(slot.budget_pct) for slot in self.slots.values()) * equity)
 
     def affordable_margin(self, requested: float) -> float:
         """Cap a slot budget by the free margin Gate will actually lend."""
@@ -1522,6 +1540,9 @@ class V14MultiSlotPortfolioEngine:
             if data.get("start_equity_set") and float(data.get("start_equity", 0.0)) > 0:
                 self.start_equity = float(data["start_equity"])
                 self.start_equity_set = True
+            if data.get("start_margin_set") and float(data.get("start_margin", 0.0)) > 0:
+                self.start_margin = float(data["start_margin"])
+                self.start_margin_set = True
             self.total_closed_trades = int(data.get("total_closed_trades", 0))
             self.total_win_trades = int(data.get("total_win_trades", 0))
             self.daily_pnl_date = str(data.get("daily_pnl_date", time.strftime("%Y-%m-%d", time.gmtime())))
@@ -1615,6 +1636,8 @@ class V14MultiSlotPortfolioEngine:
                 "total_realized_pnl": round(self.total_realized_pnl, 2),
                 "start_equity": round(self.start_equity, 2),
                 "start_equity_set": bool(self.start_equity_set),
+                "start_margin": round(self.start_margin, 2),
+                "start_margin_set": bool(self.start_margin_set),
                 "total_closed_trades": self.total_closed_trades,
                 "total_win_trades": self.total_win_trades,
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
@@ -1858,6 +1881,14 @@ class V14MultiSlotPortfolioEngine:
         if self.dry_run:
             self.account_equity = 10000.0
             self.free_margin = 10000.0
+            # Establish the return baseline in DRY too. Without it, stats
+            # accumulated in DRY would be divided by a live balance captured
+            # later, which can make Realized PnL% wildly wrong.
+            if not self.start_equity_set and self.account_equity > 0:
+                self.start_equity = self.account_equity
+                self.start_equity_set = True
+                self.start_margin = self.configured_start_margin()
+                self.start_margin_set = self.start_margin > 0
             return
         try:
             balance = await self.exchange.fetch_balance({"settle": self.settle})
@@ -1867,9 +1898,12 @@ class V14MultiSlotPortfolioEngine:
             if not self.start_equity_set and self.account_equity > 0:
                 self.start_equity = self.account_equity
                 self.start_equity_set = True
+                self.start_margin = self.configured_start_margin()
+                self.start_margin_set = self.start_margin > 0
                 dash_logger.info(
                     f"📌 [BASELINE] Run starting capital set to ${self.start_equity:,.2f}; "
-                    f"all PnL% will be measured against this.")
+                    f"deployed margin baseline ${self.start_margin:,.2f}; "
+                    f"all Realized PnL% will be measured against deployed margin.")
         except Exception as e:
             logger.error(f"Error updating balance: {e}")
 
@@ -2194,10 +2228,14 @@ class V14MultiSlotPortfolioEngine:
         upnl_pct = (upnl_usd / (total_entry_notional + 1e-9)) * 100.0
         upnl_col = C_GREEN if upnl_usd >= 0 else C_RED
 
-        # PnL% is measured against the run's starting capital (start_equity),
-        # not live equity, so it reflects the true return on the capital the
-        # bot started with rather than a compounded/rolling base.
-        if self.start_equity_set and self.start_equity > 0:
+        # PnL% is measured against the starting deployed margin, not live
+        # equity. On small accounts the whole slot book is levered margin, so
+        # dividing by idle cash would overstate the return.
+        if self.start_margin_set and self.start_margin > 0:
+            realized_pct = self.total_realized_pnl / self.start_margin * 100.0
+            pnl_pct_str = f" ({realized_col}{realized_pct:+.2f}%{C_RESET} of start margin)"
+            start_cap_str = f" | Start: ${self.start_equity:,.2f} | Margin: ${self.start_margin:,.2f}"
+        elif self.start_equity_set and self.start_equity > 0:
             realized_pct = self.total_realized_pnl / self.start_equity * 100.0
             pnl_pct_str = f" ({realized_col}{realized_pct:+.2f}%{C_RESET} of start capital)"
             start_cap_str = f" | Start: ${self.start_equity:,.2f}"
@@ -4571,6 +4609,8 @@ class V14MultiSlotPortfolioEngine:
             "price": price, "equity": equity,
             "start_equity": number(getattr(self, "start_equity", 0.0)),
             "start_equity_set": bool(getattr(self, "start_equity_set", False)),
+            "start_margin": number(getattr(self, "start_margin", 0.0)),
+            "start_margin_set": bool(getattr(self, "start_margin_set", False)),
             "free_margin": number(getattr(self, "free_margin", 0.0)),
             "vwap": number(getattr(self, "rolling_vwap_24h", 0.0)),
             "atr_1h": number(getattr(self, "macro_atr_1h", 0.0)),
@@ -4641,6 +4681,14 @@ class V14MultiSlotPortfolioEngine:
         self.total_closed_trades = 0
         self.total_win_trades = 0
         self.daily_realized_pnl = 0.0
+        # Clearing stats starts a fresh measurement window. Rebase the return
+        # baselines on the current balance/deployment so the next trade is not
+        # compared with capital from a previous run.
+        if self.account_equity > 0:
+            self.start_equity = float(self.account_equity)
+            self.start_equity_set = True
+            self.start_margin = self.configured_start_margin()
+            self.start_margin_set = self.start_margin > 0
         for strat in self.strategy_pool.values():
             strat.live_closed_trades = 0
             strat.live_win_trades = 0

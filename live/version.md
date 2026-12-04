@@ -1,5 +1,23 @@
 # Live Package Versions
 
+## v14.9.35 - 2026-12-05
+
+- Fix Strategy Desk header clicks toggling sort twice in Textual 8.2.8. The
+  custom table subclass re-dispatched the base click handler, so one click
+  produced two `HeaderSelected` events. Numeric headers now start descending;
+  clicking the same header reverses direction on every click.
+- Render the dedicated 1H candle panel in the consolidated view. The chart
+  was only appended to the market summary before.
+- Let the consolidated slot ledger scroll instead of capping it at nine rows,
+  so the long slot is reachable when the terminal is short.
+- Add clickable `CLEAR` and `QUIT` controls. Quit is pinned to the far-right
+  edge, and Clear uses the engine's existing double-press confirmation.
+- Measure Realized PnL% against the starting deployed margin (configured slot
+  budgets), not total account equity. Show the margin baseline alongside START
+  in both Textual and ANSI dashboards.
+- Capture the return baseline in DRY mode as well, and rebase both baselines
+  when stats are cleared.
+
 ## v14.9.34 - 2026-12-04
 
 - Run `slot_engine.py` with the cell Textual Board by default. Press `A` in the

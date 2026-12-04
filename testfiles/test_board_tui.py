@@ -20,7 +20,8 @@ SAMPLE = {
     "status": "ok", "timestamp": 1700000000, "engine_version": "v14.9.16",
     "market": "SOL/USDT:USDT", "dry_run": False, "build_date": "2026-12-04",
     "price": 123.0, "equity": 10000.0, "start_equity": 10000.0,
-    "start_equity_set": True, "free_margin": 5000.0, "vwap": 120.0,
+    "start_equity_set": True, "start_margin": 4000.0,
+    "start_margin_set": True, "free_margin": 5000.0, "vwap": 120.0,
     "atr_1h": 2.1, "adx_1h": 31.0, "atr_ratio": 1.2, "rsi_1h": 25.0,
     "rsi_mode": "probe_up", "rsi_reason": "rising into 20-30, full reason",
     "rsi_extreme_seen": True, "market_state": 2, "macro_pass": False,
@@ -314,6 +315,87 @@ def test_strategy_toggle_key_uses_selected_row(monkeypatch) -> None:
             await pilot.pause(0.3)
             assert calls == [("strategy_disable",
                               {"strategy": "CVD_ACCEL_SNIPER"})]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_strategy_header_click_toggles_sort_direction_every_time() -> None:
+    async def run():
+        app, pilot, context = await _mounted((120, 30))
+        try:
+            table = app.query_one("#strategy-table-compact", textual.widgets.DataTable)
+            # "ON" is a text column: first click ascending, second descending.
+            await pilot.click("#strategy-table-compact", offset=(2, 0))
+            await pilot.pause()
+            assert app.strategy_sort == "ON"
+            assert app.strategy_sort_reverse is False
+            await pilot.click("#strategy-table-compact", offset=(2, 0))
+            await pilot.pause()
+            assert app.strategy_sort == "ON"
+            assert app.strategy_sort_reverse is True
+            # A different header resets direction instead of inheriting it.
+            await pilot.click("#strategy-table-compact", offset=(20, 0))
+            await pilot.pause()
+            assert app.strategy_sort == "KEY"
+            assert app.strategy_sort_reverse is False
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_consolidated_view_renders_the_1h_chart_panel() -> None:
+    async def run():
+        app, pilot, context = await _mounted((120, 30))
+        try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render(SAMPLE)
+            await pilot.pause()
+            text = str(app.query_one("#chart-text", textual.widgets.Static).content)
+            assert "CHART" in text and "1H" in text
+            assert "H $103.00" in text and "L $99.00" in text
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_realized_pct_uses_start_margin_not_total_equity() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            text = str(app.query_one("#capital-text", textual.widgets.Static).content)
+            assert "(+3.09%)" in text
+            assert "1.23%" not in text
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_clear_and_quit_controls_send_expected_actions(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((120, 30))
+        calls = []
+
+        def fake_send(action, **payload):
+            calls.append((action, payload))
+
+        try:
+            app._send = fake_send
+            await pilot.click("#clear-toggle", offset=(2, 0))
+            await pilot.pause()
+            assert calls == [("clear_stats", {})]
+            exits = []
+
+            def fake_quit():
+                exits.append("quit")
+
+            app.action_quit = fake_quit
+            await pilot.click("#quit-toggle", offset=(2, 0))
+            await pilot.pause()
+            assert exits == ["quit"]
+            quit_region = app.query_one("#quit-toggle").region
+            assert quit_region.x + quit_region.width == app.size.width
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

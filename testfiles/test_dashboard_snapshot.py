@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -226,3 +227,50 @@ def test_mode_switch_to_dry_persists_supervisor_state(
     assert result["status"] == "ok"
     assert engine.dry_run
     assert persisted == [False]
+
+
+def test_start_margin_is_the_configured_slot_book(monkeypatch, tmp_path) -> None:
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.account_equity = 223.56
+    expected = sum(slot.budget_pct for slot in engine.slots.values()) * 223.56
+    assert expected == pytest.approx(1.2 * 223.56)
+    assert engine.configured_start_margin() == pytest.approx(expected)
+
+
+def test_realized_pct_baseline_is_persisted_start_margin(
+        monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, stats = _live_engine(monkeypatch, tmp_path)
+    # Dry-run balance is a fixed $10,000 paper account.
+    engine.dry_run = True
+    asyncio.run(engine.update_account_balance())
+    assert engine.start_equity_set
+    assert engine.start_margin == pytest.approx(1.2 * 10000.0)
+    engine.total_realized_pnl = 304.31
+    engine.save_statistics()
+    import json
+    saved = json.loads(stats.read_text(encoding="utf-8"))
+    assert saved["start_margin"] == pytest.approx(1.2 * 10000.0, abs=0.01)
+    assert saved["start_margin_set"] is True
+    snapshot = engine.dashboard_snapshot()
+    assert snapshot["start_margin"] == pytest.approx(1.2 * 10000.0, abs=0.01)
+    assert snapshot["start_margin_set"] is True
+    assert snapshot["totals"]["realized"] / snapshot["start_margin"] == pytest.approx(
+        304.31 / 12000.0)
+
+
+def test_clear_statistics_rebases_both_return_baselines(
+        monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.total_realized_pnl = 99.0
+    engine.start_equity, engine.start_equity_set = 100.0, True
+    engine.start_margin, engine.start_margin_set = 80.0, True
+    engine.account_equity = 250.0
+    engine.render_terminal_dashboard = lambda: None
+    asyncio.run(engine.clear_statistics())
+    assert engine.total_realized_pnl == 0.0
+    assert engine.start_equity == pytest.approx(250.0)
+    assert engine.start_margin == pytest.approx(engine.configured_start_margin())

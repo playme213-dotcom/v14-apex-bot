@@ -101,13 +101,42 @@ Footer {
 }
 #view-toggle {
     height: 1;
-    width: 1fr;
-    align: right middle;
+    width: 34;
+    min-width: 34;
+    max-width: 34;
+    align: left middle;
 }
 #view-toggle { color: #8fd7ff; background: #101821; }
+#control-row {
+    height: 1;
+    width: 1fr;
+}
+#control-spacer {
+    height: 1;
+    width: 1fr;
+}
+#clear-toggle {
+    height: 1;
+    width: 7;
+    min-width: 7;
+    max-width: 7;
+    content-align: right middle;
+    color: #e2b34b;
+    background: #101821;
+    text-style: bold;
+}
+#quit-toggle {
+    height: 1;
+    width: 7;
+    min-width: 7;
+    max-width: 7;
+    content-align: right middle;
+    color: #ef6b6b;
+    background: #101821;
+    text-style: bold;
+}
 #slot-table, #slot-table-compact {
     height: 1fr;
-    max-height: 9;
     min-height: 6;
     width: 1fr;
 }
