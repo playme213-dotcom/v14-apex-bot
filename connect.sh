@@ -103,7 +103,7 @@ PRESERVE_PATHS=(
 
 REMOTE_PACKAGE_CHECK='
 cd /root/v14-bot
-./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py v14_board.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/tui/*.py live/strategies/*.py
+./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py cmd_close.py cmd_strategies.py v14_board.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/tui/*.py live/strategies/*.py
 ./venv/bin/python - <<PYCHECK
 import os
 os.environ["V14_LIVE_BUNDLE"] = "1"
@@ -111,15 +111,41 @@ from live.paths import data_root
 from live.strategy_loader import discover_strategies
 from pathlib import Path
 from live import strategy_pool
+from live import slot_engine as plugin_engine
 root = Path("live") if Path("live/strategies").is_dir() else Path(".")
 strategies = discover_strategies(root / "strategies")
+selected = strategy_pool.load_selection()
 print("Data root:", data_root())
 print("Deployed strategies:", len(strategies), ", ".join(sorted(strategies)))
-print("Selected strategies:", ", ".join(strategy_pool.load_selection()) or "(all installed)")
-ok, keys, errors = strategy_pool.validate_selection(strategy_pool.load_selection() or None)
+print("Selected strategies:", ", ".join(selected) or "(all installed)")
+if len(selected) > strategy_pool.MAX_ENABLED_STRATEGIES:
+    raise SystemExit(
+        f"selection has {len(selected)} strategies; maximum is "
+        f"{strategy_pool.MAX_ENABLED_STRATEGIES}")
+ok, keys, errors = strategy_pool.validate_selection(selected or None)
 if not ok:
     raise SystemExit("; ".join(errors))
-print("Strategy folder check: PASSED")
+engine = plugin_engine.PluginSlotEngine()
+shorts = [s for s in engine.slots.values() if not engine.is_long_slot(s)]
+long_slots = [s for s in engine.slots.values() if engine.is_long_slot(s)]
+expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}
+expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}
+counts = {}
+for slot in shorts:
+    counts[slot.tier] = counts.get(slot.tier, 0) + 1
+if len(shorts) != 7 or len(long_slots) != 1 or counts != expected:
+    raise SystemExit(
+        f"slot book mismatch: shorts={len(shorts)} longs={len(long_slots)} "
+        f"tiers={counts} expected={expected}")
+budgets = {tier: float(plugin_engine.ENGINE.TIER_TOTAL_BUDGET_PCT[tier])
+           for tier in expected_budgets}
+if budgets != expected_budgets:
+    raise SystemExit(
+        f"tier budget mismatch: budgets={budgets} expected={expected_budgets}")
+print(f"Slot book: {len(shorts)} short + {len(long_slots)} long (tiers {counts})")
+print(f"Tier budgets: {budgets}")
+print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
+print("Strategy folder and slot checks: PASSED")
 PYCHECK
 '
 
@@ -215,8 +241,8 @@ echo "10) 🔑 Show This PC's SSH Public Key / Server Authorization"
 echo "11) 🔑 Install This PC's Key Using the Vultr Root Password"
 echo "12) 🖥️  Install This PC's Key Through the Vultr Web Console"
 echo "13) 💻 Run Bot Locally on This PC (No Vultr Needed)"
-echo "14) 🎛️  Install/Update Optional Textual Board Environment"
-echo "15) 🖥️  Launch Optional Textual Board over SSH"
+echo "14) 🎛️  Install/Update Board Libraries (single bot venv)"
+echo "15) 🖥️  Launch Textual Board over SSH"
 echo "=========================================================================="
 read -p "Select action [1-15, default: 1]: " ACTION
 ACTION=${ACTION:-1}
@@ -293,12 +319,12 @@ REMOTE_GIT
                 python3 -m venv /root/v14-bot/venv
             fi
             
-            echo "[3/3] Installing/upgrading core trading libraries..."
+            echo "[3/3] Installing/upgrading trading and Board libraries..."
             /root/v14-bot/venv/bin/pip install --upgrade pip -qq
-            /root/v14-bot/venv/bin/pip install -qq ccxt pandas numpy python-dotenv websockets
+            /root/v14-bot/venv/bin/pip install -qq ccxt pandas numpy python-dotenv websockets wcwidth 'textual>=1.0,<9'
             
             echo "Environment verification complete!"
-            /root/v14-bot/venv/bin/python -c 'import ccxt, pandas, numpy, websockets, dotenv; print("ALL DEPENDENCIES READY OK!")'
+            /root/v14-bot/venv/bin/python -c 'import ccxt, pandas, numpy, websockets, dotenv, wcwidth, textual; print("ALL DEPENDENCIES READY OK!")'
 REMOTE_SETUP
         ;;
     5)
@@ -498,11 +524,11 @@ PYCHECK
         ;;
     14)
         echo "=========================================================================="
-        echo "       🎛️  INSTALL OPTIONAL TEXTUAL BOARD ON $SERVER                "
+        echo "       🎛️  INSTALL BOARD LIBRARIES IN THE BOT VENV ON $SERVER        "
         echo "=========================================================================="
-        echo "This uses a separate .venv-tui environment; the bot venv is unchanged."
+        echo "Using the single /root/v14-bot/venv runtime; no second environment."
         ssh -t -i "$KEY_PATH" "$SERVER" \
-            "cd '$APP_DIR' && ./venv/bin/python v14_board.py --install"
+            "cd '$APP_DIR' && ./venv/bin/pip install -qq -r requirements-tui.txt && ./venv/bin/python -c 'import textual; print(\"TEXTUAL BOARD READY\")'"
         echo ""
         echo "Start it with:"
         echo "   ./connect.sh  ->  option [15]"
@@ -510,12 +536,12 @@ PYCHECK
         ;;
     15)
         echo "=========================================================================="
-        echo "       🖥️  LAUNCH OPTIONAL TEXTUAL BOARD ON $SERVER                 "
+        echo "       🖥️  LAUNCH TEXTUAL BOARD ON $SERVER                         "
         echo "=========================================================================="
         echo "The Board is read-only and reads /tmp/v14_engine.sock."
-        echo "Press Q to quit; Ctrl+C also exits safely."
+        echo "Press Q to quit; Ctrl+C also exits safely. Hotkeys: 1-7 short, L long."
         ssh -t -i "$KEY_PATH" "$SERVER" \
-            "cd '$APP_DIR' && .venv-tui/bin/python v14_board.py"
+            "cd '$APP_DIR' && ./venv/bin/python v14_board.py"
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."

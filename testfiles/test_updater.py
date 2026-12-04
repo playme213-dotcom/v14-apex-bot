@@ -31,8 +31,11 @@ def _opener(files: dict[str, bytes]):
 
 def _release(engine: bytes = b"ENGINE = 'new'\n") -> dict[str, bytes]:
     files = {}
+    rule_files = {"live/strategy_pool.py", "for_improvement/slot_engine.py"}
     for name in updater.FILES:
-        if name.endswith(".py"):
+        if name in rule_files:
+            files[name] = (ROOT / name).read_bytes()
+        elif name.endswith(".py"):
             files[name] = f"VALUE = {name!r}\n".encode()
         else:
             files[name] = f"placeholder {name}\n".encode()
@@ -126,6 +129,61 @@ def test_hot_swap_preserves_operator_selection(tmp_path: Path) -> None:
     updater.hot_swap(staging, target)
     assert (target / "strategy_pool" / "selection.json").read_text() == "live\n"
     assert (target / "live" / "strategy_pool" / "selection.json").read_text() == "live\n"
+
+
+def test_release_rules_validate_slot_book_and_strategy_cap() -> None:
+    rules = updater.validate_release_rules(ROOT)
+    assert rules["strategy_cap"] == 15
+    assert rules["short_slots"] == 7
+    assert rules["long_slots"] == 1
+    assert rules["tier_counts"] == {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}
+    assert rules["tier_budgets"] == {1: 30.0, 2: 25.0, 3: 20.0,
+                                    4: 15.0, 5: 10.0}
+
+
+def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
+    import shutil
+    shutil.copytree(ROOT / "live", tmp_path / "live",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (tmp_path / "for_improvement").mkdir()
+    base = (ROOT / "for_improvement" / "slot_engine.py").read_text(encoding="utf-8")
+    base = base.replace("(7, 5, 1.0, 0.082, \"RISKY\"),", "")
+    (tmp_path / "for_improvement" / "slot_engine.py").write_text(
+        base, encoding="utf-8")
+    try:
+        updater.validate_release_rules(tmp_path)
+    except ValueError as exc:
+        assert "slot book" in str(exc)
+    else:
+        raise AssertionError("stale slot book was accepted")
+
+
+def test_rule_breaking_release_is_rejected_before_swap(
+        tmp_path: Path, monkeypatch) -> None:
+    files = _release(engine=b"ENGINE = 'new'\n")
+    pool = (ROOT / "live" / "strategy_pool.py").read_text(encoding="utf-8")
+    files["live/strategy_pool.py"] = pool.replace(
+        "MAX_ENABLED_STRATEGIES = 15", "MAX_ENABLED_STRATEGIES = 16",
+        1).encode()
+    _install(monkeypatch, files)
+    target = tmp_path / "live" / "slot_engine.py"
+    target.parent.mkdir()
+    target.write_text("ENGINE = 'original'\n", encoding="utf-8")
+    result = updater.apply_update(tmp_path, "https://example.test/main/",
+                                  opener=_opener(files))
+    assert not result["updated"]
+    assert "strategy cap must be 15" in result["error"]
+    assert target.read_text(encoding="utf-8") == "ENGINE = 'original'\n"
+    assert not (tmp_path / "live" / "strategy_pool.py").exists()
+
+
+def test_connect_validates_strategy_cap_and_slot_book() -> None:
+    text = (ROOT / "connect.sh").read_text(encoding="utf-8")
+    assert "MAX_ENABLED_STRATEGIES" in text
+    assert "slot book mismatch" in text
+    assert "expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}" in text
+    assert "expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}" in text
+    assert "tier budget mismatch" in text
 
 
 def test_start_py_uses_a_temporary_one_shot_updater() -> None:

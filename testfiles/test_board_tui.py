@@ -17,7 +17,7 @@ from live.tui.app import Board, _markup  # noqa: E402
 
 
 SAMPLE = {
-    "status": "ok", "timestamp": 1700000000, "engine_version": "v14.9.15",
+    "status": "ok", "timestamp": 1700000000, "engine_version": "v14.9.16",
     "market": "SOL/USDT:USDT", "dry_run": False, "build_date": "2026-12-04",
     "price": 123.0, "equity": 10000.0, "start_equity": 10000.0,
     "start_equity_set": True, "free_margin": 5000.0, "vwap": 120.0,
@@ -31,13 +31,13 @@ SAMPLE = {
                "m15": False, "strict": False, "relaxed": False},
     "slots": [{
         "slot_no": i, "tier": 1, "max_lev": 5.0, "budget_pct": 0.2,
-        "conviction": "HIGH", "long": i == 11, "occupied": i == 1,
+        "conviction": "HIGH", "long": i == 8, "occupied": i == 1,
         "strategy": "CVD_ACCEL_SNIPER" if i == 1 else "", "entry": 123.0,
         "sl": 130.0, "sl_dist": 7.0, "tp1": 110.0, "tp2": 100.0, "size": 2.0,
         "entry_time": 1699999000, "tp1_hit": False, "be_active": False,
         "stage": 2, "pnl_pct": 0.37, "pnl_usd": 1.2, "r_mult": 0.1,
         "age_min": 16.0,
-    } for i in range(1, 12)],
+    } for i in range(1, 9)],
     "occupied_count": 1, "waiting": [{"strat": "TAKER_DELTA_BURST"}],
     "long_active": False, "long": {"entry": 0, "sl": 0, "tp1": 0, "tp": 0,
                                    "size": 0, "upnl": 0},
@@ -73,9 +73,9 @@ def test_board_renders_all_rows_on_short_terminal() -> None:
     async def run():
         app, pilot, context = await _mounted((120, 24))
         try:
-            assert app.query_one("#slot-table").row_count == 11
+            assert app.query_one("#slot-table").row_count == 8
             assert app.query_one("#strategy-table").row_count == 1
-            assert app.query_one("#board").virtual_size.height >= 40
+            assert app.query_one("#details").size.height >= 4
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

@@ -38,8 +38,8 @@ def _snapshot(monkeypatch, tmp_path) -> dict:
 
 def test_snapshot_covers_every_slot_and_strategy(monkeypatch, tmp_path) -> None:
     data = _snapshot(monkeypatch, tmp_path)
-    assert len(data["slots"]) == 11
-    assert {row["slot_no"] for row in data["slots"]} == set(range(1, 12))
+    assert len(data["slots"]) == 8
+    assert {row["slot_no"] for row in data["slots"]} == set(range(1, 9))
     assert len(data["strategies"]) >= 2
     assert len(data["chart"]) == 2
 
@@ -73,7 +73,7 @@ def test_snapshot_ipc_status_action(monkeypatch, tmp_path) -> None:
     engine, _ = _live_engine(monkeypatch, tmp_path)
     response = asyncio.run(engine.process_control_action({"action": "dashboard_snapshot"}))
     assert response["status"] == "ok"
-    assert len(response["snapshot"]["slots"]) == 11
+    assert len(response["snapshot"]["slots"]) == 8
     assert "events" in response["snapshot"]
 
 

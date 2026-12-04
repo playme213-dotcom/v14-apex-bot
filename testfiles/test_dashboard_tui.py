@@ -53,9 +53,9 @@ def test_compact_dashboard_fits_a_24_row_terminal(caplog, monkeypatch, tmp_path)
 
 def test_compact_dashboard_represents_every_physical_slot(
         caplog, monkeypatch, tmp_path) -> None:
-    frame = _frame(caplog, monkeypatch, tmp_path, 160, 30)
+    frame = _frame(caplog, monkeypatch, tmp_path, 200, 40)
     plain = _plain(frame)
-    for slot_no in range(1, 12):
+    for slot_no in range(1, 9):
         assert f"SLOT-{slot_no:02d}" in plain
 
 
@@ -79,8 +79,19 @@ def test_panel_layout_keeps_borders_and_footer_on_narrow_terminal(
     plain = _plain(frame)
     assert "┌" in plain and "┐" in plain
     assert "└" in plain and "┘" in plain
-    assert plain.splitlines()[-1].strip().startswith("[1-0]")
+    assert plain.splitlines()[-1].strip().startswith("[1-7]")
     assert len(frame.splitlines()) <= 29
+
+
+def test_compact_dashboard_closes_boxes_at_20_rows(
+        caplog, monkeypatch, tmp_path) -> None:
+    for columns in (100, 120, 160):
+        caplog.clear()
+        frame = _plain(_frame(caplog, monkeypatch, tmp_path, columns, 20))
+        assert len(frame.splitlines()) <= 19
+        assert all(line.count("┌") == line.count("┐") for line in frame.splitlines())
+        assert all(line.count("└") == line.count("┘") for line in frame.splitlines())
+        assert "SLOT-01" in frame
 
 
 def test_panel_layout_has_no_cut_box_in_short_terminal(

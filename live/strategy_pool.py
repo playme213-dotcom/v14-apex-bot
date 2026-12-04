@@ -39,6 +39,7 @@ DEFAULT_CATALOG_URL = (
 )
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_\-]+\.py$")
+MAX_ENABLED_STRATEGIES = 15
 TOP_STRATEGY_LIMIT = 5
 CATALOG_SORTS = {
     "w": "Win rate",
@@ -338,6 +339,10 @@ def save_selection(keys: Iterable[str], *, all_off: bool = False) -> list[str]:
     so an explicit disable-all is recorded with ``all_off`` instead.
     """
     selected = sorted({str(k).strip() for k in keys if str(k).strip()})
+    if len(selected) > MAX_ENABLED_STRATEGIES:
+        raise ValueError(
+            f"at most {MAX_ENABLED_STRATEGIES} strategies may be enabled; "
+            f"received {len(selected)}")
     POOL_DIR.mkdir(parents=True, exist_ok=True)
     payload = {"schema": "vultr.strategy_selection.v1", "enabled": selected}
     if all_off:
@@ -350,6 +355,15 @@ def selection_is_all_off() -> bool:
     """True when the user explicitly disabled every strategy."""
     raw = _read_json(SELECTION_FILE, {})
     return bool(isinstance(raw, dict) and raw.get("all_off"))
+
+
+def limit_error(enabled_count: int, adding: int = 1) -> str:
+    """Return an error when enabling would exceed the live strategy cap."""
+    total = int(enabled_count) + int(adding)
+    if total <= MAX_ENABLED_STRATEGIES:
+        return ""
+    return (f"at most {MAX_ENABLED_STRATEGIES} strategies may be enabled; "
+            f"currently {enabled_count}, requested total {total}")
 
 
 def effective_selection() -> list[str]:
@@ -368,6 +382,10 @@ def validate_selection(selected: Optional[Iterable[str]] = None) -> tuple[bool, 
     errors = [f"selected strategy {key!r} is not installed in {STRATEGY_DIR}" for key in missing]
     if not chosen:
         errors.append("no strategy is selected")
+    if len(chosen) > MAX_ENABLED_STRATEGIES:
+        errors.append(
+            f"at most {MAX_ENABLED_STRATEGIES} strategies may be enabled; "
+            f"selected {len(chosen)}")
     return not errors, chosen, errors
 
 

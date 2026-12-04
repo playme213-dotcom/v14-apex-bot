@@ -1,5 +1,23 @@
 # Live Package Versions
 
+## v14.9.16 - 2026-12-04
+
+- Reduce the short book to 7 fixed slots: one each at 5x/4x/3x and two each at
+  2x/1x, plus the dedicated long slot. Budgets are 30/25/20/15/10 percent.
+- Keep the long overlay separate at 20% notional on 1x and 40% on the 2x flex.
+- Enforce a hard cap of 15 enabled strategies across launch selection, live
+  toggles, bulk enable, and stale startup state.
+- Fix the `[G]` strategy menu so digits `4` and `5` toggle rows 4 and 5; use
+  `5X`/`4X` for the slot-usage sorts. Dashboard state refreshes immediately.
+- Keep the fixed 20-row ANSI dashboard's SLOT LEDGER visible with closed borders;
+  the Textual Board uses tabs so short terminals do not drop sections.
+- Move the Board into the single bot venv and make `updater.py` install missing
+  runtime modules. `connect.sh` and the updater validate the 7+1 slot book and
+  15-strategy cap before accepting a release; the updater checks the staged
+  candidate overlay before swapping any live file.
+- Trim operator shortcuts/tmux bindings to live slots `1-7`, with `L` for the
+  long slot.
+
 This folder is the deployable live package. It contains the launcher, slot
 engine, active strategies, catalog, and pool mirror. Tester-only
 `for_improvement/` and `sim/` remain at the deployment root, outside `live/`.

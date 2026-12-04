@@ -18,6 +18,7 @@ import os
 import py_compile
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -27,23 +28,36 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.15"
+VERSION = "v14.9.16"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "updater.log"
+
+# Runtime modules repaired into the single trading/Board venv when missing.
+# Textual is included because the Board is now a first-class view; the engine
+# never imports it and remains headless if the Board is unavailable.
+REQUIRED_MODULES = {
+    "ccxt": "ccxt",
+    "pandas": "pandas",
+    "numpy": "numpy",
+    "dotenv": "python-dotenv",
+    "websockets": "websockets",
+    "wcwidth": "wcwidth",
+    "textual": "textual",
+}
 
 # Embedded release definition: every deployable file and its SHA-256.
 # `updater.py`, `MANIFEST.sha256`, and operator selections are deliberately
 # absent: updater.py is fetched separately by start.py and the other two are
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
-    '.tmux.conf': "cb5c4b37e5f6d19464f881e49306a8d5743f8fd5a998640fb0b7bc72acaaa91e",
-    'VERSION': "ad4825993b08cc9637cbb2f274a4ab792608ef29f5d88e53a88006688c1e6697",
+    '.tmux.conf': "0cd846f66302ccefec6116ffc1265b31f7a0f4dedeae0cb6c72c6e967dda0c30",
+    'VERSION': "9304b3a1122daaa767f30ace66eb3b1f5418b9e332d383f02ae6f06dff2768ce",
     'bot.py': "52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502",
-    'cmd_close.py': "fa6a75c2e50535bdfba251406c0cc7b5b1db93af7fdfea4e9918a3b3eacb7e24",
+    'cmd_close.py': "35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2",
     'cmd_strategies.py': "fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0",
-    'for_improvement/slot_engine.py': "c78179df73828ed241c5ad68f1d9817c4d3a5a4cb3589effec0d0930cb9d22a7",
+    'for_improvement/slot_engine.py': "cb4b678458269197e12e9ea2a55369ae45e2e2c998a172bd247fe129add3850c",
     'live/__init__.py': "7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee",
     'live/paths.py': "29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120",
     'live/pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
@@ -74,7 +88,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/trend_kst.py': "b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1",
     'live/pool/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
     'live/pool/strategies/wavelet_osc.py': "dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6",
-    'live/slot_engine.py': "54cf12b0df9834e51a1b174f60cbe8d3f0314bfd02c0ff70d4cad79752f357fd",
+    'live/slot_engine.py': "4481dbe4396487b0d8d8a60d55fb405e89280fa91ee1fde63497d6ce6336a0a4",
     'live/start.py': "51cb079c43ffc235579ef0272158673e27ec99a6c7c5977c22d52dea8bf2a4b5",
     'live/start_bot.py': "28187845232952c8c0473436db83cfa9c6cbca47819e2fdb5ec019c7bc20afbd",
     'live/strategies/_TEMPLATE.py': "c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928",
@@ -91,14 +105,14 @@ FILES: dict[str, str] = {
     'live/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
     'live/strategy_api.py': "10ef1c37e50a103bb49e57d4ca4aadafd240485450f97aa1f94492701b249c7c",
     'live/strategy_loader.py': "155ac3e8890229be4523f46c817db044f5d870b22fed6246cf3ba0c147c9d80b",
-    'live/strategy_pool.py': "868afbe5fec736e717e6f80f3ad1e8aa59442c5f393c27be6197633de904e9fd",
+    'live/strategy_pool.py': "1b5eb3e4d19269bcb065211a7d0295f4d04f78aeecedde170939faca58bec6ce",
     'live/strategy_pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'live/strategy_pool/master.json': "4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8",
     'live/tui/__init__.py': "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    'live/tui/app.py': "6a93d87d696bf2f45131b218c8294b1e0c9833585fd2ea16ae53b8ce46fcc47d",
-    'live/tui/board.tcss': "7ef75ed072d7751c187c1abe509f787b81195664968fe3b8c62b2cadcab7fcc2",
+    'live/tui/app.py': "4c080f36a7d16414693cdf97974c76795fc5e44246d2f05edd901716256881f8",
+    'live/tui/board.tcss': "45e273a0073154f2347f8eef0f389c9c7b03bd0b203fb19e40736547110f0a69",
     'live/tui/client.py': "ae08aa81394e5598e8e55ff117e287c787fc7fe8daed33f83e1c63f857c76316",
-    'live/version.md': "4f762b155c61eb90ac0eaaaadeea23e245c5174ccbb49ff47bd7aa9976ef21fc",
+    'live/version.md': "145e56c9adebe9a75cbf8658f613d52f00d7ae07331849eb1105935edb1af862",
     'pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
     'pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",
@@ -127,14 +141,14 @@ FILES: dict[str, str] = {
     'pool/strategies/trend_kst.py': "b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1",
     'pool/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
     'pool/strategies/wavelet_osc.py': "dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6",
-    'requirements-tui.txt': "750701f6f740e485736d435339e21cc50c32ffc1ecb4bcc883a9ce4018fe4594",
+    'requirements-tui.txt': "1e2a4e73dfcc6eb9897c84a9ddd9f74e04f0bdcfafa0a433d2fe7fcbed1a86d7",
     'sim/feature_cache.py': "380a975a46f0f0a957500d8b843bbad06842e44f9d6949891968f60ad345cd91",
     'sim/replay_market.py': "98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a",
     'slot_engine.py': "5a5069c7ce5b0372c6038498f1bf970fa895b44babfd81f69f4a229d650edd73",
-    'start_bot.py': "fdb1273b2a37996302f4ce17c5305fae7241cd66be4e65e4b0a5ff8fa1a7b21a",
+    'start_bot.py': "fb28306f8e13eb6342c91f1c81d0880b885502f762f70dcddc8d5c308186f5f2",
     'strategy_pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'strategy_pool/master.json': "4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8",
-    'v14_board.py': "c10051675a7cd346b741ec5ec9ac8dcab5dc10143ee1afda357126790bdb7b3e",
+    'v14_board.py': "978c42711fcfcb6217e7b8643078655ff3ffe748cfbdd8ec4dc5caea02eb7329",
 }
 PRESERVED_FILES = (
     "strategy_pool/selection.json",
@@ -257,6 +271,116 @@ def validate_staging(staging: Path) -> None:
                 f"{source.relative_to(staging)}") from exc
 
 
+def missing_modules(modules: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return import names that are absent from the running interpreter."""
+    import importlib.util
+    declared = dict(modules or REQUIRED_MODULES)
+    return {module: package for module, package in declared.items()
+            if importlib.util.find_spec(module) is None}
+
+
+def ensure_modules(modules: Mapping[str, str] | None = None,
+                   timeout: int = 180) -> dict[str, Any]:
+    """Install only missing declared modules, without turning an update red.
+
+    A failed package install is reported in the result and log, but it does not
+    discard the already verified code release. The caller can retry later.
+    """
+    missing = missing_modules(modules)
+    result: dict[str, Any] = {"missing": sorted(missing), "installed": [],
+                              "error": ""}
+    if not missing:
+        return result
+    packages = sorted(set(missing.values()))
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+             *packages],
+            cwd=str(ROOT_DIR), text=True, capture_output=True, timeout=timeout)
+    except Exception as exc:
+        result["error"] = str(exc)
+        log(f"Dependency install failed: {exc}")
+        return result
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        result["error"] = detail[-500:] or f"pip exited {completed.returncode}"
+        log(f"Dependency install failed: {result['error']}")
+        return result
+    still_missing = missing_modules(modules)
+    result["installed"] = sorted(package for module, package in missing.items()
+                                 if module not in still_missing)
+    if still_missing:
+        result["error"] = "still missing: " + ", ".join(sorted(still_missing))
+        log(f"Dependency check incomplete: {result['error']}")
+    else:
+        log(f"Installed optional modules: {', '.join(result['installed'])}")
+    return result
+
+
+def validate_release_rules(target: Path, overlay: Path | None = None) -> dict[str, Any]:
+    """Check the slot book and strategy cap without importing live state.
+
+    The updater runs inside the bot interpreter, so importing the deployed
+    engine could load the old module still resident in memory. Parse the new
+    files instead and fail the release if either operational rule drifted.
+    ``overlay`` points at staged release files; any file absent there falls back
+    to the current target. This lets the updater validate a candidate release
+    before replacing a single live file.
+    """
+    name_pool = "live/strategy_pool.py"
+    name_base = "for_improvement/slot_engine.py"
+
+    def candidate(name: str) -> Path:
+        if overlay is not None and (overlay / name).is_file():
+            return overlay / name
+        return target / name
+
+    pool_text = candidate(name_pool).read_text(encoding="utf-8")
+    base_text = candidate(name_base).read_text(encoding="utf-8")
+
+    cap_match = re.search(r"^MAX_ENABLED_STRATEGIES\s*=\s*(\d+)\s*$",
+                          pool_text, re.MULTILINE)
+    cap = int(cap_match.group(1)) if cap_match else 0
+    if cap != 15:
+        raise ValueError(f"strategy cap must be 15, found {cap or 'missing'}")
+
+    layout_match = re.search(
+        r'layout in \("conviction", "conviction7".*?specs = \[(.*?)\]',
+        base_text, re.DOTALL)
+    specs = layout_match.group(1) if layout_match else ""
+    rows = re.findall(
+        r"\(\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*,", specs)
+    counts: dict[int, int] = {}
+    for _slot, tier, _lev in rows:
+        counts[int(tier)] = counts.get(int(tier), 0) + 1
+    expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}
+    if len(rows) != 7 or counts != expected:
+        raise ValueError(
+            f"slot book must be 7 shorts with tiers {expected}; "
+            f"found {len(rows)} shorts and {counts}")
+    if 'LONG_ONLY' not in base_text:
+        raise ValueError("dedicated long slot is missing")
+
+    budget_values = {}
+    for tier, env_name, default in (
+            (1, "TIER_5X_BUDGET_PCT", "30.0"),
+            (2, "TIER_4X_BUDGET_PCT", "25.0"),
+            (3, "TIER_3X_BUDGET_PCT", "20.0"),
+            (4, "TIER_2X_BUDGET_PCT", "15.0"),
+            (5, "TIER_1X_BUDGET_PCT", "10.0")):
+        match = re.search(
+            rf'{env_name}"\s*,\s*"([0-9.]+)"', base_text)
+        value = float(match.group(1)) if match else -1.0
+        if value != float(default):
+            raise ValueError(
+                f"tier {tier} budget must be {default}%, found "
+                f"{value if value >= 0 else 'missing'}")
+        budget_values[tier] = value
+    return {"strategy_cap": cap, "short_slots": len(rows),
+            "long_slots": 1, "tier_counts": counts,
+            "tier_budgets": budget_values}
+
+
 def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
                  opener=None, force: bool = False) -> dict[str, Any]:
     """Compare, stage, verify, and hot-swap the embedded release."""
@@ -269,8 +393,10 @@ def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
                                        force=force)
             if downloaded:
                 validate_staging(staging)
+                rules = validate_release_rules(target, overlay=staging)
                 swapped = hot_swap(staging, target)
             else:
+                rules = {}
                 swapped = []
         # Mark this updater version as applied even when only updater.py
         # changed. Without this, start.py would retry the same patch forever.
@@ -278,7 +404,9 @@ def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
         manifest_path = target / "live" / "MANIFEST.sha256"
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(manifest_text(), encoding="utf-8")
-        result.update(updated=bool(downloaded), files=swapped)
+        dependencies = ensure_modules()
+        result.update(updated=bool(downloaded), files=swapped,
+                      dependencies=dependencies, rules=rules)
         log(f"Hot swap complete: {VERSION} ({len(swapped)} files)")
     except Exception as exc:
         result["error"] = str(exc)

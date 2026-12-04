@@ -81,33 +81,29 @@ def tier_engine(equity: float = 1_000.0):
     eng.account_equity = equity
     eng.base_leverage = 5.0
     eng.slots = {
-        1: E.PhysicalSlot(1, 1, 5.0, 0.20),
-        2: E.PhysicalSlot(2, 1, 5.0, 0.20),
-        3: E.PhysicalSlot(3, 2, 4.0, 0.15),
-        4: E.PhysicalSlot(4, 2, 4.0, 0.15),
-        5: E.PhysicalSlot(5, 3, 3.0, 0.10),
-        6: E.PhysicalSlot(6, 3, 3.0, 0.10),
-        7: E.PhysicalSlot(7, 4, 2.0, 0.035),
-        8: E.PhysicalSlot(8, 4, 2.0, 0.035),
-        9: E.PhysicalSlot(9, 5, 1.0, 0.015),
-        10: E.PhysicalSlot(10, 5, 1.0, 0.015),
-        11: E.PhysicalSlot(11, 5, 2.0, 0.02, reserved_for="LONG_ONLY"),
+        1: E.PhysicalSlot(1, 1, 5.0, 0.30),
+        2: E.PhysicalSlot(2, 2, 4.0, 0.25),
+        3: E.PhysicalSlot(3, 3, 3.0, 0.20),
+        4: E.PhysicalSlot(4, 4, 2.0, 0.075),
+        5: E.PhysicalSlot(5, 4, 2.0, 0.075),
+        6: E.PhysicalSlot(6, 5, 1.0, 0.05),
+        7: E.PhysicalSlot(7, 5, 1.0, 0.05),
+        8: E.PhysicalSlot(8, 5, 2.0, 0.02, reserved_for="LONG_ONLY"),
     }
     return eng
 
 
 def test_five_tier_ranks_are_distinct_and_ordered() -> None:
     engine = tier_engine()
-    ranks = [engine.tier_rank(engine.slots[number]) for number in (1, 3, 5, 7, 9)]
+    ranks = [engine.tier_rank(engine.slots[number]) for number in (1, 2, 3, 4, 6)]
     assert ranks == [1, 2, 3, 4, 5]
     assert len(set(ranks)) == 5
 
 
-def test_tier_budgets_strictly_decrease_from_5x_to_1x() -> None:
+def test_tier_budgets_use_requested_split_and_total_100() -> None:
     budgets = [E.TIER_TOTAL_BUDGET_PCT[tier] for tier in (1, 2, 3, 4, 5)]
-    assert budgets == sorted(budgets, reverse=True)
-    assert len(set(budgets)) == 5
-    assert sum(budgets) <= 100.0
+    assert budgets == [30.0, 25.0, 20.0, 15.0, 10.0]
+    assert sum(budgets) == pytest.approx(100.0)
 
 
 def test_per_slot_budget_is_tier_total_divided_by_slot_count() -> None:
@@ -119,11 +115,27 @@ def test_per_slot_budget_is_tier_total_divided_by_slot_count() -> None:
 
 
 def test_dashboard_budget_is_a_fraction_not_a_percent() -> None:
-    """A 40% tier split across two slots must display as 20%, not 2000%."""
+    """A 30% tier on its one 5x slot must display as 30%, not 3000%."""
     engine = E.V14MultiSlotPortfolioEngine()
-    assert engine.slots[1].budget_pct == pytest.approx(0.20)
-    assert engine.slots[1].budget_pct * 100 == pytest.approx(20.0)
-    assert engine.long_only_slot().budget_pct == pytest.approx(0.02)
+    assert engine.slots[1].budget_pct == pytest.approx(0.30)
+    assert engine.slots[1].budget_pct * 100 == pytest.approx(30.0)
+    assert engine.long_only_slot().budget_pct == pytest.approx(0.20)
+
+
+def test_tier_budget_split_and_long_allocation() -> None:
+    assert E.TIER_TOTAL_BUDGET_PCT == {
+        1: pytest.approx(30.0), 2: pytest.approx(25.0),
+        3: pytest.approx(20.0), 4: pytest.approx(15.0),
+        5: pytest.approx(10.0),
+    }
+    engine = E.V14MultiSlotPortfolioEngine()
+    assert engine.slots[2].budget_pct == pytest.approx(0.25)
+    assert engine.slots[3].budget_pct == pytest.approx(0.20)
+    assert engine.slots[4].budget_pct == pytest.approx(0.075)
+    assert engine.slots[5].budget_pct == pytest.approx(0.075)
+    assert engine.slots[6].budget_pct == pytest.approx(0.05)
+    assert engine.slots[7].budget_pct == pytest.approx(0.05)
+    assert engine.long_only_slot().budget_pct == pytest.approx(0.20)
 
 
 def test_engine_version_matches_release_version() -> None:
@@ -134,9 +146,9 @@ def test_engine_version_matches_release_version() -> None:
 def test_1x_occupancy_does_not_pool_with_2x_budget() -> None:
     engine = tier_engine(1_000.0)
     two_x_capacity = engine.tier_notional_capacity(4)
-    engine.slots[9].occupied = True
-    engine.slots[9].entry_price = 100.0
-    engine.slots[9].size = 1.0
+    engine.slots[6].occupied = True
+    engine.slots[6].entry_price = 100.0
+    engine.slots[6].size = 1.0
     assert engine.tier_available_notional(4) == pytest.approx(two_x_capacity)
     assert engine.tier_available_notional(5) < engine.tier_notional_capacity(5)
 
@@ -144,5 +156,5 @@ def test_1x_occupancy_does_not_pool_with_2x_budget() -> None:
 def test_long_only_slot_is_excluded_from_short_tier_budget() -> None:
     engine = tier_engine(1_000.0)
     assert engine.tier_slot_count(5) == 2
-    assert engine.long_only_slot().slot_no == 11
+    assert engine.long_only_slot().slot_no == 8
     assert engine.tier_used_notional(5) == 0.0

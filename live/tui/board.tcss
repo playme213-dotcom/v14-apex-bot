@@ -22,26 +22,24 @@ Footer {
 }
 #top {
     layout: horizontal;
-    height: 11;
+    height: 9;
     width: 1fr;
 }
 #mid {
     layout: horizontal;
-    height: 7;
+    height: 6;
     width: 1fr;
 }
-#slots {
-    height: 9;
-    width: 1fr;
-}
-#strategies {
-    height: 11;
-    width: 1fr;
-}
-#events {
-    height: 7;
-    width: 1fr;
+#details {
+    height: 1fr;
     min-height: 4;
+}
+#details TabPane {
+    padding: 0;
+}
+#details .panel {
+    height: 1fr;
+    width: 1fr;
 }
 .panel {
     background: #0e151c;

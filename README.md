@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.6.2-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.9.16-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -48,17 +48,13 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
                                                │ FCFS Strike Lease
                                                ▼
 ┌───────────────────────────────────────────────────────────────────────────────────────────┐
-│                           10 SOVEREIGN PHYSICAL SLOTS                                     │
-├──────────────────────────────┬─────────────────────────────┬──────────────────────────────┤
-│    TIER 1 (Slots 01 - 03)    │    TIER 2 (Slots 04 - 06)   │    TIER 3 (Slots 07 - 10)    │
-│    5.0x Isolated Leverage    │    4.0x Isolated Leverage   │    3.0x Isolated Leverage    │
-│    5.0% Fixed Margin Budget  │    4.0% Fixed Margin Budget │    3.5% Fixed Margin Budget  │
-│  (Ultra-Purity Snipers 64%+) │  (Delta & Swings 51% - 68%) │ (Compounding Runners 50%+)   │
-│  Dedicated: 8 Snipers        │  Dedicated: 8 Swings        │ Dedicated: 6 Runners         │
-└──────────────────────────────┴─────────────────────────────┴──────────────────────────────┘
+│                    7 FIXED SHORT SLOTS + 1 LONG SLOT                                      │
+├──────────────┬──────────────┬──────────────┬──────────────┬───────────────────────────────┤
+│ Slot 1 (5x)  │ Slot 2 (4x)  │ Slot 3 (3x)  │ Slots 4-5    │ Slots 6-7 (1x)   Slot 8 Long  │
+│ 30% budget   │ 25% budget   │ 20% budget   │ (2x) 15%     │ 10% total        20% notional │
+└──────────────┴──────────────┴──────────────┴──────────────┴───────────────────────────────┘
                                                │
-                                 Slot 10: 95% Margin Free Sweep
-                                 (Active when 9 slots occupied)
+                                  Max 15 enabled strategies
 ```
 
 ### Conviction-First Slot Allocation Rule
@@ -79,7 +75,7 @@ The engine decouples **capital allocation & leverage** from **trading signals**:
   - All active slots are liquidated, Gate.io futures broker positions are flattened to $0.00$, master conditional stop-loss orders are cancelled, and full cash margin is preserved.
 
 ### Waiting List Queue & Strike Zone Verification
-- When all slots in a tier (or all 10 slots) are occupied, incoming valid signals are enqueued in the **Waiting List Queue**.
+- When all slots in a tier (or all 7 short slots) are occupied, incoming valid signals are enqueued in the **Waiting List Queue**.
 - When an active trade closes and a slot opens, the queue verifies the strategy's real-time **Proximity Score**:
   - If **$0\% \le \text{Proximity} \le 90\%$** (Fresh Strike Zone): Approved and entered immediately.
   - If **$\text{Proximity} > 90\%$** (Exhausted / Past Peak): Denied and cleared to prevent chasing tops.
@@ -164,7 +160,7 @@ The Macro Gate operates on two distinct layers to protect capital while maximizi
 
 1. **Macro Regime Invalidation (Broker-Wide Liquidation Guard):**
    - **Conditions:** 1D Trend Bullish (Above EMA20), 4H Trend Bullish (EMA20 > EMA50), 1H Trend Bullish (Close > EMA20), or Price breaking above 24H Rolling VWAP Ceiling (+0.2%).
-   - **Broker Close All:** If the macro regime flips bullish **AND** the Execution Funnel drops to 0/4 (zero bearish confirmation), the broker automatically triggers an emergency flatten of all 10 slots to protect capital from fighting higher timeframe trend reversals.
+   - **Broker Close All:** If the macro regime flips bullish **AND** the Execution Funnel drops to 0/4 (zero bearish confirmation), the broker automatically triggers an emergency flatten of all 7 short slots to protect capital from fighting higher timeframe trend reversals.
 
 2. **Entry Timing Safeguards (e.g. 1H RSI Oversold < 32):**
    - **Why pause on 1H RSI Oversold when shorting?** In a short-only architecture, entering new short positions when 1H RSI is oversold ($< 32$) is "selling the bottom" / chasing exhausted dumps. Statistically, an oversold RSI on high-beta crypto like SOL precedes sharp mean-reversion bounces, short squeezes, and liquidity sweeps upwards.
@@ -186,47 +182,46 @@ Operators can manually close individual slots or trigger an emergency broker-wid
 | `Ctrl + Shift + 5` | **Close Slot 5** | Immediate market close of Slot 5 |
 | `Ctrl + Shift + 6` | **Close Slot 6** | Immediate market close of Slot 6 |
 | `Ctrl + Shift + 7` | **Close Slot 7** | Immediate market close of Slot 7 |
-| `Ctrl + Shift + 8` | **Close Slot 8** | Immediate market close of Slot 8 |
-| `Ctrl + Shift + 9` | **Close Slot 9** | Immediate market close of Slot 9 |
-| `Ctrl + Shift + 0` | **Close Slot 10** | Immediate market close of Slot 10 |
-| `Ctrl + Shift + Backspace` / `Backspace` / `B` / `X` | **Close Broker** | **Emergency Broker Close**: Closes all 10 slots and purges all open triggers |
-| `1` .. `9`, `0` or `Shift + [1-0]` | **Close Slot 1..10** | Immediate market close of specific slot (1-key instant close) |
+| `Ctrl + Shift + Backspace` / `Backspace` / `B` / `X` | **Close Broker** | **Emergency Broker Close**: Closes all slots and purges all open triggers |
+| `1` .. `7` | **Close Slot 1..7** | Immediate market close of a specific short slot |
+| `L` | **Close Long** | Confirms and closes the dedicated Slot 8 long overlay |
 
-> Shortcuts operate via Unix domain socket `/tmp/v14_engine.sock`, raw terminal stdin listener (Backspace / B / X / 1-0), and tmux key bindings in `~/.tmux.conf`. You can also run `python3 cmd_close.py broker` from any shell.
+> Shortcuts operate via Unix domain socket `/tmp/v14_engine.sock`, raw terminal stdin listener (Backspace / B / X / 1-7 / L), and tmux key bindings in `~/.tmux.conf`. You can also run `python3 cmd_close.py broker` from any shell.
 
 ### Live Strategy Menu (while the engine is running)
 Press `G` in the engine terminal to open the built-in strategy manager. From tmux, press `Ctrl+b` then `G` to open the same live pool in a popup, or run:
 ```bash
 python3 cmd_strategies.py
 ```
-- Numbered rows toggle strategies on or off without restarting the engine.
-- `[A]` enables all strategies and `[X]` disables all; strategies with open positions stay enabled.
-- Sort by `[W]` win rate, `[D]` drawdown, or `[R]` reward/risk; `[F]` refreshes and `[Q]` returns.
+- Numbered rows toggle strategies on or off without restarting the engine; digits `4` and `5` always mean rows 4 and 5.
+- `[E]` enables all eligible strategies and `[V]` disables all; strategies with open positions stay enabled.
+- The hard cap is **15 enabled strategies**. A stale stats/selection file is trimmed to 15 at startup.
+- Sort by `[S]` win rate, `[L]` drawdown, `[T]` reward/risk, `[P]` PnL%, `[F]` frequency, `[5X]` 5x usage, or `[4X]` 4x usage.
 - The dashboard hides disabled strategies; the manager shows the complete pool so they can be re-enabled.
 - A strategy with an open slot cannot be disabled until that slot is closed.
-- Toggles are saved to `bot_statistics.json` and survive a restart.
+- Toggles are saved to `selection.json` and `bot_statistics.json`, and the dashboard refresh is immediate.
 
-### Optional Textual Board (full-screen sidecar)
+### Textual Board (full-screen view)
 
-The optional Board is a separate Textual process. It reads a display-only
-snapshot from `/tmp/v14_engine.sock`, and a crash or disconnect cannot stop the
-trading engine. The engine keeps writing the existing ANSI dashboard as a
-fallback.
+The Board is a first-class Textual view over the same single Python runtime.
+It reads a display-only snapshot from `/tmp/v14_engine.sock`; a crash or
+disconnect cannot stop the trading engine. The engine keeps writing the ANSI
+dashboard as a fallback.
 
-Install it once on the VPS without changing the bot's Python environment:
+Install or update it in the bot venv:
 ```bash
-python3 v14_board.py --install
-.venv-tui/bin/python v14_board.py
+./venv/bin/pip install -r requirements-tui.txt
+./venv/bin/python v14_board.py
 ```
 
 From tmux, open it in a second pane or attach over SSH and run the same command.
-Use `R` refresh, `G` strategy desk, `X` close broker, `1-0` close a short slot,
+Use `R` refresh, `G` strategy desk, `X` close broker, `1-7` close a short slot,
 `L` close the long slot, and `Q` quit. Close/broker keys require the existing
 double-tap confirmation inside 3 seconds.
 
-The board keeps full gate reasons, all 11 physical slots, every strategy row,
-and the complete event stream scrollable instead of truncating them. For the
-best colors and glyphs use SSH with:
+The Board keeps full gate reasons, all 7 short slots plus the long slot, every
+strategy row, and the event stream in tabs rather than dropping content on short
+terminals. For the best colors and glyphs use SSH with:
 ```bash
 export TERM=xterm-256color
 export COLORTERM=truecolor
@@ -334,11 +329,11 @@ time stops.
 
 #### Flex long slot and bullish trend gate
 
-Physical slot 11 is an extra flex long slot outside the five short tiers. It
+Physical slot 8 is the dedicated long slot outside the seven short slots. It
 supports `1x-2x` investor exposure through `LONG_FLEX_SLOT_MIN_LEV`,
-`LONG_FLEX_SLOT_MAX_LEV`, and `LONG_FLEX_SLOT_BUDGET_PCT`. Long exposure is
-also hard-capped by `--long-max-leverage` and `LONG_BULL_MAX_LEVERAGE`; it never
-borrows from short-slot budgets or opens alongside a short.
+`LONG_FLEX_SLOT_MAX_LEV`, and `LONG_BULL_BUDGET_PCT`. The long budget is 20%
+notional at 1x and 40% at the 2x flex. It never borrows from short-slot budgets
+or opens alongside a short.
 
 To require a completed bullish Supertrend before long entries:
 

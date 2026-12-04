@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch the optional V14 Textual board sidecar.
+"""Launch the V14 Textual board.
 
 The board is read-only except for explicit operator actions (close slot or
 close broker). It talks to the engine over /tmp/v14_engine.sock and never
@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def _install(venv: Path) -> int:
-    print(f"Creating optional board environment: {venv}")
+    print(f"Creating board environment: {venv}")
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     pip = venv / "bin" / "pip"
     result = subprocess.run(
@@ -29,14 +29,14 @@ def _install(venv: Path) -> int:
         return result.returncode
     print("\nInstalled. Launch the board with:\n")
     print(f"  {venv / 'bin' / 'python'} {ROOT / 'v14_board.py'}\n")
-    print("The trading bot and its Python environment were not modified.")
+    print("The trading bot uses this same interpreter; the Board remains fail-open.")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V14 Textual trading board")
     parser.add_argument("--install", action="store_true",
-                        help="create .venv-tui and install Textual there")
+                        help="create the selected venv and install Textual there")
     parser.add_argument("--venv", default=str(ROOT / ".venv-tui"))
     parser.add_argument("--socket", default="/tmp/v14_engine.sock")
     parser.add_argument("--interval", type=float, default=1.0)
@@ -49,11 +49,9 @@ def main(argv: list[str] | None = None) -> int:
         if exc.name and (exc.name == "textual" or exc.name.startswith("textual.")):
             print(
                 "Textual is not installed.\n\n"
-                "Run the board in a dedicated virtualenv so the bot runtime is untouched:\n"
-                "  python3 -m venv .venv-tui\n"
-                "  . .venv-tui/bin/activate\n"
-                "  python3 -m pip install -r requirements-tui.txt\n"
-                "  python3 v14_board.py\n\n"
+                "Install the Board into the bot's single runtime:\n"
+                "  /root/v14-bot/venv/bin/pip install -r requirements-tui.txt\n"
+                "  /root/v14-bot/venv/bin/python v14_board.py\n\n"
                 "The existing ANSI dashboard remains active and unchanged.",
                 file=sys.stderr,
             )

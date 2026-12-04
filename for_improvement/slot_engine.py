@@ -4,12 +4,15 @@ V14 APEX MULTI-SLOT PORTFOLIO ENGINE (REAL-TIME CONCURRENT PRODUCTION)
 RELEASE: v14.5.1 (STRICT 4-4 FULL LEVERAGE & RELAXED 1x PROBE SCALE-IN ARCHITECTURE)
 ================================================================================
 Architecture Principles:
-1. FIXED SOVEREIGN PHYSICAL SLOTS (1 to 10):
+1. FIXED SOVEREIGN PHYSICAL SLOTS (7 short + 1 long):
    - Slots hold the money and leverage — NOT the strategies!
-   - Tier 1 (Slots 1 to 3):  5.0x Dedicated Leverage | 5.0% Fixed Margin Budget Share
-   - Tier 2 (Slots 4 to 6):  4.0x Dedicated Leverage | 4.0% Fixed Margin Budget Share
-   - Tier 3 (Slots 7 to 10): 3.0x Dedicated Leverage | 3.5% Fixed Margin Budget Share
-   - Total Portfolio Risk Ceiling: Strictly capped at 10 active concurrent trades (25-38% total margin).
+   - Tier 1: Slot 1 = 5.0x | 30.0% tier budget
+   - Tier 2: Slot 2 = 4.0x | 25.0% tier budget
+   - Tier 3: Slot 3 = 3.0x | 20.0% tier budget
+   - Tier 4: Slots 4-5 = 2.0x | 15.0% total (7.5% each)
+   - Tier 5: Slots 6-7 = 1.0x | 10.0% total (5.0% each)
+   - Long overlay: Slot 8 = 1x-2x | 20.0% notional, separate from shorts.
+   - Strategy cap: at most 15 enabled strategies may lease the book.
 
 2. PLUGGABLE HIGH-WIN-RATE STRATEGY POOL (22 Elite Audited Strategies):
    - Tier 1 Pool (8 Snipers | 5x): CVD_ACCEL_SNIPER (94%), TAKER_DELTA_BURST (94%), MFI_STOCH (86%),
@@ -26,7 +29,6 @@ Architecture Principles:
    - If that tier or all slots are occupied, the signal enters the Waiting List Queue.
    - When a slot frees up, the queue verifies: is the signal STILL in the fresh strike zone (0% to 90%)?
      If past (< 0%) or exhausted (> 90%), it is cancelled and denied.
-   - 10th Slot 95% Remaining Margin Sweep: When 9 slots are active, slot 10 safely sweeps 95% free margin.
    - Dual-Trigger Fast Runner Scale-In: 1x Probe scales immediately into Full Leverage if momentum confirmed
      or if price violently spikes into profit (>= +0.40R).
 """
@@ -59,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.15"
+ENGINE_VERSION = "v14.9.16"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -84,24 +86,29 @@ MAX_SLOT_NOTIONAL_PCT = float(os.getenv("MAX_SLOT_NOTIONAL_PCT", "5.0"))
 TIER_BUDGET_ENABLED = os.getenv("TIER_BUDGET_ENABLED", "true").lower() == "true"
 TIER_BUDGET_TOLERANCE_USD = float(os.getenv("TIER_BUDGET_TOLERANCE_USD", "5.0"))
 # Total margin budget for each leverage tier, as a percentage of account
-# equity. Budget decreases as leverage falls: 5x gets 40%, then 30%, 20%, 7%,
-# and 3%. Each tier divides its total equally across that tier's short slots.
-# The long-only slot is outside all five short-tier pools.
+# equity: 5x=30%, 4x=25%, 3x=20%, 2x=15%, 1x=10%. The short book has one
+# 5x, 4x, and 3x slot, and two
+# each at 2x/1x. The long-only slot is outside all five short-tier pools.
+TIER_5X_BUDGET_PCT = max(0.0, float(os.getenv("TIER_5X_BUDGET_PCT", "30.0")))
+TIER_4X_BUDGET_PCT = max(0.0, float(os.getenv("TIER_4X_BUDGET_PCT", "25.0")))
+TIER_3X_BUDGET_PCT = max(0.0, float(os.getenv("TIER_3X_BUDGET_PCT", "20.0")))
+TIER_2X_BUDGET_PCT = max(0.0, float(os.getenv("TIER_2X_BUDGET_PCT", "15.0")))
+TIER_1X_BUDGET_PCT = max(0.0, float(os.getenv("TIER_1X_BUDGET_PCT", "10.0")))
 TIER_TOTAL_BUDGET_PCT = {
-    1: max(0.0, float(os.getenv("TIER_5X_BUDGET_PCT", "40.0"))),
-    2: max(0.0, float(os.getenv("TIER_4X_BUDGET_PCT", "30.0"))),
-    3: max(0.0, float(os.getenv("TIER_3X_BUDGET_PCT", "20.0"))),
-    4: max(0.0, float(os.getenv("TIER_2X_BUDGET_PCT", "7.0"))),
-    5: max(0.0, float(os.getenv("TIER_1X_BUDGET_PCT", "3.0"))),
+    1: TIER_5X_BUDGET_PCT,
+    2: TIER_4X_BUDGET_PCT,
+    3: TIER_3X_BUDGET_PCT,
+    4: TIER_2X_BUDGET_PCT,
+    5: TIER_1X_BUDGET_PCT,
 }
 # The per-slot budget is fixed by the tier's total and physical slot count.
 # It is not redivided as slots fill, so an empty slot never inflates another.
 TIER_TOTAL_BUDGET_COUNTS = {
-    1: 2,  # 5x slots 1-2
-    2: 2,  # 4x slots 3-4
-    3: 2,  # 3x slots 5-6
-    4: 2,  # 2x slots 7-8
-    5: 2,  # 1x slots 9-10
+    1: 1,  # 5x slot 1
+    2: 1,  # 4x slot 2
+    3: 1,  # 3x slot 3
+    4: 2,  # 2x slots 4-5
+    5: 2,  # 1x slots 6-7
 }
 TIER_LEVERAGE = {1: 5.0, 2: 4.0, 3: 3.0, 4: 2.0, 5: 1.0}
 # Optional hard ceiling on stop risk attributable to one tier. 0 disables it.
@@ -142,15 +149,18 @@ LONG_BULL_PURE_RUNNER = os.getenv("LONG_BULL_PURE_RUNNER", "true").lower() == "t
 LONG_BULL_RUNNER_TRAIL_START_R = float(os.getenv("LONG_BULL_RUNNER_TRAIL_START_R", "0.4"))
 LONG_BULL_RUNNER_TRAIL_DISTANCE_R = max(0.0, float(
     os.getenv("LONG_BULL_RUNNER_TRAIL_DISTANCE_R", "0.75")))
-# Long overlay budget as a fraction of account equity (0.95 = 95% notional at 1x).
-LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "0.95"))
+# Long overlay budget as a fraction of account equity notional. The fixed
+# 20% budget is independent of the short-tier pools; the 2x long flex doubles
+# that same allocation to 40% notional while keeping one dedicated slot.
+LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "0.20"))
+LONG_BULL_BUDGET_UNITS = "notional"
 LONG_BULL_MAX_LEVERAGE = max(0.0, float(os.getenv("LONG_BULL_MAX_LEVERAGE", "2.0")))
 # Long overlay may size 2x when the bull regime is strong (ADX >= this).
 LONG_BULL_X2_ADX = float(os.getenv("LONG_BULL_X2_ADX", "25.0"))
 LONG_FLEX_SLOT_MIN_LEV = max(0.0, float(os.getenv("LONG_FLEX_SLOT_MIN_LEV", "1.0")))
 LONG_FLEX_SLOT_MAX_LEV = max(LONG_FLEX_SLOT_MIN_LEV,
                              float(os.getenv("LONG_FLEX_SLOT_MAX_LEV", "2.0")))
-LONG_FLEX_SLOT_BUDGET_PCT = max(0.0, float(os.getenv("LONG_FLEX_SLOT_BUDGET_PCT", "2.0")))
+LONG_FLEX_SLOT_BUDGET_PCT = max(0.0, float(os.getenv("LONG_FLEX_SLOT_BUDGET_PCT", "20.0")))
 LONG_BULL_SL_ATR = float(os.getenv("LONG_BULL_SL_ATR", "1.5"))
 LONG_BULL_TP_R = float(os.getenv("LONG_BULL_TP_R", "3.0"))
 LONG_BULL_TP_ATR = max(0.0, float(os.getenv("LONG_BULL_TP_ATR", "10.0")))
@@ -431,7 +441,7 @@ dash_logger.addHandler(s_handler)
 @dataclass
 class PhysicalSlot:
     """Fixed Sovereign Physical Slot holding dedicated margin budget & leverage."""
-    slot_no: int              # 1 to 10
+    slot_no: int              # 1 to 7 for shorts; long overlay is separate
     tier: int                 # 1 (5x), 2 (4x), 3 (3x), 4 (2x), 5 (1x)
     max_lev: float            # 5.0, 4.0, 3.0, 2.0, 1.0
     budget_pct: float         # per-slot entry-notional budget, fixed by tier
@@ -580,7 +590,7 @@ class V14MultiSlotPortfolioEngine:
         self.exchange = ccxtpro.gate(exchange_config)
 
         # ----------------------------------------------------------------------
-        # 1. 10 FIXED SOVEREIGN PHYSICAL EXECUTION SLOTS (Holds Budget & Leverage)
+        # 1. 7 FIXED SHORT SLOTS + 1 LONG SLOT (Holds Budget & Leverage)
         # ----------------------------------------------------------------------
         # Five decreasing tier budgets, each split across that tier's slots:
         # 5x = 40%, 4x = 30%, 3x = 20%, 2x = 7%, 1x = 3% entry notional.
@@ -590,7 +600,19 @@ class V14MultiSlotPortfolioEngine:
         default_layout = "conviction" if CONVICTION_ROUTING else "10"
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
         budget_scale = float(os.getenv("SLOT_BUDGET_SCALE", "1.0"))
-        if layout in ("conviction", "conviction10", "conviction-10"):
+        if layout in ("conviction", "conviction7", "conviction-7", "7",
+                      "7slot", "7-slot"):
+            specs = [
+                (1, 1, 5.0, 0.155, "HIGH"),
+                (2, 2, 4.0, 0.120, "NORMAL"),
+                (3, 3, 3.0, 0.082, "NORMAL"),
+                (4, 4, 2.0, 0.082, "BALANCED"),
+                (5, 4, 2.0, 0.082, "BALANCED"),
+                (6, 5, 1.0, 0.082, "RISKY"),
+                (7, 5, 1.0, 0.082, "RISKY"),
+            ]
+        elif layout in ("conviction10", "conviction-10", "10", "10slot",
+                         "10-slot"):
             specs = [
                 (1, 1, 5.0, 0.155, "HIGH"),
                 (2, 1, 5.0, 0.155, "HIGH"),
@@ -647,7 +669,7 @@ class V14MultiSlotPortfolioEngine:
             total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
             slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
                                if tier_counts[slot.tier] else 0.0)
-        # Flex long slot (physical slot 11). This is an extra slot, not part of
+        # Flex long slot. This is an extra slot, not part of
         # the short book. Its leverage may vary inside the configured 1x-2x
         # range; the budget is margin and never borrows from short tiers.
         if os.getenv("LONG_ONLY_1X_SLOT", "true").lower() == "true":
@@ -662,7 +684,7 @@ class V14MultiSlotPortfolioEngine:
         # 2. 22 ELITE AUDITED STRATEGY POOL (Pluggable Signals Leasing Slots)
         # ----------------------------------------------------------------------
         self.strategy_pool: Dict[str, StrategyProfile] = {
-            # === TIER 1 (5x ISOLATED | 5.0% BUDGET) - Ultra-Purity Snipers (64%+ to 94% WR, DD < 8%) ===
+            # === TIER 1 (5x ISOLATED | 30.0% BUDGET) - Ultra-Purity Snipers (64%+ to 94% WR, DD < 8%) ===
             "CVD_ACCEL_SNIPER": StrategyProfile("CVD_ACCEL_SNIPER", "CVD Acceleration Sniper", tier=1, weight=95, tp1_r=1.5, tp2_r=2.8, win_rate=94.1, max_dd=0.4, domain="2nd Deriv CVD Accel (PF 30.74, DD -0.4%)"),
             "TAKER_DELTA_BURST": StrategyProfile("TAKER_DELTA_BURST", "Taker Delta Impulsion", tier=1, weight=92, tp1_r=1.5, tp2_r=2.8, win_rate=94.1, max_dd=0.4, domain="Seller Taker Impulsion (PF 29.81, DD -0.4%)"),
             "MFI_STOCH": StrategyProfile("MFI_STOCH", "Dual MFI + Stoch Sniper", tier=1, weight=90, tp1_r=1.5, tp2_r=2.8, win_rate=85.7, max_dd=0.1, domain="Dual Overbought Exhaustion (PF 245.5, DD -0.11%)"),
@@ -672,7 +694,7 @@ class V14MultiSlotPortfolioEngine:
             "HILBERT_CREST": StrategyProfile("HILBERT_CREST", "Hilbert Cycle Turnaround", tier=1, weight=82, tp1_r=1.8, tp2_r=3.2, win_rate=63.6, max_dd=7.9, domain="DSP Phase Crest (PF 2.42, DD -7.9%)"),
             "OBI_ROUND_25": StrategyProfile("OBI_ROUND_25", "OBI .50 Major Reject", tier=1, weight=78, tp1_r=1.8, tp2_r=3.0, win_rate=60.4, max_dd=12.2, domain="Microstructure .50 Sweep (PF 2.05)"),
 
-            # === TIER 2 (4x ISOLATED | 4.0% BUDGET) - Microstructure Delta & Trend Breakouts (51% to 68% WR) ===
+            # === TIER 2 (4x ISOLATED | 25.0% BUDGET) - Microstructure Delta & Trend Breakouts (51% to 68% WR) ===
             "HYBRID_CMO_RIBBON": StrategyProfile("HYBRID_CMO_RIBBON", "Hybrid CMO + Ribbon", tier=2, weight=75, tp1_r=2.0, tp2_r=3.5, win_rate=67.6, max_dd=15.5, domain="Velocity Trend Waterfall (+97% PnL)"),
             "HYBRID_WAV_RIBBON": StrategyProfile("HYBRID_WAV_RIBBON", "Hybrid Wavelet + Trend", tier=2, weight=72, tp1_r=2.0, tp2_r=3.5, win_rate=66.7, max_dd=16.2, domain="Wavelet Trend Confluence (+205% PnL)"),
             "ELDER_RAY": StrategyProfile("ELDER_RAY", "Elder Ray Bear Thrust", tier=2, weight=68, tp1_r=2.0, tp2_r=3.8, win_rate=58.2, max_dd=18.4, domain="Bear Power Slope (+75% PnL, DD -18.4%)"),
@@ -1618,11 +1640,20 @@ class V14MultiSlotPortfolioEngine:
         await self.exchange.load_markets()
         dash_logger.info("==========================================================================")
         dash_logger.info(f"🚀 V14 APEX MULTI-SLOT ENGINE ({self.engine_version}) LOADED!")
-        dash_logger.info("   ARCHITECTURE: 10 Sovereign Sovereign Physical Slots (Fixed Budget & Leverage)")
+        dash_logger.info("   ARCHITECTURE: 7 Fixed Short Slots + 1 Long Slot (Fixed Budget & Leverage)")
         dash_logger.info(f"   POOL: {len(self.strategy_pool)} Elite Audited Strategies Leased on FCFS Strike")
-        dash_logger.info("   TIER 1 (Slots 1-3):  5.0x Isolated | 13.0% Margin Budget Share (39.0% total)")
-        dash_logger.info("   TIER 2 (Slots 4-6):  4.0x Isolated | 10.0% Margin Budget Share (30.0% total)")
-        dash_logger.info("   TIER 3 (Slots 7-10): 3.0x Isolated |  7.0% Margin Budget Share (28.0% total)")
+        dash_logger.info(f"   TIER 1: Slot 1 = 5.0x | {TIER_5X_BUDGET_PCT:.1f}% tier budget")
+        dash_logger.info(f"   TIER 2: Slot 2 = 4.0x | {TIER_4X_BUDGET_PCT:.1f}% tier budget")
+        dash_logger.info(f"   TIER 3: Slot 3 = 3.0x | {TIER_3X_BUDGET_PCT:.1f}% tier budget")
+        dash_logger.info(
+            f"   TIER 4: Slots 4-5 = 2.0x | {TIER_2X_BUDGET_PCT/2.0:.1f}% each "
+            f"({TIER_2X_BUDGET_PCT:.1f}% total)")
+        dash_logger.info(
+            f"   TIER 5: Slots 6-7 = 1.0x | {TIER_1X_BUDGET_PCT/2.0:.1f}% each "
+            f"({TIER_1X_BUDGET_PCT:.1f}% total)")
+        dash_logger.info(
+            f"   LONG: 1x-2x | {LONG_BULL_BUDGET_PCT*100:.1f}% notional at 1x "
+            f"({LONG_BULL_BUDGET_PCT*100*max(LONG_FLEX_SLOT_MAX_LEV, 1.0):.1f}% at 2x)")
         dash_logger.info("==========================================================================")
 
         # Ensure leverage and isolated margin on broker
@@ -2050,7 +2081,7 @@ class V14MultiSlotPortfolioEngine:
         return chart
 
     def render_terminal_dashboard(self):
-        """Renders live terminal dashboard showing 10 Sovereign Physical Slots and Pluggable Pool."""
+        """Renders the fixed 7-short + 1-long slot book and pluggable pool."""
         now = time.time()
         if (now - self.last_dash_time) < 1.0:
             return
@@ -2307,7 +2338,7 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"📋 {C_YELLOW}[WAITING LIST QUEUE ({len(self.waiting_queue)})]{C_RESET}: {', '.join(q_strats)}")
 
         dash_logger.info("----------------------- [INTERACTIVE SHORTCUTS] -----------------------")
-        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-9, 0, -]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)  |  Strategy Menu: {C_CYAN}{C_BOLD}[G]{C_RESET}")
+        dash_logger.info(f"  ⌨️  Close Slot: {C_CYAN}[1-7]{C_RESET} | Long: {C_CYAN}[L]{C_RESET}  |  Close Broker: {C_RED}{C_BOLD}[B] / [X]{C_RESET} (press 2x)  |  Clear Stats: {C_GREEN}{C_BOLD}[R]{C_RESET} / {C_GREEN}{C_BOLD}Ctrl+R{C_RESET} (press 2x)  |  Strategy Menu: {C_CYAN}{C_BOLD}[G]{C_RESET}")
         dash_logger.info("==========================================================================")
         dash_logger.info("   V14 APEX SOVEREIGN MULTI-SLOT PORTFOLIO (REAL-TIME CONCURRENT ENGINE)  ")
         dash_logger.info(f"   Target: {self.market} | Mode: {'DRY RUN (Paper)' if self.dry_run else 'LIVE PRODUCTION'}")
@@ -3210,7 +3241,7 @@ class V14MultiSlotPortfolioEngine:
 
         # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4) passes
         if self.funnel_pass_strict or self.funnel_pass_relaxed:
-            # === Tier 1 Snipers (5x Dedicated Leverage | 5.0% Budget) ===
+            # === Tier 1 Snipers (5x Dedicated Leverage | 30.0% Tier Budget) ===
             if not self.strategy_pool["CVD_ACCEL_SNIPER"].in_position and sig_cvd_accel:
                 triggers.append("CVD_ACCEL_SNIPER")
             if not self.strategy_pool["TAKER_DELTA_BURST"].in_position and sig_taker_delta:
@@ -3226,7 +3257,7 @@ class V14MultiSlotPortfolioEngine:
             if not self.strategy_pool["HILBERT_CREST"].in_position and sig_hilbert:
                 triggers.append("HILBERT_CREST")
 
-            # === Tier 2 Swings (4x Dedicated Leverage | 4.0% Budget) ===
+            # === Tier 2 Swings (4x Dedicated Leverage | 25.0% Tier Budget) ===
             if not self.strategy_pool["HYBRID_CMO_RIBBON"].in_position and (sig_cmo_vol and sig_ribbon):
                 triggers.append("HYBRID_CMO_RIBBON")
             if not self.strategy_pool["HYBRID_WAV_RIBBON"].in_position and (sig_wavelet and sig_ribbon):
@@ -3277,7 +3308,7 @@ class V14MultiSlotPortfolioEngine:
             for strat_key in triggers:
                 if not any(item['strat'] == strat_key for item in self.waiting_queue):
                     self.waiting_queue.append({'strat': strat_key, 'time': now, 'price': current_price})
-                    dash_logger.info(f"📋 [WAITING LIST] All 10 Sovereign Slots Occupied! Strategy [{strat_key}] queued.")
+                    dash_logger.info(f"📋 [WAITING LIST] All 8 physical slots occupied! Strategy [{strat_key}] queued.")
             return
 
         # Check Waiting Queue if a slot is free
@@ -3492,19 +3523,16 @@ class V14MultiSlotPortfolioEngine:
         now = time.time()
         if now - self.long_bull_last_exit_time < LONG_BULL_COOLDOWN_MIN * 60.0:
             return
-        # 1x investor exposure = full-equity notional; Gate posts 1/5 margin
-        # because the market is fixed at 5x.
-        # Long notional = equity * LONG_BULL_BUDGET_PCT at 1x (default 95%). In a
-        # strong bull regime it may flex up to LONG_FLEX_SLOT_MAX_LEV (2x).
-        long_mult = max(LONG_BULL_BUDGET_PCT, 0.0)
+        # The long budget is notional: 20% of equity at 1x, 40% at the 2x
+        # flex. It is separate from the short tiers and never pools with them.
+        long_lev = 1.0
         if self.bull_regime and self.macro_adx_1h >= LONG_BULL_X2_ADX:
-            long_mult = max(long_mult, LONG_FLEX_SLOT_MAX_LEV)
-        long_mult = min(long_mult, max(LONG_FLEX_SLOT_MAX_LEV, 0.0),
-                        LONG_BULL_MAX_LEVERAGE)
-        # Report X1 when sized near full equity (notional <= ~1.25x equity),
-        # X2 when flexed to the 2x tier.
-        long_leverage = 2.0 if long_mult >= 1.5 else 1.0
-        long_notional = self.account_equity * long_mult
+            long_lev = LONG_FLEX_SLOT_MAX_LEV
+        long_lev = min(max(long_lev, LONG_FLEX_SLOT_MIN_LEV),
+                       LONG_BULL_MAX_LEVERAGE, LONG_FLEX_SLOT_MAX_LEV)
+        long_leverage = 2.0 if long_lev >= 1.5 else 1.0
+        long_notional = max(self.account_equity
+                            * max(LONG_BULL_BUDGET_PCT, 0.0) * long_lev, 0.0)
         qty = max(0.1, round(long_notional / (price + 1e-9), 1))
         required_margin = (qty * price) / LEVERAGE_BASIS
         if not self.dry_run and self.free_margin < required_margin + 1.0:
@@ -3720,7 +3748,7 @@ class V14MultiSlotPortfolioEngine:
 
         now = time.time()
 
-        # Dedicated Slot Margin Budget (10.0% fixed per slot)
+        # Dedicated Slot Margin Budget (fixed per slot by tier)
         allocated_margin = round(self.account_equity * slot.budget_pct, 2)
 
         usable_margin = (allocated_margin if self.dry_run
@@ -3852,7 +3880,7 @@ class V14MultiSlotPortfolioEngine:
             volume_probe = bool(volume_probe or decision["mode"] == "volume_probe")
         self.volume_probe_active = bool(volume_probe)
 
-        # Dedicated Slot Margin Budget (10.0% fixed per slot)
+        # Dedicated Slot Margin Budget (fixed per slot by tier)
         allocated_margin = round(self.account_equity * slot.budget_pct, 2)
         budget_share = slot.budget_pct
 
@@ -4158,7 +4186,7 @@ class V14MultiSlotPortfolioEngine:
                 pass
 
     async def process_control_action(self, action_data: dict) -> dict:
-        """Executes manual trade close actions (slot 1-10 or full broker flatten)."""
+        """Executes manual trade close actions (slots 1-7, long slot, or full broker flatten)."""
         action = action_data.get("action")
         force = bool(action_data.get("force", False))
 
@@ -4247,6 +4275,13 @@ class V14MultiSlotPortfolioEngine:
             if strat is None:
                 return {"status": "error", "message": f"Unknown strategy {key!r}"}
             enable = action in ("strategy_enable", "enable_strategy")
+            if enable and not strat.enabled:
+                from live import strategy_pool as catalog
+                enabled_count = sum(1 for row in self.strategy_pool.values()
+                                    if getattr(row, "enabled", False))
+                error = catalog.limit_error(enabled_count, 1)
+                if error:
+                    return {"status": "error", "message": error}
             if not enable and strat.in_position:
                 return {"status": "error",
                         "message": f"{key} has an open position; close the slot before disabling it"}
@@ -4558,7 +4593,7 @@ class V14MultiSlotPortfolioEngine:
             tty.setcbreak(fd)
             loop = asyncio.get_running_loop()
             loop.add_reader(fd, self.on_stdin_data)
-            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-0: Close Slots 1-10, -: Close Slot 11 | B/X x2: Close Broker | R x2/Ctrl+R: Clear Stats).")
+            dash_logger.info("⌨️  [KEYBOARD SHORTCUTS ACTIVE] Listening on stdin (1-7: Close short slots | L x2: Close long | B/X x2: Close Broker | R x2/Ctrl+R: Clear Stats).")
         except Exception as e:
             logger.warning(f"Could not initialize raw stdin listener: {e}")
 
@@ -4621,12 +4656,12 @@ class V14MultiSlotPortfolioEngine:
                     asyncio.create_task(self.process_control_action({"action": "clear_stats"}))
                     return
 
-            # 1. CSI u & modifyOtherKeys escape sequences for closing individual slots 1-10
+            # 1. CSI u & modifyOtherKeys escape sequences for closing short slots 1-7
             CSI_SLOT_MAP = {
                 b"[49;6u": 1, b"[50;6u": 2, b"[51;6u": 3, b"[52;6u": 4, b"[53;6u": 5,
-                b"[54;6u": 6, b"[55;6u": 7, b"[56;6u": 8, b"[57;6u": 9, b"[48;6u": 10,
+                b"[54;6u": 6, b"[55;6u": 7,
                 b"[27;6;49~": 1, b"[27;6;50~": 2, b"[27;6;51~": 3, b"[27;6;52~": 4, b"[27;6;53~": 5,
-                b"[27;6;54~": 6, b"[27;6;55~": 7, b"[27;6;56~": 8, b"[27;6;57~": 9, b"[27;6;48~": 10,
+                b"[27;6;54~": 6, b"[27;6;55~": 7,
             }
             for seq, s_num in CSI_SLOT_MAP.items():
                 if seq in raw_bytes:
@@ -4684,10 +4719,10 @@ class V14MultiSlotPortfolioEngine:
                 asyncio.create_task(self.process_control_action({"action": "clear_stats"}))
                 return
 
-            # 4. Shifted number symbols fallback (! to ), Shift+1..Shift+0
+            # 4. Shifted number symbols fallback (! to &), Shift+1..Shift+7
             SHIFT_MAP = {
                 b"!": 1, b"@": 2, b"#": 3, b"$": 4, b"%": 5,
-                b"^": 6, b"&": 7, b"*": 8, b"(": 9, b")": 10
+                b"^": 6, b"&": 7,
             }
             for sym, s_num in SHIFT_MAP.items():
                 if sym in raw_bytes:
@@ -4695,12 +4730,15 @@ class V14MultiSlotPortfolioEngine:
                     asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                     return
 
-            # 5. Direct number keys (1-9, 0) for instant slot close, plus
-            #    "-" for the 11th (long-only) slot.
+            # 5. Direct number keys (1-7) for instant short-slot close.
+            #    The dedicated long slot is closed with L / "-" and confirmation.
+            if raw_bytes in (b"l", b"L", b"-"):
+                dash_logger.info("⌨️  [KEY TRIGGER] Direct Long Slot Close")
+                asyncio.create_task(self.process_control_action({"action": "close_long"}))
+                return
             DIRECT_NUM_MAP = {
                 b"1": 1, b"2": 2, b"3": 3, b"4": 4, b"5": 5,
-                b"6": 6, b"7": 7, b"8": 8, b"9": 9, b"0": 10,
-                b"-": 11, b"[": 11
+                b"6": 6, b"7": 7,
             }
             if raw_bytes in DIRECT_NUM_MAP:
                 s_num = DIRECT_NUM_MAP[raw_bytes]
@@ -4708,7 +4746,7 @@ class V14MultiSlotPortfolioEngine:
                 asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                 return
 
-            # 6. Text command fallback (c1-c10, cb, close 1-10, close broker, panic, flat, kill, exit)
+            # 6. Text command fallback (c1-c7, cb, close 1-7, close broker, panic, flat, kill, exit)
             try:
                 text_in = raw_bytes.decode("utf-8", errors="ignore").strip().lower()
                 if text_in in ("clear", "reset", "stats", "cs", "clear stats", "reset stats", "clear_stats", "reset_stats", "cls"):
@@ -4720,12 +4758,12 @@ class V14MultiSlotPortfolioEngine:
                     asyncio.create_task(self.process_control_action({"action": "close_broker"}))
                 elif text_in.startswith("c") and text_in[1:].isdigit():
                     s_num = int(text_in[1:])
-                    if 1 <= s_num <= 11:
+                    if 1 <= s_num <= len(self.slots):
                         dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Slot Close: Slot {s_num}")
                         asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
                 elif text_in.startswith("close ") and text_in[6:].isdigit():
                     s_num = int(text_in[6:])
-                    if 1 <= s_num <= 11:
+                    if 1 <= s_num <= len(self.slots):
                         dash_logger.info(f"⌨️  [KEY TRIGGER] Text Command Slot Close: Slot {s_num}")
                         asyncio.create_task(self.process_control_action({"action": "close_slot", "slot": s_num}))
             except Exception:

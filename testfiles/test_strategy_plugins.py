@@ -534,6 +534,36 @@ def _live_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     return PluginSlotEngine(), stats
 
 
+def test_startup_caps_stale_stats_at_fifteen_strategies(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from live.slot_engine import PluginSlotEngine
+    from live import strategy_pool as catalog
+    installed = catalog.installed_keys()
+    if len(installed) <= catalog.MAX_ENABLED_STRATEGIES:
+        pytest.skip("not enough installed strategies to exceed the cap")
+    stats = tmp_path / "bot_statistics.json"
+    stats.write_text(json.dumps({
+        "strategies": {key: {"enabled": True} for key in installed},
+        "strategy_selection": sorted(installed),
+    }), encoding="utf-8")
+    monkeypatch.setenv("STATS_FILE", str(stats))
+    monkeypatch.delenv("ENABLED_STRATEGIES", raising=False)
+    engine = PluginSlotEngine()
+    enabled = [key for key, profile in engine.strategy_pool.items() if profile.enabled]
+    assert len(enabled) == catalog.MAX_ENABLED_STRATEGIES
+
+
+def test_menu_toggle_refreshes_dashboard_without_waiting(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.open_strategy_menu()
+    engine.last_dash_time = time.time()
+    row = engine.strategy_menu_rows("")[0]
+    asyncio.run(engine._toggle_strategy_from_menu(row["key"], not row["enabled"]))
+    assert engine.last_dash_time == 0.0
+
+
 def test_live_strategy_toggle_rejects_open_position(monkeypatch: pytest.MonkeyPatch,
                                                     tmp_path: Path) -> None:
     import asyncio
@@ -583,7 +613,14 @@ def test_live_strategy_menu_lists_disabled_rows_and_supports_bulk_toggle(
     assert not engine.strategy_pool[first].enabled
     assert not engine.strategy_pool[second].enabled
     result = asyncio.run(engine.process_control_action({"action": "strategy_enable_all"}))
-    assert result["status"] == "ok"
+    assert result["status"] == "error"
+    assert "at most 15 strategies" in result["message"]
+    assert not engine.strategy_pool[first].enabled
+    assert not engine.strategy_pool[second].enabled
+    for key in (first, second):
+        result = asyncio.run(engine.process_control_action(
+            {"action": "strategy_enable", "strategy": key}))
+        assert result["status"] == "ok"
     assert engine.strategy_pool[first].enabled
     assert engine.strategy_pool[second].enabled
     listed = asyncio.run(engine.process_control_action({"action": "strategy_list_all"}))
@@ -737,6 +774,34 @@ def test_saved_toggles_kept_when_selection_is_unchanged(
     restarted = PluginSlotEngine()
     assert not restarted.strategy_pool["CVD_ACCEL_SNIPER"].enabled
     assert restarted.strategy_pool["TAKER_DELTA_BURST"].enabled
+
+
+def test_menu_digits_toggle_rows_even_when_sort_shortcuts_exist(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.open_strategy_menu()
+    rows = engine.strategy_menu_rows("")
+    target = rows[3]["key"]
+    before = engine.strategy_pool[target].enabled
+    asyncio.run(_press_menu(engine, "4"))
+    assert engine.strategy_pool[target].enabled is not before
+    assert engine._strategy_menu_sort == ""
+
+
+def test_menu_5x_sort_uses_explicit_suffix(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.open_strategy_menu()
+    engine._strategy_menu_refresh = False
+    engine._handle_strategy_menu_input("5x")
+    assert engine._strategy_menu_sort == "5"
+
+
+async def _press_menu(engine, text: str) -> None:
+    import asyncio
+    engine._handle_strategy_menu_input(text)
+    await asyncio.sleep(0.5)
 
 
 def test_menu_number_toggles_and_keeps_two_digit_rows(

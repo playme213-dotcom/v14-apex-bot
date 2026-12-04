@@ -61,8 +61,8 @@ _spec = _u.spec_from_file_location('_base_engine', find_base_engine())
 _base = _u.module_from_spec(_spec)
 _spec.loader.exec_module(_base)
 assert engine.engine_version == _base.ENGINE_VERSION
-assert engine.slots[1].budget_pct == 0.20
-assert engine.long_only_slot().budget_pct == 0.02
+assert engine.slots[1].budget_pct == 0.30
+assert engine.long_only_slot().budget_pct == 0.20
 entry = catalog['_by_key']['CVD_ACCEL_SNIPER']
 from live import strategy_pool as _pool
 expected_freq = _pool.catalog_metrics(entry)['annual_trades']

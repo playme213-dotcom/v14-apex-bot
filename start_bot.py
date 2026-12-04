@@ -523,6 +523,10 @@ def _apply_toggle(key: str, enable: bool) -> None:
     all_off = pool.selection_is_all_off()
     chosen = set() if all_off else _selection_baseline(pool)
     if enable:
+        error = pool.limit_error(len(chosen), 0 if key in chosen else 1)
+        if error:
+            print(f"⛔ {error}", flush=True)
+            return
         try:
             pool.install_strategy(key, force=False)
         except Exception as exc:
@@ -578,6 +582,11 @@ def set_all_strategies(enabled: bool) -> None:
     keys = [row["key"] for row in _strategy_rows("")]
     if not keys:
         print("Catalog is empty; sync the master pool first.")
+        return
+    if len(keys) > pool.MAX_ENABLED_STRATEGIES:
+        print(f"⛔ Enable all is blocked: {len(keys)} installed strategies would "
+              f"exceed the {pool.MAX_ENABLED_STRATEGIES}-strategy limit.",
+              flush=True)
         return
     try:
         pool.activate_selection(keys, remove_unselected=False)

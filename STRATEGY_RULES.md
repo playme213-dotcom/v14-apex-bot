@@ -23,7 +23,9 @@ engine is a bug.
 - **1H volume profile**: a bearish POC/VAH profile may override an ADX block,
   but only as a cautious 1x continuation probe. VWAP and market-state blocks
   still apply.
-- **Slots, tiers and budget** (the 10-slot short book + slot 11 long).
+- **Slots, tiers and budget** (the 7-slot short book + dedicated slot 8 long):
+  5x=30%, 4x=25%, 3x=20%, 2x=15% split across two slots, and 1x=10% split
+  across two slots. The long slot is separate at 20% notional, 40% at 2x flex.
 - **Leverage and sizing** (stage-1 probe / stage-2 full, risk caps). Probe
   entries halve the strategy's recommended TP1 (`PROBE_TP1_HALF`) so BE and
   trailing arm early; TP2 remains the strategy's recommendation.
@@ -93,7 +95,7 @@ After TP1 fills:
   run.
 - Run the **full year** (`--start-index 0 --max-bars 0`), not a partial window.
 - Always record **annual trade frequency** and **slot usage** (how many times the
-  strategy hit slots 1–11).
+  strategy hit slots 1–8).
 - Test each strategy at its declared TF, and for a TF sweep, one TF at a time.
 
 Eligibility for the active pool (unchanged): ≥20 closed trades, positive return,

@@ -120,6 +120,28 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.stats_file = stats_path
             self.load_statistics()
             self._enforce_launch_selection()
+        self._enforce_strategy_cap()
+
+    def _enforce_strategy_cap(self) -> None:
+        """Never run more than the configured number of live strategies.
+
+        Launch selection and the bulk toggle both enforce the cap, but a
+        pre-existing stats file can still contain more enabled flags. Keep a
+        deterministic first-N set so a restart cannot bypass the limit.
+        """
+        from live import strategy_pool as catalog
+        enabled = sorted(key for key, profile in self.strategy_pool.items()
+                         if getattr(profile, "enabled", False))
+        if len(enabled) <= catalog.MAX_ENABLED_STRATEGIES:
+            return
+        keep = set(enabled[:catalog.MAX_ENABLED_STRATEGIES])
+        for key, profile in self.strategy_pool.items():
+            profile.enabled = key in keep
+        ENGINE.dash_logger.info(
+            f"⚙️  [STRATEGY CAP] {len(enabled)} saved strategies exceeded "
+            f"{catalog.MAX_ENABLED_STRATEGIES}; kept {len(keep)} enabled.")
+        self.save_statistics()
+        self._persist_live_selection()
 
     def _launch_selection(self) -> Optional[set[str]]:
         """The plugin set the launcher asked to run, or None when unconstrained."""
@@ -430,12 +452,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         enabled = sum(1 for row in rows if row["enabled"])
         label = {"w": "Win rate", "d": "Drawdown", "r": "TP2 reward/risk",
                  "p": "1Y PnL%", "f": "1Y frequency",
-                 "5": "5x slot count", "4": "4x slot count"}.get(sort_key, "default")
+                 "5x": "5x slot count", "4x": "4x slot count"}.get(sort_key, "default")
         dash_logger.info("")
         dash_logger.info(f"{C_BOLD}{C_CYAN}==================== [LIVE STRATEGY MANAGEMENT] ===================={C_RESET}")
         count_col = C_GREEN if enabled else C_RED
         dash_logger.info(f" Enabled: {count_col}{enabled}/{len(rows)}{C_RESET} | Sort: {label}")
-        dash_logger.info(f" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [P] PnL%  [F] Frequency  [5] 5x  [4] 4x  [Q] Back")
+        dash_logger.info(f" [S] Win rate  [L] Drawdown  [T] Reward/Risk  [P] PnL%  [F] Frequency  [5X] 5x  [4X] 4x  [Q] Back")
         dash_logger.info("-" * 88)
         def color_by(value: float, good: float, warn: float, *, invert: bool = False) -> str:
             if invert:
@@ -484,6 +506,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         else:
             self._persist_live_selection()
         self._strategy_menu_refresh = True
+        # Toggling must be visible immediately. The normal dashboard tick is
+        # throttled, so clear that timestamp and repaint once the menu closes.
+        self.last_dash_time = 0.0
 
     def _persist_live_selection(self) -> None:
         """Write live on/off state back to selection.json.
@@ -497,6 +522,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         try:
             enabled_keys = sorted(key for key, strat in self.strategy_pool.items()
                                   if getattr(strat, "enabled", False))
+            if len(enabled_keys) > catalog.MAX_ENABLED_STRATEGIES:
+                dash_logger.info(
+                    f"⚙️  [POOL NOT SAVED] {len(enabled_keys)} enabled exceeds "
+                    f"the {catalog.MAX_ENABLED_STRATEGIES}-strategy limit.")
+                return
             if not enabled_keys:
                 catalog.save_selection([], all_off=True)
                 dash_logger.info("⚙️  [POOL SAVED] All strategies OFF; the next start stays idle.")
@@ -512,6 +542,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         dash_logger = ENGINE.dash_logger
         changed = []
         blocked = []
+        if enabled:
+            from live import strategy_pool as catalog
+            already = sum(1 for strat in self.strategy_pool.values()
+                          if strat.enabled)
+            adding = sum(1 for strat in self.strategy_pool.values()
+                         if not strat.enabled and not strat.in_position)
+            error = catalog.limit_error(already, adding) if adding else ""
+            if error:
+                dash_logger.info(f"⚙️  [LIVE STRATEGY] {error}")
+                return {"status": "error", "message": error,
+                        "changed": [], "blocked": []}
         for key, strat in self.strategy_pool.items():
             if strat.enabled == enabled:
                 continue
@@ -546,8 +587,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._strategy_menu_open = False
             dash_logger.info("↩️  [LIVE STRATEGY] Returned to dashboard")
             return True
+        # Digits are reserved for row toggles. The 5x/4x sorts need the X
+        # suffix so row 4 and row 5 can always be toggled from this menu.
         sort_keys = {"s": "w", "l": "d", "t": "r", "p": "p", "f": "f",
-                     "5": "5", "4": "4"}
+                     "5x": "5", "4x": "4"}
         if command in sort_keys:
             self._cancel_strategy_menu_digits()
             self._strategy_menu_sort = sort_keys[command]
@@ -1046,7 +1089,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             + (f" | {disabled_count} off" if disabled_count else ""))
         recent_events = list(getattr(C, "dash_events", ()).events)
         footer = (
-            f"{gray}[1-0] close slot | [-] long | [B/X] broker x2 | "
+            f"{gray}[1-7] close slot | [-] long | [B/X] broker x2 | "
             f"[R] reset x2 | [G] strategies{reset}")
 
         border = f"{bold}{C.C_BLUE}"
@@ -1085,10 +1128,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         ]
         wide = width >= 110
         room = max(0, body_limit - len(lines))
-        if wide:
-            # Fixed heights by terminal class. At 24 rows the compact grid
-            # keeps GATES/EXECUTION alongside the paired slot ledger rather
-            # than dropping a panel.
+        if size.lines <= 24:
+            # Tiny terminals: reserve the slot ledger before assigning rows
+            # to the upper panels. GATES gets five body rows so its entry
+            # reason stays visible; MARKET/CAPITAL and EXECUTION share the
+            # remaining fixed rows without ever opening a border.
+            ledger_h = min(8, max(3, room - 13))
+            upper_h = max(0, room - ledger_h)
+            gate_h = min(7, max(3, upper_h - 3))
+            market_h = max(3, upper_h - gate_h)
+            layout = [
+                ("pair", f"{icons['market']} MARKET", market_lines,
+                 f"{icons['capital']} CAPITAL", capital_lines, market_h),
+                ("pair", f"{icons['gates']} GATES", gate_lines,
+                 f"{icons['execution']} EXECUTION", execution_body, gate_h),
+                ("single", f"{icons['slots']} SLOT LEDGER", ledger_body, ledger_h),
+            ]
+        elif wide:
+            # Fixed heights by terminal class. Larger screens can afford the
+            # full ledger and a strategy/event stream below it.
             compact = size.lines < 30
             pair_h = 9 if room >= 36 else 8 if room >= 26 else 6
             market_h = gate_h = pair_h

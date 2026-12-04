@@ -391,8 +391,15 @@ def test_rsi_recovery_long_enters_hard_one_x_without_bull_regime() -> None:
     engine._manage_long_bull(100.0, True, recovery=True)
     assert engine.long_bull_active
     assert engine.long_bull_leverage == 1.0
-    assert engine.exchange.opened == [(95.0, 100.0, "LONG_BULL")]
+    assert engine.exchange.opened == [(20.0, 100.0, "LONG_BULL")]
     assert slot.reserved_for == "LONG_ONLY"
+
+
+def test_long_budget_doubles_notional_at_2x() -> None:
+    engine, _ = _manage_long_engine(bull_regime=True, adx=50.0)
+    engine._manage_long_bull(100.0, True, recovery=False)
+    assert engine.long_bull_leverage == 2.0
+    assert engine.exchange.opened == [(40.0, 100.0, "LONG_BULL")]
 
 
 def test_normal_long_requires_bull_regime() -> None:

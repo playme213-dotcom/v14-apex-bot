@@ -8,8 +8,8 @@ from typing import Any
 from rich.text import Text
 from rich.markup import escape
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import DataTable, Footer, Header, Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import DataTable, Footer, Header, Static, TabbedContent, TabPane
 
 from .client import DEFAULT_SOCKET, request, snapshot
 
@@ -61,9 +61,6 @@ class Board(App):
         ("5", "close_slot(5)", "Slot 5"),
         ("6", "close_slot(6)", "Slot 6"),
         ("7", "close_slot(7)", "Slot 7"),
-        ("8", "close_slot(8)", "Slot 8"),
-        ("9", "close_slot(9)", "Slot 9"),
-        ("0", "close_slot(10)", "Slot 10"),
         ("l", "close_long", "Long slot"),
     ]
 
@@ -84,9 +81,13 @@ class Board(App):
             with Horizontal(id="mid"):
                 yield Panel("▶ EXECUTION", id="execution")
                 yield Panel("◷ 1H CANDLES", id="chart")
-            yield Panel("▤ SLOT LEDGER", id="slots")
-            yield Panel("◉ STRATEGY DESK", id="strategies")
-            yield Panel("◷ EVENT STREAM", id="events")
+            with TabbedContent(id="details", initial="tab-slots"):
+                with TabPane("▤ SLOTS", id="tab-slots"):
+                    yield Panel("▤ SLOT LEDGER", id="slots")
+                with TabPane("◉ STRATEGIES", id="tab-strategies"):
+                    yield Panel("◉ STRATEGY DESK", id="strategies")
+                with TabPane("◷ EVENTS", id="tab-events"):
+                    yield Panel("◷ EVENT STREAM", id="events")
         yield Static("", id="footerbar")
         yield Footer()
 
@@ -267,7 +268,7 @@ class Board(App):
             "[bold #8fd7ff]KEYS[/]",
             "  [bold]R[/] refresh   [bold]G[/] strategies   [bold]Q[/] quit",
             "  [bold]X[/] close broker (twice)",
-            "  [bold]1-0[/] close slot · [bold]L[/] long slot (twice)",
+            "  [bold]1-7[/] close slot · [bold]L[/] long slot (twice)",
         ]
         self._query_text("execution", Text.from_markup("\n".join(lines)))
 
@@ -397,7 +398,7 @@ class Board(App):
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            "[#738794]R refresh  G strategies  X close broker  1-0 close slot  Q quit[/]"))
+            "[#738794]R refresh  G strategies  X close broker  1-7 close slot  Q quit[/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
