@@ -261,6 +261,9 @@ class Board(App):
         footers = self.query(Footer)
         if footers:
             footers.first().display = not compact
+        headers = self.query(Header)
+        if headers:
+            headers.first().display = not compact
         self.compact = compact
         strategy_columns = COMPACT_STRATEGY_COLUMNS if compact else STRATEGY_COLUMNS
         table = self.query_one("#strategy-table", DataTable)
@@ -368,11 +371,9 @@ class Board(App):
                              for row in chart[-5:] if len(row) >= 4)
             lines = [
                 f"[bold {price_col}]{_money(price)}[/] [{vwap_col}]{_pct(vwap_diff)}[/]",
-                f"[#738794]VW[/] {_money(vwap, digits=0)} "
                 f"[#738794]RSI[/] [{rsi_col}]{rsi:.0f}[/] "
-                f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.0f}",
-                f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.2f} "
-                f"[#738794]1H[/] {glyphs}",
+                f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.0f} "
+                f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.2f}",
             ]
             self._query_text("market", Text.from_markup("\n".join(lines)))
             return
@@ -413,9 +414,8 @@ class Board(App):
                 f"[bold #8fd7ff]{_money(equity)}[/] "
                 f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
                 f"[#738794]REAL[/] [{col(realized)}]{float(realized):+,.0f}[/] "
-                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/]",
-                f"[#738794]UPNL[/] [{col(upnl)}]{float(upnl):+,.0f}[/] "
-                f"[#738794]WIN[/] {wr:.0f}%",
+                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
+                f"[#738794]W[/] {wr:.0f}%",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
             return
@@ -449,9 +449,6 @@ class Board(App):
                 f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILT'}[/] "
                 f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
                 f"[#738794]FUNNEL[/] {score}/4 {steps}",
-                f"[#738794]LONG[/] {'ACT' if data.get('long_active') else 'STBY'}"
-                f" [#738794]O[/] {data.get('occupied_count', 0)}"
-                f" [#738794]W[/] {len(waiting)} [#738794]{mode}[/]",
             ]
             self._query_text("status", Text.from_markup("\n".join(lines)))
             return
@@ -543,7 +540,7 @@ class Board(App):
                 be = "YES" if slot.get("be_active") else "no"
             else:
                 state = "LIQUID"
-                strategy = "reserved long only" if long_slot else "—"
+                strategy = "LONG" if long_slot else "—"
                 pnl_text = r_text = age = "—"
                 entry = sl = tp1 = tp2 = "—"
                 be = "—"

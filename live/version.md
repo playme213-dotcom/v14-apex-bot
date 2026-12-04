@@ -1,5 +1,12 @@
 # Live Package Versions
 
+## v14.9.26 - 2026-12-04
+
+- Remove the compact-mode header and reduce the overview to two lines per cell,
+  so the Board fits the full 80x24 console with all eight slots visible.
+- Keep Gates and Events scrollable in the expanded lower tab strip; clicking a
+  strategy header sorts it and clicking `ON`/`OFF` or pressing `T` toggles it.
+
 ## v14.9.25 - 2026-12-04
 
 - Add single-click strategy enabling from the `ON`/`OFF` cell and `T` to toggle

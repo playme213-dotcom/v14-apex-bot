@@ -110,19 +110,19 @@ DataTable > .datatable--cursor {
 }
 
 Screen.compact #overview {
-    height: 5;
-    min-height: 5;
-    max-height: 5;
+    height: 4;
+    min-height: 4;
+    max-height: 4;
 }
 Screen.compact #strategies {
-    height: 7;
-    min-height: 7;
-    max-height: 7;
+    height: 6;
+    min-height: 6;
+    max-height: 6;
 }
 Screen.compact #details {
-    height: 12;
-    min-height: 12;
-    max-height: 12;
+    height: 13;
+    min-height: 13;
+    max-height: 13;
 }
 Screen.compact #details ContentTabs {
     height: 1;
@@ -133,9 +133,9 @@ Screen.compact #details .tabs-list-bar {
     height: 1;
 }
 Screen.compact #overview-cols {
-    height: 3;
-    min-height: 3;
-    max-height: 3;
+    height: 2;
+    min-height: 2;
+    max-height: 2;
 }
 Screen.compact #slot-table {
     min-height: 1;

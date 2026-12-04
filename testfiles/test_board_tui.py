@@ -133,9 +133,11 @@ def test_compact_board_fits_80x24_and_keeps_columns_aligned() -> None:
         try:
             assert app.compact
             assert app.query_one("#overview").size.height <= 8
-            assert app.query_one("#strategies").size.height >= 5
+            assert app.query_one("#strategies").size.height >= 4
             assert app.query_one("#slot-table").row_count == 8
             assert app.query_one("#slot-table").virtual_size.width <= 74
+            assert app.query_one("#slot-table").size.height >= 8
+            assert not app.query_one("Header").display
             table = app.query_one("#strategy-table", textual.widgets.DataTable)
             row = table.get_row_at(0)
             assert len(row[0]) == 3
