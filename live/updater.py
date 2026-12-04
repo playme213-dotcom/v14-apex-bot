@@ -12,6 +12,7 @@ only need to change this one file: bump ``VERSION`` and refresh ``FILES``.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -29,8 +30,9 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.26"
+VERSION = "v14.9.27"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
+REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "updater.log"
@@ -55,11 +57,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': "0cd846f66302ccefec6116ffc1265b31f7a0f4dedeae0cb6c72c6e967dda0c30",
-    'VERSION': "fed616391cd7c1d4e3f7e9cd4c14f956f863cdeeba25b26bbd334b8c1b7c609e",
+    'VERSION': "1a469724216dbc6c8d7a6eea4e5f72cd176d73dce32fc80f63599e6430636f95",
     'bot.py': "52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502",
     'cmd_close.py': "35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2",
     'cmd_strategies.py': "fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0",
-    'for_improvement/slot_engine.py': "cb9c15f7fc2a396ddb17d920f62e80b684bf118a269cde2e33015de017b4f72b",
+    'for_improvement/slot_engine.py': "3a29d73a54c66930f7bc8ff12a67a6d046ca611669a019b0c2d55c3363b0bdca",
     'live/__init__.py': "7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee",
     'live/paths.py': "29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120",
     'live/pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
@@ -114,7 +116,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': "863652acc4605639b6337d7e174ebb25d27f81ca38da5539edc6f0a40f93e120",
     'live/tui/board.tcss': "513871b36379db63eb481bfdb0340749614a48772cbfd3c0d05da0c382539d9d",
     'live/tui/client.py': "8ea807cab3ba18ce523974f002fba2ca0f46dcfb46013a02d0f927a960dda172",
-    'live/version.md': "af3cb0ea9efea06c415ca1d8ffbcd1e3bc08ace2d6f0db9c56f4dd04dc499d48",
+    'live/version.md': "3b89be992ac683cee0f6c1ae3bb51bd79e54bc32d476299238cc1df218ddf136",
     'pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
     'pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",
@@ -217,6 +219,28 @@ def fetch_bytes(url: str, opener=None) -> bytes:
         return response.read()
 
 
+def fetch_release_bytes(name: str, base_url: str = REMOTE_BASE,
+                        opener=None) -> bytes:
+    """Fetch a release file without trusting GitHub's raw edge cache.
+
+    Tests and custom mirrors pass ``opener``; those keep the single-URL path.
+    For GitHub, read through the Contents API first. That endpoint follows the
+    branch head, while raw.githubusercontent.com can serve the previous commit
+    for several minutes immediately after a push.
+    """
+    if opener is None and base_url.rstrip("/") == REMOTE_BASE.rstrip("/"):
+        url = (f"https://api.github.com/repos/{REMOTE_REPO}/contents/{name}"
+               "?ref=main")
+        try:
+            payload = json.loads(fetch_bytes(url))
+            content = payload.get("content", "")
+            if payload.get("encoding") == "base64" and content:
+                return base64.b64decode(content)
+        except Exception:
+            pass
+    return fetch_bytes(base_url + name, opener)
+
+
 def changed_files(target: Path, force: bool = False) -> list[str]:
     changed = []
     for name, expected in sorted(FILES.items()):
@@ -235,7 +259,7 @@ def stage_release(target: Path, staging: Path,
     downloaded = []
     for name in changed_files(target, force=force):
         expected = FILES[name]
-        payload = fetch_bytes(base_url + name, opener)
+        payload = fetch_release_bytes(name, base_url, opener)
         if sha256_bytes(payload) != expected:
             raise ValueError(f"hash mismatch for {name}")
         destination = staging / name

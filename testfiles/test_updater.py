@@ -56,6 +56,26 @@ def test_version_is_embedded_in_updater() -> None:
     assert updater.current_version().startswith("v")
 
 
+def test_release_download_prefers_github_contents_api(monkeypatch) -> None:
+    import base64
+    import json
+
+    seen = []
+
+    def fake_fetch(url, opener=None):
+        seen.append(url)
+        return json.dumps({
+            "encoding": "base64",
+            "content": base64.b64encode(b"fresh payload").decode(),
+        }).encode()
+
+    monkeypatch.setattr(updater, "fetch_bytes", fake_fetch)
+    payload = updater.fetch_release_bytes("VERSION")
+    assert payload == b"fresh payload"
+    assert "api.github.com/repos/" in seen[0]
+    assert "VERSION" in seen[0] and "ref=main" in seen[0]
+
+
 def test_updater_downloads_only_changed_files_and_hot_swaps(
         tmp_path: Path, monkeypatch) -> None:
     files = _release(engine=b"ENGINE = 'new'\n")

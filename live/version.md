@@ -1,5 +1,11 @@
 # Live Package Versions
 
+## v14.9.27 - 2026-12-04
+
+- Fetch release payloads through the GitHub Contents API before falling back to
+  raw URLs. This prevents a stale edge cache from rejecting a valid release
+  with `hash mismatch for VERSION` right after a push.
+
 ## v14.9.26 - 2026-12-04
 
 - Remove the compact-mode header and reduce the overview to two lines per cell,
