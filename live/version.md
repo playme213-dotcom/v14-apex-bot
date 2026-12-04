@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.29 - 2026-12-04
+
+- Rebalance compact heights so the Strategy Desk shows five rows while all
+  eight slots and the tab strip remain visible at 80x24.
+
 ## v14.9.28 - 2026-12-04
 
 - Preserve VWAP and ATR in the compact overview instead of truncating them.
