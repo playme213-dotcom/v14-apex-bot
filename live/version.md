@@ -1,5 +1,17 @@
 # Live Package Versions
 
+## v14.9.20 - 2026-12-04
+
+- Run watcher-driven updater patches with `--quiet` and send stdout to
+  `/dev/null`; updater JSON results no longer spill into the live tmux console
+  and look like a Python error. Full results remain in `logs/updater.log`.
+
+## v14.9.19 - 2026-12-04
+
+- Size the Textual SLOT table by its eight-row content, with a bounded maximum,
+  so the table renders all slots instead of consuming the details pane and
+  losing its body.
+
 ## v14.9.18 - 2026-12-04
 
 - Give the Textual Board's details section and data tables a usable minimum

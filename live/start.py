@@ -153,8 +153,9 @@ def run_one_shot_updater(source: str) -> int:
         runner.write_text(source, encoding="utf-8")
         return subprocess.run(
             [sys.executable, str(runner), "--target", str(ROOT_DIR),
-             "--base-url", BASE_URL],
+             "--base-url", BASE_URL, "--quiet"],
             cwd=ROOT_DIR, env=env, timeout=300,
+            stdout=subprocess.DEVNULL,
         ).returncode
     finally:
         runner.unlink(missing_ok=True)

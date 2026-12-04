@@ -205,6 +205,8 @@ def test_start_py_uses_a_temporary_one_shot_updater() -> None:
     assert "mkstemp" in text
     assert "runner.unlink" in text
     assert "fetch_remote_updater" in text
+    assert '"--quiet"' in text
+    assert "stdout=subprocess.DEVNULL" in text
 
 
 def test_start_py_reads_remote_manifest_and_detects_drift() -> None:

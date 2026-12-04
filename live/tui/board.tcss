@@ -75,9 +75,18 @@ Footer {
     color: #738794;
     background: #0b0f14;
 }
-DataTable {
+#slot-table {
+    height: auto;
+    max-height: 11;
+    min-height: 6;
+    width: 1fr;
+}
+#strategy-table {
     height: 1fr;
     min-height: 6;
+    width: 1fr;
+}
+DataTable {
     width: 1fr;
     background: #0e151c;
 }

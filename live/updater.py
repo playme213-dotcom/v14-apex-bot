@@ -28,7 +28,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.18"
+VERSION = "v14.9.20"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -54,11 +54,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': "0cd846f66302ccefec6116ffc1265b31f7a0f4dedeae0cb6c72c6e967dda0c30",
-    'VERSION': "32e58e49f8b59923dac22973f22911ab687597ac686037ed58300e3d8fd72ef1",
+    'VERSION': "7c9bc599978cad728990442497129301a463c5fd7664a972655192d7c4156101",
     'bot.py': "52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502",
     'cmd_close.py': "35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2",
     'cmd_strategies.py': "fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0",
-    'for_improvement/slot_engine.py': "a6bf60961f8850bc5f67ddfb7f9435c966e59a1c9fd5cb2667a38cdada158058",
+    'for_improvement/slot_engine.py': "5b343dc06af464d91b1b392a059e0177dcd2dafae965e0f562fc334a062d0b72",
     'live/__init__.py': "7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee",
     'live/paths.py': "29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120",
     'live/pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
@@ -90,7 +90,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/vol_spike_fade.py': "4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc",
     'live/pool/strategies/wavelet_osc.py': "dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6",
     'live/slot_engine.py': "4481dbe4396487b0d8d8a60d55fb405e89280fa91ee1fde63497d6ce6336a0a4",
-    'live/start.py': "51cb079c43ffc235579ef0272158673e27ec99a6c7c5977c22d52dea8bf2a4b5",
+    'live/start.py': "cce4a04a27d449c7c48ed6d662369e1522b14ad227b12011fc5b428f6ca98ae2",
     'live/start_bot.py': "4c17274661bc5271c2d289c04fd06453c59cb4483fd7497672ef9616685d50ab",
     'live/strategies/_TEMPLATE.py': "c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928",
     'live/strategies/carter_sqz.py': "6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb",
@@ -111,9 +111,9 @@ FILES: dict[str, str] = {
     'live/strategy_pool/master.json': "4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8",
     'live/tui/__init__.py': "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     'live/tui/app.py': "4c080f36a7d16414693cdf97974c76795fc5e44246d2f05edd901716256881f8",
-    'live/tui/board.tcss': "7938cceb9ac60ce1ee233f91fcab099de40fdd6d457e66429d972991c3b8d0f0",
+    'live/tui/board.tcss': "c0ec02cf7351f0f6500a20cbd726600c68730950514e96fd005c14da90623a5a",
     'live/tui/client.py': "ae08aa81394e5598e8e55ff117e287c787fc7fe8daed33f83e1c63f857c76316",
-    'live/version.md': "6419f163242db14f18c8f914e6e01f6942be6d087fb094fcda705b6cbdc29d03",
+    'live/version.md': "bee41c8581b5683381187717392a9123b6cc4fc6f37fdb3425f75aca36f144eb",
     'pool/candidates/mfi_exhaust.py': "d58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad",
     'pool/catalog.json': "e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168",
     'pool/eligibility_audit.json': "d25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03",
@@ -160,9 +160,10 @@ RUNTIME_DIRS = {"__pycache__", "cache", "logs", "state"}
 RUNTIME_SUFFIXES = (".pyc", ".pyo", ".log")
 
 
-def log(message: str) -> None:
+def log(message: str, *, console: bool = True) -> None:
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [UPDATER] {message}"
-    print(line, flush=True)
+    if console:
+        print(line, flush=True)
     try:
         with LOG_FILE.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
@@ -383,7 +384,8 @@ def validate_release_rules(target: Path, overlay: Path | None = None) -> dict[st
 
 
 def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
-                 opener=None, force: bool = False) -> dict[str, Any]:
+                 opener=None, force: bool = False,
+                 console: bool = False) -> dict[str, Any]:
     """Compare, stage, verify, and hot-swap the embedded release."""
     result: dict[str, Any] = {"updated": False, "version": VERSION,
                               "files": [], "error": ""}
@@ -408,10 +410,11 @@ def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
         dependencies = ensure_modules()
         result.update(updated=bool(downloaded), files=swapped,
                       dependencies=dependencies, rules=rules)
-        log(f"Hot swap complete: {VERSION} ({len(swapped)} files)")
+        log(f"Hot swap complete: {VERSION} ({len(swapped)} files)",
+            console=console)
     except Exception as exc:
         result["error"] = str(exc)
-        log(f"Update failed: {exc}")
+        log(f"Update failed: {exc}", console=console)
     return result
 
 
@@ -425,9 +428,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--base-url", default=REMOTE_BASE)
     parser.add_argument("--force", action="store_true",
                         help="redownload every release file")
+    parser.add_argument("--quiet", action="store_true",
+                        help="log to file only; suppress console/stdout output")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    result = apply_update(Path(args.target), args.base_url, force=args.force)
-    print(json.dumps(result, indent=2))
+    result = apply_update(Path(args.target), args.base_url, force=args.force,
+                          console=not args.quiet)
+    if not args.quiet:
+        print(json.dumps(result, indent=2))
     return 0 if not result.get("error") else 1
 
 
