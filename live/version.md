@@ -1,5 +1,11 @@
 # Live Package Versions
 
+## v14.9.28 - 2026-12-04
+
+- Preserve VWAP and ATR in the compact overview instead of truncating them.
+- Shorten the compact footer and keep only actionable keys, so the full 80x24
+  Board stays legible without losing decision data.
+
 ## v14.9.27 - 2026-12-04
 
 - Fetch release payloads through the GitHub Contents API before falling back to

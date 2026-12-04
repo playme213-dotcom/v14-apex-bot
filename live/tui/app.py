@@ -27,12 +27,12 @@ def _money(value: Any, signed: bool = False, digits: int = 2) -> str:
     return f"${number:+,.{digits}f}" if signed else f"${number:,.{digits}f}"
 
 
-def _pct(value: Any, signed: bool = True) -> str:
+def _pct(value: Any, signed: bool = True, digits: int = 2) -> str:
     try:
         number = float(value)
     except Exception:
         number = 0.0
-    return f"{number:+.2f}%" if signed else f"{number:.2f}%"
+    return f"{number:+.{digits}f}%" if signed else f"{number:.{digits}f}%"
 
 
 def _plain(value: Any) -> str:
@@ -370,10 +370,12 @@ class Board(App):
             glyphs = "".join("🟩" if row[3] >= row[0] else "🟥"
                              for row in chart[-5:] if len(row) >= 4)
             lines = [
-                f"[bold {price_col}]{_money(price)}[/] [{vwap_col}]{_pct(vwap_diff)}[/]",
+                f"[bold {price_col}]{_money(price, digits=0)}[/] "
+                f"[#738794]VW[/] {_money(vwap, digits=0)} "
+                f"[{vwap_col}]{_pct(vwap_diff, digits=1)}[/]",
                 f"[#738794]RSI[/] [{rsi_col}]{rsi:.0f}[/] "
                 f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.0f} "
-                f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.2f}",
+                f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.1f}",
             ]
             self._query_text("market", Text.from_markup("\n".join(lines)))
             return
@@ -448,7 +450,10 @@ class Board(App):
             lines = [
                 f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILT'}[/] "
                 f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
-                f"[#738794]FUNNEL[/] {score}/4 {steps}",
+                f"[#738794]FUNNEL[/] {score}/4 "
+                + " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
+                           for label, key in (("C", "candle"), ("S", "sweep"),
+                                              ("V", "volume"), ("15m", "m15"))),
             ]
             self._query_text("status", Text.from_markup("\n".join(lines)))
             return
@@ -731,6 +736,13 @@ class Board(App):
 
     def _render_footer(self, data: dict[str, Any]) -> None:
         stamp = datetime.fromtimestamp(float(data.get("timestamp") or 0), timezone.utc)
+        if self.compact:
+            self._query_text("footerbar", Text.from_markup(
+                f"[#738794]{stamp:%H:%M} UTC[/] [#54d18c]●[/] "
+                f"{_markup(data.get('engine_version'))} "
+                f"{'DRY' if data.get('dry_run') else 'LIVE'} "
+                f"[#738794]R refresh  M mode  T toggle  Q quit[/]"))
+            return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
