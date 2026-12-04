@@ -50,6 +50,7 @@ SAMPLE = {
         "enabled": True, "in_position": False, "paused": False, "tier": 1,
         "timeframe": "15m", "tp1_r": 1.5, "tp2_r": 2.8, "win_rate": 69.9,
         "max_dd": 8.7, "annual_trades": 566, "proximity_pct": 55.0,
+        "triggered_at": 1700000000,
         "conviction": "NORMAL", "reduced": False, "weight": 95,
         "live_closed_trades": 2, "live_win_trades": 1, "live_realized_pnl": 10.0,
         "time_stop_min": 360.0, "margin_reject": "",
@@ -186,6 +187,19 @@ def test_view_controls_switch_layout_and_show_active_view() -> None:
             await pilot.pause()
             assert app._resolved_layout() == "compact"
             assert "CELL" in str(bar.render())
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_strategy_desk_marks_a_fresh_trigger() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            app.last_snapshot = SAMPLE
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            row = table.get_row_at(0)
+            assert row[table.get_column_index("STATE")].strip() == "TRIGGERED"
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

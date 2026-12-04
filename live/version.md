@@ -1,5 +1,16 @@
 # Live Package Versions
 
+## v14.9.33 - 2026-12-04
+
+- Make the Textual Board the default dashboard. `start_bot.py` launches a
+  detached headless supervisor and opens the Board; `V14_ANSI_CONSOLE=1`
+  selects the ANSI fallback.
+- Keep the persistent engine in tmux session `v14engine` and the attachable
+  Board in `v14bot`, so closing or reconnecting the Board cannot stop trading.
+- Add `V14_HEADLESS` engine rendering suppression for Board-owned terminals.
+- Record fresh strategy triggers in the slot engine and show `TRIGGERED` in
+  the Strategy Desk instead of treating every enabled strategy as merely armed.
+
 ## v14.9.32 - 2026-12-04
 
 - Add a persistent Board control strip with clickable `CELL`, `CONSOLIDATED`,

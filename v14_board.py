@@ -52,7 +52,8 @@ def main(argv: list[str] | None = None) -> int:
                 "Install the Board into the bot's single runtime:\n"
                 "  /root/v14-bot/venv/bin/pip install -r requirements-tui.txt\n"
                 "  /root/v14-bot/venv/bin/python v14_board.py\n\n"
-                "The existing ANSI dashboard remains active and unchanged.",
+                "For a headless terminal, use the ANSI fallback:\n"
+                "  V14_ANSI_CONSOLE=1 python start_bot.py",
                 file=sys.stderr,
             )
             return 2

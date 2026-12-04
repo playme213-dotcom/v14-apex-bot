@@ -108,6 +108,25 @@ def test_legacy_supervisor_hands_off_to_resident_watcher() -> None:
         assert "os.execv" in source
 
 
+def test_default_launch_is_textual_with_ansi_fallback() -> None:
+    root = (ROOT / "start_bot.py").read_text(encoding="utf-8")
+    live = (ROOT / "live" / "start_bot.py").read_text(encoding="utf-8")
+    watcher = (ROOT / "live" / "start.py").read_text(encoding="utf-8")
+    assert "V14_ANSI_CONSOLE" in root
+    assert "V14_HEADLESS" in root
+    assert '"--supervisor-only"' in root
+    assert '"--supervisor-only"' in live
+    assert "V14_HEADLESS" in watcher
+
+
+def test_connect_keeps_engine_separate_from_textual_board() -> None:
+    text = (ROOT / "connect.sh").read_text(encoding="utf-8")
+    assert "tmux new-session -d -s v14engine" in text
+    assert "tmux new-session -d -s v14bot" in text
+    assert "V14_HEADLESS=1" in text
+    assert "v14_board.py" in text
+
+
 def test_unchanged_release_converges_without_retrying(tmp_path: Path,
                                                       monkeypatch) -> None:
     files = _release()

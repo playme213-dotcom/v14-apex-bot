@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import asyncio
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
@@ -378,6 +379,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if signal.trigger and not profile.in_position and key not in out:
                 out.append(key)
         return out
+
+    def _mark_triggered(self, keys: list[str]) -> None:
+        """Record the strategies that emitted a fresh, dispatchable trigger."""
+        now = time.time()
+        for key in keys:
+            profile = self.strategy_pool.get(key)
+            if profile is not None:
+                profile.triggered_at = now
 
     # ------------------------------------------------------------------
     # Live strategy management overlay

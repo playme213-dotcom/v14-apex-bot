@@ -61,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.32"
+ENGINE_VERSION = "v14.9.33"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -539,6 +539,7 @@ class StrategyProfile:
     # Runtime Proximity & Signal Tracking
     proximity_pct: float = -100.0
     proximity_desc: str = "Calibrating"
+    triggered_at: float = 0.0      # last time this strategy emitted a fresh trigger
     last_exit_time: float = 0.0
     current_slot_no: Optional[int] = None
     
@@ -2082,6 +2083,8 @@ class V14MultiSlotPortfolioEngine:
 
     def render_terminal_dashboard(self):
         """Renders the fixed 7-short + 1-long slot book and pluggable pool."""
+        if os.getenv("V14_HEADLESS", "").lower() in ("1", "true", "yes"):
+            return
         now = time.time()
         if (now - self.last_dash_time) < 1.0:
             return
@@ -2762,6 +2765,14 @@ class V14MultiSlotPortfolioEngine:
         """Overridable plugin signal hook. No-op in the archive engine."""
         return triggers
 
+    def _mark_triggered(self, keys: List[str]) -> None:
+        """Record the strategies that emitted a fresh, dispatchable trigger."""
+        now = time.time()
+        for key in keys:
+            profile = self.strategy_pool.get(key)
+            if profile is not None:
+                profile.triggered_at = now
+
     def _plugin_update_proximity(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
                                  df_15m: pd.DataFrame, current_price: float,
                                  lookback_high: float, strict: bool,
@@ -3297,6 +3308,7 @@ class V14MultiSlotPortfolioEngine:
         # Disabled strategies must not contribute signals, waiting-list items,
         # or preemption candidates. The dispatcher below relies on this list.
         triggers = [k for k in triggers if self.strategy_pool[k].enabled]
+        self._mark_triggered(triggers)
 
         now = time.time()
         occupied_count = len([s for s in self.slots.values() if s.occupied])
@@ -4498,6 +4510,7 @@ class V14MultiSlotPortfolioEngine:
                 "annual_trades": (None if strat.annual_trades is None
                                   else int(strat.annual_trades)),
                 "proximity_pct": number(strat.proximity_pct, -100.0),
+                "triggered_at": number(getattr(strat, "triggered_at", 0.0)),
                 "conviction": str(getattr(strat, "last_conviction", "")),
                 "reduced": bool(getattr(strat, "reduced", False)),
                 "weight": int(getattr(strat, "weight", 0)),

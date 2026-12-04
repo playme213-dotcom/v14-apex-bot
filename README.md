@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.9.32-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.9.33-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -203,10 +203,11 @@ python3 cmd_strategies.py
 
 ### Textual Board (full-screen view)
 
-The Board is a first-class Textual view over the same single Python runtime.
-It reads a display-only snapshot from `/tmp/v14_engine.sock`; a crash or
-disconnect cannot stop the trading engine. The engine keeps writing the ANSI
-dashboard as a fallback.
+The Board is the default full-screen dashboard. It reads a display-only
+snapshot from `/tmp/v14_engine.sock`; a crash or disconnect cannot stop the
+trading engine. The engine stays headless while the Board owns the terminal.
+Set `V14_ANSI_CONSOLE=1` when Textual is unavailable or you explicitly want the
+ANSI dashboard and its stdin shortcuts.
 
 Install or update it in the bot venv:
 ```bash
@@ -214,7 +215,9 @@ Install or update it in the bot venv:
 ./venv/bin/python v14_board.py
 ```
 
-From tmux, open it in a second pane or attach over SSH and run the same command.
+From tmux, `connect.sh` opens the Board in `v14bot` while the headless engine
+continues in `v14engine`. Closing the Board never stops trading. You can also
+open it in a second pane or attach over SSH and run the command above.
 Click a Strategy Desk header to sort it; click the same header again to reverse.
 Click `ON`/`OFF` to toggle a strategy immediately, or select a row and press
 `T`. The Board opens in the cell layout. The bottom control strip exposes
@@ -225,6 +228,11 @@ Run, `R` refresh, `X` close broker, `1-7` close a short slot, `l` close the
 long slot, and `Q` quit. Close/broker keys require the existing double-tap
 confirmation inside 3 seconds; Live/Dry changes remain blocked while a position
 is open and Live still requires valid Gate credentials.
+
+The Strategy Desk shows `TRIGGERED` for a strategy whose signal actually fired,
+separate from `ARMED` (in the proximity zone), `OPEN`, `PAUSED`, `IDLE`, and
+`OFF`. Trigger timestamps are produced by the engine and exposed through the
+read-only snapshot.
 
 The Board keeps full gate reasons, all 7 short slots plus the long slot, every
 strategy row, and the event stream in tabs rather than dropping content on short
@@ -437,7 +445,8 @@ done
 - **Location:** Vultr Cloud (Ubuntu 24.04 LTS / Linux 6.8 kernel)
 - **Directory:** `/root/v14-bot`
 - **Environment:** Python 3.12 Virtualenv (`/root/v14-bot/venv`)
-- **Process Supervisor:** `start_bot.py` (Session: `v14bot` inside `tmux`)
+- **Process Supervisor:** headless `live/start.py` (Session: `v14engine`)
+- **Dashboard:** Textual Board (Session: `v14bot`)
 
 ### One-Click Desktop Script: `connect.sh`
 Run on your local desktop to manage the VPS:
@@ -447,8 +456,8 @@ Run on your local desktop to manage the VPS:
 - **Option 1:** Connect to Interactive SSH Shell
 - **Option 2:** Deploy/Update Bot Files to Server (SCP/SFTP)
 - **Option 3:** Rebuild Server Environment
-- **Option 4:** Launch Bot Supervisor in Tmux Session
-- **Option 5:** Attach to Running Bot Dashboard
+- **Option 4:** Launch Headless Engine and Textual Board
+- **Option 5:** Attach to the Running Textual Board
 
 ---
 

@@ -731,12 +731,18 @@ class Board(App):
             strategies.sort(key=sort_value, reverse=self.strategy_sort_reverse)
         for row in strategies:
             proximity = float(row.get("proximity_pct") or -100.0)
+            triggered_at = float(row.get("triggered_at") or 0.0)
             if row.get("in_position"):
                 state = "OPEN"
             elif row.get("paused"):
                 state = "PAUSED"
             elif row.get("enabled"):
-                state = "ARMED" if proximity >= 0 else "IDLE"
+                if triggered_at > 0:
+                    state = "TRIGGERED"
+                elif proximity >= 0:
+                    state = "ARMED"
+                else:
+                    state = "IDLE"
             else:
                 state = "OFF"
             freq = row.get("annual_trades")
@@ -772,9 +778,11 @@ class Board(App):
                     table.update_cell(row_key, "ON", Text(
                         _cell("ON" if row.get("enabled") else "OFF", on_width, "center"),
                         style=f"bold {on_style}"))
-                    if state in ("OPEN", "ARMED", "IDLE"):
+                    if state in ("OPEN", "TRIGGERED", "ARMED", "IDLE"):
                         state_width = dict((k, w) for k, w, _ in columns)["STATE"]
-                        state_style = "bold #e2b34b" if state == "OPEN" else "#61c7ff"
+                        state_style = ("bold #e2b34b" if state == "OPEN" else
+                                       "bold #54d18c" if state == "TRIGGERED" else
+                                       "#61c7ff")
                         table.update_cell(row_key, "STATE", Text(
                             _cell(state, state_width, "center"), style=state_style))
                 except Exception:

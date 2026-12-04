@@ -42,6 +42,28 @@ def test_snapshot_covers_every_slot_and_strategy(monkeypatch, tmp_path) -> None:
     assert {row["slot_no"] for row in data["slots"]} == set(range(1, 9))
     assert len(data["strategies"]) >= 2
     assert len(data["chart"]) == 2
+    assert all("triggered_at" in row for row in data["strategies"])
+
+
+def test_snapshot_exposes_last_strategy_trigger(monkeypatch, tmp_path) -> None:
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.strategy_pool["CVD_ACCEL_SNIPER"].triggered_at = 1700000000.0
+    rows = {row["key"]: row for row in engine.dashboard_snapshot()["strategies"]}
+    assert rows["CVD_ACCEL_SNIPER"]["triggered_at"] == 1700000000.0
+
+
+def test_fresh_triggers_are_recorded_on_the_strategy_profile(
+        monkeypatch, tmp_path) -> None:
+    import time
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.strategy_pool["CVD_ACCEL_SNIPER"].triggered_at = 0.0
+    before = time.time()
+    engine._mark_triggered(["CVD_ACCEL_SNIPER"])
+    stamp = engine.strategy_pool["CVD_ACCEL_SNIPER"].triggered_at
+    assert before <= stamp <= time.time()
+    rows = {row["key"]: row for row in engine.dashboard_snapshot()["strategies"]}
+    assert rows["CVD_ACCEL_SNIPER"]["triggered_at"] == stamp
 
 
 def test_snapshot_preserves_full_reasons_and_rsi_detail(monkeypatch, tmp_path) -> None:

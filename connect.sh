@@ -189,16 +189,18 @@ auto_fetch_latest_bot() {
 }
 
 restart_remote_bot() {
-    echo "   🔄 Restarting the live process so it loads the deployed engine..."
+    echo "   🔄 Restarting the headless engine and Textual Board..."
     ssh -i "$KEY_PATH" "$SERVER" bash -s << 'RESTART_BOT'
+        tmux kill-session -t v14engine 2>/dev/null || true
         tmux kill-session -t v14bot 2>/dev/null || true
         sleep 1
-        tmux new-session -d -s v14bot 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env V14_HEADLESS=1 /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        tmux new-session -d -s v14bot 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/v14_board.py'
         sleep 2
-        if tmux has-session -t v14bot 2>/dev/null; then
-            echo "   ✅ v14bot restarted."
+        if tmux has-session -t v14engine 2>/dev/null && tmux has-session -t v14bot 2>/dev/null; then
+            echo "   ✅ v14engine + Textual v14bot restarted."
         else
-            echo "   ❌ v14bot failed to start; check /root/v14-bot/logs/start.log"
+            echo "   ❌ Sessions failed to start; check logs/start.log and logs/supervisor.log"
             exit 1
         fi
 RESTART_BOT
@@ -215,7 +217,7 @@ echo "   1) Enter new server IP:   Select Option [7] to save your Vultr IP"
 echo "   2) Build Environment:     Select Option [4] (Installs Python, CCXT, venv)"
 echo "   3) Pull Latest Git:       Select Option [3] (Fetches latest commit/version)"
 echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-syncs & runs with auto-updater)"
-echo "   5) Check Live Dashboard:  Select Option [6] (Attach to live dashboard)"
+echo "   5) Check Live Dashboard:  Select Option [6] (Attach to Textual Board)"
 echo "   6) Safe Hot-Reload Update: Select Option [8] (Waits for 0 open positions)"
 echo "   7) New PC Login Setup:    Select Option [10] to authorize this PC's key"
 echo "   8) No SSH/Console Only:   Select Option [12] for Vultr console guide"
@@ -233,7 +235,7 @@ echo "2) Deploy/Update Bot Files to Server via SCP (Compare & Sync)"
 echo "3) Clone/Pull Latest Code directly from GitHub on Server"
 echo "4) Prepare/Rebuild Server Python Environment (Venv + Dependencies)"
 echo "5) 🚀 Launch Bot in Tmux Session (Auto-fetches latest bot first)"
-echo "6) Attach to Running Bot Tmux Dashboard"
+echo "6) Attach to Running Textual Board (tmux v14bot)"
 echo "7) Change / Configure Custom Vultr Server IP"
 echo "8) 🛡️ Check Staged Updates & Safe Post-Trade Deploy (Zero Interruption)"
 echo "9) 🧪 Run 1-Sample Test Trade (\$1 Verification) on Server"
@@ -332,12 +334,12 @@ REMOTE_SETUP
         auto_fetch_latest_bot
         restart_remote_bot
         
-        echo "Attaching to restarted tmux session on $SERVER (Ctrl+b d to detach)..."
+        echo "Attaching to the Textual Board on $SERVER (Q quits; Ctrl+b d detaches)..."
         ssh -t -i "$KEY_PATH" "$SERVER" "tmux attach -t v14bot"
         ;;
     6)
-        echo "Attaching to running bot tmux session on $SERVER..."
-        ssh -t -i "$KEY_PATH" "$SERVER" "tmux attach -t v14bot || echo 'No active tmux session named v14bot found.'"
+        echo "Attaching to running Textual Board on $SERVER..."
+        ssh -t -i "$KEY_PATH" "$SERVER" "tmux attach -t v14bot || echo 'No active Textual Board session named v14bot found.'"
         ;;
     7)
         read -p "Enter new Vultr Server IP address: " NEW_IP
@@ -357,7 +359,7 @@ REMOTE_SETUP
         echo "1) Checking remote bot status on $SERVER..."
         # Check active positions from persistent statistics file or tmux output
         ACTIVE_POS=$(ssh -i "$KEY_PATH" "$SERVER" "python3 -c \"import json, os; p='/root/v14-bot/bot_statistics.json'; print(json.load(open(p)).get('active_slots_count', 0) if os.path.exists(p) else 0)\" 2>/dev/null || echo '0'")
-        REMOTE_STATUS=$(ssh -i "$KEY_PATH" "$SERVER" "tmux capture-pane -pt v14bot -S -30 2>/dev/null" || true)
+        REMOTE_STATUS=$(ssh -i "$KEY_PATH" "$SERVER" "tmux capture-pane -pt v14engine -S -30 2>/dev/null" || true)
         
         if [ "$ACTIVE_POS" -gt 0 ] || echo "$REMOTE_STATUS" | grep -q "AGGREGATE SHORT"; then
             echo ""
@@ -379,11 +381,11 @@ REMOTE_SETUP
         echo "2) Deploying validated slot engine ($CURRENT_VERSION) -> $SERVER:$APP_DIR/..."
         deploy_local_files
         
-        echo "3) Restarting bot inside tmux session 'v14bot'..."
+        echo "3) Restarting headless engine and Textual Board..."
         restart_remote_bot
         echo ""
         echo "🎉 Engine Successfully Deployed & Running Version: $(get_remote_version)!"
-        echo "Run option [6] in connect.sh to view your live dashboard."
+        echo "Run option [6] in connect.sh to attach to the Textual Board."
         ;;
     9)
         echo "🚀 Copying test_1usd_trade.py to $SERVER..."
@@ -541,7 +543,7 @@ PYCHECK
         echo "The Board is read-only and reads /tmp/v14_engine.sock."
         echo "Press Q to quit; Ctrl+C also exits safely. Hotkeys: 1-7 short, L long."
         ssh -t -i "$KEY_PATH" "$SERVER" \
-            "cd '$APP_DIR' && ./venv/bin/python v14_board.py"
+            "tmux attach -t v14bot 2>/dev/null || { mkdir -p '$APP_DIR/logs'; tmux new-session -d -s v14bot -c '$APP_DIR' './venv/bin/python v14_board.py'; sleep 1; tmux attach -t v14bot; }"
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."

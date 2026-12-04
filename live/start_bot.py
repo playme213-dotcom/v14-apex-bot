@@ -790,6 +790,8 @@ class BotSupervisor:
             if os.getenv(name) is not None:
                 self.env[name] = os.getenv(name, "")
         cmd = [sys.executable, ENGINE_PATH]
+        if os.getenv("V14_HEADLESS", "").lower() in ("1", "true", "yes"):
+            self.env["V14_HEADLESS"] = "1"
         log_daemon(f"Starting engine process ({self.current_version}): {' '.join(cmd)}")
         self.process = subprocess.Popen(
             cmd,
@@ -1159,6 +1161,24 @@ def run_local() -> None:
 
 
 def main():
+    if "--supervisor-only" in sys.argv:
+        if "--live" in sys.argv:
+            dry_run = False
+        elif "--dry" in sys.argv:
+            dry_run = True
+        else:
+            auto_live = os.getenv("AUTO_LIVE", "false").lower() in ("true", "1", "yes")
+            has_creds = bool(os.getenv("GATE_API_KEY") and os.getenv("GATE_API_SECRET"))
+            dry_run = not (auto_live and has_creds)
+        if not prepare_strategy_launch():
+            return
+        api_key = os.getenv("GATE_API_KEY", "")
+        api_secret = os.getenv("GATE_API_SECRET", "")
+        print(f"Headless supervisor: {'DRY RUN' if dry_run else 'LIVE'} "
+              f"| Version: {get_current_version()}", flush=True)
+        BotSupervisor(dry_run=dry_run, api_key=api_key,
+                      api_secret=api_secret).run()
+        return
     # The old supervisor can be left running after an earlier manual restart.
     # Hand its daemon back to the resident watcher so release checks and
     # dependency repair are owned by live/start.py, not the legacy loop.

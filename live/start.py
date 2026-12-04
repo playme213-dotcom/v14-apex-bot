@@ -173,10 +173,17 @@ def stop_bot(process: subprocess.Popen | None, timeout: int = 25) -> None:
 def start_bot() -> subprocess.Popen:
     env = os.environ.copy()
     env["V14_UPDATER_MANAGED"] = "1"
-    log(f"Starting bot supervisor ({local_version()})")
+    command = [sys.executable, str(PACKAGE_DIR / "start_bot.py")]
+    if not os.getenv("V14_ANSI_CONSOLE"):
+        # The Textual Board owns the interactive terminal in the default
+        # deployment. Keep this process as the headless engine supervisor.
+        command.append("--supervisor-only")
+        env["V14_HEADLESS"] = "1"
+        log(f"Starting headless bot supervisor ({local_version()})")
+    else:
+        log(f"Starting ANSI bot supervisor ({local_version()})")
     return subprocess.Popen(
-        [sys.executable, str(PACKAGE_DIR / "start_bot.py")],
-        cwd=ROOT_DIR, env=env,
+        command, cwd=ROOT_DIR, env=env,
     )
 
 

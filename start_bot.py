@@ -42,6 +42,7 @@ IS_LIVE_BUNDLE = os.path.basename(SCRIPT_DIR) == "live"
 BASE_DIR = os.path.dirname(SCRIPT_DIR) if IS_LIVE_BUNDLE else SCRIPT_DIR
 RELEASE_DIR = SCRIPT_DIR if IS_LIVE_BUNDLE else BASE_DIR
 ENGINE_PATH = os.path.join(SCRIPT_DIR, "slot_engine.py")
+BOARD_PATH = os.path.join(BASE_DIR, "v14_board.py")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 NEXTGEN_PATH = os.path.join(UPDATES_DIR, "slot_engine.py")
 BASE_ENGINE_PATH = os.path.join(BASE_DIR, "for_improvement", "slot_engine.py")
@@ -788,9 +789,13 @@ class BotSupervisor:
         """Starts the trading engine as a child subprocess."""
         cmd = [sys.executable, ENGINE_PATH]
         log_daemon(f"Starting engine process ({self.current_version}): {' '.join(cmd)}")
+        engine_env = self.env.copy()
+        # When an external Board owns the terminal, the engine must keep the
+        # socket and dashboard snapshot live without repainting ANSI frames.
+        engine_env.setdefault("V14_HEADLESS", "1")
         self.process = subprocess.Popen(
             cmd,
-            env=self.env,
+            env=engine_env,
             cwd=BASE_DIR
         )
 
@@ -1085,11 +1090,99 @@ class BotSupervisor:
                 time.sleep(5)
 
 
+def _board_available() -> bool:
+    if os.getenv("V14_ANSI_CONSOLE"):
+        return False
+    if not os.path.isfile(BOARD_PATH):
+        return False
+    try:
+        import importlib.util
+        return importlib.util.find_spec("textual") is not None
+    except Exception:
+        return False
+
+
+def _start_detached_engine(dry_run: bool, api_key: str = "",
+                           api_secret: str = "") -> bool:
+    """Start the supervisor in its own process so the Board can own the TTY."""
+    cmd = [sys.executable, os.path.abspath(__file__), "--supervisor-only"]
+    if not dry_run:
+        cmd.append("--live")
+    env = os.environ.copy()
+    env["DRY_RUN"] = "false" if not dry_run else "true"
+    env["AUTO_LIVE"] = "false"
+    env["V14_HEADLESS"] = "1"
+    env["V14_SUPERVISOR_DETACHED"] = "1"
+    if api_key:
+        env["GATE_API_KEY"] = api_key
+    if api_secret:
+        env["GATE_API_SECRET"] = api_secret
+    env["STATS_FILE"] = STATS_FILE
+    if not os.getenv("ENABLED_STRATEGIES"):
+        from live import strategy_pool
+        selected = strategy_pool.load_selection()
+        if selected:
+            env["ENABLED_STRATEGIES"] = ",".join(selected)
+    log_path = os.path.join(LOG_DIR, "supervisor.log")
+    os.makedirs(LOG_DIR, exist_ok=True)
+    with open(log_path, "ab") as log_file:
+        subprocess.Popen(
+            cmd,
+            cwd=BASE_DIR,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    log_daemon(f"Detached engine supervisor started; log: {log_path}")
+    return True
+
+
+def _supervisor_running(sock_path: str = "/tmp/v14_engine.sock") -> bool:
+    """Reuse a live engine instead of starting duplicate supervisors."""
+    if not os.path.exists(sock_path):
+        return False
+    try:
+        import socket
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            client.settimeout(1.5)
+            client.connect(sock_path)
+            client.sendall(b'{"action":"dashboard_snapshot"}\n')
+            return bool(client.recv(1024))
+        finally:
+            client.close()
+    except Exception:
+        return False
+
+
+def _run_board() -> int:
+    print("Starting V14 Textual Board. Press Q to quit the Board; the engine keeps trading.")
+    print("Use V14_ANSI_CONSOLE=1 for the ANSI dashboard fallback.")
+    return subprocess.call([sys.executable, BOARD_PATH], cwd=BASE_DIR)
+
+
+def _run_textual_default(dry_run: bool, api_key: str = "",
+                         api_secret: str = "") -> bool:
+    """Launch the Board with a detached engine; return False to use ANSI."""
+    if not _board_available():
+        if not os.getenv("V14_ANSI_CONSOLE"):
+            print("Textual Board unavailable; using the ANSI dashboard.")
+        return False
+    if not _supervisor_running():
+        _start_detached_engine(dry_run, api_key, api_secret)
+    _run_board()
+    return True
+
+
 def run_supervisor(dry_run: bool, api_key: str = "", api_secret: str = "") -> None:
     if not prepare_strategy_launch():
         return
     if dry_run:
         print("\nRunning in safe DRY RUN (Paper Trading) mode.")
+    if _run_textual_default(dry_run, api_key, api_secret):
+        return
     supervisor = BotSupervisor(dry_run=dry_run, api_key=api_key, api_secret=api_secret)
     supervisor.run()
 
@@ -1115,6 +1208,8 @@ def run_local() -> None:
         os.environ["GATE_API_SECRET"] = api_secret
     os.environ["DRY_RUN"] = "false" if not dry_run else "true"
     os.environ["STATS_FILE"] = STATS_FILE
+    if _run_textual_default(dry_run, api_key, api_secret):
+        return
     print(f"\nStarting local slot engine ({'DRY RUN' if dry_run else 'LIVE'}).")
     print("No Vultr server or remote updater is used. Ctrl+C stops the bot.")
     env = os.environ.copy()
@@ -1133,6 +1228,18 @@ def run_local() -> None:
 
 
 def main():
+    if "--supervisor-only" in sys.argv:
+        dry_run = "--live" not in sys.argv
+        if not prepare_strategy_launch():
+            return
+        print(f"Detached supervisor: {'DRY RUN' if dry_run else 'LIVE'} "
+              f"| Version: {get_current_version()}", flush=True)
+        supervisor = BotSupervisor(
+            dry_run=dry_run,
+            api_key=os.getenv("GATE_API_KEY", ""),
+            api_secret=os.getenv("GATE_API_SECRET", ""))
+        supervisor.run()
+        return
     # A legacy --daemon-reloaded supervisor must hand off to the resident
     # watcher; otherwise it keeps running its old update loop forever.
     if "--daemon-reloaded" in sys.argv and not os.getenv("V14_UPDATER_MANAGED"):
