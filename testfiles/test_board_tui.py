@@ -172,6 +172,25 @@ def test_shortcuts_switch_between_cell_and_consolidated_views() -> None:
     asyncio.run(run())
 
 
+def test_view_controls_switch_layout_and_show_active_view() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            bar = app.query_one("#view-toggle")
+            assert "CELL" in str(bar.render()) and "DRY" in str(bar.render())
+            await pilot.click("#view-toggle", offset=(12, 0))
+            await pilot.pause()
+            assert app._resolved_layout() == "grid"
+            assert "CONSOLIDATED" in str(bar.render())
+            await pilot.click("#view-toggle", offset=(2, 0))
+            await pilot.pause()
+            assert app._resolved_layout() == "compact"
+            assert "CELL" in str(bar.render())
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_live_and_dry_shortcuts_open_guarded_mode_flow() -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
@@ -191,6 +210,33 @@ def test_live_and_dry_shortcuts_open_guarded_mode_flow() -> None:
             app.action_set_dry()
             assert screens[-1].target == "dry"
             assert app.last_snapshot["dry_run"] is False
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_live_and_dry_controls_open_guarded_mode_flow() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        screens: list[ModeScreen] = []
+        try:
+            def capture(screen, callback=None):
+                screens.append(screen)
+
+            app.push_screen = capture
+            app.last_snapshot = {**SAMPLE, "dry_run": True}
+            bar = app.query_one("#view-toggle")
+            assert "LIVE" in str(bar.render()) and "DRY" in str(bar.render())
+            await pilot.click("#view-toggle", offset=(24, 0))
+            await pilot.pause()
+            assert screens[-1].target == "live"
+            screens.clear()
+            app.last_snapshot = {**SAMPLE, "dry_run": False}
+            app._apply_control_state(app.last_snapshot)
+            assert "LIVE" in str(bar.render())
+            await pilot.click("#view-toggle", offset=(31, 0))
+            await pilot.pause()
+            assert screens[-1].target == "dry"
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

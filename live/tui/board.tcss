@@ -104,13 +104,7 @@ Footer {
     width: 1fr;
     align: right middle;
 }
-#view-toggle Button {
-    height: 1;
-    min-width: 7;
-    border: none;
-    background: #101821;
-    color: #8fd7ff;
-}
+#view-toggle { color: #8fd7ff; background: #101821; }
 #slot-table, #slot-table-compact {
     height: 1fr;
     max-height: 9;

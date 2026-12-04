@@ -5,7 +5,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![CCXT Pro](https://img.shields.io/badge/ccxt.pro-WebSocket-green.svg)](https://github.com/ccxt/ccxt)
 [![Exchange](https://img.shields.io/badge/exchange-Gate.io-red.svg)](https://www.gate.io)
-[![Version](https://img.shields.io/badge/version-v14.9.31-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/version-v14.9.32-brightgreen.svg)]()
 [![Status](https://img.shields.io/badge/status-Live%20Production-brightgreen.svg)]()
 
 ---
@@ -217,7 +217,9 @@ Install or update it in the bot venv:
 From tmux, open it in a second pane or attach over SSH and run the same command.
 Click a Strategy Desk header to sort it; click the same header again to reverse.
 Click `ON`/`OFF` to toggle a strategy immediately, or select a row and press
-`T`. The Board opens in the cell layout; press `G` for the consolidated
+`T`. The Board opens in the cell layout. The bottom control strip exposes
+clickable `CELL`, `CONSOLIDATED`, `LIVE`, and `DRY` controls and highlights the
+active view and run mode. From the keyboard, press `G` for the consolidated
 layout, `C` to return to cells, or `V` to cycle. Use `L` for Live, `D` for Dry
 Run, `R` refresh, `X` close broker, `1-7` close a short slot, `l` close the
 long slot, and `Q` quit. Close/broker keys require the existing double-tap

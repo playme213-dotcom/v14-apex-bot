@@ -1,5 +1,11 @@
 # Live Package Versions
 
+## v14.9.32 - 2026-12-04
+
+- Add a persistent Board control strip with clickable `CELL`, `CONSOLIDATED`,
+  `LIVE`, and `DRY` segments; the active view and run mode stay highlighted.
+- Keep the existing `G`/`C`/`V` view keys and `L`/`D` run-mode keys.
+
 ## v14.9.31 - 2026-12-04
 
 - Make the cell layout the Board's default dashboard; switch directly with `G`

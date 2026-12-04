@@ -170,6 +170,35 @@ class Panel(VerticalScroll):
         self.border_title = title
 
 
+class ControlBar(Static):
+    """Render persistent view and run-mode controls without button press classes."""
+
+    def __init__(self) -> None:
+        super().__init__("", id="view-toggle")
+        self.layout_label = "CELL"
+        self.mode_label = "DRY"
+
+    def render(self) -> Text:
+        cell = f"[bold #ffffff on #1d3a4d] CELL [/]" if self.layout_label == "CELL" else " CELL "
+        grid = (f"[bold #ffffff on #1d3a4d] CONSOLIDATED [/]"
+                if self.layout_label == "CONSOLIDATED" else " CONSOLIDATED ")
+        live = f"[bold #ffffff on #1d3a4d] LIVE [/]" if self.mode_label == "LIVE" else " LIVE "
+        dry = f"[bold #ffffff on #1d3a4d] DRY [/]" if self.mode_label == "DRY" else " DRY "
+        return Text.from_markup(f"{cell} {grid} {live} {dry}")
+
+    def on_click(self, event: events.Click) -> None:
+        x = event.x
+        if 0 <= x < 7:
+            self.app.action_show_cell()
+        elif 7 <= x < 22:
+            self.app.action_show_grid()
+        elif 22 <= x < 29:
+            self.app.action_set_live()
+        elif 29 <= x <= 33:
+            self.app.action_set_dry()
+        event.stop()
+
+
 class StrategyTable(DataTable):
     """Strategy desk table with a true single-click ON/OFF toggle."""
 
@@ -262,8 +291,7 @@ class Board(App):
                     with TabPane("◷ EVENTS", id="tab-events"):
                         yield Panel("◷ EVENT STREAM", id="events-compact")
         yield Static("", id="footerbar")
-        with Horizontal(id="view-toggle"):
-            yield Button("CONSOLIDATED", id="view-btn", variant="primary")
+        yield ControlBar()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -364,8 +392,7 @@ class Board(App):
         return "grid" if self.layout_mode == "grid" else "compact"
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "view-btn":
-            self.action_toggle_layout()
+        pass
 
     def _apply_layout_mode(self) -> None:
         layout = self._resolved_layout()
@@ -374,9 +401,16 @@ class Board(App):
             self.screen.set_class(layout == "grid", "view-grid")
         except Exception:
             pass
+        self._apply_control_state(data=self.last_snapshot or None)
+
+    def _apply_control_state(self, data: dict[str, Any] | None = None) -> None:
+        layout = self._resolved_layout()
         try:
-            self.query_one("#view-btn", Button).label = (
-                "CONSOLIDATED" if layout == "compact" else "CELL")
+            bar = self.query_one("#view-toggle", ControlBar)
+            bar.layout_label = "CELL" if layout == "compact" else "CONSOLIDATED"
+            bar.mode_label = ("DRY" if data is None or data.get("dry_run")
+                              else "LIVE")
+            bar.refresh()
         except Exception:
             pass
 
