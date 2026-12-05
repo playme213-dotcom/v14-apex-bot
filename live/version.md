@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.38 - 2026-12-05
+
+- Report the 24 visible 1H candles in the chart header instead of the full
+  cached history count, matching the bars actually drawn.
+
 ## v14.9.37 - 2026-12-05
 
 - Make every Strategy Desk header sort by its displayed value in both

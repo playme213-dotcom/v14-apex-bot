@@ -528,7 +528,7 @@ def test_consolidated_view_renders_the_1h_chart_panel() -> None:
             app._render(SAMPLE)
             await pilot.pause()
             text = str(app.query_one("#chart-text", textual.widgets.Static).content)
-            assert "CHART" in text and "1H" in text
+            assert "CHART" in text and "2 × 1H" in text
             assert "H $103.00" in text and "L $99.00" in text
         finally:
             await context.__aexit__(None, None, None)

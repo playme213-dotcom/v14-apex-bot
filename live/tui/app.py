@@ -823,7 +823,7 @@ class Board(App):
         change_col = "#54d18c" if change >= 0 else "#ef6b6b"
         chart = _chart_markup(rows)
         return [
-            _kv("CHART", f"{len(rows)} × 1H  H {_money(high)}  L {_money(low)}  "
+            _kv("CHART", f"{min(24, len(rows))} × 1H  H {_money(high)}  L {_money(low)}  "
                          f"last [bold #8fd7ff]{_money(last)}[/] [{change_col}]{_pct(change)}[/]"),
             chart,
             _kv("RANGE", _money(high - low)),
