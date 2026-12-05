@@ -424,7 +424,7 @@ def test_strategy_header_click_toggles_sort_direction_every_time() -> None:
         try:
             app.layout_mode = "grid"
             app._sync_layout()
-            await pilot.pause()
+            await pilot.pause(0.2)
             # "ON" is a text column: first click ascending, second descending.
             await pilot.click("#strategy-table", offset=(2, 0))
             await pilot.pause()
@@ -837,6 +837,49 @@ def test_cell_view_has_a_broker_tab_and_balanced_mid_panels() -> None:
             status = app.query_one("#status")
             chart = app.query_one("#chart")
             assert status.size.width == chart.size.width
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_broker_summary_is_visible_in_both_views() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            app._render(SAMPLE)
+            await pilot.pause()
+            compact = str(app.query_one(
+                "#broker-compact-text", textual.widgets.Static).content)
+            assert ("DRY" in compact or "LIVE" in compact)
+            assert "NOTIONAL" in compact
+            await pilot.press("g")
+            await pilot.pause(0.2)
+            broker = str(app.query_one(
+                "#broker-text", textual.widgets.Static).content)
+            assert ("DRY" in broker or "LIVE" in broker)
+            assert "MARGIN" in broker
+            assert app.query_one("#broker").size.height > 3
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_short_terminal_keeps_nine_and_sixteen_line_tables() -> None:
+    async def run():
+        app, pilot, context = await _mounted((120, 30))
+        rows = [dict(SAMPLE["strategies"][0], key=f"STRAT_{idx:02d}",
+                     name=f"Strategy {idx}", annual_trades=idx + 1)
+                for idx in range(30)]
+        try:
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            await pilot.pause()
+            assert app.query_one("#slot-table-compact").size.height == 9
+            assert app.query_one("#strategy-table-compact").size.height == 16
+            app.layout_mode = "grid"
+            app._sync_layout()
+            await pilot.pause()
+            assert app.query_one("#slot-table").size.height == 9
+            assert app.query_one("#strategy-table").size.height == 16
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

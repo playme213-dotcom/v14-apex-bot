@@ -62,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.47"
+ENGINE_VERSION = "v14.9.48"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -4780,6 +4780,42 @@ class V14MultiSlotPortfolioEngine:
         else:
             rpnl_pct = 0.0
 
+        # Broker summary is derived from the same slot book the exchange sees.
+        # It is read-only and stays available in DRY mode (where the SIM
+        # balance stands in for the exchange account).
+        open_slots = [row for row in slots if row.get("occupied")]
+        short_slots = [row for row in open_slots if not row.get("long")]
+        long_open = [row for row in open_slots if row.get("long")]
+        short_contracts = sum(number(row.get("size")) for row in short_slots)
+        long_contracts = sum(number(row.get("size")) for row in long_open)
+        entry_notional = 0.0
+        for row in open_slots:
+            entry_notional += number(row.get("size")) * number(row.get("entry"))
+        mark_notional = 0.0
+        for row in open_slots:
+            size = number(row.get("size"))
+            mark_notional += size * (price if price > 0 else number(row.get("entry")))
+        margin_used = (safe(lambda: self.current_portfolio_margin(), 0.0)
+                       or entry_notional / max(1.0, float(getattr(self, "base_leverage", 5.0))))
+        # Keep signed PnL: a losing short still contributes a negative broker
+        # UPNL, which the dashboard must not hide behind a zero floor.
+        broker_long = sum((price - number(row.get("entry"))) * number(row.get("size"))
+                          for row in long_open)
+        broker_short = sum((number(row.get("entry")) - price) * number(row.get("size"))
+                           for row in short_slots)
+        broker = {
+            "mode": "DRY" if bool(getattr(self, "dry_run", True)) else "LIVE",
+            "market": str(getattr(self, "market", "")),
+            "long_open": len(long_open), "short_open": len(short_slots),
+            "long_contracts": long_contracts, "short_contracts": short_contracts,
+            "contracts": short_contracts + long_contracts,
+            "entry_notional": entry_notional, "notional": mark_notional,
+            "margin": margin_used,
+            "upnl": number(broker_long + broker_short),
+            "long_upnl": number(broker_long), "short_upnl": number(broker_short),
+            "slots": [int(row.get("slot_no") or 0) for row in open_slots],
+        }
+
         strategies = []
         for key, strat in self.strategy_pool.items():
             annual_trades = getattr(strat, "annual_trades", None)
@@ -4869,6 +4905,7 @@ class V14MultiSlotPortfolioEngine:
                 "size": number(self.long_bull_size),
                 "upnl": number(long_upnl),
             },
+            "broker": broker,
             "totals": {
                 "realized": number(getattr(self, "total_realized_pnl", 0.0)),
                 "daily": number(getattr(self, "daily_realized_pnl", 0.0)),

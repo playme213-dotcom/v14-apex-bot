@@ -1,5 +1,17 @@
 # Live Package Versions
 
+## v14.9.48 - 2026-12-05
+
+- Add a real Broker panel to Consolidated, sourced from the engine snapshot:
+  open long/short counts, contracts, notional, margin, free margin, UPNL, and
+  open slot numbers.
+- Make Cell a compact read-only mirror of Consolidated: system overview,
+  Broker summary, 1H chart, eight-slot ledger, Strategy Desk, and detail tabs.
+- Keep the Slot Ledger at 9 lines and the Strategy Desk at 16 lines on short
+  terminals, with the outer board scrolling so lower panels remain reachable.
+- Repaint Broker and tables immediately when switching between Cell and
+  Consolidated instead of waiting for the next engine tick.
+
 ## v14.9.47 - 2026-12-05
 
 - Restart the Textual dashboard automatically after the updater installs a

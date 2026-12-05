@@ -312,3 +312,26 @@ def test_clear_statistics_rebases_both_return_baselines(
     assert engine.total_realized_pnl == 0.0
     assert engine.start_equity == pytest.approx(250.0)
     assert engine.start_margin == pytest.approx(engine.configured_start_margin())
+
+
+def test_snapshot_exposes_broker_summary(monkeypatch, tmp_path) -> None:
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.current_price = 123.0
+    engine.account_equity = 10000.0
+    slot = engine.slots[1]
+    slot.occupied = True
+    slot.active_strat_key = "CVD_ACCEL_SNIPER"
+    slot.size = 2.0
+    slot.entry_price = 120.0
+    slot.sl_price = 130.0
+    slot.sl_dist = 10.0
+    broker = engine.dashboard_snapshot()["broker"]
+    assert broker["mode"] == ("DRY" if engine.dry_run else "LIVE")
+    assert broker["short_open"] == 1
+    assert broker["contracts"] == pytest.approx(2.0)
+    assert broker["entry_notional"] == pytest.approx(240.0)
+    assert broker["notional"] == pytest.approx(246.0)
+    assert broker["margin"] == pytest.approx(48.0)
+    snapshot_price = engine.dashboard_snapshot()["price"]
+    assert broker["short_upnl"] == pytest.approx(
+        (120.0 - snapshot_price) * 2.0)

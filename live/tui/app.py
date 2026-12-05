@@ -633,8 +633,10 @@ class Board(App):
                     yield Panel("◷ 1H CANDLES", id="chart", classes="chart")
                 with Horizontal(id="ledger"):
                     yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
-                with Panel("◉ STRATEGY DESK", id="strategies"):
-                    pass
+                with Horizontal(id="broker-strategy"):
+                    yield Panel("▶ BROKER", id="broker")
+                    with Panel("◉ STRATEGY DESK", id="strategies"):
+                        pass
                 with Panel("◷ EVENT STREAM", id="events"):
                     pass
             with Vertical(id="compact-view"):
@@ -643,6 +645,8 @@ class Board(App):
                         yield Static("", id="overview-market-text", classes="summary-cell")
                         yield Static("", id="overview-capital-text", classes="summary-cell")
                         yield Static("", id="overview-status-text", classes="summary-cell")
+                with Panel("▶ BROKER SUMMARY", id="overview-broker"):
+                    yield Static("", id="overview-broker-text", classes="summary-row")
                 with Horizontal(id="cell-mid"):
                     yield Panel("◷ 1H CANDLES", id="chart-compact")
                     yield Panel("▤ SLOT SUMMARY", id="slots-compact")
@@ -654,8 +658,12 @@ class Board(App):
                             with TabPane("⚑ GATES", id="tab-gates"):
                                 yield Panel("⚑ GATE DETAILS", id="gates-compact")
                             with TabPane("▶ BROKER", id="tab-broker"):
-                                yield Panel("▶ EXECUTION / BROKER", id="status-compact",
+                                yield Panel("▶ BROKER", id="broker-compact")
+                            with TabPane("▶ EXECUTION", id="tab-execution"):
+                                yield Panel("▶ EXECUTION / GATES", id="status-compact",
                                             classes="execution")
+                            with TabPane("▤ SLOTS", id="tab-slots"):
+                                yield Panel("▤ SLOT LEDGER", id="slots-detail")
                             with TabPane("◷ EVENTS", id="tab-events"):
                                 yield Panel("◷ EVENT STREAM", id="events-compact")
         yield Static("", id="footerbar")
@@ -685,8 +693,6 @@ class Board(App):
         self.compact = compact
         self._size_strategy_desk()
         self._apply_layout_mode()
-        if self.last_snapshot:
-            self._render(self.last_snapshot)
 
     def _size_strategy_desk(self) -> None:
         """Give the compact Strategy Desk a 15-row view and a scrollable tail."""
@@ -702,12 +708,13 @@ class Board(App):
         # desk flex into the remaining space; its table scrolls internally,
         # so the details tabs and bottom controls always stay visible.
         height = STRATEGY_DESK_CHROME + MAX_STRATEGY_DESK_ROWS
-        panel.styles.height = "1fr"
+        panel.styles.height = height
+        panel.styles.min_height = height
         panel.styles.max_height = height
 
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart", "events",
-                         "chart-compact"):
+                         "chart-compact", "broker", "broker-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         for panel_id in ("gates-compact", "status-compact", "events-compact"):
@@ -734,6 +741,13 @@ class Board(App):
             slots_compact_table.add_column(_align(label, width, align), key=label,
                                            width=width)
         slots_compact.mount(slots_compact_table)
+        slots_detail = self.query_one("#slots-detail", Panel)
+        slots_detail_table = SlotTable(id="slot-table-detail", zebra_stripes=True,
+                                       show_cursor=True, cell_padding=0)
+        for label, width, align in COMPACT_SLOT_COLUMNS:
+            slots_detail_table.add_column(_align(label, width, align), key=label,
+                                          width=width)
+        slots_detail.mount(slots_detail_table)
         strategies_compact = self.query_one("#strategies-compact", Panel)
         strategy_compact_table = StrategyTable(id="strategy-table-compact",
                                                zebra_stripes=True, show_cursor=True)
@@ -808,8 +822,18 @@ class Board(App):
     def _set_layout(self, layout: str) -> None:
         self.layout_mode = "grid" if layout == "grid" else "compact"
         self._sync_layout()
+        if self.last_snapshot:
+            # The previous view was zero-sized while hidden. Repaint only on
+            # an explicit view change so the newly visible Broker/tables fill
+            # immediately instead of waiting for the next engine snapshot.
+            self.call_after_refresh(self._repaint)
         label = "CONSOLIDATED" if self.layout_mode == "grid" else "CELL"
         self.notify(f"View: {label}", severity="information")
+
+    def _repaint(self) -> None:
+        """Repaint the current snapshot in the newly active view."""
+        if self.last_snapshot:
+            self._render(self.last_snapshot)
 
     def _resolved_layout(self) -> str:
         return "grid" if self.layout_mode == "grid" else "compact"
@@ -857,6 +881,8 @@ class Board(App):
             targets.append(f"{widget_id}-compact")
         if widget_id == "chart":
             targets.append("chart-compact")
+        if widget_id == "broker":
+            targets.append("broker-compact")
         for target in targets:
             try:
                 widget = self.query_one(f"#{target}-text", Static)
@@ -894,11 +920,13 @@ class Board(App):
         self.sub_title = "LINK LOST"
 
     def _render(self, data: dict[str, Any]) -> None:
+        self.last_snapshot = data
         self.sub_title = f"{data.get('market', '?')} | {data.get('engine_version', '?')}"
         self._render_market(data)
         self._render_chart(data)
         self._render_capital(data)
         self._render_status(data)
+        self._render_broker(data)
         self._render_gates(data)
         self._render_slots(data)
         self._render_strategies(data)
@@ -1036,6 +1064,57 @@ class Board(App):
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
 
+    def _render_broker(self, data: dict[str, Any]) -> None:
+        """Render the exchange-facing broker summary shared by both views."""
+        broker = data.get("broker") or {}
+        totals = data.get("totals") or {}
+        mode = _plain(broker.get("mode")) or ("DRY" if data.get("dry_run") else "LIVE")
+        market = _plain(broker.get("market")) or _plain(data.get("market")) or "—"
+        long_open = int(broker.get("long_open") or 0)
+        short_open = int(broker.get("short_open") or 0)
+        contracts = float(broker.get("contracts") or 0.0)
+        notional = float(broker.get("notional") or totals.get("notional") or 0.0)
+        margin = float(broker.get("margin") or totals.get("margin") or 0.0)
+        free = float(data.get("free_margin") or 0.0)
+        upnl = float(broker.get("upnl") if broker.get("upnl") is not None
+                     else totals.get("upnl") or 0.0)
+        slots = ", ".join(f"{slot:02d}" for slot in (broker.get("slots") or []) if slot)
+        color = "#54d18c" if upnl >= 0 else "#ef6b6b"
+        mode_color = "#e2b34b" if mode == "DRY" else "#ef6b6b"
+        if self.compact:
+            lines = [
+                f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/] "
+                f"[#738794]LONG[/] {long_open} [#738794]SHORT[/] {short_open} "
+                f"[#738794]QTY[/] {contracts:.2f}",
+                f"[#738794]NOTIONAL[/] {_money(notional, digits=0)} "
+                f"[#738794]MARGIN[/] {_money(margin, digits=0)} "
+                f"[#738794]FREE[/] {_money(free, digits=0)}",
+                f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/] "
+                f"[#738794]SLOTS[/] {_markup(slots) or 'none'}",
+                "[#738794]double-click execution to flatten · X broker[/]",
+            ]
+            self._query_text("broker-compact", Text.from_markup("\n".join(lines)))
+            try:
+                self.query_one("#overview-broker-text", Static).update(
+                    Text.from_markup("  ".join(lines[:3])))
+            except Exception:
+                pass
+            return
+        lines = [
+            f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/]  "
+            f"[#738794]LONG[/] {long_open}  [#738794]SHORT[/] {short_open}  "
+            f"[#738794]CONTRACTS[/] {contracts:.2f}",
+            f"[#738794]NOTIONAL[/] {_money(notional)}  "
+            f"[#738794]MARGIN[/] {_money(margin)}  "
+            f"[#738794]FREE[/] {_money(free)}",
+            f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/]  "
+            f"[#738794]LONG[/] {_money(broker.get('long_upnl'), True)}  "
+            f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}",
+            f"[#738794]OPEN SLOTS[/] {_markup(slots) or 'none'}  "
+            "[#738794]double-click EXECUTION to flatten all[/]",
+        ]
+        self._query_text("broker", Text.from_markup("\n".join(lines)))
+
     def _chart_lines(self, data: dict[str, Any]) -> list[str]:
         candles = data.get("chart") or []
         rows = [row for row in candles if len(row) >= 4]
@@ -1090,7 +1169,8 @@ class Board(App):
 
     def _render_slots(self, data: dict[str, Any]) -> None:
         tables = []
-        for widget_id in ("#slot-table", "#slot-table-compact"):
+        for widget_id in ("#slot-table", "#slot-table-compact",
+                          "#slot-table-detail"):
             try:
                 tables.append(self.query_one(widget_id, DataTable))
             except Exception:
@@ -1135,8 +1215,8 @@ class Board(App):
                 "T1": "YES" if slot.get("tp1_hit") else "no",
             }
             for table in tables:
-                slots_columns = (COMPACT_SLOT_COLUMNS
-                                 if table.id == "slot-table-compact" else SLOT_COLUMNS)
+                slots_columns = (SLOT_COLUMNS if table.id == "slot-table"
+                                 else COMPACT_SLOT_COLUMNS)
                 table.add_row(*(_cell(slots_values[key], width, align)
                                 for key, width, align in slots_columns),
                               key=str(int(slot.get("slot_no") or 0)))
