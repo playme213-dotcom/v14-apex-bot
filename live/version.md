@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.56 - 2026-12-05
+
+- Show Fear & Greed Index in the Cell overview subtitle (next to last event)
+  so it's visible in read-only Cell view, not just Consolidated Gates panel.
+
 ## v14.9.55 - 2026-12-05
 
 - Add Fear & Greed Index to the dashboard snapshot and TUI Gates panel.

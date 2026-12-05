@@ -932,7 +932,7 @@ class Board(App):
         self._render_slots(data)
         self._render_strategies(data)
         self._render_events(data)
-        if self.compact and data.get("events"):
+        if self.compact:
             self._render_compact_events(data)
         self._render_footer(data)
 
@@ -1409,13 +1409,24 @@ class Board(App):
         self._query_text("events", Text.from_ansi(text))
 
     def _render_compact_events(self, data: dict[str, Any]) -> None:
+        try:
+            status = self.query_one("#overview-status-text", Static)
+        except Exception:
+            return
+        fg = data.get("fear_greed") or {}
+        value = fg.get("value")
+        classification = str(fg.get("value_classification") or "unknown")
+        if value is None:
+            fg_text = f"F&G — {classification}"
+        else:
+            fg_text = f"F&G {int(value)} {classification}"
         events = list(data.get("events") or [])
-        if events:
-            try:
-                self.query_one("#overview-status-text", Static).border_subtitle = (
-                    _plain(events[-1])[:42])
-            except Exception:
-                pass
+        last_event = _plain(events[-1])[:30] if events else ""
+        subtitle = f"{fg_text}  |  {last_event}".strip(" |")[:60]
+        try:
+            status.border_subtitle = subtitle
+        except Exception:
+            pass
 
     def _render_footer(self, data: dict[str, Any]) -> None:
         stamp = datetime.fromtimestamp(float(data.get("timestamp") or 0), timezone.utc)
