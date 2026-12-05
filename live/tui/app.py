@@ -1103,6 +1103,18 @@ class Board(App):
         slots = ", ".join(f"{slot:02d}" for slot in (broker.get("slots") or []) if slot)
         color = "#54d18c" if upnl >= 0 else "#ef6b6b"
         mode_color = "#e2b34b" if mode == "DRY" else "#ef6b6b"
+        cond_orders = int(broker.get("conditional_orders") or 0)
+        tracked = int(broker.get("tracked_stops") or 0)
+        # Risk colour: green if at/below the tracked stops (healthy), yellow if
+        # slightly over, red if heavily stacked (the 100-order incident).
+        if cond_orders <= max(tracked, 1) + 1:
+            cond_color = "#54d18c"
+        elif cond_orders <= 10:
+            cond_color = "#e2b34b"
+        else:
+            cond_color = "#ef6b6b"
+        cond_text = (f"[{cond_color}]{cond_orders}[/]"
+                     f"[#738794]/tracked {tracked}[/]")
         if self.compact:
             lines = [
                 f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/] "
@@ -1113,6 +1125,7 @@ class Board(App):
                 f"[#738794]FREE[/] {_money(free, digits=0)}",
                 f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/] "
                 f"[#738794]SLOTS[/] {_markup(slots) or 'none'}",
+                f"[#738794]COND ORDERS[/] {cond_text}",
                 "[#738794]double-click execution to flatten · X broker[/]",
             ]
             self._query_text("broker-compact", Text.from_markup("\n".join(lines)))
@@ -1132,6 +1145,7 @@ class Board(App):
             f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/]  "
             f"[#738794]LONG[/] {_money(broker.get('long_upnl'), True)}  "
             f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}",
+            f"[#738794]CONDITIONAL ORDERS[/] {cond_text}",
             f"[#738794]OPEN SLOTS[/] {_markup(slots) or 'none'}  "
             "[#738794]double-click EXECUTION to flatten all[/]",
         ]

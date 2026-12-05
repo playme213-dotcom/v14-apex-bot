@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.58"
+ENGINE_VERSION = "v14.9.59"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -859,6 +859,10 @@ class V14MultiSlotPortfolioEngine:
         self.long_stop_order_id = None
         self.long_stop_armed_price = 0.0
         self.long_stop_armed_size = 0.0
+        # Live count of ALL conditional/price-triggered orders currently open
+        # on the exchange for this market. Refreshed each dashboard snapshot.
+        self.conditional_order_count = 0
+        self.conditional_order_last_error = ""
         
         # Manual Shortcut & IPC Control Setup
         self.sock_path = "/tmp/v14_engine.sock"
@@ -2600,13 +2604,18 @@ class V14MultiSlotPortfolioEngine:
         target_sl = round(slot.sl_price, 2)
         target_qty = round(slot.size, 1)
 
-        # Cancel ALL existing conditional orders on the exchange first
-        # so only one conditional order exists at a time.
-        await self.cancel_all_slot_exchange_stops()
-
         # Skip if nothing changed (same stop price and qty already armed)
         if slot.stop_order_id and abs(slot.stop_armed_price - target_sl) < 0.02 and abs(slot.stop_armed_size - target_qty) < 0.05:
             return
+
+        # Cancel this specific slot's existing conditional order first
+        # (avoids stacking multiple orders for the same slot)
+        if slot.stop_order_id:
+            try:
+                await self.exchange.cancel_order(slot.stop_order_id, self.market, params={"trigger": True})
+            except Exception:
+                pass  # Order may already be filled/cancelled
+            slot.stop_order_id = None
 
         try:
             order = await self.exchange.create_order(
@@ -2678,27 +2687,82 @@ class V14MultiSlotPortfolioEngine:
         slot.stop_armed_price = 0.0
         slot.stop_armed_size = 0.0
 
-    async def cancel_all_slot_exchange_stops(self) -> None:
-        """Cancels ALL conditional stop orders on the exchange so only one exists at a time."""
+    async def count_conditional_orders(self) -> int:
+        """Count all conditional stop orders currently open on the exchange."""
         if self.dry_run:
-            return
+            return 0
         try:
             open_triggers = await self.exchange.fetch_open_orders(self.market)
-            for o in open_triggers:
-                o_id = str(o.get("id"))
-                try:
-                    await self.exchange.cancel_order(o_id, self.market, params={"trigger": True})
-                    dash_logger.info(f"🧹 Cancelled redundant conditional order {o_id} on Gate.io.")
-                except Exception:
-                    pass
+            return len(open_triggers)
         except Exception as e:
-            logger.warning(f"Could not fetch open orders for cleanup: {e}")
-        # Clear all tracked stop order IDs
-        for slot in self.slots.values():
-            if slot.stop_order_id:
-                slot.stop_order_id = None
-                slot.stop_armed_price = 0.0
-                slot.stop_armed_size = 0.0
+            logger.warning(f"Could not fetch open orders for count: {e}")
+            return 0
+
+    async def list_price_orders(self) -> list:
+        """List Gate.io price-triggered (conditional) orders for this contract.
+
+        Stop-loss orders created with ``stopLossPrice`` land in Gate.io's
+        ``price_orders`` book, NOT the regular open-orders book. ccxt's
+        ``fetch_open_orders``/``cancel_order`` do not see or cancel them, which
+        is why they were stacking. This uses the native price-orders endpoint.
+        """
+        if self.dry_run:
+            return []
+        try:
+            resp = await self.exchange.privateFuturesGetSettlePriceOrders({
+                "settle": self.settle,
+                "contract": self.market,
+                "status": "open",
+            })
+            return list(resp or [])
+        except Exception as e:
+            self.conditional_order_last_error = str(e)
+            logger.warning(f"Could not list Gate price orders: {e}")
+            return []
+
+    async def cancel_price_order(self, order_id) -> bool:
+        """Cancel a single Gate.io price-triggered order by id."""
+        if self.dry_run or not order_id:
+            return False
+        try:
+            await self.exchange.privateFuturesDeleteSettlePriceOrdersOrderId({
+                "settle": self.settle,
+                "order_id": str(order_id),
+            })
+            return True
+        except Exception as e:
+            self.conditional_order_last_error = str(e)
+            logger.warning(f"Could not cancel price order {order_id}: {e}")
+            return False
+
+    async def cancel_all_price_orders(self, keep_ids=()) -> int:
+        """Cancel every open Gate.io price-triggered order except ``keep_ids``."""
+        if self.dry_run:
+            return 0
+        keep = {str(x) for x in keep_ids if x}
+        cancelled = 0
+        for o in await self.list_price_orders():
+            o_id = str(o.get("id") or "")
+            if not o_id or o_id in keep:
+                continue
+            if await self.cancel_price_order(o_id):
+                cancelled += 1
+                dash_logger.info(f"🧹 Cancelled stacked price order {o_id} on Gate.io.")
+        return cancelled
+
+    async def refresh_conditional_order_count(self) -> int:
+        """Refresh and cache the live conditional-order count for the dashboard."""
+        if self.dry_run:
+            self.conditional_order_count = 0
+            return 0
+        price_orders = await self.list_price_orders()
+        regular = 0
+        try:
+            regular = len(await self.exchange.fetch_open_orders(self.market))
+        except Exception:
+            regular = 0
+        self.conditional_order_count = len(price_orders) + regular
+        return self.conditional_order_count
 
     async def reconcile_active_order_status(self):
         """Polls Gate.io to verify if conditional Master or Slot SL fired on exchange, and reconciles positions."""
@@ -2740,6 +2804,32 @@ class V14MultiSlotPortfolioEngine:
         # 3. Position Reconciliation (every 15 seconds)
         if (now - self.last_reconcile_time) >= POSITION_RECONCILE_SECS:
             self.last_reconcile_time = now
+            # 3a. Safety sweep: if Gate.io has more price-triggered orders than
+            # the bot is tracking, stale stops are stacking. Cancel every price
+            # order that is not one of our currently-tracked stop ids, then
+            # re-arm a single fresh master stop.
+            try:
+                open_price_orders = await self.list_price_orders()
+                tracked_ids = {
+                    str(self.master_stop_order_id) if self.master_stop_order_id else "",
+                    str(self.long_stop_order_id) if self.long_stop_order_id else "",
+                }
+                tracked_ids.update(
+                    str(s.stop_order_id) for s in self.slots.values()
+                    if getattr(s, "stop_order_id", None)
+                )
+                tracked_ids.discard("")
+                extras = [str(o.get("id")) for o in open_price_orders
+                          if str(o.get("id")) not in tracked_ids]
+                if len(open_price_orders) > max(len(tracked_ids), 1) + 1 or len(extras) > 1:
+                    dash_logger.info(
+                        f"🧹 [ORDER HYGIENE] {len(open_price_orders)} price orders open "
+                        f"(tracked {len(tracked_ids)}); cancelling {len(extras)} stale.")
+                    for o_id in extras:
+                        await self.cancel_price_order(o_id)
+                    await self.rearm_exchange_master_stop_loss()
+            except Exception as e:
+                logger.warning(f"Conditional order hygiene sweep: {e}")
             occupied_slots = [s for s in self.slots.values()
                               if s.occupied and s.size > 0 and not self.is_long_slot(s)]
             if occupied_slots:
@@ -2786,11 +2876,12 @@ class V14MultiSlotPortfolioEngine:
             return
 
         try:
+            # Remove ALL stale price-triggered stops before arming a fresh one.
+            # Gate.io stopLossPrice orders live in the price-orders book and are
+            # invisible to ccxt cancel_order, so cancel by native price-order id.
             if self.master_stop_order_id:
-                try:
-                    await self.exchange.cancel_order(self.master_stop_order_id, self.market, params={"trigger": True})
-                except Exception:
-                    pass
+                await self.cancel_price_order(self.master_stop_order_id)
+            await self.cancel_all_price_orders()
 
             order = await self.exchange.create_order(
                 self.market,
@@ -4582,6 +4673,10 @@ class V14MultiSlotPortfolioEngine:
         force = bool(action_data.get("force", False))
 
         if action in ("dashboard_snapshot", "snapshot", "status_snapshot"):
+            try:
+                await self.refresh_conditional_order_count()
+            except Exception:
+                pass
             return {"status": "ok", "snapshot": self.dashboard_snapshot()}
 
         if action == "set_mode":
@@ -4994,6 +5089,11 @@ class V14MultiSlotPortfolioEngine:
             "upnl": number(broker_long + broker_short),
             "long_upnl": number(broker_long), "short_upnl": number(broker_short),
             "slots": [int(row.get("slot_no") or 0) for row in open_slots],
+            "conditional_orders": int(getattr(self, "conditional_order_count", 0)),
+            "tracked_stops": sum(
+                1 for s in self.slots.values() if getattr(s, "stop_order_id", None)
+            ) + (1 if getattr(self, "master_stop_order_id", None) else 0)
+            + (1 if getattr(self, "long_stop_order_id", None) else 0),
         }
 
         strategies = []

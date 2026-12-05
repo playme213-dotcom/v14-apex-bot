@@ -1,5 +1,18 @@
 # Live Package Versions
 
+## v14.9.59 - 2026-12-06
+
+- Fix conditional-order stacking at the root cause: Gate.io stopLossPrice orders
+  live in the price-orders book and are invisible to ccxt cancel_order, so each
+  rearm added another. Now list/cancel/count via the native price-orders API.
+- Add a 15s order-hygiene sweep that cancels stale price orders not tracked by
+  the bot and re-arms a single fresh master stop.
+- Broker panel now shows CONDITIONAL ORDERS count (green/yellow/red by risk)
+  versus the number of stops the bot is tracking.
+- Add FNG trend direction: greed rising throttles shorts, greed falling amplifies;
+  fear falling amplifies, fear rising throttles.
+
+
 ## v14.9.58 - 2026-12-06
 
 - Separate Slot Ledger and Strategy Desk into their own rows (9-line ledger, 16-line desk)
