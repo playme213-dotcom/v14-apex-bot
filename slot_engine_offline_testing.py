@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "sim"))
 from clock_patch import patch_module_clock  # noqa: E402
 from feature_cache import build_feature_cache, load_cache, save_cache  # noqa: E402
 from replay_market import SynchronizedMarket  # noqa: E402
+from sim.fng_loader import load_fear_greed_map, fng_for_ts  # noqa: E402
 from simulator import ReplayClock, SimulatedExchange  # noqa: E402
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
@@ -434,6 +435,7 @@ async def replay(args) -> dict:
             path.unlink()
 
     cache = ensure_cache(csv_path, cache_path, args.build_cache, df)
+    fng_map = load_fear_greed_map(args.fng_csv)
     market = SynchronizedMarket(df)
     clock = ReplayClock(float(market.ts[start]), speed=args.speed)
     module = load_base_engine(clock, stats_file)
@@ -754,11 +756,16 @@ async def replay(args) -> dict:
                 blocked_counts["long_open_blocks_short"] += 1
         engine.oversold_probe_only = oversold_probe_only
         engine.volume_probe_active = volume_probe
+        # Update Fear & Greed state for this bar (daily forward-fill)
+        fng_value, fng_cls = fng_for_ts(float(cache_ts[i]), fng_map)
+        engine.update_fng(fng_value, fng_cls, float(cache_ts[i]))
+        os.environ["FNG_ENABLED"] = "true" if args.fng_enabled else "false"
+        engine.macro_pass = bool(cache_macro[i])
+
         if not short_regime_ok and consensus_lev <= 0:
             blocked_counts["macro"] += 1
         else:
             prox_now = {key: float(arr[i]) for key, arr in prox.items()}
-            engine.macro_pass = True
             for key, value in prox_now.items():
                 if key in engine.strategy_pool:
                     engine.strategy_pool[key].proximity_pct = value
@@ -1171,6 +1178,10 @@ def main() -> None:
     ap.add_argument("--long-trail-distance-r", type=float, default=0.75)
     ap.add_argument("--long-regime-confirm-bars", type=int, default=30)
     ap.add_argument("--long-min-hold-min", type=float, default=120.0)
+    ap.add_argument("--fng-csv", type=str, default="sim/fear_greed_history.csv",
+                    help="path to Fear & Greed history CSV")
+    ap.add_argument("--fng-enabled", action="store_true",
+                    help="enable Fear & Greed conviction/size throttle")
     ap.add_argument("--long-time-stop-min", type=float, default=720.0)
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--quiet", action="store_true")

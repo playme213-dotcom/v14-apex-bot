@@ -144,6 +144,14 @@ MAKER_FEE_PCT = float(os.getenv("MAKER_FEE_PCT", "0.0002"))   # 0.02% entry
 TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0005"))   # 0.05% exit
                                                          # keyboard: press twice to confirm
 
+# Fear & Greed conviction/size throttle (offline tester & dashboard)
+FNG_ENABLED = os.getenv("FNG_ENABLED", "false").lower() == "true"
+FNG_MAX_MULT = float(os.getenv("FNG_MAX_MULT", "1.25"))       # max size/conviction boost in aligned zone
+FNG_MIN_MULT = float(os.getenv("FNG_MIN_MULT", "0.75"))       # floor when F&G opposes direction
+FNG_GREED_THRESHOLD = int(os.getenv("FNG_GREED_THRESHOLD", "70"))
+FNG_FEAR_THRESHOLD = int(os.getenv("FNG_FEAR_THRESHOLD", "30"))
+FNG_CSV_PATH = os.getenv("FNG_CSV_PATH", "sim/fear_greed_history.csv")
+
 # ----------------------------------------------------------------------
 # for_improvement experiment knobs (safe defaults match the original)
 # ----------------------------------------------------------------------
@@ -769,6 +777,9 @@ class V14MultiSlotPortfolioEngine:
         self.budget_reclaim_freed_usd = 0.0
         self.macro_pass = False
         self.oversold_probe_only = False
+        self.fng_value = None
+        self.fng_classification = "unknown"
+        self.fng_date = None
         self.macro_atr_1h = 0.50
         self.macro_atr_4h = 0.0
         self.macro_atr_1d = 0.0
@@ -1149,7 +1160,58 @@ class V14MultiSlotPortfolioEngine:
             vwap_dist = abs(price / self.rolling_vwap_24h - 1.0) * 100.0
             if vwap_dist >= 1.0:
                 score += 5.0
+        # Apply Fear & Greed conviction multiplier (short-biased book)
+        direction = "short" if not getattr(strat, "reserved_for", "") == "LONG_ONLY" else "long"
+        score *= self._fng_multiplier(self.fng_value or 50, direction)
         return max(0.0, min(100.0, score))
+
+    def _fng_multiplier(self, value: int, direction: str) -> float:
+        """Compute F&G conviction/size multiplier.
+
+        Short-biased book: greed amplifies shorts / throttles longs; fear does
+        the reverse. Neutral zone returns 1.0.
+        """
+        import os as _os
+        if not _os.getenv("FNG_ENABLED", "false").lower() == "true":
+            return 1.0
+        if value is None:
+            return 1.0
+        if value >= FNG_GREED_THRESHOLD:
+            strength = (value - FNG_GREED_THRESHOLD) / max(1, (100 - FNG_GREED_THRESHOLD))
+            mult = 1.0 + strength * (FNG_MAX_MULT - 1.0)
+            return mult if direction == "short" else FNG_MIN_MULT + (1.0 - FNG_MIN_MULT) * (1.0 - strength)
+        elif value <= FNG_FEAR_THRESHOLD:
+            strength = (FNG_FEAR_THRESHOLD - value) / max(1, FNG_FEAR_THRESHOLD)
+            mult = 1.0 + strength * (FNG_MAX_MULT - 1.0)
+            return mult if direction == "long" else FNG_MIN_MULT + (1.0 - FNG_MIN_MULT) * (1.0 - strength)
+        return 1.0
+
+    def update_fng(self, value: int, classification: str, ts: float = None) -> None:
+        """Update Fear & Greed state for the current bar."""
+        self.fng_value = value
+        self.fng_classification = classification
+        self.fng_date = ts
+
+    def fng_entry_allowed(self, direction: str) -> bool:
+        """Fear & Greed entry filter.
+
+        Short-biased book: greed favors shorts, fear favors longs.
+        Block entries when F&G is extreme in the opposing direction.
+        Neutral zone allows all entries.
+        """
+        import os as _os
+        if not _os.getenv("FNG_ENABLED", "false").lower() == "true":
+            return True
+        value = self.fng_value
+        if value is None:
+            return True
+        if direction == "short" and value <= FNG_FEAR_THRESHOLD:
+            # Extreme fear: short squeeze risk — block new shorts
+            return False
+        if direction == "long" and value >= FNG_GREED_THRESHOLD:
+            # Extreme greed: buying the top — block new longs
+            return False
+        return True
 
     def short_vwap_filter_ok(self, price: float) -> bool:
         """Require shorts to be sufficiently below the 24H VWAP."""
@@ -4109,6 +4171,13 @@ class V14MultiSlotPortfolioEngine:
         if not strat.enabled:
             dash_logger.info(f"🚫 [{strat_key}] Entry Blocked: Strategy is DISABLED by walk-forward safety audit.")
             return
+        # Fear & Greed entry filter — block entries when F&G is extreme in
+        # the opposing direction (short squeeze risk in fear, buying tops in greed)
+        if not self.fng_entry_allowed("short"):
+            dash_logger.info(
+                f"🚫 [{strat_key}] Entry Blocked: F&G extreme fear "
+                f"({self.fng_value}) — short squeeze risk, blocking new shorts.")
+            return
         if strat.is_paused:
             rem_pause = max(0.0, strat.paused_until - now)
             dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
@@ -4249,9 +4318,13 @@ class V14MultiSlotPortfolioEngine:
         if TIER_BUDGET_ENABLED and consensus_leverage <= 0:
             tier_pool = min(self.tier_target_notional(alloc_tier),
                             max(0.0, self.portfolio_notional_limit() - self.long_entry_notional()))
+            # Apply Fear & Greed conviction/size multiplier to tier pool
+            # Short-biased book: greed amplifies shorts / throttles longs; fear does
+            # the reverse. Neutral zone returns 1.0 (no change).
+            fng_mult = self._fng_multiplier(self.fng_value or 50, "short")
+            tier_pool = round(tier_pool * fng_mult, 2)
             target_notional = round(
-                tier_pool * self.stage_notional_factor(slot, stage_num), 2
-            )
+                tier_pool * self.stage_notional_factor(slot, stage_num), 2)
         if consensus_leverage > 0:
             available = max(0.0, self.portfolio_notional_limit() -
                             self.current_portfolio_notional(current_price))
