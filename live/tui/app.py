@@ -1231,18 +1231,19 @@ class Board(App):
             f"[#738794]F&G[/] {self._fear_greed_line(data)}",
             f"[#738794]LIQ[/] {self._liquidation_line(data)}",
             f"[#738794]DEPTH[/] {self._depth_line(data)}",
-            "[bold #8fd7ff]BLOCK REASONS[/]",
         ]
         reasons = list(data.get("macro_reasons") or [])
-        lines.extend(f"[#e2b34b]•[/] {_markup(reason)}" for reason in reasons) if reasons else lines.append("  [#54d18c]none[/]")
+        if reasons:
+            lines.append("[#738794]BLOCK[/] " + " · ".join(
+                _markup(reason) for reason in reasons[:2]))
         safeguards = list(data.get("safeguard_reasons") or [])
         if safeguards:
-            lines.append("[#738794]SAFEGUARD[/]")
-            lines.extend(f"[#e2b34b]•[/] {_markup(reason)}" for reason in safeguards)
+            lines.append("[#738794]SAFE[/] " + " · ".join(
+                _markup(reason) for reason in safeguards[:2]))
         invalidation = list(data.get("invalidation_reasons") or [])
         if invalidation:
-            lines.append("[#738794]INVALIDATION[/]")
-            lines.extend(f"[#ef6b6b]•[/] {_markup(reason)}" for reason in invalidation)
+            lines.append("[#738794]INVALID[/] " + " · ".join(
+                _markup(reason) for reason in invalidation[:2]))
         self._query_text("gates", Text.from_markup("\n".join(lines)))
 
     def _render_slots(self, data: dict[str, Any]) -> None:
