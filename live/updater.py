@@ -61,7 +61,7 @@ FILES: dict[str, str] = {
     'bot.py': '52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': '54e63bc8952e3b94b933ced88a9236eadadac6a6ebf41266a24a0cf92f744b85',
+    'for_improvement/slot_engine.py': '3e55142dac0ba9ab9eb5398b2e1da9df35db55db9ca60a01005ac68e3d97cb78',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/paths.py': '29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120',
     'live/pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',

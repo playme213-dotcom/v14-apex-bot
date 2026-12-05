@@ -150,7 +150,7 @@ TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0005"))   # 0.05% exit
                                                          # keyboard: press twice to confirm
 
 # Fear & Greed conviction/size throttle (offline tester & dashboard)
-FNG_ENABLED = os.getenv("FNG_ENABLED", "false").lower() == "true"
+FNG_ENABLED = os.getenv("FNG_ENABLED", "false").lower() in ("1", "true", "yes", "on")
 FNG_MAX_MULT = float(os.getenv("FNG_MAX_MULT", "1.25"))       # max size/conviction boost in aligned zone
 FNG_MIN_MULT = float(os.getenv("FNG_MIN_MULT", "0.75"))       # floor when F&G opposes direction
 FNG_GREED_THRESHOLD = int(os.getenv("FNG_GREED_THRESHOLD", "70"))
@@ -162,20 +162,20 @@ FNG_CSV_PATH = os.getenv("FNG_CSV_PATH", "sim/fear_greed_history.csv")
 # cascade means leverage is being flushed, while a short-squeeze spike means
 # crowded shorts are being forced out. Both are used only as an entry-quality
 # throttle on top of the existing strategy signal.
-LIQ_ENABLED = os.getenv("LIQ_ENABLED", "false").lower() == "true"
+LIQ_ENABLED = os.getenv("LIQ_ENABLED", "false").lower() in ("1", "true", "yes", "on")
 LIQ_LONG_DOMINANCE = float(os.getenv("LIQ_LONG_DOMINANCE", "0.80"))
 LIQ_SHORT_DOMINANCE = float(os.getenv("LIQ_SHORT_DOMINANCE", "0.90"))
 LIQ_LONG_SPIKE = float(os.getenv("LIQ_LONG_SPIKE", "3.0"))
 LIQ_SHORT_SPIKE = float(os.getenv("LIQ_SHORT_SPIKE", "1.0"))
-LIQ_BLOCK_LONGS_ON_CASCADE = os.getenv("LIQ_BLOCK_LONGS_ON_CASCADE", "false").lower() == "true"
-LIQ_BLOCK_SHORTS_ON_SQUEEZE = os.getenv("LIQ_BLOCK_SHORTS_ON_SQUEEZE", "true").lower() == "true"
+LIQ_BLOCK_LONGS_ON_CASCADE = os.getenv("LIQ_BLOCK_LONGS_ON_CASCADE", "false").lower() in ("1", "true", "yes", "on")
+LIQ_BLOCK_SHORTS_ON_SQUEEZE = os.getenv("LIQ_BLOCK_SHORTS_ON_SQUEEZE", "true").lower() in ("1", "true", "yes", "on")
 LIQ_TREND_LOOKBACK_HOURS = int(os.getenv("LIQ_TREND_LOOKBACK_HOURS", "6"))
 
 # Order-book depth guard. Gate's ``interval=1`` book aggregates liquidity at
 # whole-number price levels, which is the view this filter uses: how much
 # buyer/seller liquidity sits within +/-20% of the mid, and whether either side
 # is unusually thin. Live-only: the replay CSV has no order-book history.
-DEPTH_GUARD_ENABLED = os.getenv("DEPTH_GUARD_ENABLED", "true").lower() == "true"
+DEPTH_GUARD_ENABLED = os.getenv("DEPTH_GUARD_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_BAND_PCT = float(os.getenv("DEPTH_BAND_PCT", "0.20"))
 DEPTH_THIN_RATIO = float(os.getenv("DEPTH_THIN_RATIO", "0.35"))
 DEPTH_WALL_RATIO = float(os.getenv("DEPTH_WALL_RATIO", "2.50"))
