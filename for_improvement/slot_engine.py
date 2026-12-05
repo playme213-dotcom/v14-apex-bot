@@ -50,6 +50,7 @@ import pandas as pd
 import ccxt.pro as ccxtpro
 import ccxt
 import socket
+import urllib.request
 try:
     import termios
     import tty
@@ -62,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.54"
+ENGINE_VERSION = "v14.9.55"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -4729,6 +4730,31 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info("🟢 [MODE] Dashboard switched to DRY RUN")
         return {"status": "ok", "message": "DRY RUN mode enabled; no orders will be sent"}
 
+    def fetch_fear_greed(self) -> Dict[str, Any]:
+        """Best-effort Fear & Greed Index from the Alternative.me API.
+
+        Never blocks the dashboard: any failure returns a neutral "unknown"
+        reading so the UI keeps working.
+        """
+        try:
+            req = urllib.request.Request(
+                "https://api.alternative.me/fng/?limit=1",
+                headers={"User-Agent": "v14-fear-greed"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            data = (payload or {}).get("data", [])
+            if not data:
+                return {"value": None, "value_classification": "unknown"}
+            point = data[0]
+            return {
+                "value": int(point.get("value", 0) or 0),
+                "value_classification": str(point.get("value_classification", "unknown")),
+                "timestamp": point.get("timestamp", ""),
+            }
+        except Exception:
+            return {"value": None, "value_classification": "unknown"}
+
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.
 
@@ -4963,6 +4989,7 @@ class V14MultiSlotPortfolioEngine:
                 "notional_util_pct": (number(total_notional) / max_notional * 100.0
                                       if max_notional > 0 else 0.0),
             },
+            "fear_greed": self.fetch_fear_greed(),
             "strategies": strategies,
             "events": [str(e) for e in list(getattr(dash_events, "events", ()))[-120:]],
         }

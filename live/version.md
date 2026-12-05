@@ -1,5 +1,11 @@
 # Live Package Versions
 
+## v14.9.55 - 2026-12-05
+
+- Add Fear & Greed Index to the dashboard snapshot and TUI Gates panel.
+  Best-effort fetch from Alternative.me; never blocks or breaks the board
+  on failure. Color-coded by regime (green = fear/buy zone, red = greed/caution).
+
 ## v14.9.54 - 2026-12-05
 
 - Align Capital UPNL with Broker UPNL: both now use fee-adjusted entry/exit

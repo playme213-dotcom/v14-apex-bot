@@ -976,6 +976,28 @@ class Board(App):
         lines.extend(self._chart_lines(data))
         self._query_text("market", Text.from_markup("\n".join(lines)))
 
+    def _fear_greed_line(self, data: dict[str, Any]) -> str:
+        """Render Fear & Greed Index with a color matching the regime."""
+        fg = data.get("fear_greed") or {}
+        value = fg.get("value")
+        classification = str(fg.get("value_classification") or "unknown")
+        if value is None:
+            return "[#738794]—[/]  [#738794]" + classification + "[/]"
+        value = int(value)
+        if value >= 75:
+            color = "#ef6b6b"   # extreme greed = red (caution)
+            emoji = "🔴"
+        elif value >= 55:
+            color = "#e2b34b"   # greed = yellow
+            emoji = "🟡"
+        elif value >= 25:
+            color = "#54d18c"   # fear = green (buying opportunity)
+            emoji = "🟢"
+        else:
+            color = "#ff6b6b"   # extreme fear = red
+            emoji = "🔴"
+        return f"[{color}]{emoji} {value} {classification}[/]"
+
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
         equity = float(data.get("equity") or 0.0)
@@ -1153,6 +1175,7 @@ class Board(App):
             f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]  "
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
             f"[#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
+            f"[#738794]FEAR&GREED[/] {self._fear_greed_line(data)}",
             "",
             "[bold #8fd7ff]BLOCK REASONS[/]",
         ]
