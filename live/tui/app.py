@@ -95,8 +95,8 @@ def _cell(value: Any, width: int, align: str) -> str:
 
 # 8 rising shades of green; candle range/volume drives both height and shade.
 CHART_BLOCKS = "▁▂▃▄▅▆▇█"
-CHART_GREEN = ("#246044", "#2e7a5c", "#39aa6d", "#48cc82", "#70e6a4", "#9ef3c2", "#c8ffd4", "#eafff2")
-CHART_RED = ("#693139", "#8f3d46", "#bd4d57", "#e35d67", "#ff8790", "#ffadad", "#ffc1c1", "#ffd4d4")
+CHART_GREEN = ("#1e3b33", "#2a5247", "#386b5a", "#4b8771", "#62a38f", "#7fc0ab", "#9ed6c4", "#c0e3d6")
+CHART_RED = ("#4a2a2d", "#653a3e", "#824b4f", "#a35d61", "#c47a7e", "#e09a9e", "#efbdbd", "#f7dada")
 CHART_GRAY = "#738794"
 
 

@@ -62,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.49"
+ENGINE_VERSION = "v14.9.50"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -859,6 +859,7 @@ class V14MultiSlotPortfolioEngine:
         self.last_reconcile_time = 0.0
         self.last_confirm_action = None
         self.last_confirm_time = 0.0
+        self.broker_confirm_count = 0
 
         for strat_k, strat_obj in self.strategy_pool.items():
             if strat_k in DISABLED_STRATEGIES:
@@ -4488,19 +4489,38 @@ class V14MultiSlotPortfolioEngine:
             self._close_long_bull(self.current_price, "SHORTCUT_CLOSE_LONG_SLOT")
             return {"status": "ok", "message": "Long slot closed successfully"}
 
-        # Destructive actions require double-tap confirmation within 3.0s
+        # Destructive actions require confirmation within 3.0s.
+        # close_broker requires three presses to prevent accidental flattening.
         if action in ("close_broker", "clear_stats", "reset_stats", "clear"):
             now = time.time()
             if not force:
-                if self.last_confirm_action != action or (now - self.last_confirm_time) > CONFIRM_WINDOW_SECS:
+                if action == "close_broker":
+                    if self.last_confirm_action == action and (now - self.last_confirm_time) <= CONFIRM_WINDOW_SECS:
+                        self.broker_confirm_count += 1
+                    else:
+                        self.broker_confirm_count = 1
                     self.last_confirm_action = action
                     self.last_confirm_time = now
-                    action_desc = "CLOSE ALL BROKER POSITIONS" if action == "close_broker" else "RESET ALL BOT STATISTICS"
-                    key_hint = "[B] / [X]" if action == "close_broker" else "[R]"
-                    dash_logger.info(f"⚠️  [CONFIRMATION REQUIRED] Press {key_hint} again within {CONFIRM_WINDOW_SECS:.0f}s to confirm {action_desc}!")
-                    return {"status": "pending_confirmation", "message": f"Press {key_hint} again within {CONFIRM_WINDOW_SECS:.0f}s to confirm"}
+                    if self.broker_confirm_count < 3:
+                        remaining = 3 - self.broker_confirm_count
+                        key_hint = "[B] / [X]"
+                        dash_logger.info(
+                            f"⚠️  [CONFIRMATION REQUIRED] Press {key_hint} {remaining} more time(s) "
+                            f"within {CONFIRM_WINDOW_SECS:.0f}s to close all broker positions!")
+                        return {"status": "pending_confirmation",
+                                "message": f"Press {key_hint} {remaining} more time(s) to confirm broker close"}
+                    # Third press reached: fall through to execute
+                else:
+                    if self.last_confirm_action != action or (now - self.last_confirm_time) > CONFIRM_WINDOW_SECS:
+                        self.last_confirm_action = action
+                        self.last_confirm_time = now
+                        action_desc = "RESET ALL BOT STATISTICS"
+                        key_hint = "[R]"
+                        dash_logger.info(f"⚠️  [CONFIRMATION REQUIRED] Press {key_hint} again within {CONFIRM_WINDOW_SECS:.0f}s to confirm {action_desc}!")
+                        return {"status": "pending_confirmation", "message": f"Press {key_hint} again within {CONFIRM_WINDOW_SECS:.0f}s to confirm"}
             self.last_confirm_action = None
             self.last_confirm_time = 0.0
+            self.broker_confirm_count = 0
 
         if action == "close_slot":
             slot_no = action_data.get("slot")

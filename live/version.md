@@ -1,5 +1,12 @@
 # Live Package Versions
 
+## v14.9.50 - 2026-12-05
+
+- Soften the 1H chart color palette: muted, desaturated shades instead of hard
+  neon contrast while keeping volume/range intensity encoding.
+- Broker close shortcut now requires three presses within 3 seconds (was two)
+  to prevent accidental flattening of all slots and broker positions.
+
 ## v14.9.49 - 2026-12-05
 
 - Improve the 1H candle chart: wider two-column bars, 7 rows tall, with color

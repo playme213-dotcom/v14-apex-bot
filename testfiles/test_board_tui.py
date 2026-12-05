@@ -615,7 +615,7 @@ def test_cell_strategy_desk_is_read_only(monkeypatch) -> None:
 def test_chart_intensity_scales_with_1h_bar_range() -> None:
     rows = [[100, 101, 99.5, 100.5, 1000], [101, 110, 90, 105, 5000], [105, 106, 104.9, 105.5, 2000]]
     markup = _chart_markup(rows)
-    assert "[#2e7a5c]" in markup and "[#eafff2]" in markup
+    assert "[#2a5247]" in markup and "[#c0e3d6]" in markup
     assert "▂" in markup and "█" in markup
 
 
