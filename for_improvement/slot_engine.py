@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.62"
+ENGINE_VERSION = "v14.9.64"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -180,6 +180,25 @@ DEPTH_BAND_PCT = float(os.getenv("DEPTH_BAND_PCT", "0.20"))
 DEPTH_THIN_RATIO = float(os.getenv("DEPTH_THIN_RATIO", "0.35"))
 DEPTH_WALL_RATIO = float(os.getenv("DEPTH_WALL_RATIO", "2.50"))
 DEPTH_MIN_LEVELS = int(os.getenv("DEPTH_MIN_LEVELS", "5"))
+# TP-room model. The visible book is used as a range map: a wall between entry
+# and the strategy's target means price has to absorb that liquidity before the
+# TP can fill. ``clear_pct`` is the distance to the nearest wall divided by the
+# TP distance. Below the block floor the trade is rejected; between the block
+# and full floors it is downsized proportionally.
+DEPTH_TP_ROOM_ENABLED = os.getenv("DEPTH_TP_ROOM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+DEPTH_TP_MIN_CLEAR_PCT = float(os.getenv("DEPTH_TP_MIN_CLEAR_PCT", "0.35"))
+DEPTH_TP_FULL_CLEAR_PCT = float(os.getenv("DEPTH_TP_FULL_CLEAR_PCT", "0.70"))
+DEPTH_TP_MIN_SCALE = float(os.getenv("DEPTH_TP_MIN_SCALE", "0.25"))
+DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "250000"))
+# Liquidity-vacuum guard. Whole-number levels with no order or only a 2-digit
+# size are effectively empty: a whale can sweep them and print a violent
+# candle. Count consecutive hollow levels from the touch and block/scale.
+DEPTH_VACUUM_ENABLED = os.getenv("DEPTH_VACUUM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+DEPTH_VACUUM_BAND_PCT = float(os.getenv("DEPTH_VACUUM_BAND_PCT", "0.02"))
+DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "100"))
+DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
+DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
+DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
 
 # ----------------------------------------------------------------------
 # for_improvement experiment knobs (safe defaults match the original)
@@ -836,6 +855,11 @@ class V14MultiSlotPortfolioEngine:
         self.depth_imbalance = 0.0
         self.depth_bid_wall = 0.0
         self.depth_ask_wall = 0.0
+        self.depth_bid_levels_map: Dict[int, float] = {}
+        self.depth_ask_levels_map: Dict[int, float] = {}
+        self.depth_bid_vacuum_levels = 0
+        self.depth_ask_vacuum_levels = 0
+        self.depth_vacuum_side = ""
         self.depth_thin_side = ""
         self.depth_last_update = 0.0
         self.depth_last_fetch = 0.0
@@ -1401,6 +1425,37 @@ class V14MultiSlotPortfolioEngine:
         self.depth_ask_levels = len(ask_rows)
         self.depth_bid_wall = max((p * s for p, s in bid_rows.items()), default=0.0)
         self.depth_ask_wall = max((p * s for p, s in ask_rows.items()), default=0.0)
+        self.depth_bid_levels_map = dict(bid_rows)
+        self.depth_ask_levels_map = dict(ask_rows)
+        def vacuum_count(rows: Dict[int, float], start: int, step: int,
+                         limit: int) -> int:
+            """Consecutive hollow integer levels from the touch inward."""
+            count = 0
+            level = start + step
+            for _ in range(limit):
+                # The scan must be able to reach the configured block depth;
+                # a 2% band on a $57 book would stop before a third $1 level.
+                band = max(DEPTH_VACUUM_BAND_PCT,
+                           (limit + 1) / max(mid, 1e-9))
+                if abs(level - mid) / mid > band:
+                    break
+                if rows.get(level, 0.0) < DEPTH_VACUUM_MIN_SIZE:
+                    count += 1
+                    level += step
+                else:
+                    break
+            return count
+
+        self.depth_bid_vacuum_levels = vacuum_count(
+            bid_rows, int(round(mid)), -1, DEPTH_VACUUM_BLOCK_LEVELS)
+        self.depth_ask_vacuum_levels = vacuum_count(
+            ask_rows, int(round(mid)), 1, DEPTH_VACUUM_BLOCK_LEVELS)
+        vacuum = []
+        if self.depth_bid_vacuum_levels >= DEPTH_VACUUM_SCALE_LEVELS:
+            vacuum.append("bids")
+        if self.depth_ask_vacuum_levels >= DEPTH_VACUUM_SCALE_LEVELS:
+            vacuum.append("asks")
+        self.depth_vacuum_side = ",".join(vacuum)
         total = self.depth_bid_usd + self.depth_ask_usd
         self.depth_imbalance = ((self.depth_bid_usd - self.depth_ask_usd) / total
                                 if total > 0 else 0.0)
@@ -1431,6 +1486,13 @@ class V14MultiSlotPortfolioEngine:
         if self.depth_bid_usd <= 0 or self.depth_ask_usd <= 0:
             return {"ok": True, "reason": "incomplete book"}
         if direction == "long":
+            if (DEPTH_VACUUM_ENABLED
+                    and self.depth_bid_vacuum_levels >= DEPTH_VACUUM_BLOCK_LEVELS):
+                return {
+                    "ok": False,
+                    "reason": (f"bid liquidity vacuum "
+                               f"({self.depth_bid_vacuum_levels} hollow levels)"),
+                }
             if "bids" in self.depth_thin_side:
                 return {"ok": False, "reason": "thin bid depth (buyers absent)"}
             if (self.depth_ask_wall > 0 and self.depth_bid_wall > 0
@@ -1438,6 +1500,13 @@ class V14MultiSlotPortfolioEngine:
                 return {"ok": False, "reason": "ask wall overhead"}
             return {"ok": True, "reason": "bid depth supports long"}
         if direction == "short":
+            if (DEPTH_VACUUM_ENABLED
+                    and self.depth_ask_vacuum_levels >= DEPTH_VACUUM_BLOCK_LEVELS):
+                return {
+                    "ok": False,
+                    "reason": (f"ask liquidity vacuum "
+                               f"({self.depth_ask_vacuum_levels} hollow levels)"),
+                }
             if "asks" in self.depth_thin_side:
                 return {"ok": False, "reason": "thin ask depth (sellers absent)"}
             if (self.depth_bid_wall > 0 and self.depth_ask_wall > 0
@@ -1445,6 +1514,96 @@ class V14MultiSlotPortfolioEngine:
                 return {"ok": False, "reason": "bid wall below"}
             return {"ok": True, "reason": "ask depth supports short"}
         return {"ok": True, "reason": "unknown direction"}
+
+    def depth_tp_room(self, direction: str, entry: float, tp_price: float,
+                      notional: float = 0.0) -> Dict[str, Any]:
+        """Measure the visible liquidity range between entry and the TP.
+
+        For a short, the relevant book is the bids below entry (the buyers a
+        short must sell into). For a long it is the asks above entry. The
+        nearest level whose notional is at least ``DEPTH_TP_WALL_MIN_USD`` is
+        treated as the first wall; ``clear_pct`` is its distance from entry
+        divided by the TP distance. When the book has no qualifying wall the
+        full TP distance is clear.
+        """
+        if (not DEPTH_GUARD_ENABLED or not DEPTH_TP_ROOM_ENABLED
+                or self.depth_last_update <= 0):
+            return {"ok": True, "reason": "disabled/no data", "clear_pct": 1.0,
+                    "scale": 1.0, "wall_price": 0.0, "wall_usd": 0.0,
+                    "tp_distance": 0.0, "clear_distance": 0.0}
+        entry = float(entry or 0.0)
+        tp_price = float(tp_price or 0.0)
+        if entry <= 0 or tp_price <= 0:
+            return {"ok": True, "reason": "no tp geometry", "clear_pct": 1.0,
+                    "scale": 1.0, "wall_price": 0.0, "wall_usd": 0.0,
+                    "tp_distance": 0.0, "clear_distance": 0.0}
+        tp_distance = abs(tp_price - entry)
+        if tp_distance <= 0:
+            return {"ok": True, "reason": "no tp distance", "clear_pct": 1.0,
+                    "scale": 1.0, "wall_price": 0.0, "wall_usd": 0.0,
+                    "tp_distance": 0.0, "clear_distance": 0.0}
+        if direction == "short":
+            levels = self.depth_bid_levels_map
+            candidates = [(p, s * p) for p, s in levels.items()
+                          if 0 < p < entry and p >= tp_price]
+        else:
+            levels = self.depth_ask_levels_map
+            candidates = [(p, s * p) for p, s in levels.items()
+                          if p > entry and p <= tp_price]
+        wall_price = 0.0
+        wall_usd = 0.0
+        for price, usd in sorted(candidates,
+                                 key=lambda item: abs(item[0] - entry)):
+            if usd >= DEPTH_TP_WALL_MIN_USD:
+                wall_price = price
+                wall_usd = usd
+                break
+        clear_distance = (abs(wall_price - entry) if wall_price > 0
+                          else tp_distance)
+        clear_pct = min(1.0, clear_distance / tp_distance)
+        if clear_pct < DEPTH_TP_MIN_CLEAR_PCT:
+            return {
+                "ok": False,
+                "reason": (f"TP room {clear_pct*100:.0f}% < "
+                           f"{DEPTH_TP_MIN_CLEAR_PCT*100:.0f}% "
+                           f"(wall ${wall_usd/1e6:.1f}M at ${wall_price:.2f})"),
+                "clear_pct": clear_pct, "scale": 0.0,
+                "wall_price": wall_price, "wall_usd": wall_usd,
+                "tp_distance": tp_distance, "clear_distance": clear_distance,
+            }
+        if clear_pct >= DEPTH_TP_FULL_CLEAR_PCT:
+            scale = 1.0
+        else:
+            span = max(DEPTH_TP_FULL_CLEAR_PCT - DEPTH_TP_MIN_CLEAR_PCT, 1e-9)
+            fraction = (clear_pct - DEPTH_TP_MIN_CLEAR_PCT) / span
+            scale = DEPTH_TP_MIN_SCALE + fraction * (1.0 - DEPTH_TP_MIN_SCALE)
+        scale = max(DEPTH_TP_MIN_SCALE, min(1.0, scale))
+        return {
+            "ok": True,
+            "reason": (f"TP room {clear_pct*100:.0f}%"
+                       + (f" (wall ${wall_usd/1e6:.1f}M at ${wall_price:.2f})"
+                          if wall_price > 0 else " (clear)")),
+            "clear_pct": clear_pct, "scale": scale,
+            "wall_price": wall_price, "wall_usd": wall_usd,
+            "tp_distance": tp_distance, "clear_distance": clear_distance,
+        }
+
+    def depth_vacuum_scale(self, direction: str) -> float:
+        """Scale size when the touch has a shallow liquidity vacuum.
+
+        A full block is handled by ``depth_entry_guard``. This method only
+        returns the partial multiplier for 2+ hollow levels so a mildly thin
+        book trims risk instead of rejecting the trade outright.
+        """
+        if not DEPTH_VACUUM_ENABLED or not DEPTH_GUARD_ENABLED:
+            return 1.0
+        levels = (self.depth_bid_vacuum_levels if direction == "long"
+                  else self.depth_ask_vacuum_levels)
+        if levels >= DEPTH_VACUUM_BLOCK_LEVELS:
+            return 0.0
+        if levels >= DEPTH_VACUUM_SCALE_LEVELS:
+            return max(0.0, min(1.0, DEPTH_VACUUM_SCALE))
+        return 1.0
 
     def fng_entry_allowed(self, direction: str) -> bool:
         """Fear & Greed entry filter.
@@ -4232,6 +4391,23 @@ class V14MultiSlotPortfolioEngine:
         long_leverage = 2.0 if long_lev >= 1.5 else 1.0
         long_notional = max(self.account_equity
                             * max(LONG_BULL_BUDGET_PCT, 0.0) * long_lev, 0.0)
+        planned_tp1 = self._long_bull_tp1_price(price)
+        tp_room = self.depth_tp_room("long", price, planned_tp1,
+                                     notional=long_notional)
+        if not tp_room["ok"]:
+            self.depth_blocked_longs += 1
+            dash_logger.info(
+                f"🛡️ [TP ROOM] Long entry blocked: {tp_room['reason']}.")
+            return
+        tp_room_scale = (float(tp_room.get("scale", 1.0))
+                         * self.depth_vacuum_scale("long"))
+        if tp_room_scale < 1.0:
+            original_notional = long_notional
+            long_notional = round(long_notional * tp_room_scale, 2)
+            dash_logger.info(
+                f"🛡️ [TP ROOM] Long downsized ${original_notional:,.2f} -> "
+                f"${long_notional:,.2f} ({tp_room['reason']})."
+            )
         qty = max(0.1, round(long_notional / (price + 1e-9), 1))
         required_margin = (qty * price) / LEVERAGE_BASIS
         if not self.dry_run and self.free_margin < required_margin + 1.0:
@@ -4676,6 +4852,21 @@ class V14MultiSlotPortfolioEngine:
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
 
+        # TP-room gate: the visible book must have enough clear liquidity
+        # between entry and the strategy target. The strategy TP1 is known
+        # before sizing, so a wall can block the trade or trim it here rather
+        # than after an order has already been placed.
+        planned_tp1 = round(current_price - (float(slot.tp1_r) * safe_sl_dist), 2)
+        tp_room = self.depth_tp_room("short", current_price, planned_tp1,
+                                     notional=0.0)
+        if not tp_room["ok"]:
+            self.depth_blocked_shorts += 1
+            dash_logger.info(
+                f"🛡️ [{strat_key}] Entry Blocked: {tp_room['reason']}.")
+            return
+        tp_room_scale = (float(tp_room.get("scale", 1.0))
+                         * self.depth_vacuum_scale("short"))
+
         # 3. Stop Clustering Check (Domino Stop Prevention)
         cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
         clustered_slots = [s for s in self.slots.values() if s.occupied and abs(s.sl_price - sl_price) <= cluster_band]
@@ -4760,6 +4951,14 @@ class V14MultiSlotPortfolioEngine:
                             self.current_portfolio_notional(current_price))
             target_notional = min(self.consensus_notional_budget(consensus_leverage),
                                   available)
+        if tp_room_scale < 1.0:
+            original_notional = target_notional
+            target_notional = round(target_notional * tp_room_scale, 2)
+            dash_logger.info(
+                f"🛡️ [TP ROOM: {strat_key}] Downsizing "
+                f"${original_notional:,.2f} -> ${target_notional:,.2f} "
+                f"({tp_room['reason']})."
+            )
         target_qty = max(0.1, round(target_notional / (current_price + 1e-9), 1))
 
         if target_qty <= 0:
@@ -5615,11 +5814,20 @@ class V14MultiSlotPortfolioEngine:
                 "bid_wall": number(getattr(self, "depth_bid_wall", 0.0)),
                 "ask_wall": number(getattr(self, "depth_ask_wall", 0.0)),
                 "thin_side": str(getattr(self, "depth_thin_side", "")),
+                "vacuum_side": str(getattr(self, "depth_vacuum_side", "")),
+                "bid_vacuum_levels": int(getattr(self, "depth_bid_vacuum_levels", 0)),
+                "ask_vacuum_levels": int(getattr(self, "depth_ask_vacuum_levels", 0)),
                 "updated": number(getattr(self, "depth_last_update", 0.0)),
                 "blocked_longs": int(getattr(self, "depth_blocked_longs", 0)),
                 "blocked_shorts": int(getattr(self, "depth_blocked_shorts", 0)),
                 "long_guard": self.depth_entry_guard("long"),
                 "short_guard": self.depth_entry_guard("short"),
+                "tp_room": {
+                    "enabled": bool(DEPTH_TP_ROOM_ENABLED),
+                    "min_clear_pct": DEPTH_TP_MIN_CLEAR_PCT,
+                    "full_clear_pct": DEPTH_TP_FULL_CLEAR_PCT,
+                    "min_scale": DEPTH_TP_MIN_SCALE,
+                },
             },
             "strategies": strategies,
             "events": [str(e) for e in list(getattr(dash_events, "events", ()))[-120:]],

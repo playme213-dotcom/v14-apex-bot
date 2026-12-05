@@ -1027,7 +1027,10 @@ class Board(App):
         ask = float(depth.get("ask_usd") or 0.0)
         imbalance = float(depth.get("imbalance") or 0.0) * 100.0
         thin = str(depth.get("thin_side") or "")
-        if thin:
+        vacuum = str(depth.get("vacuum_side") or "")
+        if vacuum:
+            state, color = f"VACUUM {vacuum.upper()}", "#ef6b6b"
+        elif thin:
             state, color = f"THIN {thin.upper()}", "#ef6b6b"
         else:
             state, color = "DEPTH OK", "#54d18c"
@@ -1036,6 +1039,16 @@ class Board(App):
                 f"[#ef6b6b]A ${ask/1e6:.1f}M[/] "
                 f"[{col}]{imbalance:+.0f}%[/] "
                 f"[{color}]{state}[/]")
+
+    def _tp_room_line(self, data: dict[str, Any]) -> str:
+        """Show whether the visible book has room for the nearest target."""
+        depth = data.get("depth") or {}
+        room = depth.get("tp_room") or {}
+        if not room.get("enabled"):
+            return "[#738794]off[/]"
+        return (f"[#738794]BLOCK <{float(room.get('min_clear_pct', 0))*100:.0f}%[/] "
+                f"[#738794]FULL >{float(room.get('full_clear_pct', 0))*100:.0f}%[/] "
+                f"[#738794]MIN {float(room.get('min_scale', 0))*100:.0f}%[/]")
 
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
@@ -1226,6 +1239,7 @@ class Board(App):
         lines = [
             f"[#738794]LIQ[/] {self._liquidation_line(data)}",
             f"[#738794]DEPTH[/] {self._depth_line(data)}",
+            f"[#738794]TP ROOM[/] {self._tp_room_line(data)}",
             f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]  "
             f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
             f"[#738794]FUNNEL[/] {score}/4 {steps}",

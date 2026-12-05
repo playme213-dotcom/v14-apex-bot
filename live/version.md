@@ -1,3 +1,29 @@
+## v14.9.64 - 2026-12-06
+
+- Add liquidity-vacuum guard on whole-number order-book levels. Consecutive
+  hollow levels near the touch (missing order or size under 100 contracts)
+  are counted: 3+ levels block the entry, 2 levels halve the size. This targets
+  the "whale sweeps an empty book and prints a violent candle" case.
+- Live Gate check: 0 hollow levels on both sides, so normal SOL depth is not
+  over-blocked.
+- Depth panel reports VACUUM when the touch is hollow, alongside the existing
+  THIN/DEPTH OK state.
+- Configurable via `DEPTH_VACUUM_*` env vars.
+
+
+## v14.9.63 - 2026-12-06
+
+- Extend the order-book depth guard with a TP-room model. For each entry the
+  engine finds the nearest wall between entry and the strategy TP, then:
+  blocks when clear room is below 35% of the TP distance, scales the position
+  down between 35% and 70%, and runs full size above 70%.
+- Applies to both the short book and the long overlay, before margin/notional
+  caps. A block never reaches sizing or order placement.
+- Gates panel shows the TP-room thresholds (`BLOCK <35% FULL >70% MIN 25%`).
+- Live book check: 83% room both sides with $1.00 nearest wall, full size.
+- Configurable via `DEPTH_TP_*` env vars.
+
+
 ## v14.9.62 - 2026-12-06
 
 - Add whole-number order-book depth guard (Gate `interval=1`): sums visible

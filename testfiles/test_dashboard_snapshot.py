@@ -391,6 +391,7 @@ def test_depth_guard_blocks_wall_against_direction(monkeypatch, tmp_path) -> Non
     monkeypatch.setattr(live_engine.ENGINE, "DEPTH_MIN_LEVELS", 2)
     monkeypatch.setattr(live_engine.ENGINE, "DEPTH_WALL_RATIO", 2.5)
     monkeypatch.setattr(live_engine.ENGINE, "DEPTH_THIN_RATIO", 0.01)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_ENABLED", False)
     # Balanced level counts and notional so only the wall ratio trips.
     bids = [(99.0, 4.0), (98.0, 4.0), (97.0, 4.0)]
     asks = [(101.0, 50.0), (102.0, 4.0), (103.0, 4.0)]
@@ -411,3 +412,91 @@ def test_depth_snapshot_reports_band_totals(monkeypatch, tmp_path) -> None:
     assert depth["enabled"] is True
     assert depth["bid_usd"] > 0 and depth["ask_usd"] > 0
     assert depth["bid_levels"] == 3 and depth["ask_levels"] == 3
+
+
+def test_depth_tp_room_blocks_when_wall_is_too_close(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_ROOM_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_WALL_MIN_USD", 100_000)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_MIN_CLEAR_PCT", 0.35)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_FULL_CLEAR_PCT", 0.70)
+    # Short from 100 toward 90; a large bid wall at 99 leaves only 10% room.
+    engine.update_order_book_depth(
+        [(99.0, 5000.0), (98.0, 1.0), (95.0, 1.0)],
+        [(101.0, 1.0), (102.0, 1.0)])
+    room = engine.depth_tp_room("short", 100.0, 90.0)
+    assert room["ok"] is False
+    assert room["clear_pct"] < 0.35
+
+
+def test_depth_tp_room_scales_when_partially_clear(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_ROOM_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_WALL_MIN_USD", 100_000)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_MIN_CLEAR_PCT", 0.35)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_FULL_CLEAR_PCT", 0.70)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_MIN_SCALE", 0.25)
+    # Short from 100 toward 90; wall at 95 leaves 50% room.
+    engine.update_order_book_depth(
+        [(99.0, 1.0), (95.0, 5000.0), (94.0, 1.0)],
+        [(101.0, 1.0), (102.0, 1.0)])
+    room = engine.depth_tp_room("short", 100.0, 90.0)
+    assert room["ok"] is True
+    assert 0.25 < room["scale"] < 1.0
+
+
+def test_depth_tp_room_passes_when_clear(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_ROOM_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_WALL_MIN_USD", 100_000)
+    engine.update_order_book_depth(
+        [(99.0, 1.0), (98.0, 1.0), (97.0, 1.0)],
+        [(101.0, 1.0), (102.0, 1.0)])
+    room = engine.depth_tp_room("short", 100.0, 90.0)
+    assert room["ok"] is True
+    assert room["scale"] == 1.0
+    assert room["clear_pct"] == 1.0
+
+
+def test_depth_vacuum_blocks_three_hollow_levels(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_MIN_SIZE", 100.0)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_BLOCK_LEVELS", 3)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_SCALE_LEVELS", 2)
+    engine.update_order_book_depth(
+        [(99.0, 5.0), (98.0, 0.0), (97.0, 2.0), (96.0, 3.0)],
+        [(101.0, 1.0), (102.0, 1.0)])
+    assert engine.depth_bid_vacuum_levels >= 3
+    guard = engine.depth_entry_guard("long")
+    assert guard["ok"] is False
+    assert "vacuum" in guard["reason"]
+
+
+def test_depth_vacuum_halves_size_at_two_levels(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_MIN_SIZE", 100.0)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_BLOCK_LEVELS", 3)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_SCALE_LEVELS", 2)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_SCALE", 0.50)
+    engine.update_order_book_depth(
+        [(99.0, 5.0), (98.0, 2.0), (97.0, 500.0)],
+        [(101.0, 1.0), (102.0, 1.0)])
+    assert engine.depth_bid_vacuum_levels == 2
+    assert engine.depth_vacuum_scale("long") == 0.5
