@@ -152,6 +152,7 @@ STRATEGY_COLUMNS = (
 # available through the wider layout and the Events tab.
 COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
 MAX_STRATEGY_DESK_ROWS = 15
+STRATEGY_DESK_CHROME = 3  # panel border/title + DataTable header
 COMPACT_STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 18, "left"), ("TF", 4, "center"),
     ("WR", 7, "right"), ("R", 10, "center"), ("PROX", 9, "right"),
@@ -581,10 +582,12 @@ class Board(App):
             panel.styles.height = "1fr"
             panel.styles.max_height = None
             return
-        # Panel chrome (border + border-title) is two rows, while DataTable's
-        # one-row header is inside the table. 17 keeps 15 strategy rows.
-        panel.styles.height = 2 + MAX_STRATEGY_DESK_ROWS
-        panel.styles.max_height = 2 + MAX_STRATEGY_DESK_ROWS
+        # Keep 15 data rows visible when the terminal has room. On short
+        # screens leave six rows for the details panel and its footer.
+        available = max(4, self.size.height - 6 - 9)
+        height = min(STRATEGY_DESK_CHROME + MAX_STRATEGY_DESK_ROWS, available)
+        panel.styles.height = height
+        panel.styles.max_height = height
 
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart", "events"):

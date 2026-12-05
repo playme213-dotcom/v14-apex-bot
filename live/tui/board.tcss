@@ -183,7 +183,7 @@ Screen.compact #overview-cols {
 Screen.compact #strategies-compact {
     height: 1fr;
     min-height: 4;
-    max-height: 17;
+    max-height: 18;
 }
 Screen.compact #details {
     height: 12;

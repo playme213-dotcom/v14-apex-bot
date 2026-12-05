@@ -127,7 +127,9 @@ def test_strategy_desk_caps_at_fifteen_rows_and_keeps_menu_reachable() -> None:
             table = app.query_one("#strategy-table-compact",
                                   textual.widgets.DataTable)
             assert table.row_count == 30  # all remain scrollable
-            assert table.size.height == 15
+            visible_rows = table.size.height - 1  # DataTable header
+            assert visible_rows >= 15
+            assert table.row_count - visible_rows == table.max_scroll_y
             assert table.max_scroll_y > 0
             details = app.query_one("#details")
             assert details.size.height > 0

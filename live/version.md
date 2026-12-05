@@ -1,5 +1,13 @@
 # Live Package Versions
 
+## v14.9.41 - 2026-12-05
+
+- Show 15 Strategy Desk data rows on full-size terminals while shrinking the
+  desk responsively on short terminals so the SLOTS/GATES/EVENTS tabs and
+  bottom controls stay reachable.
+- Keep all eight slot-ledger rows, including the long slot, visible without
+  scrolling.
+
 ## v14.9.40 - 2026-12-05
 
 - Render the consolidated 1H chart as wide multi-row candle bars, giving the
