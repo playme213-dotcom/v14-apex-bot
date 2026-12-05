@@ -1225,13 +1225,12 @@ class Board(App):
         gate = "#54d18c" if data.get("entry_gate_ok") else "#ef6b6b"
         lines = [
             f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]  "
-            f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]  "
+            f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
-            f"[#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
-            f"[#738794]FEAR&GREED[/] {self._fear_greed_line(data)}",
-            f"[#738794]LIQUIDATION[/] {self._liquidation_line(data)}",
-            f"[#738794]BOOK DEPTH[/] {self._depth_line(data)}",
-            "",
+            f"[#738794]GATE[/] [#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
+            f"[#738794]F&G[/] {self._fear_greed_line(data)}",
+            f"[#738794]LIQ[/] {self._liquidation_line(data)}",
+            f"[#738794]DEPTH[/] {self._depth_line(data)}",
             "[bold #8fd7ff]BLOCK REASONS[/]",
         ]
         reasons = list(data.get("macro_reasons") or [])
