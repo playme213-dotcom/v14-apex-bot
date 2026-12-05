@@ -42,6 +42,7 @@ import asyncio
 import logging
 import re
 from collections import deque
+from pathlib import Path
 from typing import Dict, Any, Iterable, List, Optional
 from dataclasses import dataclass, field
 import numpy as np
@@ -61,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.44"
+ENGINE_VERSION = "v14.9.46"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -2328,19 +2329,22 @@ class V14MultiSlotPortfolioEngine:
         # PnL% is measured against the starting deployed margin, not live
         # equity. On small accounts the whole slot book is levered margin, so
         # dividing by idle cash would overstate the return.
+        rpnl = (self.account_equity - self.start_equity
+                if self.start_equity_set and self.start_equity > 0 else
+                self.total_realized_pnl)
         if self.start_margin_set and self.start_margin > 0:
-            realized_pct = self.total_realized_pnl / self.start_margin * 100.0
+            realized_pct = rpnl / self.start_margin * 100.0
             pnl_pct_str = f" ({realized_col}{realized_pct:+.2f}%{C_RESET} of start margin)"
             start_cap_str = f" | Start: ${self.start_equity:,.2f} | Margin: ${self.start_margin:,.2f}"
         elif self.start_equity_set and self.start_equity > 0:
-            realized_pct = self.total_realized_pnl / self.start_equity * 100.0
+            realized_pct = rpnl / self.start_equity * 100.0
             pnl_pct_str = f" ({realized_col}{realized_pct:+.2f}%{C_RESET} of start capital)"
             start_cap_str = f" | Start: ${self.start_equity:,.2f}"
         else:
             pnl_pct_str = ""
             start_cap_str = ""
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | Realized PnL: {realized_col}${self.total_realized_pnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
+            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | RPNL: {realized_col}${rpnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
             f"UPnL: {upnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
         )
         dash_logger.info(
@@ -4624,7 +4628,12 @@ class V14MultiSlotPortfolioEngine:
 
     async def set_run_mode(self, mode: str, api_key: str = "",
                            api_secret: str = "") -> dict:
-        """Switch DRY/LIVE only while flat, verifying live credentials first."""
+        """Switch DRY/LIVE, flattening paper positions before going live.
+
+        A DRY->LIVE switch cannot leak simulated slots into production, so any
+        dry-run exposure is closed automatically. LIVE->DRY still refuses to
+        switch while real positions are open; those must be closed explicitly.
+        """
         if mode in ("dry", "dry_run", "paper", "paper_trading"):
             target_live = False
         elif mode in ("live", "production", "real"):
@@ -4634,9 +4643,18 @@ class V14MultiSlotPortfolioEngine:
         if target_live == (not self.dry_run):
             return {"status": "noop",
                     "message": f"Already in {'LIVE' if target_live else 'DRY RUN'} mode"}
-        if self._has_open_exposure():
+        was_dry_run = bool(self.dry_run)
+        if self._has_open_exposure() and not (was_dry_run and target_live):
             return {"status": "error",
                     "message": "Close every slot and the long position before switching mode"}
+
+        if was_dry_run and target_live and self._has_open_exposure():
+            await self.close_all_broker_positions(reason="DRY_TO_LIVE_FLATTEN")
+            if self._has_open_exposure():
+                return {"status": "error",
+                        "message": "Could not close every dry-run position before switching to LIVE"}
+            dash_logger.info(
+                "🟢 [MODE] Closed dry-run positions before switching to LIVE")
 
         if target_live:
             key = api_key or os.getenv("GATE_API_KEY", "") or getattr(
@@ -4748,6 +4766,20 @@ class V14MultiSlotPortfolioEngine:
                 row["age_min"] = max(0.0, (now - row["entry_time"]) / 60.0)
             slots.append(row)
 
+        start_equity = number(getattr(self, "start_equity", 0.0))
+        start_equity_set = bool(getattr(self, "start_equity_set", False))
+        start_margin = number(getattr(self, "start_margin", 0.0))
+        start_margin_set = bool(getattr(self, "start_margin_set", False))
+        rpnl = (equity - start_equity
+                if start_equity_set and start_equity > 0 else
+                number(getattr(self, "total_realized_pnl", 0.0)))
+        if start_margin_set and start_margin > 0:
+            rpnl_pct = rpnl / start_margin * 100.0
+        elif start_equity_set and start_equity > 0:
+            rpnl_pct = rpnl / start_equity * 100.0
+        else:
+            rpnl_pct = 0.0
+
         strategies = []
         for key, strat in self.strategy_pool.items():
             annual_trades = getattr(strat, "annual_trades", None)
@@ -4800,10 +4832,12 @@ class V14MultiSlotPortfolioEngine:
             "market": str(self.market), "dry_run": bool(self.dry_run),
             "build_date": str(getattr(self, "file_date_str", "")),
             "price": price, "equity": equity,
-            "start_equity": number(getattr(self, "start_equity", 0.0)),
-            "start_equity_set": bool(getattr(self, "start_equity_set", False)),
-            "start_margin": number(getattr(self, "start_margin", 0.0)),
-            "start_margin_set": bool(getattr(self, "start_margin_set", False)),
+            "start_equity": start_equity,
+            "start_equity_set": start_equity_set,
+            "start_margin": start_margin,
+            "start_margin_set": start_margin_set,
+            "rpnl": number(rpnl),
+            "rpnl_pct": number(rpnl_pct),
             "free_margin": number(getattr(self, "free_margin", 0.0)),
             "vwap": number(getattr(self, "rolling_vwap_24h", 0.0)),
             "atr_1h": number(getattr(self, "macro_atr_1h", 0.0)),

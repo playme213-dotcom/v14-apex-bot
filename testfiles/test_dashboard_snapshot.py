@@ -161,16 +161,40 @@ def test_close_long_is_confirmed_and_not_misrouted_as_short_slot(
     assert closed and closed[0][1] == "SHORTCUT_CLOSE_LONG_SLOT"
 
 
-def test_mode_switch_refuses_open_exposure(monkeypatch, tmp_path) -> None:
+def test_dry_to_live_closes_paper_positions_then_switches(
+        monkeypatch, tmp_path) -> None:
     import asyncio
 
     engine, _ = _live_engine(monkeypatch, tmp_path)
     engine.dry_run = True
     engine.slots[1].occupied = True
+    engine.slots[1].active_strat_key = "CVD_ACCEL_SNIPER"
+    engine.slots[1].entry_price = 123.0
+    engine.slots[1].size = 1.0
+    engine.current_price = 124.0
+    engine.exchange.apiKey = "key"
+    engine.exchange.secret = "secret"
+    engine._validate_live_credentials = lambda key, secret: asyncio.sleep(
+        0, result=(True, "ok"))
+    engine.exchange.set_leverage = lambda *args, **kwargs: asyncio.sleep(0)
+    engine.update_account_balance = lambda: asyncio.sleep(0)
     result = asyncio.run(engine.set_run_mode("live"))
+    assert result["status"] == "ok"
+    assert not engine.dry_run
+    assert not any(slot.occupied for slot in engine.slots.values())
+    assert not engine.long_bull_active
+
+
+def test_live_to_dry_still_refuses_open_exposure(monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.dry_run = False
+    engine.slots[1].occupied = True
+    result = asyncio.run(engine.set_run_mode("dry"))
     assert result["status"] == "error"
     assert "close every slot" in result["message"].lower()
-    assert engine.dry_run
+    assert not engine.dry_run
 
 
 def test_live_switch_requests_credentials_when_missing(monkeypatch, tmp_path) -> None:
@@ -235,6 +259,20 @@ def test_start_margin_is_the_configured_slot_book(monkeypatch, tmp_path) -> None
     expected = sum(slot.budget_pct for slot in engine.slots.values()) * 223.56
     assert expected == pytest.approx(1.2 * 223.56)
     assert engine.configured_start_margin() == pytest.approx(expected)
+
+
+def test_snapshot_rpnl_uses_first_account_read_as_baseline(
+        monkeypatch, tmp_path) -> None:
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    engine.account_equity = 10_000.0
+    engine.start_equity = 9_000.0
+    engine.start_equity_set = True
+    engine.start_margin = 4_000.0
+    engine.start_margin_set = True
+    engine.total_realized_pnl = 777.0
+    snapshot = engine.dashboard_snapshot()
+    assert snapshot["rpnl"] == pytest.approx(1_000.0)
+    assert snapshot["rpnl_pct"] == pytest.approx(25.0)
 
 
 def test_realized_pct_baseline_is_persisted_start_margin(

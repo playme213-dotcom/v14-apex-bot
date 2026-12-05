@@ -66,7 +66,7 @@ Header {
 }
 #overview-status-text { border-right: none; }
 #details {
-    height: 5;
+    height: 1fr;
     width: 1fr;
 }
 #details TabPane {
@@ -177,10 +177,21 @@ Screen.compact #strategies-compact {
     min-height: 9;
     max-height: 18;
 }
+Screen.compact #cell-mid {
+    height: 11;
+    min-height: 11;
+    max-height: 11;
+    width: 1fr;
+}
+Screen.compact #chart-compact { width: 1fr; }
+Screen.compact #cell-lower {
+    height: 1fr;
+    min-height: 12;
+    width: 1fr;
+}
 Screen.compact #details {
     height: 1fr;
-    min-height: 6;
-    max-height: 12;
+    min-height: 8;
 }
 Screen.compact #details ContentTabs {
     height: 1;
@@ -194,6 +205,7 @@ Screen.compact #slots-compact {
     height: 11;
     min-height: 11;
     max-height: 11;
+    width: 1fr;
 }
 
 Screen.view-grid #top { height: 5; min-height: 5; max-height: 5; }
@@ -205,11 +217,22 @@ Screen.view-grid #chart {
     min-height: 10;
     max-height: 10;
 }
-Screen.view-grid #ledger { height: 10; min-height: 10; max-height: 10; }
+Screen.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
+Screen.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
+Screen.view-grid #strategies {
+    height: 18;
+    min-height: 18;
+    max-height: 18;
+}
 Screen.view-grid #events { height: 4; min-height: 3; }
 Screen.view-grid .panel { padding: 0; }
+Screen.short.view-grid #top { height: 4; min-height: 4; max-height: 4; }
+Screen.short.view-grid #mid { height: 6; min-height: 6; max-height: 6; }
+Screen.short.view-grid #ledger { height: 6; min-height: 6; max-height: 6; }
+Screen.short.view-grid #slots { height: 6; min-height: 6; max-height: 6; }
+Screen.short.view-grid #strategies { height: 1fr; min-height: 8; max-height: 16; }
+Screen.short.view-grid #events { display: none; }
 Screen.compact.view-grid #top { height: 4; min-height: 4; max-height: 4; }
 Screen.compact.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
-Screen.compact.view-grid #ledger { height: 9; min-height: 9; max-height: 9; }
-Screen.compact.view-grid #strategies { min-height: 6; }
+Screen.compact.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.compact.view-grid #events { height: 3; min-height: 0; }

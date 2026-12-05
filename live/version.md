@@ -1,5 +1,24 @@
 # Live Package Versions
 
+## v14.9.46 - 2026-12-05
+
+- Make Cell a read-only summary of the consolidated dashboard: overview,
+  1H mini-chart, eight-slot ledger, Strategy Desk, and detail tabs. Trading
+  actions remain in Consolidated only.
+- Compute RPNL from the first account read to the latest total balance, and
+  normalize RPNL% by the starting deployed margin. Both Textual and ANSI
+  dashboards show the same basis.
+- Keep the consolidated desk and footer reachable on short terminals while
+  preserving 9-line Slot Ledger and 16-line Strategy Desk tables when space
+  allows.
+
+## v14.9.45 - 2026-12-05
+
+- Make the consolidated Slot Ledger exactly 9 lines (column labels + 8 slots)
+  and the Strategy Desk exactly 16 lines (column labels + 15 strategies).
+- Auto-flatten simulated dry-run positions when switching to LIVE, while still
+  refusing LIVE-to-DRY switches that would leave real exposure open.
+
 ## v14.9.44 - 2026-12-05
 
 - Put all controls on one top line above the title, remove the bottom control

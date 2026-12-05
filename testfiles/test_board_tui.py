@@ -22,9 +22,10 @@ from live.tui.app import (Board, ClearStatsScreen, ModeScreen,
 SAMPLE = {
     "status": "ok", "timestamp": 1700000000, "engine_version": "v14.9.16",
     "market": "SOL/USDT:USDT", "dry_run": False, "build_date": "2026-12-04",
-    "price": 123.0, "equity": 10000.0, "start_equity": 10000.0,
+    "price": 123.0, "equity": 10123.4, "start_equity": 10000.0,
     "start_equity_set": True, "start_margin": 4000.0,
-    "start_margin_set": True, "free_margin": 5000.0, "vwap": 120.0,
+    "start_margin_set": True, "rpnl": 123.4, "rpnl_pct": 3.085,
+    "free_margin": 5000.0, "vwap": 120.0,
     "atr_1h": 2.1, "adx_1h": 31.0, "atr_ratio": 1.2, "rsi_1h": 25.0,
     "rsi_mode": "probe_up", "rsi_reason": "rising into 20-30, full reason",
     "rsi_extreme_seen": True, "market_state": 2, "macro_pass": False,
@@ -324,6 +325,53 @@ def test_board_reopens_credentials_when_engine_needs_them(monkeypatch) -> None:
     asyncio.run(run())
 
 
+def test_board_forwards_dry_to_live_without_a_local_exposure_block(
+        monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        calls = []
+        notes = []
+        try:
+            def fake_mode_request(mode, sock_path=None, key="", secret=""):
+                calls.append((mode, key, secret))
+                return {"status": "ok", "message": "LIVE mode enabled"}
+
+            import live.tui.app as app_module
+            monkeypatch.setattr(app_module, "mode_request", fake_mode_request)
+            app.refresh_snapshot = lambda: None
+            app.notify = lambda message, **kwargs: notes.append(message)
+            app.last_snapshot = {**SAMPLE, "dry_run": True}
+            await app._apply_mode({"mode": "live", "api_key": "k",
+                                   "api_secret": "s"})
+            assert calls == [("live", "k", "s")]
+            assert notes[-1] == "LIVE mode enabled"
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_board_surfaces_live_to_dry_exposure_block(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        notes = []
+        try:
+            def fake_mode_request(mode, sock_path=None, key="", secret=""):
+                return {"status": "error",
+                        "message": "Close every slot and the long position "
+                                   "before switching mode"}
+
+            import live.tui.app as app_module
+            monkeypatch.setattr(app_module, "mode_request", fake_mode_request)
+            app.refresh_snapshot = lambda: None
+            app.notify = lambda message, **kwargs: notes.append(message)
+            app.last_snapshot = {**SAMPLE, "dry_run": False}
+            await app._apply_mode({"mode": "dry"})
+            assert "close every slot" in notes[-1].lower()
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_ansi_switch_only_closes_board_when_parent_engine_requested_it() -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
@@ -354,6 +402,9 @@ def test_strategy_toggle_key_uses_selected_row(monkeypatch) -> None:
         import live.tui.app as app_module
         monkeypatch.setattr(app_module, "request", fake_request)
         try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render(SAMPLE)
             app.last_snapshot = SAMPLE
             table = app.query_one("#strategy-table", textual.widgets.DataTable)
             table.focus()
@@ -369,20 +420,22 @@ def test_strategy_toggle_key_uses_selected_row(monkeypatch) -> None:
 
 def test_strategy_header_click_toggles_sort_direction_every_time() -> None:
     async def run():
-        app, pilot, context = await _mounted((120, 30))
+        app, pilot, context = await _mounted((160, 45))
         try:
-            table = app.query_one("#strategy-table-compact", textual.widgets.DataTable)
+            app.layout_mode = "grid"
+            app._sync_layout()
+            await pilot.pause()
             # "ON" is a text column: first click ascending, second descending.
-            await pilot.click("#strategy-table-compact", offset=(2, 0))
+            await pilot.click("#strategy-table", offset=(2, 0))
             await pilot.pause()
             assert app.strategy_sort == "ON"
             assert app.strategy_sort_reverse is False
-            await pilot.click("#strategy-table-compact", offset=(2, 0))
+            await pilot.click("#strategy-table", offset=(2, 0))
             await pilot.pause()
             assert app.strategy_sort == "ON"
             assert app.strategy_sort_reverse is True
             # A different header resets direction instead of inheriting it.
-            await pilot.click("#strategy-table-compact", offset=(20, 0))
+            await pilot.click("#strategy-table", offset=(20, 0))
             await pilot.pause()
             assert app.strategy_sort == "KEY"
             assert app.strategy_sort_reverse is False
@@ -536,7 +589,7 @@ def test_strategy_sort_keeps_scroll_position_across_refresh() -> None:
     asyncio.run(run())
 
 
-def test_strategy_on_cell_toggles_on_first_click(monkeypatch) -> None:
+def test_cell_strategy_desk_is_read_only(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
         calls = []
@@ -550,12 +603,10 @@ def test_strategy_on_cell_toggles_on_first_click(monkeypatch) -> None:
         try:
             app.refresh_snapshot = lambda: None
             app.last_snapshot = SAMPLE
-            # Row cursor is Textual's default; the ON cell must still work on
-            # the first click without requiring a prior selection.
+            # Cell is a read-only summary. Trading stays in Consolidated.
             await pilot.click("#strategy-table-compact", offset=(1, 1))
             await pilot.pause(0.3)
-            assert calls == [("strategy_disable",
-                              {"strategy": "CVD_ACCEL_SNIPER"})]
+            assert calls == []
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
@@ -596,12 +647,17 @@ def test_consolidated_view_renders_the_1h_chart_panel() -> None:
     asyncio.run(run())
 
 
-def test_realized_pct_uses_start_margin_not_total_equity() -> None:
+def test_rpnl_uses_first_account_read_as_the_baseline() -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
         try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render(SAMPLE)
+            await pilot.pause()
             text = str(app.query_one("#capital-text", textual.widgets.Static).content)
-            assert "(+3.09%)" in text
+            assert "RPNL" in text
+            assert "(+3.08%)" in text
             assert "1.23%" not in text
         finally:
             await context.__aexit__(None, None, None)
@@ -610,7 +666,7 @@ def test_realized_pct_uses_start_margin_not_total_equity() -> None:
 
 def test_clear_control_sends_expected_action(monkeypatch) -> None:
     async def run():
-        app, pilot, context = await _mounted((120, 30))
+        app, pilot, context = await _mounted((160, 45))
         calls = []
 
         def fake_request(action, sock_path=None, **payload):
@@ -620,6 +676,9 @@ def test_clear_control_sends_expected_action(monkeypatch) -> None:
         try:
             import live.tui.app as app_module
             monkeypatch.setattr(app_module, "request", fake_request)
+            app.layout_mode = "grid"
+            app._sync_layout()
+            await pilot.pause()
             await pilot.click("#clear-toggle", offset=(2, 0))
             await pilot.pause()
             assert isinstance(app.screen, ClearStatsScreen)
@@ -633,7 +692,7 @@ def test_clear_control_sends_expected_action(monkeypatch) -> None:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
 
-def test_slot_double_click_closes_occupied_row(monkeypatch) -> None:
+def test_cell_slot_double_click_is_read_only(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
         calls = []
@@ -651,16 +710,44 @@ def test_slot_double_click_closes_occupied_row(monkeypatch) -> None:
             app.layout_mode = "compact"
             app._sync_layout()
             await pilot.pause()
-            # First row is SLOT-01 and is OPEN in SAMPLE.
+            # Cell is display-only; the consolidated ledger owns slot closing.
             await pilot.click("#slot-table-compact", offset=(2, 1), times=2)
             await pilot.pause(0.3)
-            assert calls == [("close_slot", {"slot": 1})]
+            assert calls == []
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
 
 
-def test_every_slot_row_double_click_closes_that_slot(monkeypatch) -> None:
+def test_cell_view_is_a_read_only_summary(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        calls = []
+
+        def fake_request(action, sock_path=None, **payload):
+            calls.append((action, payload))
+            return {"status": "ok", "message": "ok"}
+
+        import live.tui.app as app_module
+        monkeypatch.setattr(app_module, "request", fake_request)
+        try:
+            app.layout_mode = "compact"
+            app._sync_layout()
+            app._render(SAMPLE)
+            await pilot.pause()
+            assert app.query_one("#chart-compact")
+            assert app.query_one("#detail-tabs")
+            app.action_close_slot(1)
+            app.action_toggle_strategy()
+            app.action_clear_stats()
+            await pilot.pause(0.2)
+            assert calls == []
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_consolidated_slot_rows_double_click_closes_each_slot(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
         calls = []
@@ -679,15 +766,14 @@ def test_every_slot_row_double_click_closes_that_slot(monkeypatch) -> None:
                 for slot_no in range(1, 9)
             ]
             app.last_snapshot = dict(SAMPLE, slots=slots, long_active=True)
-            app.layout_mode = "compact"
+            app.layout_mode = "grid"
             app._sync_layout()
             app._render_slots(app.last_snapshot)
             await pilot.pause()
+            table = app.query_one("#slot-table", textual.widgets.DataTable)
             for slot_no in range(1, 9):
-                table = app.query_one("#slot-table-compact",
-                                      textual.widgets.DataTable)
-                await pilot.click("#slot-table-compact",
-                                  offset=(2, slot_no), times=2)
+                row = table.get_row_index(str(slot_no))
+                await pilot.click("#slot-table", offset=(2, row + 1), times=2)
                 await pilot.pause(0.05)
                 assert calls[-1] == ("close_slot", {"slot": slot_no})
             assert calls == [("close_slot", {"slot": slot_no})
@@ -756,6 +842,32 @@ def test_cell_view_has_a_broker_tab_and_balanced_mid_panels() -> None:
     asyncio.run(run())
 
 
+def test_consolidated_ledger_and_desk_have_exact_table_heights() -> None:
+    async def run():
+        app, pilot, context = await _mounted((190, 55))
+        rows = [dict(SAMPLE["strategies"][0], key=f"STRAT_{idx:02d}",
+                     name=f"Strategy {idx}", annual_trades=idx + 1)
+                for idx in range(30)]
+        try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            await pilot.pause()
+            slot_table = app.query_one("#slot-table",
+                                       textual.widgets.DataTable)
+            strategy_table = app.query_one("#strategy-table",
+                                           textual.widgets.DataTable)
+            assert slot_table.size.height == 9  # header + eight slots
+            assert slot_table.row_count == 8
+            assert slot_table.max_scroll_y == 0
+            assert strategy_table.size.height == 16  # header + 15 strategies
+            assert strategy_table.row_count == 30
+            assert strategy_table.max_scroll_y > 0
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_proximity_sentinel_is_displayed_as_missing_and_sorts_last() -> None:
     from live.tui.app import _proximity_value
 
@@ -813,8 +925,8 @@ def test_execution_panel_has_status_emoji_and_capital_math_is_consistent() -> No
             for icon in ("🟡 FILT", "🔴 BLOCK", "🧭", "⚪ STANDBY", "📌", "⏳", "💰"):
                 assert icon in text
             capital = str(app.query_one("#capital-text", textual.widgets.Static).content)
-            # realized 123.4 / start margin 4000 = 3.085% -> +3.09%
-            assert "(+3.09%)" in capital
+            # RPNL 123.4 / start margin 4000 = 3.085% -> +3.08% at display precision
+            assert "(+3.08%)" in capital
             # win rate 3/4 = 75.0%
             assert "75.0% (3/4)" in capital
         finally:

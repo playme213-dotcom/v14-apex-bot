@@ -306,9 +306,12 @@ def _restore_table_view(table: DataTable, view: dict[str, Any] | None) -> None:
 
 
 class SlotTable(DataTable):
-    """Slot ledger table that closes an occupied row on double-click."""
+    """Slot ledger table; the consolidated view supports double-click close."""
 
     def on_click(self, event: events.Click) -> None:
+        if self.app._resolved_layout() == "compact":
+            self.app._read_only_notice()
+            return
         if event.button != 1 or event.chain < 2:
             return
         meta = event.style.meta
@@ -323,14 +326,29 @@ class SlotTable(DataTable):
         except Exception:
             row_key = ""
         if not row_key:
-            return
+            # Textual can report the border row for the last visible row.
+            # Fall back to the rendered cursor row so SLOT-08 remains clickable.
+            try:
+                cell_key = self.coordinate_to_cell_key(self.cursor_coordinate)
+                row_key = str(getattr(cell_key.row_key, "value", ""))
+            except Exception:
+                return
+        elif row_index >= self.row_count:
+            # A click on the bottom border can report the row just past the
+            # table (notably SLOT-08). Treat it as the final visible row.
+            row_index = max(0, self.row_count - 1)
+            try:
+                cell_key = self.coordinate_to_cell_key(Coordinate(row_index, 0))
+                row_key = str(getattr(cell_key.row_key, "value", ""))
+            except Exception:
+                return
         self.cursor_coordinate = Coordinate(row_index, 0)
         self.app._close_slot_row(row_key)
         event.stop()
 
 
 class StrategyTable(DataTable):
-    """DataTable variant that toggles ON/OFF on the first click.
+    """Strategy table; only the consolidated view supports ON/OFF toggling.
 
     Textual only emits ``CellSelected`` when the clicked cell is already the
     active cursor cell. With a row cursor the ON column never emits it, so the
@@ -340,6 +358,9 @@ class StrategyTable(DataTable):
 
     def on_click(self, event: events.Click) -> None:
         """Toggle ON cells before DataTable's internal click handler runs."""
+        if self.app._resolved_layout() == "compact":
+            self.app._read_only_notice()
+            return
         meta = event.style.meta
         row_index = meta.get("row")
         column_index = meta.get("column")
@@ -482,6 +503,10 @@ class ExecutionPanel(Panel):
 
     def on_click(self, event: events.Click) -> None:
         if event.button == 1 and event.chain >= 2:
+            if self.app._resolved_layout() == "compact":
+                self.app._read_only_notice()
+                event.stop()
+                return
             self.app.run_worker(
                 self.app._close_action("close_broker", force=True),
                 exclusive=True)
@@ -593,18 +618,21 @@ class Board(App):
                         yield Static("", id="overview-market-text", classes="summary-cell")
                         yield Static("", id="overview-capital-text", classes="summary-cell")
                         yield Static("", id="overview-status-text", classes="summary-cell")
-                with Panel("◉ STRATEGY DESK", id="strategies-compact"):
-                    pass
-                with TabbedContent(id="details", initial="tab-slots"):
-                    with TabPane("▤ SLOTS", id="tab-slots"):
-                        yield Panel("▤ SLOT LEDGER", id="slots-compact")
-                    with TabPane("⚑ GATES", id="tab-gates"):
-                        yield Panel("⚑ GATE DETAILS", id="gates-compact")
-                    with TabPane("▶ BROKER", id="tab-broker"):
-                        yield Panel("▶ EXECUTION / BROKER", id="status-compact",
-                                    classes="execution")
-                    with TabPane("◷ EVENTS", id="tab-events"):
-                        yield Panel("◷ EVENT STREAM", id="events-compact")
+                with Horizontal(id="cell-mid"):
+                    yield Panel("◷ 1H CANDLES", id="chart-compact")
+                    yield Panel("▤ SLOT SUMMARY", id="slots-compact")
+                with Horizontal(id="cell-lower"):
+                    with Panel("◉ STRATEGY DESK", id="strategies-compact"):
+                        pass
+                    with Panel("▶ READ-ONLY DETAILS", id="details"):
+                        with TabbedContent(id="detail-tabs", initial="tab-broker"):
+                            with TabPane("⚑ GATES", id="tab-gates"):
+                                yield Panel("⚑ GATE DETAILS", id="gates-compact")
+                            with TabPane("▶ BROKER", id="tab-broker"):
+                                yield Panel("▶ EXECUTION / BROKER", id="status-compact",
+                                            classes="execution")
+                            with TabPane("◷ EVENTS", id="tab-events"):
+                                yield Panel("◷ EVENT STREAM", id="events-compact")
         yield Static("", id="footerbar")
         yield Static("", id="shortcut-footer")
 
@@ -623,6 +651,7 @@ class Board(App):
         compact_chrome = compact or self.narrow
         try:
             self.screen.set_class(compact_chrome, "compact")
+            self.screen.set_class(self.size.height <= 34, "short")
         except Exception:
             pass
         headers = self.query(Header)
@@ -652,7 +681,8 @@ class Board(App):
         panel.styles.max_height = height
 
     def _build_tables(self) -> None:
-        for panel_id in ("market", "capital", "gates", "status", "chart", "events"):
+        for panel_id in ("market", "capital", "gates", "status", "chart", "events",
+                         "chart-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         for panel_id in ("gates-compact", "status-compact", "events-compact"):
@@ -660,7 +690,7 @@ class Board(App):
                 Static("", id=f"{panel_id}-text"))
         slots = self.query_one("#slots", Panel)
         table = SlotTable(id="slot-table", zebra_stripes=True, show_cursor=True,
-                          cell_padding=1)
+                          cell_padding=0)
         for label, width, align in SLOT_COLUMNS:
             table.add_column(_align(label, width, align), key=label, width=width)
         slots.mount(table)
@@ -720,6 +750,10 @@ class Board(App):
     def _resolved_layout(self) -> str:
         return "grid" if self.layout_mode == "grid" else "compact"
 
+    def _read_only_notice(self) -> None:
+        self.notify("Cell view is read-only; press G for Consolidated trading controls",
+                    severity="information")
+
     def action_switch_ansi(self) -> None:
         """Ask the parent engine to return to its ANSI dashboard."""
         if not self.ansi_switch_enabled:
@@ -757,6 +791,8 @@ class Board(App):
             targets.append(f"overview-{widget_id}")
         if widget_id in ("gates", "events"):
             targets.append(f"{widget_id}-compact")
+        if widget_id == "chart":
+            targets.append("chart-compact")
         for target in targets:
             try:
                 widget = self.query_one(f"#{target}-text", Static)
@@ -858,12 +894,14 @@ class Board(App):
         wr = wins / closed * 100.0 if closed else 0.0
         start = float(data.get("start_equity") or 0.0)
         start_margin = float(data.get("start_margin") or 0.0)
-        if data.get("start_margin_set") and start_margin > 0:
-            realized_pct = realized / start_margin * 100.0
-        elif data.get("start_equity_set") and start > 0:
-            realized_pct = realized / start * 100.0
-        else:
-            realized_pct = 0.0
+        rpnl = (equity - start if data.get("start_equity_set") and start > 0
+                else float(data.get("rpnl", realized)))
+        rpnl_pct = float(data.get("rpnl_pct") or 0.0)
+        if "rpnl_pct" not in data:
+            if data.get("start_margin_set") and start_margin > 0:
+                rpnl_pct = rpnl / start_margin * 100.0
+            elif data.get("start_equity_set") and start > 0:
+                rpnl_pct = rpnl / start * 100.0
         notional = float(totals.get("notional") or 0.0)
         max_notional = float(totals.get("max_notional") or 0.0)
         util = float(totals.get("notional_util_pct") or 0.0)
@@ -873,8 +911,8 @@ class Board(App):
             lines = [
                 f"[bold #8fd7ff]{_money(equity)}[/] "
                 f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
-                f"[#738794]REAL[/] [{col(realized)}]{float(realized):+,.0f}[/] "
-                f"[#738794]({_pct(realized_pct)})[/] "
+                f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
+                f"[#738794]({_pct(rpnl_pct)})[/] "
                 f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
                 f"[#738794]W[/] {wr:.0f}%",
             ]
@@ -882,7 +920,7 @@ class Board(App):
             return
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
-            _kv("REAL", f"[{col(realized)}]{_money(realized, True)} ({_pct(realized_pct)})[/]"),
+            _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
             _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
             _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
@@ -1150,6 +1188,9 @@ class Board(App):
         """Click a Strategy Desk header to sort; click again to reverse."""
         if event.data_table.id not in ("strategy-table", "strategy-table-compact"):
             return
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
         key = str(getattr(event.column_key, "value", ""))
         if not key:
             return
@@ -1228,6 +1269,9 @@ class Board(App):
 
     def action_toggle_strategy(self) -> None:
         """Toggle the selected Strategy Desk row from the keyboard."""
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
         table = self._active_strategy_table()
         if table is None:
             return
@@ -1321,16 +1365,28 @@ class Board(App):
         self.refresh_snapshot()
 
     def action_close_slot(self, slot: int) -> None:
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
         self._send("close_slot", slot=slot)
 
     def action_close_long(self) -> None:
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
         self._send("close_long")
 
     def action_close_broker(self) -> None:
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
         self._send("close_broker")
 
     def action_clear_stats(self) -> None:
         """Ask the engine to reset cumulative stats after explicit confirmation."""
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
         self.push_screen(ClearStatsScreen(), self._clear_stats_selected)
 
     def _clear_stats_selected(self, confirmed: bool | None) -> None:

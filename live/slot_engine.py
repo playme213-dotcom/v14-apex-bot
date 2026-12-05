@@ -532,7 +532,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         target = "dry" if str(target).lower().startswith("d") else "live"
         if getattr(self, "_run_mode_prompt_active", False):
             return {"status": "busy", "message": "Run-mode prompt already active"}
-        if self._has_open_exposure():
+        # DRY->LIVE may auto-flatten simulated positions in set_run_mode;
+        # real LIVE exposure still blocks the switch below.
+        if self._has_open_exposure() and not (
+                self.dry_run and target == "live"):
             message = "Close every slot and the long position before switching mode"
             ENGINE.dash_logger.info(f"⛔ [MODE] {message}")
             return {"status": "error", "message": message}
@@ -1057,10 +1060,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         daily_col = green if self.daily_realized_pnl >= 0 else red
         start_cap = (f" Start ${self.start_equity:,.2f}"
                      if self.start_equity_set and self.start_equity > 0 else "")
+        rpnl = (self.account_equity - self.start_equity
+                if self.start_equity_set and self.start_equity > 0 else
+                self.total_realized_pnl)
         if self.start_margin_set and self.start_margin > 0:
-            realized_pct = self.total_realized_pnl / self.start_margin * 100.0
+            realized_pct = rpnl / self.start_margin * 100.0
         elif self.start_equity_set and self.start_equity > 0:
-            realized_pct = self.total_realized_pnl / self.start_equity * 100.0
+            realized_pct = rpnl / self.start_equity * 100.0
         else:
             realized_pct = 0.0
 
@@ -1099,7 +1105,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             ("EQUITY", f"{bold}${self.account_equity:,.2f}{reset}",
              "MARGIN", f"${self.start_margin:,.2f}" if self.start_margin_set else
                        (f"${self.start_equity:,.2f}" if self.start_equity_set else "—")),
-            ("REAL", f"{realized_col}${self.total_realized_pnl:+,.2f} ({realized_pct:+.2f}%){reset}",
+            ("RPNL", f"{realized_col}${rpnl:+,.2f} ({realized_pct:+.2f}%){reset}",
              "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}{reset}"),
             ("UPNL", f"{upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset}",
              "WR", f"{bot_wr:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"),
