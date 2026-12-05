@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.53 - 2026-12-05
+
+- Simplify 1H chart colors: strictly bright green (up) or bright red (down),
+  no intermediate shades or gray. Bar height scaled purely by price range.
+
 ## v14.9.52 - 2026-12-05
 
 - Clarify fee calculation: entry and exit notional values are now explicit

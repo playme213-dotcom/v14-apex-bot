@@ -97,34 +97,25 @@ def _cell(value: Any, width: int, align: str) -> str:
 CHART_BLOCKS = "▁▂▃▄▅▆▇█"
 # Normal candles render bright; long (tall) candles darken, short candles lighten.
 # Index 0 = lightest (short candle), index 3-4 = brightest (normal), index 7 = darkest (long candle).
-CHART_GREEN = ("#c8f0d8", "#9ef3c2", "#70e6a4", "#3ddc97", "#70e6a4", "#2e7a5c", "#246044", "#1a322a")
-CHART_RED = ("#f7dada", "#efbdbd", "#e09a9e", "#ff6b6b", "#e09a9e", "#824b4f", "#653a3e", "#4a2a2d")
-CHART_GRAY = "#738794"
+# Only two chart colors: bright green for up, bright red for down.
+CHART_GREEN = "#3ddc97"
+CHART_RED = "#ff6b6b"
 
 
 def _chart_markup(rows: list[list[Any]]) -> str:
-    """Render up to one day of 1H candles with height-scaled color.
+    """Render up to one day of 1H candles with range-scaled height.
 
-    The color and block height are relative to the largest 1H range in the
-    latest 24 candles (24 hours = one day). Quiet candles stay dark/short and
-    expanding candles become bright/tall, so volatility is visible at a glance.
+    Color is strictly bright green (up) or bright red (down). Block height is
+    scaled purely by each candle's price range relative to the largest range in
+    the latest 24 candles (24 hours = one day).
     """
     visible = rows[-24:]
     ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
-    volumes = [_number(row[4]) if len(row) > 4 else 0.0 for row in visible]
-    largest_range = max(ranges, default=0.0)
-    largest_volume = max(volumes, default=0.0)
+    largest = max(ranges, default=0.0)
     cells = []
     for row, candle_range in zip(visible, ranges):
-        range_strength = candle_range / largest_range if largest_range > 0 else 0.0
-        vol = volumes[len(cells)]
-        vol_strength = vol / largest_volume if largest_volume > 0 else 0.0
-        # Combined strength: range dominates, volume boosts intensity.
-        combined = range_strength * 0.6 + vol_strength * 0.4
-        level = min(len(CHART_BLOCKS) - 1, max(0, int(round(combined * 7))))
-        rising = _number(row[3]) >= _number(row[0])
-        palette = CHART_GREEN if rising else CHART_RED
-        color = palette[min(len(palette) - 1, level * len(palette) // len(CHART_BLOCKS))] if level > 0 else CHART_GRAY
+        level = min(len(CHART_BLOCKS) - 1, max(0, int(round(candle_range / largest * 7)))) if largest > 0 else 0
+        color = CHART_GREEN if _number(row[3]) >= _number(row[0]) else CHART_RED
         cells.append(f"[{color}]{CHART_BLOCKS[level]}[/]")
     return "".join(cells)
 
@@ -132,31 +123,27 @@ def _chart_markup(rows: list[list[Any]]) -> str:
 def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
     """Render 24 1H candles as tall vertical bars for the chart panel.
 
-    Bars occupy two columns each for a wider, denser chart. Color shade encodes
-    combined range + volume intensity; bar height encodes candle range.
+    Bars occupy two columns each for a wider, denser chart. Color is strictly
+    bright green (up) or bright red (down). Bar height is scaled purely by
+    each candle's price range relative to the largest range in the latest
+    24 candles.
     """
     visible = rows[-24:]
     if not visible:
         return []
     ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
     largest = max(ranges, default=0.0)
-    volumes = [_number(row[4]) if len(row) > 4 else 0.0 for row in visible]
-    largest_volume = max(volumes, default=0.0)
     levels = []
-    for row, candle_range in zip(visible, ranges):
-        strength = candle_range / largest if largest > 0 else 0.0
-        vol_strength = volumes[len(levels)] / largest_volume if largest_volume > 0 else 0.0
-        combined = strength * 0.6 + vol_strength * 0.4
-        levels.append(min(7, max(0, int(round(combined * 7)))))
+    for candle_range in ranges:
+        level = min(len(CHART_BLOCKS) - 1,
+                    max(0, int(round(candle_range / largest * 7)))) if largest > 0 else 0
+        levels.append(level)
     bars = []
     for row, level in zip(visible, levels):
-        rising = _number(row[3]) >= _number(row[0])
-        palette = CHART_GREEN if rising else CHART_RED
-        shade_color = palette[min(len(palette) - 1,
-                            level * len(palette) // len(CHART_BLOCKS))] if level > 0 else CHART_GRAY
+        color = CHART_GREEN if _number(row[3]) >= _number(row[0]) else CHART_RED
         # At least one cell so even a quiet candle is visible.
         bar_height = max(1, int(round((level + 1) / 8.0 * height)))
-        bars.append((shade_color, bar_height))
+        bars.append((color, bar_height))
     lines = []
     for line_index in range(height - 1, -1, -1):
         line = []
