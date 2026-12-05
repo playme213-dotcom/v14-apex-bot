@@ -93,9 +93,11 @@ def _cell(value: Any, width: int, align: str) -> str:
     return _align(text, width, align)
 
 
+# 8 rising shades of green; candle range/volume drives both height and shade.
 CHART_BLOCKS = "▁▂▃▄▅▆▇█"
-CHART_GREEN = ("#246044", "#2c8054", "#39aa6d", "#48cc82", "#70e6a4")
-CHART_RED = ("#693139", "#8f3d46", "#bd4d57", "#e35d67", "#ff8790")
+CHART_GREEN = ("#246044", "#2e7a5c", "#39aa6d", "#48cc82", "#70e6a4", "#9ef3c2", "#c8ffd4", "#eafff2")
+CHART_RED = ("#693139", "#8f3d46", "#bd4d57", "#e35d67", "#ff8790", "#ffadad", "#ffc1c1", "#ffd4d4")
+CHART_GRAY = "#738794"
 
 
 def _chart_markup(rows: list[list[Any]]) -> str:
@@ -107,47 +109,57 @@ def _chart_markup(rows: list[list[Any]]) -> str:
     """
     visible = rows[-24:]
     ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
-    largest = max(ranges, default=0.0)
+    volumes = [_number(row[4]) if len(row) > 4 else 0.0 for row in visible]
+    largest_range = max(ranges, default=0.0)
+    largest_volume = max(volumes, default=0.0)
     cells = []
     for row, candle_range in zip(visible, ranges):
-        strength = candle_range / largest if largest > 0 else 0.0
-        level = min(len(CHART_BLOCKS) - 1, max(0, int(round(strength * 7))))
+        range_strength = candle_range / largest_range if largest_range > 0 else 0.0
+        vol = volumes[len(cells)]
+        vol_strength = vol / largest_volume if largest_volume > 0 else 0.0
+        # Combined strength: range dominates, volume boosts intensity.
+        combined = range_strength * 0.6 + vol_strength * 0.4
+        level = min(len(CHART_BLOCKS) - 1, max(0, int(round(combined * 7))))
         rising = _number(row[3]) >= _number(row[0])
         palette = CHART_GREEN if rising else CHART_RED
-        color = palette[min(len(palette) - 1, level * len(palette) // len(CHART_BLOCKS))]
+        color = palette[min(len(palette) - 1, level * len(palette) // len(CHART_BLOCKS))] if level > 0 else CHART_GRAY
         cells.append(f"[{color}]{CHART_BLOCKS[level]}[/]")
     return "".join(cells)
 
 
 def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
-    """Render 24 1H candles as broad vertical bars for the chart panel.
+    """Render 24 1H candles as tall vertical bars for the chart panel.
 
-    Bars occupy three columns each so the chart is readable at a glance,
-    while colour/height still encode each candle's range.
+    Bars occupy two columns each for a wider, denser chart. Color shade encodes
+    combined range + volume intensity; bar height encodes candle range.
     """
     visible = rows[-24:]
     if not visible:
         return []
     ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
     largest = max(ranges, default=0.0)
+    volumes = [_number(row[4]) if len(row) > 4 else 0.0 for row in visible]
+    largest_volume = max(volumes, default=0.0)
     levels = []
     for row, candle_range in zip(visible, ranges):
         strength = candle_range / largest if largest > 0 else 0.0
-        levels.append(min(7, max(0, int(round(strength * 7)))))
+        vol_strength = volumes[len(levels)] / largest_volume if largest_volume > 0 else 0.0
+        combined = strength * 0.6 + vol_strength * 0.4
+        levels.append(min(7, max(0, int(round(combined * 7)))))
     bars = []
     for row, level in zip(visible, levels):
         rising = _number(row[3]) >= _number(row[0])
         palette = CHART_GREEN if rising else CHART_RED
-        color = palette[min(len(palette) - 1,
-                            level * len(palette) // len(CHART_BLOCKS))]
+        shade_color = palette[min(len(palette) - 1,
+                            level * len(palette) // len(CHART_BLOCKS))] if level > 0 else CHART_GRAY
         # At least one cell so even a quiet candle is visible.
         bar_height = max(1, int(round((level + 1) / 8.0 * height)))
-        bars.append((color, bar_height))
+        bars.append((shade_color, bar_height))
     lines = []
     for line_index in range(height - 1, -1, -1):
         line = []
         for color, bar_height in bars:
-            line.append(f"[{color}]███[/]" if line_index < bar_height else "   ")
+            line.append(f"[{color}]██[/]" if line_index < bar_height else "  ")
         lines.append("".join(line).rstrip())
     return lines
 

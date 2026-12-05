@@ -225,7 +225,7 @@ Screen.view-grid #top { height: 5; min-height: 5; max-height: 5; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
 Screen.view-grid #status { width: 1fr; min-width: 30; }
 Screen.view-grid #chart {
-    width: 1fr;
+    width: 1.3fr;
     height: 10;
     min-height: 10;
     max-height: 10;

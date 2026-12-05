@@ -62,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.48"
+ENGINE_VERSION = "v14.9.49"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -136,7 +136,12 @@ ENTRY_REJECT_BACKOFF_SECS = float(os.getenv("ENTRY_REJECT_BACKOFF_SECS", "300"))
 # cooldown; this is the primary anti-churn control.
 STRATEGY_REENTRY_COOLDOWN_SECS = max(
     0.0, float(os.getenv("STRATEGY_REENTRY_COOLDOWN_SECS", "900")))
-CONFIRM_WINDOW_SECS = 3.0                                                         # keyboard: press twice to confirm
+CONFIRM_WINDOW_SECS = 3.0
+# Gate.io taker/maker fee schedule applied to UPNL so the dashboard shows
+# net proceeds after paying maker on entry and taker on exit.
+MAKER_FEE_PCT = float(os.getenv("MAKER_FEE_PCT", "0.0002"))   # 0.02% entry
+TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0005"))   # 0.05% exit
+                                                         # keyboard: press twice to confirm
 
 # ----------------------------------------------------------------------
 # for_improvement experiment knobs (safe defaults match the original)
@@ -2319,9 +2324,16 @@ class V14MultiSlotPortfolioEngine:
         margin_used_pct = (total_used_margin / (self.account_equity + 1e-9)) * 100.0
         short_entry_notional = sum(self.slot_entry_notional(s) for s in occupied_slots)
         avg_short_entry = (short_entry_notional / (short_sol_contracts + 1e-9)) if short_sol_contracts > 0 else 0.0
-        short_upnl = sum((s.entry_price - self.current_price) * s.size for s in occupied_slots)
-        long_upnl = ((self.current_price - self.long_bull_entry) * self.long_bull_size
-                     if self.long_bull_active else 0.0)
+        short_upnl = sum(
+            (s.entry_price - self.current_price) * s.size
+            - s.entry_price * s.size * MAKER_FEE_PCT
+            - self.current_price * s.size * TAKER_FEE_PCT
+            for s in occupied_slots)
+        long_upnl = (
+            (self.current_price - self.long_bull_entry) * self.long_bull_size
+            - self.long_bull_entry * self.long_bull_size * MAKER_FEE_PCT
+            - self.current_price * self.long_bull_size * TAKER_FEE_PCT
+            if self.long_bull_active else 0.0)
         upnl_usd = short_upnl + long_upnl
         upnl_pct = (upnl_usd / (total_entry_notional + 1e-9)) * 100.0
         upnl_col = C_GREEN if upnl_usd >= 0 else C_RED
@@ -4799,10 +4811,16 @@ class V14MultiSlotPortfolioEngine:
                        or entry_notional / max(1.0, float(getattr(self, "base_leverage", 5.0))))
         # Keep signed PnL: a losing short still contributes a negative broker
         # UPNL, which the dashboard must not hide behind a zero floor.
-        broker_long = sum((price - number(row.get("entry"))) * number(row.get("size"))
-                          for row in long_open)
-        broker_short = sum((number(row.get("entry")) - price) * number(row.get("size"))
-                           for row in short_slots)
+        broker_long = sum(
+            (price - number(row.get("entry"))) * number(row.get("size"))
+            - number(row.get("entry")) * number(row.get("size")) * MAKER_FEE_PCT
+            - price * number(row.get("size")) * TAKER_FEE_PCT
+            for row in long_open)
+        broker_short = sum(
+            (number(row.get("entry")) - price) * number(row.get("size"))
+            - number(row.get("entry")) * number(row.get("size")) * MAKER_FEE_PCT
+            - price * number(row.get("size")) * TAKER_FEE_PCT
+            for row in short_slots)
         broker = {
             "mode": "DRY" if bool(getattr(self, "dry_run", True)) else "LIVE",
             "market": str(getattr(self, "market", "")),
@@ -4924,7 +4942,7 @@ class V14MultiSlotPortfolioEngine:
         try:
             snapshot["chart"] = [
                 [number(v) for v in row]
-                for row in self.cached_df_1h[["open", "high", "low", "close"]]
+                for row in self.cached_df_1h[["open", "high", "low", "close", "volume"]]
                 .tail(60).itertuples(index=False, name=None)
             ]
         except Exception:

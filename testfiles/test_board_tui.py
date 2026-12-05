@@ -613,19 +613,18 @@ def test_cell_strategy_desk_is_read_only(monkeypatch) -> None:
 
 
 def test_chart_intensity_scales_with_1h_bar_range() -> None:
-    rows = [[100, 101, 99.5, 100.5], [101, 110, 90, 105], [105, 106, 104.9, 105.5]]
+    rows = [[100, 101, 99.5, 100.5, 1000], [101, 110, 90, 105, 5000], [105, 106, 104.9, 105.5, 2000]]
     markup = _chart_markup(rows)
-    assert "[#246044]" in markup and "[#70e6a4]" in markup
-    assert "▁" in markup and "▂" in markup
-    assert "█" in markup
+    assert "[#2e7a5c]" in markup and "[#eafff2]" in markup
+    assert "▂" in markup and "█" in markup
 
 
 def test_chart_plot_renders_wide_multirow_candles() -> None:
-    rows = [[100, 101, 99.5, 100.5], [101, 110, 90, 105], [105, 106, 104.9, 105.5]]
+    rows = [[100, 101, 99.5, 100.5, 1000], [101, 110, 90, 105, 5000], [105, 106, 104.9, 105.5, 2000]]
     lines = _chart_plot(rows, height=6)
     assert len(lines) == 6
-    assert "███" in "".join(lines)
-    assert len(lines[0]) >= 7  # candle bars use three columns each
+    assert "██" in "".join(lines)
+    assert len(lines[0]) >= 5  # candle bars use two columns each
 
 
 def test_consolidated_view_renders_the_1h_chart_panel() -> None:
@@ -836,7 +835,7 @@ def test_cell_view_has_a_broker_tab_and_balanced_mid_panels() -> None:
             await pilot.pause()
             status = app.query_one("#status")
             chart = app.query_one("#chart")
-            assert status.size.width == chart.size.width
+            assert chart.size.width >= status.size.width
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

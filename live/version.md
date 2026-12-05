@@ -1,5 +1,13 @@
 # Live Package Versions
 
+## v14.9.49 - 2026-12-05
+
+- Improve the 1H candle chart: wider two-column bars, 7 rows tall, with color
+  shade now encoding combined bar range + volume intensity so high-volume /
+  high-range candles stand out.
+- Apply Gate.io taker/maker fees to UPNL: maker 0.02% on entry, taker 0.05%
+  on exit, shown in both the terminal dashboard and Textual broker summary.
+
 ## v14.9.48 - 2026-12-05
 
 - Add a real Broker panel to Consolidated, sourced from the engine snapshot:

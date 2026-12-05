@@ -32,7 +32,7 @@ def _snapshot(monkeypatch, tmp_path) -> dict:
     engine.funnel_m15_ok = False
     engine.cached_df_1h = pd.DataFrame({
         "open": [100.0, 102.0], "high": [103.0, 104.0],
-        "low": [98.0, 99.0], "close": [102.0, 100.0],
+        "low": [98.0, 99.0], "close": [102.0, 100.0], "volume": [1000.0, 1200.0],
     })
     return engine.dashboard_snapshot()
 
@@ -333,5 +333,7 @@ def test_snapshot_exposes_broker_summary(monkeypatch, tmp_path) -> None:
     assert broker["notional"] == pytest.approx(246.0)
     assert broker["margin"] == pytest.approx(48.0)
     snapshot_price = engine.dashboard_snapshot()["price"]
-    assert broker["short_upnl"] == pytest.approx(
-        (120.0 - snapshot_price) * 2.0)
+    size = 2.0; entry = 120.0
+    gross = (entry - snapshot_price) * size
+    fees = entry * size * 0.0002 + snapshot_price * size * 0.0005
+    assert broker["short_upnl"] == pytest.approx(gross - fees)
