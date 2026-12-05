@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -117,6 +118,7 @@ STRATEGY_COLUMNS = (
 # decision fields fit without horizontal scrolling; full details remain
 # available through the wider layout and the Events tab.
 COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
+MAX_STRATEGY_DESK_ROWS = 15
 COMPACT_STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 18, "left"), ("TF", 4, "center"),
     ("WR", 7, "right"), ("R", 10, "center"), ("PROX", 9, "right"),
@@ -159,7 +161,7 @@ def _strategy_note(row: dict[str, Any]) -> str:
 
 
 def _strategy_state(row: dict[str, Any]) -> str:
-    """Return the same state label shown by the Strategy Desk."""
+    """Return the Strategy Desk state without making every approach look armed."""
     proximity = float(row.get("proximity_pct") or -100.0)
     triggered_at = float(row.get("triggered_at") or 0.0)
     if row.get("in_position"):
@@ -167,16 +169,22 @@ def _strategy_state(row: dict[str, Any]) -> str:
     if row.get("paused"):
         return "PAUSED"
     if row.get("enabled"):
-        if triggered_at > 0:
+        age = time.time() - triggered_at
+        if triggered_at > 0 and 0 <= age <= STRATEGY_TRIGGER_TTL_SECS:
             return "TRIGGERED"
-        if proximity >= 0:
+        if proximity >= 50.0:
             return "ARMED"
+        if proximity >= 0:
+            return "NEAR"
         return "IDLE"
     return "OFF"
 
 
+STRATEGY_TRIGGER_TTL_SECS = max(
+    0.0, float(os.getenv("STRATEGY_TRIGGER_TTL_SECS", "120")))
 STRATEGY_STATE_ORDER = {
-    "OPEN": 0, "PAUSED": 1, "TRIGGERED": 2, "ARMED": 3, "IDLE": 4, "OFF": 5,
+    "OPEN": 0, "PAUSED": 1, "TRIGGERED": 2, "ARMED": 3, "NEAR": 4,
+    "IDLE": 5, "OFF": 6,
 }
 
 

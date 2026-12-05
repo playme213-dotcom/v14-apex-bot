@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,28 @@ def test_strategy_desk_is_always_visible_and_uses_aligned_columns() -> None:
     asyncio.run(run())
 
 
+def test_strategy_desk_caps_at_fifteen_rows_and_keeps_menu_reachable() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        rows = [dict(SAMPLE["strategies"][0], key=f"STRAT_{idx:02d}",
+                     name=f"Strategy {idx}", annual_trades=idx + 1)
+                for idx in range(30)]
+        try:
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            await pilot.pause()
+            table = app.query_one("#strategy-table-compact",
+                                  textual.widgets.DataTable)
+            assert table.row_count == 30  # all remain scrollable
+            assert table.size.height == 15
+            assert table.max_scroll_y > 0
+            details = app.query_one("#details")
+            assert details.size.height > 0
+            assert details.region.y + details.size.height <= app.size.height - 1
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_board_shows_link_lost_without_engine() -> None:
     async def run():
         app = Board(sock_path="/tmp/v14-board-does-not-exist", interval=60)
@@ -201,10 +224,25 @@ def test_strategy_desk_marks_a_fresh_trigger() -> None:
             app.last_snapshot = SAMPLE
             table = app.query_one("#strategy-table", textual.widgets.DataTable)
             row = table.get_row_at(0)
-            assert row[table.get_column_index("STATE")].strip() == "TRIGGERED"
+            # The sample trigger timestamp is historical, so it must not leave
+            # the desk stuck on TRIGGERED.
+            assert row[table.get_column_index("STATE")].strip() == "ARMED"
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
+
+
+def test_strategy_state_distinguishes_triggers_from_mere_proximity() -> None:
+    from live.tui.app import _strategy_state
+
+    now = time.time()
+    base = {"enabled": True, "in_position": False, "paused": False,
+            "proximity_pct": 10.0, "triggered_at": 0.0}
+    assert _strategy_state(base) == "NEAR"
+    assert _strategy_state({**base, "proximity_pct": 55.0}) == "ARMED"
+    assert _strategy_state({**base, "proximity_pct": -5.0}) == "IDLE"
+    assert _strategy_state({**base, "triggered_at": now - 5}) == "TRIGGERED"
+    assert _strategy_state({**base, "triggered_at": now - 3600}) == "NEAR"
 
 
 def test_live_and_dry_shortcuts_open_guarded_mode_flow() -> None:
@@ -409,7 +447,7 @@ def test_every_strategy_header_sorts_both_directions() -> None:
                  enabled=True, in_position=False, paused=False, tier=3,
                  timeframe="15m", win_rate=55.0, max_dd=20.0,
                  annual_trades=300, tp1_r=2.0, tp2_r=4.0,
-                 proximity_pct=30.0, triggered_at=1700000000.0, weight=80,
+                 proximity_pct=30.0, triggered_at=time.time() - 5.0, weight=80,
                  live_closed_trades=4, live_realized_pnl=20.0,
                  margin_reject="", reduced=False),
             dict(SAMPLE["strategies"][0], key="DELTA", name="Delta Strategy",

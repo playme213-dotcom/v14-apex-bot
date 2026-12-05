@@ -1,5 +1,13 @@
 # Live Package Versions
 
+## v14.9.39 - 2026-12-05
+
+- Distinguish a fresh strategy trigger from a mere approach. `TRIGGERED` now
+  expires after 120 seconds, only proximity of 50% or more shows `ARMED`, and
+  lower positive proximity shows `NEAR`.
+- Cap the Strategy Desk to 15 visible rows while keeping every strategy
+  scrollable, and reserve the SLOTS/GATES/EVENTS tabs above the bottom controls.
+
 ## v14.9.38 - 2026-12-05
 
 - Report the 24 visible 1H candles in the chart header instead of the full
