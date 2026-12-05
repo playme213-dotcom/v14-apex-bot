@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.51 - 2026-12-05
+
+- Refine 1H chart palette: normal candles render bright red/green, long candles
+  darken, short candles lighten — range and volume still drive intensity.
+
 ## v14.9.50 - 2026-12-05
 
 - Soften the 1H chart color palette: muted, desaturated shades instead of hard
