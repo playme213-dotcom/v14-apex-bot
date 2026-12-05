@@ -177,6 +177,18 @@ def _number(value: Any, default: float = 0.0) -> float:
     return number if number == number else default
 
 
+def _proximity_value(row: dict[str, Any]) -> float | None:
+    """Return a real proximity reading; None means the strategy has none."""
+    value = row.get("proximity_pct")
+    if value is None or value == "":
+        return None
+    number = _number(value, float("nan"))
+    # The engine uses -100.0 as its "not calibrated" sentinel.
+    if number != number or number <= -100.0:
+        return None
+    return number
+
+
 def _timeframe_minutes(value: Any) -> float:
     """Convert a timeframe label like ``15m``/``1h`` into minutes for sorting."""
     text = _plain(value).lower()
@@ -196,7 +208,9 @@ def _strategy_note(row: dict[str, Any]) -> str:
 
 def _strategy_state(row: dict[str, Any]) -> str:
     """Return the Strategy Desk state without making every approach look armed."""
-    proximity = float(row.get("proximity_pct") or -100.0)
+    proximity = _proximity_value(row)
+    if proximity is None:
+        proximity = -100.0
     triggered_at = float(row.get("triggered_at") or 0.0)
     if row.get("in_position"):
         return "OPEN"
@@ -212,6 +226,29 @@ def _strategy_state(row: dict[str, Any]) -> str:
             return "NEAR"
         return "IDLE"
     return "OFF"
+
+
+def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
+    """Build display values shared by initial rows and in-place updates."""
+    proximity = _proximity_value(row)
+    freq = row.get("annual_trades")
+    return {
+        "ON": "ON" if row.get("enabled") else "OFF",
+        "KEY": _plain(row.get("key")),
+        "TIER": f"T{row.get('tier', '?')}",
+        "TF": _plain(row.get("timeframe")),
+        "NAME": _plain(row.get("name")),
+        "WR": f"{float(row.get('win_rate') or 0):.1f}%",
+        "DD": f"{float(row.get('max_dd') or 0):.1f}%",
+        "FREQ": "n/a" if freq is None else str(freq),
+        "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
+        "PROX": "—" if proximity is None else f"{proximity:+.1f}%",
+        "STATE": _strategy_state(row),
+        "WEIGHT": str(row.get("weight", "")),
+        "LIVE": str(row.get("live_closed_trades", 0)),
+        "LIVE PNL": _money(row.get("live_realized_pnl"), True),
+        "NOTE": _strategy_note(row),
+    }
 
 
 STRATEGY_TRIGGER_TTL_SECS = max(
@@ -531,6 +568,9 @@ class Board(App):
         self.ansi_switch_enabled = bool(os.getenv("V14_BOARD_PARENT"))
 
     def compose(self) -> ComposeResult:
+        with Horizontal(id="control-row"):
+            yield ControlBar()
+            yield ClearStatsButton()
         yield Header(show_clock=True)
         with VerticalScroll(id="board"):
             with Vertical(id="grid-view"):
@@ -560,13 +600,12 @@ class Board(App):
                         yield Panel("▤ SLOT LEDGER", id="slots-compact")
                     with TabPane("⚑ GATES", id="tab-gates"):
                         yield Panel("⚑ GATE DETAILS", id="gates-compact")
+                    with TabPane("▶ BROKER", id="tab-broker"):
+                        yield Panel("▶ EXECUTION / BROKER", id="status-compact",
+                                    classes="execution")
                     with TabPane("◷ EVENTS", id="tab-events"):
                         yield Panel("◷ EVENT STREAM", id="events-compact")
         yield Static("", id="footerbar")
-        with Horizontal(id="control-row"):
-            yield ControlBar()
-            yield Static("", id="control-spacer")
-            yield ClearStatsButton()
         yield Static("", id="shortcut-footer")
 
     def on_mount(self) -> None:
@@ -616,7 +655,7 @@ class Board(App):
         for panel_id in ("market", "capital", "gates", "status", "chart", "events"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
-        for panel_id in ("gates-compact", "events-compact"):
+        for panel_id in ("gates-compact", "status-compact", "events-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         slots = self.query_one("#slots", Panel)
@@ -878,7 +917,9 @@ class Board(App):
                            for label, key in (("C", "candle"), ("S", "sweep"),
                                               ("V", "volume"), ("15m", "m15"))),
             ]
-            self._query_text("status", Text.from_markup("\n".join(lines)))
+            text = Text.from_markup("\n".join(lines))
+            self._query_text("status", text)
+            self._query_text("status-compact", text)
             return
         lines = [
             _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +
@@ -1020,8 +1061,6 @@ class Board(App):
             except Exception:
                 continue
         views = {table.id: _capture_table_view(table) for table in tables}
-        for table in tables:
-            table.clear()
         strategies = list(data.get("strategies") or [])
         sort_key = self.strategy_sort
         if sort_key == "default":
@@ -1033,7 +1072,8 @@ class Board(App):
                 if sort_key == "STATE":
                     value = STRATEGY_STATE_ORDER.get(_strategy_state(row), 9)
                 elif sort_key == "PROX":
-                    value = _number(row.get("proximity_pct"), -100.0)
+                    prox = _proximity_value(row)
+                    value = (0, prox) if prox is not None else (1, 0.0)
                 elif sort_key == "WR":
                     value = _number(row.get("win_rate"))
                 elif sort_key == "DD":
@@ -1065,61 +1105,44 @@ class Board(App):
                 else:
                     value = _plain(row.get(sort_key.lower(), "")).casefold()
                 return (value, _plain(row.get("key")))
-            if sort_key == "FREQ":
+            if sort_key in ("FREQ", "PROX"):
                 known = [row for row in strategies
-                         if row.get("annual_trades") is not None]
+                         if (row.get("annual_trades") is not None
+                             if sort_key == "FREQ" else _proximity_value(row) is not None)]
                 unknown = [row for row in strategies
-                           if row.get("annual_trades") is None]
+                           if (row.get("annual_trades") is None
+                               if sort_key == "FREQ" else _proximity_value(row) is None)]
                 known.sort(key=sort_value, reverse=self.strategy_sort_reverse)
                 unknown.sort(key=lambda row: _plain(row.get("key")))
                 strategies = known + unknown
             else:
                 strategies.sort(key=sort_value,
                                 reverse=self.strategy_sort_reverse)
-        for row in strategies:
-            proximity = float(row.get("proximity_pct") or -100.0)
-            state = _strategy_state(row)
-            freq = row.get("annual_trades")
-            note = _strategy_note(row)
-            values = {
-                "ON": "ON" if row.get("enabled") else "OFF",
-                "KEY": _plain(row.get("key")),
-                "TIER": f"T{row.get('tier', '?')}",
-                "TF": _plain(row.get("timeframe")),
-                "NAME": _plain(row.get("name")),
-                "WR": f"{float(row.get('win_rate') or 0):.1f}%",
-                "DD": f"{float(row.get('max_dd') or 0):.1f}%",
-                "FREQ": "n/a" if freq is None else str(freq),
-                "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
-                "PROX": f"{proximity:+.1f}%",
-                "STATE": state,
-                "WEIGHT": str(row.get("weight", "")),
-                "LIVE": str(row.get("live_closed_trades", 0)),
-                "LIVE PNL": _money(row.get("live_realized_pnl"), True),
-                "NOTE": note,
-            }
-            key = _plain(row.get("key"))
-            for table in tables:
-                columns = (COMPACT_STRATEGY_COLUMNS
-                           if table.id == "strategy-table-compact" else STRATEGY_COLUMNS)
-                table.add_row(*(_cell(values[column], width, align)
-                                for column, width, align in columns), key=key)
-                try:
-                    row_key = table.last_row_key
-                    on_style = "#54d18c" if row.get("enabled") else "#ef6b6b"
-                    on_width = dict((k, w) for k, w, _ in columns)["ON"]
-                    table.update_cell(row_key, "ON", Text(
-                        _cell("ON" if row.get("enabled") else "OFF", on_width, "center"),
-                        style=f"bold {on_style}"))
-                    if state in ("OPEN", "TRIGGERED", "ARMED", "IDLE"):
-                        state_width = dict((k, w) for k, w, _ in columns)["STATE"]
-                        state_style = ("bold #e2b34b" if state == "OPEN" else
-                                       "bold #54d18c" if state == "TRIGGERED" else
-                                       "#61c7ff")
-                        table.update_cell(row_key, "STATE", Text(
-                            _cell(state, state_width, "center"), style=state_style))
-                except Exception:
-                    pass
+        ordered_keys = [_plain(row.get("key")) for row in strategies]
+        for table in tables:
+            existing = [str(getattr(key, "value", key)) for key in table.rows]
+            columns = (COMPACT_STRATEGY_COLUMNS
+                       if table.id == "strategy-table-compact" else STRATEGY_COLUMNS)
+            if existing != ordered_keys:
+                table.clear()
+                for row in strategies:
+                    values = _strategy_values(row)
+                    table.add_row(*(_cell(values[column], width, align)
+                                    for column, width, align in columns),
+                                  key=_plain(row.get("key")))
+            for row in strategies:
+                key = _plain(row.get("key"))
+                if key not in table.rows:
+                    continue
+                values = _strategy_values(row)
+                for column, width, align in columns:
+                    cell = _cell(values[column], width, align)
+                    try:
+                        if table.get_cell(key, column) == cell:
+                            continue
+                    except Exception:
+                        pass
+                    table.update_cell(key, column, cell)
         for table in tables:
             _restore_table_view(table, views.get(table.id))
 
@@ -1286,9 +1309,6 @@ class Board(App):
             if not self.last_snapshot.get("long_active"):
                 self.notify("Long slot is already empty", severity="information")
                 return
-            self.run_worker(self._close_action("close_long", force=True),
-                            exclusive=True)
-            return
         self.run_worker(self._close_action("close_slot", slot=slot_no),
                         exclusive=True)
 

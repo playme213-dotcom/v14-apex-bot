@@ -127,8 +127,9 @@ def test_strategy_desk_caps_at_fifteen_rows_and_keeps_menu_reachable() -> None:
             table = app.query_one("#strategy-table-compact",
                                   textual.widgets.DataTable)
             assert table.row_count == 30  # all remain scrollable
+            assert table.size.height == 16  # column labels + 15 strategies
             visible_rows = table.size.height - 1  # DataTable header
-            assert visible_rows >= 15
+            assert visible_rows == 15
             assert table.row_count - visible_rows == table.max_scroll_y
             assert table.max_scroll_y > 0
             details = app.query_one("#details")
@@ -136,7 +137,7 @@ def test_strategy_desk_caps_at_fifteen_rows_and_keeps_menu_reachable() -> None:
             assert details.region.y + details.size.height <= app.size.height - 1
             slots = app.query_one("#slot-table-compact", textual.widgets.DataTable)
             assert slots.row_count == 8
-            assert slots.size.height >= 8  # every slot, including LONG, visible
+            assert slots.size.height == 9  # header + every slot, including LONG
             assert slots.max_scroll_y == 0
         finally:
             await context.__aexit__(None, None, None)
@@ -170,7 +171,7 @@ def test_compact_board_fits_80x24_and_keeps_columns_aligned() -> None:
             slot_table = app.query_one("#slot-table-compact")
             assert slot_table.row_count == 8
             assert slot_table.virtual_size.width <= 74
-            assert slot_table.size.height >= 8
+            assert slot_table.size.height == 9  # header + eight slots
             assert slot_table.cell_padding == 0
             assert not app.query_one("Header").display
             assert app._resolved_layout() == "compact"
@@ -475,7 +476,7 @@ def test_every_strategy_header_sorts_both_directions() -> None:
             "DD": ["BRAVO", "DELTA", "ALPHA", "CHARLIE"],
             "FREQ": ["ALPHA", "DELTA", "CHARLIE", "BRAVO"],
             "R": ["DELTA", "ALPHA", "BRAVO", "CHARLIE"],
-            "PROX": ["BRAVO", "ALPHA", "DELTA", "CHARLIE"],
+            "PROX": ["ALPHA", "DELTA", "CHARLIE", "BRAVO"],
             "STATE": ["DELTA", "CHARLIE", "ALPHA", "BRAVO"],
             "WEIGHT": ["DELTA", "ALPHA", "CHARLIE", "BRAVO"],
             "LIVE": ["DELTA", "ALPHA", "CHARLIE", "BRAVO"],
@@ -498,6 +499,10 @@ def test_every_strategy_header_sorts_both_directions() -> None:
                            for i in range(len(rows))]
                 if column == "FREQ":
                     # Unknown frequency stays last in both directions.
+                    assert ordered == ["CHARLIE", "DELTA", "ALPHA", "BRAVO"]
+                elif column == "PROX":
+                    # The engine's -100 sentinel means "no reading" and stays
+                    # last in both directions instead of sorting as a value.
                     assert ordered == ["CHARLIE", "DELTA", "ALPHA", "BRAVO"]
                 else:
                     assert ordered == list(reversed(expected[column])), (
@@ -655,6 +660,43 @@ def test_slot_double_click_closes_occupied_row(monkeypatch) -> None:
     asyncio.run(run())
 
 
+def test_every_slot_row_double_click_closes_that_slot(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        calls = []
+
+        def fake_request(action, sock_path=None, **payload):
+            calls.append((action, payload))
+            return {"status": "ok", "message": "closed"}
+
+        import live.tui.app as app_module
+        monkeypatch.setattr(app_module, "request", fake_request)
+        try:
+            app.refresh_snapshot = lambda: None
+            slots = [
+                dict(SAMPLE["slots"][0], slot_no=slot_no, long=slot_no == 8,
+                     occupied=True, strategy=f"STRAT_{slot_no:02d}")
+                for slot_no in range(1, 9)
+            ]
+            app.last_snapshot = dict(SAMPLE, slots=slots, long_active=True)
+            app.layout_mode = "compact"
+            app._sync_layout()
+            app._render_slots(app.last_snapshot)
+            await pilot.pause()
+            for slot_no in range(1, 9):
+                table = app.query_one("#slot-table-compact",
+                                      textual.widgets.DataTable)
+                await pilot.click("#slot-table-compact",
+                                  offset=(2, slot_no), times=2)
+                await pilot.pause(0.05)
+                assert calls[-1] == ("close_slot", {"slot": slot_no})
+            assert calls == [("close_slot", {"slot": slot_no})
+                             for slot_no in range(1, 9)]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_execution_panel_double_click_flattens_broker(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((190, 55))
@@ -674,6 +716,71 @@ def test_execution_panel_double_click_flattens_broker(monkeypatch) -> None:
             await pilot.click("#status", offset=(2, 2), times=2)
             await pilot.pause(0.3)
             assert calls == [("close_broker", {"force": True})]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_bottom_controls_are_one_contiguous_line() -> None:
+    async def run():
+        app, pilot, context = await _mounted((80, 24))
+        try:
+            view = app.query_one("#view-toggle")
+            clear = app.query_one("#clear-toggle")
+            header = app.query_one("Header")
+            assert view.region.y == clear.region.y
+            assert clear.region.x == view.region.x + view.region.width
+            assert view.region.y == 0
+            assert header.region.y <= 1
+            assert header.display is False
+            assert not app.query("#control-spacer")
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_cell_view_has_a_broker_tab_and_balanced_mid_panels() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            assert app.query_one("#tab-broker")
+            assert app.query_one("#status-compact")
+            app.layout_mode = "grid"
+            app._sync_layout()
+            await pilot.pause()
+            status = app.query_one("#status")
+            chart = app.query_one("#chart")
+            assert status.size.width == chart.size.width
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_proximity_sentinel_is_displayed_as_missing_and_sorts_last() -> None:
+    from live.tui.app import _proximity_value
+
+    assert _proximity_value({"proximity_pct": -100.0}) is None
+    assert _proximity_value({"proximity_pct": None}) is None
+    assert _proximity_value({"proximity_pct": -99.9}) == -99.9
+
+
+def test_strategy_unchanged_refresh_updates_cells_in_place() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render_strategies(SAMPLE)
+            await pilot.pause()
+            table = app.query_one("#strategy-table",
+                                  textual.widgets.DataTable)
+            row_key = next(iter(table.rows))
+            before = id(table._data[row_key])
+            updates_before = table._update_count
+            app._render_strategies(SAMPLE)
+            await pilot.pause(0.1)
+            assert table._update_count == updates_before
+            assert id(table._data[row_key]) == before
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

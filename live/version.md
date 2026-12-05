@@ -1,5 +1,23 @@
 # Live Package Versions
 
+## v14.9.44 - 2026-12-05
+
+- Put all controls on one top line above the title, remove the bottom control
+  row, and add a Broker tab to the Cell dashboard.
+- Balance the Execution and 1H Candle panels at a 1:1 width ratio.
+- Make the Strategy Desk 16 lines total (column labels + 15 strategies) and
+  the Slot Ledger 9 lines total (column labels + 8 slots).
+- Refresh Strategy Desk cells in place instead of clearing the table every
+  second, eliminating flicker while preserving scroll position.
+- Treat the engine's `-100` proximity sentinel as "no reading": display it as
+  a dash and sort those rows last in both directions.
+- Double-click any slot row from SLOT-01 through SLOT-08 to close that slot.
+
+## v14.9.43 - 2026-12-05
+
+- Group all bottom controls into one contiguous line by removing the expanding
+  spacer between the view/mode toggle and CLEAR.
+
 ## v14.9.42 - 2026-12-05
 
 - Remove the bottom-menu Quit control and keep the Strategy Desk, details

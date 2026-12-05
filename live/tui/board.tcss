@@ -34,8 +34,8 @@ Header {
 #market { width: 1.1fr; }
 #capital { width: 1fr; }
 #gates { width: 1.35fr; }
-#status { width: 1fr; }
-#chart { width: 1.7fr; }
+#status { width: 1fr; min-width: 28; }
+#chart { width: 1fr; }
 #slots { width: 1fr; }
 #strategies, #strategies-compact {
     height: 1fr;
@@ -111,10 +111,7 @@ Header {
 #control-row {
     height: 1;
     width: 1fr;
-}
-#control-spacer {
-    height: 1;
-    width: 1fr;
+    align: left middle;
 }
 #clear-toggle {
     height: 1;
@@ -141,6 +138,7 @@ DataTable {
     background: #0e151c;
     scrollbar-size-vertical: 1;
     scrollbar-size-horizontal: 1;
+    scrollbar-gutter: stable;
     scrollbar-background: #14232e;
     scrollbar-color: #2b6f92;
     scrollbar-color-hover: #61c7ff;
@@ -200,8 +198,9 @@ Screen.compact #slots-compact {
 
 Screen.view-grid #top { height: 5; min-height: 5; max-height: 5; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
+Screen.view-grid #status { width: 1fr; min-width: 30; }
 Screen.view-grid #chart {
-    width: 2.4fr;
+    width: 1fr;
     height: 10;
     min-height: 10;
     max-height: 10;
