@@ -786,9 +786,10 @@ class BotSupervisor:
             load_dotenv(os.path.join(SCRIPT_DIR, ".env"), override=True)
         except Exception:
             pass
-        for name in ("DRY_RUN", "AUTO_LIVE", "GATE_API_KEY", "GATE_API_SECRET"):
-            if os.getenv(name) is not None:
-                self.env[name] = os.getenv(name, "")
+        # Propagate the full refreshed environment, not just credentials and
+        # run mode: feature flags such as LIQ_ENABLED and DEPTH_GUARD_ENABLED
+        # live in .env too, and a partial copy silently disables them.
+        self.env.update(os.environ)
         cmd = [sys.executable, ENGINE_PATH]
         if os.getenv("V14_HEADLESS", "").lower() in ("1", "true", "yes"):
             self.env["V14_HEADLESS"] = "1"

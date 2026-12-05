@@ -94,7 +94,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/wavelet_osc.py': 'dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6',
     'live/slot_engine.py': '416e48ca06bdd7a385c6c9c4087d43b1eb0844503ecca7b4170d6ee787c0cf9d',
     'live/start.py': 'e72f38a31303eb46f506a0139242f64f14d8f1e0d9396960fc098088a8a54216',
-    'live/start_bot.py': '6a864880d449eeedf3b27520e5d7a4165e55c2c1cabec705419bd7c5b9b114ed',
+    'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
     'live/strategies/_TEMPLATE.py': 'c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928',
     'live/strategies/carter_sqz.py': '6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb',
     'live/strategies/cvd_accel_sniper.py': 'b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a',
