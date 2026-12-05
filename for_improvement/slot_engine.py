@@ -1206,9 +1206,10 @@ class V14MultiSlotPortfolioEngine:
     def fng_entry_allowed(self, direction: str) -> bool:
         """Fear & Greed entry filter.
 
-        Short-biased book: greed favors shorts, fear favors longs.
-        Block entries when F&G is extreme in the opposing direction.
-        Neutral zone allows all entries.
+        Short-biased book: both extremes favor SHORTS.
+        - Extreme Greed (>=70): market top = allow shorts, block longs
+        - Extreme Fear (<=30): panic selling = allow shorts, block longs
+        - Neutral (31-69): allow both directions
         """
         import os as _os
         if not _os.getenv("FNG_ENABLED", "false").lower() == "true":
@@ -1216,11 +1217,10 @@ class V14MultiSlotPortfolioEngine:
         value = self.fng_value
         if value is None:
             return True
-        if direction == "short" and value <= FNG_FEAR_THRESHOLD:
-            # Extreme fear: short squeeze risk — block new shorts
-            return False
-        if direction == "long" and value >= FNG_GREED_THRESHOLD:
-            # Extreme greed: buying the top — block new longs
+        if direction == "short":
+            return True  # Shorts allowed in all FNG conditions for short-biased book
+        if direction == "long" and (value <= 30 or value >= 70):
+            # Extreme fear or greed: no long entries
             return False
         return True
 
