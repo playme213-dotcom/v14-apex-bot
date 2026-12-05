@@ -1,5 +1,13 @@
 # Live Package Versions
 
+## v14.9.58 - 2026-12-06
+
+- Separate Slot Ledger and Strategy Desk into their own rows (9-line ledger, 16-line desk)
+- Execution, 1H Candles, and Broker panels balanced side by side at equal width
+- Conditional order dedup: only ONE stop-loss order exists at a time on Gate.io
+- FNG max multiplier now configurable via --fng-max-mult CLI arg
+
+
 ## v14.9.57 - 2026-12-05
 
 - Fix conditional order stacking: only ONE stop-loss order exists at a time on Gate.io. All existing conditional orders are cancelled before placing a new one. Order IDs are tracked per slot and cleared on cancel.

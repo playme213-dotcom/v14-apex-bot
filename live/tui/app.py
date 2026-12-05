@@ -635,8 +635,8 @@ class Board(App):
                     yield Panel("▶ BROKER", id="broker")
                 with Horizontal(id="ledger"):
                     yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
-                    with Panel("◉ STRATEGY DESK", id="strategies"):
-                        pass
+                with Horizontal(id="strategies"):
+                    yield Panel("◉ STRATEGY DESK", id="strategies")
                 with Panel("◷ EVENT STREAM", id="events"):
                     pass
             with Vertical(id="compact-view"):
