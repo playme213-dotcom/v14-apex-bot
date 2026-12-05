@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.59"
+ENGINE_VERSION = "v14.9.60"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -125,6 +125,11 @@ MAX_COMBINED_RISK_PCT = float(os.getenv("MAX_COMBINED_RISK_PCT", "6.5")) / 100.0
 MAX_STOPS_PER_CLUSTER = int(os.getenv("MAX_STOPS_PER_CLUSTER", "3"))              # max slots with SLs bunched together
 STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))         # "bunched" = within 0.25 x 1H ATR
 EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
+# When true, the exchange holds exactly ONE conditional stop (the master book
+# stop). Per-slot and long conditional stops are not placed, eliminating the
+# stacking that otherwise occurs because Gate price orders are invisible to
+# ccxt cancel_order.
+MASTER_STOP_ONLY = os.getenv("MASTER_STOP_ONLY", "true").lower() == "true"
 POSITION_RECONCILE_SECS = 15.0
 LOSS_STREAK_PAUSE_N = int(os.getenv("LOSS_STREAK_PAUSE_N", "3"))                  # pause strategy after N straight losses
 LOSS_STREAK_PAUSE_HOURS = float(os.getenv("LOSS_STREAK_PAUSE_HOURS", "24"))
@@ -2596,6 +2601,10 @@ class V14MultiSlotPortfolioEngine:
         a new order, ALL existing conditional orders on the exchange are cancelled
         so redundant orders never stack up. Order IDs are tracked per slot.
         """
+        if MASTER_STOP_ONLY:
+            # Single-conditional mode: the master book stop protects every
+            # slot. Do not place per-slot stops (they stack on Gate.io).
+            return
         if self.is_long_slot(slot):
             await self.arm_long_exchange_stop()
             return
@@ -2634,6 +2643,10 @@ class V14MultiSlotPortfolioEngine:
 
     async def arm_long_exchange_stop(self) -> None:
         """Protect the long-only slot with a sell-side conditional stop."""
+        if MASTER_STOP_ONLY:
+            # Single-conditional mode: only the master book stop exists on the
+            # exchange. The long overlay is managed in software by the bot.
+            return
         if self.dry_run or not self.long_bull_active or self.long_bull_size < 0.1:
             return
         target_sl = round(float(self.long_bull_sl), 2)
@@ -2885,22 +2898,34 @@ class V14MultiSlotPortfolioEngine:
             return
 
         try:
-            # Remove ALL stale price-triggered stops before arming a fresh one.
-            # Gate.io stopLossPrice orders live in the price-orders book and are
-            # invisible to ccxt cancel_order, so cancel by native price-order id.
-            if self.master_stop_order_id:
-                await self.cancel_price_order(self.master_stop_order_id)
-            await self.cancel_all_price_orders()
+            # Serialise rearm so concurrent callers cannot both cancel-then-add
+            # and leave two orders behind.
+            if getattr(self, "_rearm_lock", None) is None:
+                self._rearm_lock = asyncio.Lock()
+            async with self._rearm_lock:
+                live_ids = {str(o.get("id")) for o in await self.list_price_orders()}
+                # Cancel the previously-tracked master and any stray extras.
+                keep = str(self.master_stop_order_id) if self.master_stop_order_id else ""
+                for o_id in list(live_ids):
+                    if o_id != keep:
+                        await self.cancel_price_order(o_id)
+                if keep and keep in live_ids:
+                    # A valid master already exists; just record and return.
+                    dash_logger.info(
+                        f"🛡️ [MASTER SL OK] Order {keep} @ ${self.master_stop_price:.2f}")
+                    return
+                if keep:
+                    await self.cancel_price_order(keep)
 
-            order = await self.exchange.create_order(
-                self.market,
-                "market",
-                "buy",
-                total_position_size,
-                params={"stopLossPrice": self.master_stop_price, "reduceOnly": True}
-            )
-            self.master_stop_order_id = order.get("id")
-            dash_logger.info(f"🛡️ [GATE.IO CONDITIONAL SL ARMED] Order {self.master_stop_order_id} Trigger: ${self.master_stop_price:.2f} for {total_position_size:.1f} SOL")
+                order = await self.exchange.create_order(
+                    self.market,
+                    "market",
+                    "buy",
+                    total_position_size,
+                    params={"stopLossPrice": self.master_stop_price, "reduceOnly": True}
+                )
+                self.master_stop_order_id = order.get("id")
+                dash_logger.info(f"🛡️ [GATE.IO CONDITIONAL SL ARMED] Order {self.master_stop_order_id} Trigger: ${self.master_stop_price:.2f} for {total_position_size:.1f} SOL")
         except Exception as e:
             logger.error(f"Failed to arm exchange Master Stop Loss: {e}")
 

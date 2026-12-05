@@ -1,5 +1,16 @@
 # Live Package Versions
 
+## v14.9.60 - 2026-12-06
+
+- Master-stop-only mode: the broker holds exactly ONE conditional order (the
+  master book stop). Slots keep the bot's software SL/TP. Per-slot and long
+  exchange stops are disabled (MASTER_STOP_ONLY=true) so orders never stack.
+- Rearm is idempotent and locked; it cancels stray price orders and keeps a
+  single valid master, re-arming only when the stop price changes or the order
+  vanished.
+- Live Gate.io cleanup: cancelled 100 stacked price orders.
+
+
 ## v14.9.59 - 2026-12-06
 
 - Fix conditional-order stacking at the root cause: Gate.io stopLossPrice orders
