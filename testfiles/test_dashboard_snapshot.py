@@ -500,3 +500,49 @@ def test_depth_vacuum_halves_size_at_two_levels(monkeypatch, tmp_path) -> None:
         [(101.0, 1.0), (102.0, 1.0)])
     assert engine.depth_bid_vacuum_levels == 2
     assert engine.depth_vacuum_scale("long") == 0.5
+
+
+def test_short_entry_uses_strategy_tp_for_room_gate(monkeypatch, tmp_path) -> None:
+    import asyncio
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_ROOM_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_WALL_MIN_USD", 100_000)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_MIN_CLEAR_PCT", 0.35)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_ENABLED", False)
+    monkeypatch.setattr(live_engine.ENGINE, "TIER_BUDGET_ENABLED", False)
+    monkeypatch.setattr(live_engine.ENGINE, "CONVICTION_ROUTING", False)
+    key = "CVD_ACCEL_SNIPER"
+    strat = engine.strategy_pool[key]
+    strat.enabled = True
+    strat.tp1_r = 1.5
+    strat.tp2_r = 2.8
+    slot = engine.slots[1]
+    slot.occupied = False
+    slot.tp1_r = 0.0
+    engine.macro_atr_1h = 1.0
+    engine.account_equity = 1000.0
+    engine.free_margin = 1000.0
+    engine.dry_run = True
+    engine.current_price = 100.0
+    engine.long_bull_active = False
+    engine.save_statistics = lambda: None
+    engine.record_notional_peak = lambda *a, **k: None
+    engine.arm_slot_exchange_stop = lambda *a, **k: asyncio.sleep(0)
+    engine.rearm_exchange_master_stop_loss = lambda *a, **k: asyncio.sleep(0)
+    engine._record_entry_rejection = lambda *a, **k: None
+    engine.depth_vacuum_side = ""
+    engine.depth_bid_vacuum_levels = 0
+    engine.depth_ask_vacuum_levels = 0
+    # Entry 100, SL ~101.6, strategy TP1 1.5R = ~97.6. A $150k bid wall at
+    # 99.5 leaves only ~31% of the TP distance clear -> block.
+    engine.update_order_book_depth(
+        [(99.5, 2000.0), (98.0, 1.0), (97.0, 1.0)],
+        [(101.0, 1.0), (102.0, 1.0)])
+    before = engine.depth_blocked_shorts
+    asyncio.run(engine.allocate_and_enter(
+        slot.slot_no, key, 100.0, 101.5, is_strict=True, bypass_entry_filter=True))
+    assert engine.depth_blocked_shorts == before + 1
+    assert not slot.occupied

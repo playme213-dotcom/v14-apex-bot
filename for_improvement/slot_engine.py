@@ -4852,21 +4852,6 @@ class V14MultiSlotPortfolioEngine:
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
         sl_price = round(current_price + safe_sl_dist, 2)
 
-        # TP-room gate: the visible book must have enough clear liquidity
-        # between entry and the strategy target. The strategy TP1 is known
-        # before sizing, so a wall can block the trade or trim it here rather
-        # than after an order has already been placed.
-        planned_tp1 = round(current_price - (float(slot.tp1_r) * safe_sl_dist), 2)
-        tp_room = self.depth_tp_room("short", current_price, planned_tp1,
-                                     notional=0.0)
-        if not tp_room["ok"]:
-            self.depth_blocked_shorts += 1
-            dash_logger.info(
-                f"🛡️ [{strat_key}] Entry Blocked: {tp_room['reason']}.")
-            return
-        tp_room_scale = (float(tp_room.get("scale", 1.0))
-                         * self.depth_vacuum_scale("short"))
-
         # 3. Stop Clustering Check (Domino Stop Prevention)
         cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
         clustered_slots = [s for s in self.slots.values() if s.occupied and abs(s.sl_price - sl_price) <= cluster_band]
@@ -4915,6 +4900,24 @@ class V14MultiSlotPortfolioEngine:
             effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
             stage_num = 1
             stage_name = f"Stage 1 ({effective_lev:.1f}x Probe Sizing)"
+
+        # TP-room gate: the visible book must have enough clear liquidity
+        # between entry and the strategy target. Use the strategy's own TP1
+        # (the slot is only configured after the order), including the probe
+        # half-target adjustment, so the gate measures the real target.
+        planned_tp1_r = float(strat.tp1_r)
+        if stage_num == 1 and PROBE_TP1_HALF:
+            planned_tp1_r *= 0.5
+        planned_tp1 = round(current_price - (planned_tp1_r * safe_sl_dist), 2)
+        tp_room = self.depth_tp_room("short", current_price, planned_tp1,
+                                     notional=0.0)
+        if not tp_room["ok"]:
+            self.depth_blocked_shorts += 1
+            dash_logger.info(
+                f"🛡️ [{strat_key}] Entry Blocked: {tp_room['reason']}.")
+            return
+        tp_room_scale = (float(tp_room.get("scale", 1.0))
+                         * self.depth_vacuum_scale("short"))
 
         if slot.conviction_score <= 0:
             slot.conviction_score = float(
