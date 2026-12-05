@@ -2869,7 +2869,16 @@ class V14MultiSlotPortfolioEngine:
         emergency_ceiling = round(highest_sl + 0.30, 2)
 
         if self.master_stop_price > 0 and abs(emergency_ceiling - self.master_stop_price) < 0.05:
-            return
+            # Price unchanged, but the order may have been cancelled externally
+            # (manual cleanup, exchange). Only skip if a tracked stop still
+            # exists in the live price-orders book.
+            if not self.dry_run:
+                live_ids = {str(o.get("id")) for o in await self.list_price_orders()}
+                if self.master_stop_order_id and str(self.master_stop_order_id) in live_ids:
+                    return
+                # Order is gone: fall through and re-arm below.
+            else:
+                return
 
         self.master_stop_price = emergency_ceiling
         if self.dry_run or total_position_size < 0.1:
