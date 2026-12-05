@@ -15,7 +15,8 @@ os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
 textual = pytest.importorskip("textual")
 
 from live.tui.app import (Board, ClearStatsScreen, ModeScreen,
-                          STRATEGY_COLUMNS, _chart_markup, _markup)  # noqa: E402
+                          STRATEGY_COLUMNS, _chart_markup, _chart_plot,
+                          _markup)  # noqa: E402
 
 
 SAMPLE = {
@@ -131,6 +132,10 @@ def test_strategy_desk_caps_at_fifteen_rows_and_keeps_menu_reachable() -> None:
             details = app.query_one("#details")
             assert details.size.height > 0
             assert details.region.y + details.size.height <= app.size.height - 1
+            slots = app.query_one("#slot-table-compact", textual.widgets.DataTable)
+            assert slots.row_count == 8
+            assert slots.size.height >= 8  # every slot, including LONG, visible
+            assert slots.max_scroll_y == 0
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
@@ -557,6 +562,14 @@ def test_chart_intensity_scales_with_1h_bar_range() -> None:
     assert "█" in markup
 
 
+def test_chart_plot_renders_wide_multirow_candles() -> None:
+    rows = [[100, 101, 99.5, 100.5], [101, 110, 90, 105], [105, 106, 104.9, 105.5]]
+    lines = _chart_plot(rows, height=6)
+    assert len(lines) == 6
+    assert "███" in "".join(lines)
+    assert len(lines[0]) >= 7  # candle bars use three columns each
+
+
 def test_consolidated_view_renders_the_1h_chart_panel() -> None:
     async def run():
         app, pilot, context = await _mounted((120, 30))
@@ -568,6 +581,9 @@ def test_consolidated_view_renders_the_1h_chart_panel() -> None:
             text = str(app.query_one("#chart-text", textual.widgets.Static).content)
             assert "CHART" in text and "2 × 1H" in text
             assert "H $103.00" in text and "L $99.00" in text
+            chart_panel = app.query_one("#chart")
+            assert chart_panel.size.height >= 6
+            assert "███" in text
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

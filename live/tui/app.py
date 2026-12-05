@@ -96,6 +96,39 @@ def _chart_markup(rows: list[list[Any]]) -> str:
     return "".join(cells)
 
 
+def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
+    """Render 24 1H candles as broad vertical bars for the chart panel.
+
+    Bars occupy three columns each so the chart is readable at a glance,
+    while colour/height still encode each candle's range.
+    """
+    visible = rows[-24:]
+    if not visible:
+        return []
+    ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
+    largest = max(ranges, default=0.0)
+    levels = []
+    for row, candle_range in zip(visible, ranges):
+        strength = candle_range / largest if largest > 0 else 0.0
+        levels.append(min(7, max(0, int(round(strength * 7)))))
+    bars = []
+    for row, level in zip(visible, levels):
+        rising = _number(row[3]) >= _number(row[0])
+        palette = CHART_GREEN if rising else CHART_RED
+        color = palette[min(len(palette) - 1,
+                            level * len(palette) // len(CHART_BLOCKS))]
+        # At least one cell so even a quiet candle is visible.
+        bar_height = max(1, int(round((level + 1) / 8.0 * height)))
+        bars.append((color, bar_height))
+    lines = []
+    for line_index in range(height - 1, -1, -1):
+        line = []
+        for color, bar_height in bars:
+            line.append(f"[{color}]███[/]" if line_index < bar_height else "   ")
+        lines.append("".join(line).rstrip())
+    return lines
+
+
 SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
@@ -533,9 +566,25 @@ class Board(App):
         if headers:
             headers.first().display = not compact_chrome
         self.compact = compact
+        self._size_strategy_desk()
         self._apply_layout_mode()
         if self.last_snapshot:
             self._render(self.last_snapshot)
+
+    def _size_strategy_desk(self) -> None:
+        """Give the compact Strategy Desk a 15-row view and a scrollable tail."""
+        try:
+            panel = self.query_one("#strategies-compact", Panel)
+        except Exception:
+            return
+        if self._resolved_layout() != "compact":
+            panel.styles.height = "1fr"
+            panel.styles.max_height = None
+            return
+        # Panel chrome (border + border-title) is two rows, while DataTable's
+        # one-row header is inside the table. 17 keeps 15 strategy rows.
+        panel.styles.height = 2 + MAX_STRATEGY_DESK_ROWS
+        panel.styles.max_height = 2 + MAX_STRATEGY_DESK_ROWS
 
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart", "events"):
@@ -829,17 +878,16 @@ class Board(App):
         high, low, last = max(highs), min(lows), closes[-1]
         change = (last / closes[0] - 1.0) * 100.0 if closes[0] else 0.0
         change_col = "#54d18c" if change >= 0 else "#ef6b6b"
-        chart = _chart_markup(rows)
         return [
             _kv("CHART", f"{min(24, len(rows))} × 1H  H {_money(high)}  L {_money(low)}  "
                          f"last [bold #8fd7ff]{_money(last)}[/] [{change_col}]{_pct(change)}[/]"),
-            chart,
             _kv("RANGE", _money(high - low)),
         ]
 
     def _render_chart(self, data: dict[str, Any]) -> None:
         """Fill the dedicated 1H panel in the consolidated view."""
-        lines = self._chart_lines(data)
+        candles = [row for row in (data.get("chart") or []) if len(row) >= 4]
+        lines = self._chart_lines(data) + _chart_plot(candles)
         self._query_text("chart", Text.from_markup("\n".join(lines)))
 
     def _render_gates(self, data: dict[str, Any]) -> None:

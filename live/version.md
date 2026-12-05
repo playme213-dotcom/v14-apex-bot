@@ -1,5 +1,12 @@
 # Live Package Versions
 
+## v14.9.40 - 2026-12-05
+
+- Render the consolidated 1H chart as wide multi-row candle bars, giving the
+  panel eight interior rows and more horizontal space.
+- Give the compact Strategy Desk a true 15-row viewport and size the compact
+  slot ledger so all eight slots, including the long slot, remain visible.
+
 ## v14.9.39 - 2026-12-05
 
 - Distinguish a fresh strategy trigger from a mere approach. `TRIGGERED` now
