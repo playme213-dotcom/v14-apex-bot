@@ -268,6 +268,30 @@ def _restore_table_view(table: DataTable, view: dict[str, Any] | None) -> None:
     table.call_after_refresh(restore)
 
 
+class SlotTable(DataTable):
+    """Slot ledger table that closes an occupied row on double-click."""
+
+    def on_click(self, event: events.Click) -> None:
+        if event.button != 1 or event.chain < 2:
+            return
+        meta = event.style.meta
+        row_index = meta.get("row")
+        if (row_index is None or row_index < 0
+                or meta.get("out_of_bounds", False)):
+            return
+        try:
+            cell_key = self.coordinate_to_cell_key(
+                Coordinate(row_index, max(0, event.style.meta.get("column", 0))))
+            row_key = str(getattr(cell_key.row_key, "value", ""))
+        except Exception:
+            row_key = ""
+        if not row_key:
+            return
+        self.cursor_coordinate = Coordinate(row_index, 0)
+        self.app._close_slot_row(row_key)
+        event.stop()
+
+
 class StrategyTable(DataTable):
     """DataTable variant that toggles ON/OFF on the first click.
 
@@ -416,6 +440,17 @@ class Panel(VerticalScroll):
         self.border_title = title
 
 
+class ExecutionPanel(Panel):
+    """Execution summary; double-click flattens all slots and broker positions."""
+
+    def on_click(self, event: events.Click) -> None:
+        if event.button == 1 and event.chain >= 2:
+            self.app.run_worker(
+                self.app._close_action("close_broker", force=True),
+                exclusive=True)
+            event.stop()
+
+
 class ControlBar(Static):
     """Render persistent view and run-mode controls without button press classes."""
 
@@ -442,17 +477,6 @@ class ControlBar(Static):
             self.app.action_set_live()
         elif 29 <= x <= 33:
             self.app.action_set_dry()
-        event.stop()
-
-
-class QuitButton(Static):
-    """Clickable Quit control pinned to the far-right edge."""
-
-    def __init__(self) -> None:
-        super().__init__(" QUIT ", id="quit-toggle")
-
-    def on_click(self, event: events.Click) -> None:
-        self.app.action_quit()
         event.stop()
 
 
@@ -515,7 +539,7 @@ class Board(App):
                     yield Panel("◆ CAPITAL", id="capital", classes="capital")
                     yield Panel("⚑ GATES", id="gates", classes="gates")
                 with Horizontal(id="mid"):
-                    yield Panel("▶ EXECUTION", id="status", classes="execution")
+                    yield ExecutionPanel("▶ EXECUTION", id="status", classes="execution")
                     yield Panel("◷ 1H CANDLES", id="chart", classes="chart")
                 with Horizontal(id="ledger"):
                     yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
@@ -543,7 +567,6 @@ class Board(App):
             yield ControlBar()
             yield Static("", id="control-spacer")
             yield ClearStatsButton()
-            yield QuitButton()
         yield Static("", id="shortcut-footer")
 
     def on_mount(self) -> None:
@@ -582,11 +605,11 @@ class Board(App):
             panel.styles.height = "1fr"
             panel.styles.max_height = None
             return
-        # Keep 15 data rows visible when the terminal has room. On short
-        # screens leave six rows for the details panel and its footer.
-        available = max(4, self.size.height - 6 - 9)
-        height = min(STRATEGY_DESK_CHROME + MAX_STRATEGY_DESK_ROWS, available)
-        panel.styles.height = height
+        # Keep 15 data rows when the terminal has room. Otherwise let the
+        # desk flex into the remaining space; its table scrolls internally,
+        # so the details tabs and bottom controls always stay visible.
+        height = STRATEGY_DESK_CHROME + MAX_STRATEGY_DESK_ROWS
+        panel.styles.height = "1fr"
         panel.styles.max_height = height
 
     def _build_tables(self) -> None:
@@ -597,7 +620,7 @@ class Board(App):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         slots = self.query_one("#slots", Panel)
-        table = DataTable(id="slot-table", zebra_stripes=True, show_cursor=True,
+        table = SlotTable(id="slot-table", zebra_stripes=True, show_cursor=True,
                           cell_padding=1)
         for label, width, align in SLOT_COLUMNS:
             table.add_column(_align(label, width, align), key=label, width=width)
@@ -611,7 +634,7 @@ class Board(App):
                                       width=width)
         strategies.mount(strategy_table)
         slots_compact = self.query_one("#slots-compact", Panel)
-        slots_compact_table = DataTable(id="slot-table-compact", zebra_stripes=True,
+        slots_compact_table = SlotTable(id="slot-table-compact", zebra_stripes=True,
                                         show_cursor=True, cell_padding=0)
         for label, width, align in COMPACT_SLOT_COLUMNS:
             slots_compact_table.add_column(_align(label, width, align), key=label,
@@ -728,7 +751,7 @@ class Board(App):
             f"[bold #ef6b6b]ENGINE LINK LOST[/]\n{self.last_error}{age}"))
         self._query_text("footerbar", Text.from_markup(
             f"[#ef6b6b]OFFLINE[/]  {self.last_error}   "
-            "[#738794]R retry · Q quit[/]"))
+            "[#738794]R retry · [/]"))
         self.sub_title = "LINK LOST"
 
     def _render(self, data: dict[str, Any]) -> None:
@@ -866,7 +889,7 @@ class Board(App):
             _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
             _kv("WAIT", f"⏳ {len(waiting)}  {wait_text}"),
             _kv("LPNL", f"💰 {_money(long_data.get('upnl'), True)}"),
-            _kv("KEYS", "⌨ G consolidated · C cell · L live · D dry · Q quit"),
+            _kv("KEYS", "⌨ G consolidated · C cell · L live · D dry"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
 
@@ -972,7 +995,8 @@ class Board(App):
                 slots_columns = (COMPACT_SLOT_COLUMNS
                                  if table.id == "slot-table-compact" else SLOT_COLUMNS)
                 table.add_row(*(_cell(slots_values[key], width, align)
-                                for key, width, align in slots_columns))
+                                for key, width, align in slots_columns),
+                              key=str(int(slot.get("slot_no") or 0)))
                 try:
                     row_key = table.last_row_key
                     if occupied:
@@ -1168,13 +1192,13 @@ class Board(App):
                 f"[#738794]{stamp:%H:%M} UTC[/] [#54d18c]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'} "
-                f"[#738794]G grid  C cell  A ansi  L live  D dry  Q quit[/]"))
+                f"[#738794]G grid  C cell  A ansi  L live  D dry  [/]"))
             return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  Q quit[/]"))
+            "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  [/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
@@ -1241,6 +1265,36 @@ class Board(App):
 
     def _send(self, action: str, **payload: Any) -> None:
         response = request(action, sock_path=self.sock_path, **payload)
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") in
+                    ("error", "pending_confirmation") else "information")
+        self.refresh_snapshot()
+
+    def _close_slot_row(self, row_key: str) -> None:
+        try:
+            slot_no = int(row_key)
+        except (TypeError, ValueError):
+            return
+        slot = next((item for item in (self.last_snapshot.get("slots") or [])
+                     if int(item.get("slot_no") or 0) == slot_no), None)
+        if slot is None:
+            return
+        if not slot.get("occupied") and not slot.get("long"):
+            self.notify(f"Slot {slot_no} is already empty", severity="information")
+            return
+        if slot.get("long"):
+            if not self.last_snapshot.get("long_active"):
+                self.notify("Long slot is already empty", severity="information")
+                return
+            self.run_worker(self._close_action("close_long", force=True),
+                            exclusive=True)
+            return
+        self.run_worker(self._close_action("close_slot", slot=slot_no),
+                        exclusive=True)
+
+    async def _close_action(self, action: str, **payload: Any) -> None:
+        response = await asyncio.to_thread(
+            request, action, sock_path=self.sock_path, **payload)
         message = str(response.get("message", response.get("status", "")))
         self.notify(message, severity="warning" if response.get("status") in
                     ("error", "pending_confirmation") else "information")

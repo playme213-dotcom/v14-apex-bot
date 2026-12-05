@@ -1,5 +1,14 @@
 # Live Package Versions
 
+## v14.9.42 - 2026-12-05
+
+- Remove the bottom-menu Quit control and keep the Strategy Desk, details
+  tabs, and remaining controls visible at short terminal heights.
+- Add visible vertical/horizontal scrollbars to the Slot Ledger and Strategy
+  Desk tables.
+- Double-click an occupied slot row to close that slot. Double-click the
+  Execution panel to close every slot and flatten all broker positions.
+
 ## v14.9.41 - 2026-12-05
 
 - Show 15 Strategy Desk data rows on full-size terminals while shrinking the

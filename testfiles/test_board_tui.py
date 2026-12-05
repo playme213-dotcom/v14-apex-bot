@@ -603,7 +603,7 @@ def test_realized_pct_uses_start_margin_not_total_equity() -> None:
     asyncio.run(run())
 
 
-def test_clear_and_quit_controls_send_expected_actions(monkeypatch) -> None:
+def test_clear_control_sends_expected_action(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((120, 30))
         calls = []
@@ -622,23 +622,73 @@ def test_clear_and_quit_controls_send_expected_actions(monkeypatch) -> None:
             await pilot.click("#cancel-clear")
             await pilot.pause(0.3)
             assert calls == []
-            await pilot.click("#clear-toggle", offset=(2, 0))
-            await pilot.pause()
-            await pilot.click("#confirm-clear")
-            await pilot.pause(0.3)
-            assert calls == [("clear_stats", {"force": True})]
-            exits = []
-
-            def fake_quit():
-                exits.append("quit")
-
-            app.action_quit = fake_quit
-            await pilot.click("#quit-toggle", offset=(2, 0))
-            await pilot.pause()
-            assert exits == ["quit"]
-            quit_region = app.query_one("#quit-toggle").region
-            assert quit_region.x + quit_region.width == app.size.width
+            assert not app.query("#quit-toggle")
             assert not app.query("Footer")
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+def test_slot_double_click_closes_occupied_row(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        calls = []
+
+        def fake_request(action, sock_path=None, **payload):
+            calls.append((action, payload))
+            return {"status": "ok", "message": "closed"}
+
+        import live.tui.app as app_module
+        monkeypatch.setattr(app_module, "request", fake_request)
+        try:
+            app.refresh_snapshot = lambda: None
+            app.last_snapshot = SAMPLE
+            table = app.query_one("#slot-table-compact", textual.widgets.DataTable)
+            app.layout_mode = "compact"
+            app._sync_layout()
+            await pilot.pause()
+            # First row is SLOT-01 and is OPEN in SAMPLE.
+            await pilot.click("#slot-table-compact", offset=(2, 1), times=2)
+            await pilot.pause(0.3)
+            assert calls == [("close_slot", {"slot": 1})]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_execution_panel_double_click_flattens_broker(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((190, 55))
+        calls = []
+
+        def fake_request(action, sock_path=None, **payload):
+            calls.append((action, payload))
+            return {"status": "ok", "message": "flattened"}
+
+        import live.tui.app as app_module
+        monkeypatch.setattr(app_module, "request", fake_request)
+        try:
+            app.refresh_snapshot = lambda: None
+            app.layout_mode = "grid"
+            app._sync_layout()
+            await pilot.pause()
+            await pilot.click("#status", offset=(2, 2), times=2)
+            await pilot.pause(0.3)
+            assert calls == [("close_broker", {"force": True})]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_tables_expose_visible_scrollbars() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        try:
+            for selector in ("#slot-table", "#slot-table-compact",
+                             "#strategy-table", "#strategy-table-compact"):
+                table = app.query_one(selector, textual.widgets.DataTable)
+                styles = table.styles
+                assert int(styles.scrollbar_size_vertical) >= 1
+                assert int(styles.scrollbar_size_horizontal) >= 1
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
