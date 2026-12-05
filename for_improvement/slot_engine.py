@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.64"
+ENGINE_VERSION = "v14.9.65"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -190,12 +190,13 @@ DEPTH_TP_MIN_CLEAR_PCT = float(os.getenv("DEPTH_TP_MIN_CLEAR_PCT", "0.35"))
 DEPTH_TP_FULL_CLEAR_PCT = float(os.getenv("DEPTH_TP_FULL_CLEAR_PCT", "0.70"))
 DEPTH_TP_MIN_SCALE = float(os.getenv("DEPTH_TP_MIN_SCALE", "0.25"))
 DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "250000"))
-# Liquidity-vacuum guard. Whole-number levels with no order or only a 2-digit
-# size are effectively empty: a whale can sweep them and print a violent
-# candle. Count consecutive hollow levels from the touch and block/scale.
+# Liquidity-vacuum guard. A whole-number level is hollow when it holds less
+# than 1000 contracts (or no order at all). A whale can sweep a run of those
+# and print a violent candle. Count consecutive hollow levels from the touch
+# and block/scale.
 DEPTH_VACUUM_ENABLED = os.getenv("DEPTH_VACUUM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_VACUUM_BAND_PCT = float(os.getenv("DEPTH_VACUUM_BAND_PCT", "0.02"))
-DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "100"))
+DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "1000"))
 DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
 DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))

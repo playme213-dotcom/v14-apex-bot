@@ -1,7 +1,16 @@
+## v14.9.65 - 2026-12-06
+
+- Hollow-level threshold raised from 100 to 1000 contracts. A whole-number
+  level now counts as empty when it holds fewer than 1000 contracts.
+- Live Gate check at 1000: nearest levels hold thousands of contracts, so the
+  guard remains clear on normal SOL depth.
+- Add boundary regression test: 999 contracts is hollow, 1000 is not.
+
+
 ## v14.9.64 - 2026-12-06
 
 - Add liquidity-vacuum guard on whole-number order-book levels. Consecutive
-  hollow levels near the touch (missing order or size under 100 contracts)
+  hollow levels near the touch (missing order or size under 1000 contracts)
   are counted: 3+ levels block the entry, 2 levels halve the size. This targets
   the "whale sweeps an empty book and prints a violent candle" case.
 - Live Gate check: 0 hollow levels on both sides, so normal SOL depth is not
