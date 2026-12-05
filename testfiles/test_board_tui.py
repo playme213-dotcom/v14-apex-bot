@@ -13,7 +13,8 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
 textual = pytest.importorskip("textual")
 
-from live.tui.app import Board, ModeScreen, _chart_markup, _markup  # noqa: E402
+from live.tui.app import (Board, ClearStatsScreen, ModeScreen,
+                          STRATEGY_COLUMNS, _chart_markup, _markup)  # noqa: E402
 
 
 SAMPLE = {
@@ -386,6 +387,105 @@ def test_strategy_numeric_sort_uses_actual_values_and_both_directions() -> None:
     asyncio.run(run())
 
 
+def test_every_strategy_header_sorts_both_directions() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        rows = [
+            dict(SAMPLE["strategies"][0], key="ALPHA", name="Alpha Strategy",
+                 enabled=True, in_position=False, paused=False, tier=2,
+                 timeframe="5m", win_rate=61.0, max_dd=12.0,
+                 annual_trades=40, tp1_r=1.5, tp2_r=3.0,
+                 proximity_pct=-20.0, triggered_at=0.0, weight=70,
+                 live_closed_trades=2, live_realized_pnl=-4.0,
+                 margin_reject="", reduced=False),
+            dict(SAMPLE["strategies"][0], key="BRAVO", name="Bravo Strategy",
+                 enabled=False, in_position=False, paused=False, tier=1,
+                 timeframe="1h", win_rate=75.0, max_dd=4.0,
+                 annual_trades=None, tp1_r=1.8, tp2_r=2.8,
+                 proximity_pct=-100.0, triggered_at=0.0, weight=95,
+                 live_closed_trades=9, live_realized_pnl=75.0,
+                 margin_reject="", reduced=False),
+            dict(SAMPLE["strategies"][0], key="CHARLIE", name="Charlie Strategy",
+                 enabled=True, in_position=False, paused=False, tier=3,
+                 timeframe="15m", win_rate=55.0, max_dd=20.0,
+                 annual_trades=300, tp1_r=2.0, tp2_r=4.0,
+                 proximity_pct=30.0, triggered_at=1700000000.0, weight=80,
+                 live_closed_trades=4, live_realized_pnl=20.0,
+                 margin_reject="", reduced=False),
+            dict(SAMPLE["strategies"][0], key="DELTA", name="Delta Strategy",
+                 enabled=False, in_position=False, paused=True, tier=1,
+                 timeframe="1d", win_rate=50.0, max_dd=8.0,
+                 annual_trades=120, tp1_r=1.2, tp2_r=2.2,
+                 proximity_pct=10.0, triggered_at=0.0, weight=60,
+                 live_closed_trades=1, live_realized_pnl=5.0,
+                 margin_reject="reduced", reduced=True),
+        ]
+        expected = {
+            "ON": ["ALPHA", "CHARLIE", "BRAVO", "DELTA"],
+            "KEY": ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
+            "TIER": ["BRAVO", "DELTA", "ALPHA", "CHARLIE"],
+            "TF": ["ALPHA", "CHARLIE", "BRAVO", "DELTA"],
+            "NAME": ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
+            "WR": ["DELTA", "CHARLIE", "ALPHA", "BRAVO"],
+            "DD": ["BRAVO", "DELTA", "ALPHA", "CHARLIE"],
+            "FREQ": ["ALPHA", "DELTA", "CHARLIE", "BRAVO"],
+            "R": ["DELTA", "ALPHA", "BRAVO", "CHARLIE"],
+            "PROX": ["BRAVO", "ALPHA", "DELTA", "CHARLIE"],
+            "STATE": ["DELTA", "CHARLIE", "ALPHA", "BRAVO"],
+            "WEIGHT": ["DELTA", "ALPHA", "CHARLIE", "BRAVO"],
+            "LIVE": ["DELTA", "ALPHA", "CHARLIE", "BRAVO"],
+            "LIVE PNL": ["ALPHA", "DELTA", "CHARLIE", "BRAVO"],
+            "NOTE": ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
+        }
+        try:
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            for column, _width, _align in STRATEGY_COLUMNS:
+                app.strategy_sort = column
+                app.strategy_sort_reverse = False
+                app._render_strategies(dict(SAMPLE, strategies=rows))
+                ordered = [table._row_locations.get_key(i).value
+                           for i in range(len(rows))]
+                assert ordered == expected[column], (column, "asc", ordered)
+
+                app.strategy_sort_reverse = True
+                app._render_strategies(dict(SAMPLE, strategies=rows))
+                ordered = [table._row_locations.get_key(i).value
+                           for i in range(len(rows))]
+                if column == "FREQ":
+                    # Unknown frequency stays last in both directions.
+                    assert ordered == ["CHARLIE", "DELTA", "ALPHA", "BRAVO"]
+                else:
+                    assert ordered == list(reversed(expected[column])), (
+                        column, "desc", ordered)
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_strategy_sort_keeps_scroll_position_across_refresh() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        rows = [dict(SAMPLE["strategies"][0], key=f"STRAT_{idx:02d}",
+                     name=f"Strategy {idx}", annual_trades=idx + 1)
+                for idx in range(40)]
+        try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            await pilot.pause()
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            table.scroll_to(y=12, animate=False)
+            await pilot.pause()
+            assert table.scroll_y > 0
+            before = table.scroll_y
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            await pilot.pause(0.2)
+            assert table.scroll_y == before
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
 def test_strategy_on_cell_toggles_on_first_click(monkeypatch) -> None:
     async def run():
         app, pilot, context = await _mounted((160, 45))
@@ -452,14 +552,25 @@ def test_clear_and_quit_controls_send_expected_actions(monkeypatch) -> None:
         app, pilot, context = await _mounted((120, 30))
         calls = []
 
-        def fake_send(action, **payload):
+        def fake_request(action, sock_path=None, **payload):
             calls.append((action, payload))
+            return {"status": "ok", "message": "stats cleared"}
 
         try:
-            app._send = fake_send
+            import live.tui.app as app_module
+            monkeypatch.setattr(app_module, "request", fake_request)
             await pilot.click("#clear-toggle", offset=(2, 0))
             await pilot.pause()
-            assert calls == [("clear_stats", {})]
+            assert isinstance(app.screen, ClearStatsScreen)
+            assert calls == []
+            await pilot.click("#cancel-clear")
+            await pilot.pause(0.3)
+            assert calls == []
+            await pilot.click("#clear-toggle", offset=(2, 0))
+            await pilot.pause()
+            await pilot.click("#confirm-clear")
+            await pilot.pause(0.3)
+            assert calls == [("clear_stats", {"force": True})]
             exits = []
 
             def fake_quit():
@@ -471,6 +582,28 @@ def test_clear_and_quit_controls_send_expected_actions(monkeypatch) -> None:
             assert exits == ["quit"]
             quit_region = app.query_one("#quit-toggle").region
             assert quit_region.x + quit_region.width == app.size.width
+            assert not app.query("Footer")
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_execution_panel_has_status_emoji_and_capital_math_is_consistent() -> None:
+    async def run():
+        app, pilot, context = await _mounted((190, 55))
+        try:
+            app.layout_mode = "grid"
+            app._sync_layout()
+            app._render(SAMPLE)
+            await pilot.pause()
+            text = str(app.query_one("#status-text", textual.widgets.Static).content)
+            for icon in ("🟡 FILT", "🔴 BLOCK", "🧭", "⚪ STANDBY", "📌", "⏳", "💰"):
+                assert icon in text
+            capital = str(app.query_one("#capital-text", textual.widgets.Static).content)
+            # realized 123.4 / start margin 4000 = 3.085% -> +3.09%
+            assert "(+3.09%)" in capital
+            # win rate 3/4 = 75.0%
+            assert "75.0% (3/4)" in capital
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

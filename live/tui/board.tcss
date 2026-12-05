@@ -8,10 +8,11 @@ Header {
     color: #8fd7ff;
     height: 1;
 }
-Footer {
-    background: #101821;
-    color: #7f95a5;
-    height: 1;
+#shortcut-footer {
+    height: 0;
+    min-height: 0;
+    max-height: 0;
+    display: none;
 }
 #board {
     layout: vertical;
@@ -155,6 +156,12 @@ DataTable > .datatable--header {
     background: #14232e;
     color: #8fd7ff;
     text-style: bold;
+}
+DataTable > .datatable--odd-row {
+    background: #163547 50%;
+}
+DataTable > .datatable--even-row {
+    background: #392b1d 50%;
 }
 DataTable > .datatable--cursor {
     background: #1d3a4d;

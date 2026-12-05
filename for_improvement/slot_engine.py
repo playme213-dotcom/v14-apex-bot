@@ -61,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.36"
+ENGINE_VERSION = "v14.9.37"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -4750,6 +4750,12 @@ class V14MultiSlotPortfolioEngine:
 
         strategies = []
         for key, strat in self.strategy_pool.items():
+            annual_trades = getattr(strat, "annual_trades", None)
+            if annual_trades is None and hasattr(self, "_annual_trade_count"):
+                try:
+                    annual_trades = self._annual_trade_count(key)
+                except Exception:
+                    annual_trades = None
             strategies.append({
                 "key": key, "name": str(strat.name), "enabled": bool(strat.enabled),
                 "in_position": bool(strat.in_position),
@@ -4758,8 +4764,8 @@ class V14MultiSlotPortfolioEngine:
                 "timeframe": str(getattr(strat, "timeframe", "?")),
                 "tp1_r": number(strat.tp1_r), "tp2_r": number(strat.tp2_r),
                 "win_rate": number(strat.win_rate), "max_dd": number(strat.max_dd),
-                "annual_trades": (None if strat.annual_trades is None
-                                  else int(strat.annual_trades)),
+                "annual_trades": (None if annual_trades is None
+                                  else int(annual_trades)),
                 "proximity_pct": number(strat.proximity_pct, -100.0),
                 "triggered_at": number(getattr(strat, "triggered_at", 0.0)),
                 "conviction": str(getattr(strat, "last_conviction", "")),

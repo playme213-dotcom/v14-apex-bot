@@ -1,5 +1,17 @@
 # Live Package Versions
 
+## v14.9.37 - 2026-12-05
+
+- Make every Strategy Desk header sort by its displayed value in both
+  directions. Tier and note columns now sort correctly, timeframes sort by
+  duration, and unknown FREQ values stay last instead of masquerading as zero.
+- Read missing strategy frequency from the catalog in the dashboard snapshot,
+  so a strategy with benchmark WR/DD no longer shows `FREQ n/a` unnecessarily.
+- Preserve Strategy Desk and Slot Ledger scroll position and cursor across the
+  one-second live refresh; the tables no longer jump back to the top.
+- Add status emoji to the Execution panel, alternating 50%-opacity row bands,
+  remove the footer quit entry, and confirm CLEAR statistics before resetting.
+
 ## v14.9.36 - 2026-12-05
 
 - Add the staged long-recovery rules: relaxed-bull 1x probe after extreme

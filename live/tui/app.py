@@ -14,7 +14,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
-from textual.widgets import (Button, DataTable, Footer, Header, Input, Static,
+from textual.widgets import (Button, DataTable, Header, Input, Static,
                              TabbedContent, TabPane)
 
 from .client import DEFAULT_SOCKET, mode_request, request, snapshot
@@ -141,6 +141,91 @@ def _number(value: Any, default: float = 0.0) -> float:
     return number if number == number else default
 
 
+def _timeframe_minutes(value: Any) -> float:
+    """Convert a timeframe label like ``15m``/``1h`` into minutes for sorting."""
+    text = _plain(value).lower()
+    unit = text[-1:] if text else ""
+    try:
+        amount = float(text[:-1])
+    except ValueError:
+        return 1e9
+    factor = {"m": 1.0, "h": 60.0, "d": 1440.0}.get(unit)
+    return 1e9 if factor is None else amount * factor
+
+
+def _strategy_note(row: dict[str, Any]) -> str:
+    return _plain(row.get("margin_reject")) or (
+        "reduced" if row.get("reduced") else "")
+
+
+def _strategy_state(row: dict[str, Any]) -> str:
+    """Return the same state label shown by the Strategy Desk."""
+    proximity = float(row.get("proximity_pct") or -100.0)
+    triggered_at = float(row.get("triggered_at") or 0.0)
+    if row.get("in_position"):
+        return "OPEN"
+    if row.get("paused"):
+        return "PAUSED"
+    if row.get("enabled"):
+        if triggered_at > 0:
+            return "TRIGGERED"
+        if proximity >= 0:
+            return "ARMED"
+        return "IDLE"
+    return "OFF"
+
+
+STRATEGY_STATE_ORDER = {
+    "OPEN": 0, "PAUSED": 1, "TRIGGERED": 2, "ARMED": 3, "IDLE": 4, "OFF": 5,
+}
+
+
+def _capture_table_view(table: DataTable) -> dict[str, Any] | None:
+    """Remember scroll/cursor before a snapshot rerender clears the table."""
+    try:
+        row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+    except Exception:
+        row_key = None
+    try:
+        return {
+            "row_key": row_key,
+            "row": int(table.cursor_coordinate.row),
+            "column": int(table.cursor_coordinate.column),
+            "x": float(table.scroll_x),
+            "y": float(table.scroll_y),
+        }
+    except Exception:
+        return None
+
+
+def _restore_table_view(table: DataTable, view: dict[str, Any] | None) -> None:
+    """Restore a table view after new rows have been laid out."""
+    if not view:
+        return
+
+    def restore() -> None:
+        try:
+            row = int(view["row"])
+            row_key = view.get("row_key")
+            if row_key is not None and row_key in table.rows:
+                row = table.get_row_index(row_key)
+            row = min(max(0, row), max(0, table.row_count - 1))
+            column = min(max(0, int(view["column"])),
+                         max(0, len(table.columns) - 1))
+            table.move_cursor(row=row, column=column, scroll=False)
+            # Never fight an operator who is actively scrolling. Snapshots
+            # refresh once per second, so only restore an idle table.
+            grabbed = (getattr(table, "is_vertical_scrollbar_grabbed", False)
+                       or getattr(table, "is_horizontal_scrollbar_grabbed", False))
+            if not grabbed and not table.is_scrolling:
+                table.scroll_to(x=view["x"], y=view["y"], animate=False,
+                                force=True)
+        except Exception:
+            pass
+
+    table.call_after_refresh(restore)
+
+
 class StrategyTable(DataTable):
     """DataTable variant that toggles ON/OFF on the first click.
 
@@ -233,6 +318,54 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class ClearStatsScreen(ModalScreen[bool]):
+    """Require one explicit confirmation before erasing cumulative stats."""
+
+    CSS = """
+    ClearStatsScreen { align: center middle; background: #0b0f14 70%; }
+    #clear-dialog {
+        width: 58; height: auto; max-height: 12;
+        padding: 1 2; border: thick #a88235; background: #0e151c;
+    }
+    #clear-title { color: #e2b34b; text-style: bold; }
+    #clear-copy { color: #d6e2ea; height: auto; }
+    #clear-buttons { height: 3; margin-top: 1; }
+    #clear-buttons Static {
+        width: 14; height: 3; margin-right: 1; padding: 0 1;
+        content-align: center middle; text-style: bold;
+    }
+    #confirm-clear { color: #0b0f14; background: #e2b34b; }
+    #cancel-clear { color: #d6e2ea; background: #1d3a4d; }
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel"), ("n", "cancel", "No")]
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="clear-dialog"):
+            yield Static("CLEAR STATISTICS", id="clear-title")
+            yield Static(
+                "This resets realized PnL, win rate, daily PnL, and every "
+                "strategy's live statistics. Open positions are not changed. "
+                "A timestamped backup of the stats file is kept.",
+                id="clear-copy", markup=False)
+            yield Static(
+                "Tip: use CLEAR while flat so the new measurement window "
+                "starts from a clean baseline.", markup=False)
+            with Horizontal(id="clear-buttons"):
+                yield Static(" CLEAR STATS ", id="confirm-clear")
+                yield Static(" CANCEL ", id="cancel-clear")
+
+    def on_click(self, event: events.Click) -> None:
+        widget_id = str(getattr(event.widget, "id", ""))
+        if widget_id not in ("confirm-clear", "cancel-clear"):
+            return
+        event.stop()
+        self.dismiss(widget_id == "confirm-clear")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 class Panel(VerticalScroll):
@@ -369,7 +502,7 @@ class Board(App):
             yield Static("", id="control-spacer")
             yield ClearStatsButton()
             yield QuitButton()
-        yield Footer()
+        yield Static("", id="shortcut-footer")
 
     def on_mount(self) -> None:
         self._build_tables()
@@ -388,9 +521,6 @@ class Board(App):
             self.screen.set_class(compact_chrome, "compact")
         except Exception:
             pass
-        footers = self.query(Footer)
-        if footers:
-            footers.first().display = not compact_chrome
         headers = self.query(Header)
         if headers:
             headers.first().display = not compact_chrome
@@ -648,17 +778,19 @@ class Board(App):
             f"{label}{'✓' if funnel.get(key) else '·'}"
             for label, key in (("C", "candle"), ("S", "sweep"), ("V", "volume"), ("15m", "m15"))
         )
-        macro = "#54d18c" if data.get("macro_pass") else "#e2b34b"
-        gate = "#54d18c" if data.get("entry_gate_ok") else "#ef6b6b"
+        macro_ok = bool(data.get("macro_pass"))
+        gate_ok = bool(data.get("entry_gate_ok"))
+        macro = "#54d18c" if macro_ok else "#e2b34b"
+        gate = "#54d18c" if gate_ok else "#ef6b6b"
         waiting = list(data.get("waiting") or [])
         wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
         long_data = data.get("long") or {}
         if self.compact:
             mode = "DRY" if data.get("dry_run") else "LIVE"
             lines = [
-                f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILT'}[/] "
-                f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
-                f"[#738794]FUNNEL[/] {score}/4 "
+                f"[#738794]MACRO[/] [{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILT'}[/] "
+                f"[#738794]ENTRY[/] [{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]",
+                f"[#738794]FUNNEL[/] 🧭 {score}/4 "
                 + " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
                            for label, key in (("C", "candle"), ("S", "sweep"),
                                               ("V", "volume"), ("15m", "m15"))),
@@ -666,15 +798,15 @@ class Board(App):
             self._query_text("status", Text.from_markup("\n".join(lines)))
             return
         lines = [
-            _kv("MACRO", f"[{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]") + "  " +
-            _kv("ENTRY", f"[{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]"),
-            _kv("FUNNEL", f"{score}/4 {steps}"),
-            _kv("GATE", f"[#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]"),
-            _kv("LONG", "ACTIVE" if data.get('long_active') else "STANDBY") + "  " +
-            _kv("OPEN", str(data.get('occupied_count', 0))),
-            _kv("WAIT", f"{len(waiting)}  {wait_text}"),
-            _kv("LPNL", _money(long_data.get('upnl'), True)),
-            _kv("KEYS", "G consolidated · C cell · L live · D dry · Q quit"),
+            _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +
+            _kv("ENTRY", f"[{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]"),
+            _kv("FUNNEL", f"🧭 {score}/4 {steps}"),
+            _kv("GATE", f"[#ef6b6b]{'🚧 ' + _markup(data.get('entry_gate_reason')) if data.get('entry_gate_reason') else '✅ all filters pass'}[/]"),
+            _kv("LONG", "🟢 ACTIVE" if data.get('long_active') else "⚪ STANDBY") + "  " +
+            _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
+            _kv("WAIT", f"⏳ {len(waiting)}  {wait_text}"),
+            _kv("LPNL", f"💰 {_money(long_data.get('upnl'), True)}"),
+            _kv("KEYS", "⌨ G consolidated · C cell · L live · D dry · Q quit"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
 
@@ -738,6 +870,7 @@ class Board(App):
                 tables.append(self.query_one(widget_id, DataTable))
             except Exception:
                 continue
+        views = {table.id: _capture_table_view(table) for table in tables}
         for table in tables:
             table.clear()
         price = float(data.get("price") or 0.0)
@@ -793,6 +926,8 @@ class Board(App):
                             _cell(pnl_text, pnl_width, "right"), style=pnl_style))
                 except Exception:
                     pass
+        for table in tables:
+            _restore_table_view(table, views.get(table.id))
 
     def _render_strategies(self, data: dict[str, Any]) -> None:
         tables = []
@@ -801,6 +936,7 @@ class Board(App):
                 tables.append(self.query_one(widget_id, DataTable))
             except Exception:
                 continue
+        views = {table.id: _capture_table_view(table) for table in tables}
         for table in tables:
             table.clear()
         strategies = list(data.get("strategies") or [])
@@ -812,8 +948,7 @@ class Board(App):
             def sort_value(row: dict[str, Any]) -> tuple[Any, str]:
                 value: Any
                 if sort_key == "STATE":
-                    value = (bool(row.get("in_position")), bool(row.get("paused")),
-                             bool(row.get("enabled")), float(row.get("proximity_pct") or -100.0))
+                    value = STRATEGY_STATE_ORDER.get(_strategy_state(row), 9)
                 elif sort_key == "PROX":
                     value = _number(row.get("proximity_pct"), -100.0)
                 elif sort_key == "WR":
@@ -821,9 +956,10 @@ class Board(App):
                 elif sort_key == "DD":
                     value = _number(row.get("max_dd"))
                 elif sort_key == "FREQ":
-                    value = _number(row.get("annual_trades"), -1.0)
+                    value = _number(row.get("annual_trades"), 0.0)
                 elif sort_key == "TF":
-                    value = _plain(row.get("timeframe"))
+                    value = (_timeframe_minutes(row.get("timeframe")),
+                             _plain(row.get("timeframe")))
                 elif sort_key == "R":
                     value = (_number(row.get("tp1_r")),
                              _number(row.get("tp2_r")))
@@ -835,29 +971,33 @@ class Board(App):
                     value = _number(row.get("live_realized_pnl"))
                 elif sort_key == "ON":
                     value = not bool(row.get("enabled"))
+                elif sort_key == "TIER":
+                    value = _number(row.get("tier"), 99.0)
+                elif sort_key == "NAME":
+                    value = _plain(row.get("name")).casefold()
+                elif sort_key == "NOTE":
+                    value = _strategy_note(row).casefold()
+                elif sort_key == "KEY":
+                    value = _plain(row.get("key")).casefold()
                 else:
                     value = _plain(row.get(sort_key.lower(), "")).casefold()
                 return (value, _plain(row.get("key")))
-            strategies.sort(key=sort_value, reverse=self.strategy_sort_reverse)
+            if sort_key == "FREQ":
+                known = [row for row in strategies
+                         if row.get("annual_trades") is not None]
+                unknown = [row for row in strategies
+                           if row.get("annual_trades") is None]
+                known.sort(key=sort_value, reverse=self.strategy_sort_reverse)
+                unknown.sort(key=lambda row: _plain(row.get("key")))
+                strategies = known + unknown
+            else:
+                strategies.sort(key=sort_value,
+                                reverse=self.strategy_sort_reverse)
         for row in strategies:
             proximity = float(row.get("proximity_pct") or -100.0)
-            triggered_at = float(row.get("triggered_at") or 0.0)
-            if row.get("in_position"):
-                state = "OPEN"
-            elif row.get("paused"):
-                state = "PAUSED"
-            elif row.get("enabled"):
-                if triggered_at > 0:
-                    state = "TRIGGERED"
-                elif proximity >= 0:
-                    state = "ARMED"
-                else:
-                    state = "IDLE"
-            else:
-                state = "OFF"
+            state = _strategy_state(row)
             freq = row.get("annual_trades")
-            note = _plain(row.get("margin_reject")) or (
-                "reduced" if row.get("reduced") else "")
+            note = _strategy_note(row)
             values = {
                 "ON": "ON" if row.get("enabled") else "OFF",
                 "KEY": _plain(row.get("key")),
@@ -897,6 +1037,8 @@ class Board(App):
                             _cell(state, state_width, "center"), style=state_style))
                 except Exception:
                     pass
+        for table in tables:
+            _restore_table_view(table, views.get(table.id))
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """Click a Strategy Desk header to sort; click again to reverse."""
@@ -1055,8 +1197,32 @@ class Board(App):
         self._send("close_broker")
 
     def action_clear_stats(self) -> None:
-        """Reset cumulative stats; the engine requires a second press to confirm."""
-        self._send("clear_stats")
+        """Ask the engine to reset cumulative stats after explicit confirmation."""
+        self.push_screen(ClearStatsScreen(), self._clear_stats_selected)
+
+    def _clear_stats_selected(self, confirmed: bool | None) -> None:
+        if confirmed:
+            self.run_worker(self._clear_stats(), exclusive=True)
+
+    async def _clear_stats(self) -> None:
+        response = await asyncio.to_thread(
+            request, "clear_stats", sock_path=self.sock_path, force=True)
+        status = response.get("status")
+        message = str(response.get("message", status or "clear stats"))
+        self.notify(message, severity="information" if status == "ok"
+                    else "warning")
+        if status == "ok" and self.last_snapshot:
+            # Show the reset immediately; the 1s snapshot refresh confirms it.
+            totals = dict(self.last_snapshot.get("totals") or {})
+            totals.update(realized=0.0, daily=0.0, closed_trades=0,
+                          win_trades=0)
+            self.last_snapshot["totals"] = totals
+            for row in self.last_snapshot.get("strategies") or []:
+                for key in ("live_closed_trades", "live_win_trades"):
+                    row[key] = 0
+                row["live_realized_pnl"] = 0.0
+            self._render(self.last_snapshot)
+        self.refresh_snapshot()
 
 
 def main(argv: list[str] | None = None) -> int:
