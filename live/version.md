@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.52 - 2026-12-05
+
+- Clarify fee calculation: entry and exit notional values are now explicit
+  (entry notional × maker fee, exit notional × taker fee) for UPNL.
+
 ## v14.9.51 - 2026-12-05
 
 - Refine 1H chart palette: normal candles render bright red/green, long candles

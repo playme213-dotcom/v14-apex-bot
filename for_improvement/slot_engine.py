@@ -62,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.51"
+ENGINE_VERSION = "v14.9.52"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -2327,13 +2327,13 @@ class V14MultiSlotPortfolioEngine:
         avg_short_entry = (short_entry_notional / (short_sol_contracts + 1e-9)) if short_sol_contracts > 0 else 0.0
         short_upnl = sum(
             (s.entry_price - self.current_price) * s.size
-            - s.entry_price * s.size * MAKER_FEE_PCT
-            - self.current_price * s.size * TAKER_FEE_PCT
+            - (s.entry_price * s.size) * MAKER_FEE_PCT      # entry notional fee
+            - (self.current_price * s.size) * TAKER_FEE_PCT   # exit notional fee
             for s in occupied_slots)
         long_upnl = (
             (self.current_price - self.long_bull_entry) * self.long_bull_size
-            - self.long_bull_entry * self.long_bull_size * MAKER_FEE_PCT
-            - self.current_price * self.long_bull_size * TAKER_FEE_PCT
+            - (self.long_bull_entry * self.long_bull_size) * MAKER_FEE_PCT   # entry notional fee
+            - (self.current_price * self.long_bull_size) * TAKER_FEE_PCT       # exit notional fee
             if self.long_bull_active else 0.0)
         upnl_usd = short_upnl + long_upnl
         upnl_pct = (upnl_usd / (total_entry_notional + 1e-9)) * 100.0
@@ -4833,13 +4833,13 @@ class V14MultiSlotPortfolioEngine:
         # UPNL, which the dashboard must not hide behind a zero floor.
         broker_long = sum(
             (price - number(row.get("entry"))) * number(row.get("size"))
-            - number(row.get("entry")) * number(row.get("size")) * MAKER_FEE_PCT
-            - price * number(row.get("size")) * TAKER_FEE_PCT
+            - (number(row.get("entry")) * number(row.get("size"))) * MAKER_FEE_PCT   # entry notional fee
+            - (price * number(row.get("size"))) * TAKER_FEE_PCT                        # exit notional fee
             for row in long_open)
         broker_short = sum(
             (number(row.get("entry")) - price) * number(row.get("size"))
-            - number(row.get("entry")) * number(row.get("size")) * MAKER_FEE_PCT
-            - price * number(row.get("size")) * TAKER_FEE_PCT
+            - (number(row.get("entry")) * number(row.get("size"))) * MAKER_FEE_PCT   # entry notional fee
+            - (price * number(row.get("size"))) * TAKER_FEE_PCT                        # exit notional fee
             for row in short_slots)
         broker = {
             "mode": "DRY" if bool(getattr(self, "dry_run", True)) else "LIVE",
