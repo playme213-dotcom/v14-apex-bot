@@ -632,10 +632,9 @@ class Board(App):
                 with Horizontal(id="mid"):
                     yield ExecutionPanel("▶ EXECUTION", id="status", classes="execution")
                     yield Panel("◷ 1H CANDLES", id="chart", classes="chart")
+                    yield Panel("▶ BROKER", id="broker")
                 with Horizontal(id="ledger"):
                     yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
-                with Horizontal(id="broker-strategy"):
-                    yield Panel("▶ BROKER", id="broker")
                     with Panel("◉ STRATEGY DESK", id="strategies"):
                         pass
                 with Panel("◷ EVENT STREAM", id="events"):

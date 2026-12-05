@@ -224,12 +224,7 @@ Screen.compact #slots-compact {
 Screen.view-grid #top { height: 5; min-height: 5; max-height: 5; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
 Screen.view-grid #status { width: 1fr; min-width: 30; }
-Screen.view-grid #chart {
-    width: 1fr;
-    height: 10;
-    min-height: 10;
-    max-height: 10;
-}
+Screen.view-grid #chart { width: 1fr; min-width: 28; height: 10; min-height: 10; max-height: 10; }
 Screen.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #broker-strategy { height: 18; min-height: 18; max-height: 18; }
