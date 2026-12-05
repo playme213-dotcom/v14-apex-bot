@@ -1168,8 +1168,15 @@ class V14MultiSlotPortfolioEngine:
     def _fng_multiplier(self, value: int, direction: str) -> float:
         """Compute F&G conviction/size multiplier.
 
-        Short-biased book: greed amplifies shorts / throttles longs; fear does
-        the reverse. Neutral zone returns 1.0.
+        Short-biased book logic:
+        - Extreme Greed (80-100): Market top = amplify SHORTS, throttle longs
+        - Greed (60-79): Market frothy = amplify SHORTS, throttle longs  
+        - Neutral (41-59): No clear direction = 1.0 both ways
+        - Fear (20-40): Panic selling = amplify SHORTS, throttle longs
+        - Extreme Fear (0-20): Maximum panic = amplify SHORTS, throttle longs
+
+        Both extremes favor shorts for a short-biased book. Only the neutral
+        middle (41-59) is directionless.
         """
         import os as _os
         if not _os.getenv("FNG_ENABLED", "false").lower() == "true":
@@ -1178,14 +1185,16 @@ class V14MultiSlotPortfolioEngine:
             return 1.0
         fng_max_mult = float(_os.getenv("FNG_MAX_MULT", "1.25"))
         fng_min_mult = float(_os.getenv("FNG_MIN_MULT", "0.75"))
-        if value >= FNG_GREED_THRESHOLD:
-            strength = (value - FNG_GREED_THRESHOLD) / max(1, (100 - FNG_GREED_THRESHOLD))
+        if value >= 60:
+            # Greed range: market top = short opportunity
+            strength = (value - 60) / 40.0  # 0 to 1
             mult = 1.0 + strength * (fng_max_mult - 1.0)
             return mult if direction == "short" else fng_min_mult + (1.0 - fng_min_mult) * (1.0 - strength)
-        elif value <= FNG_FEAR_THRESHOLD:
-            strength = (FNG_FEAR_THRESHOLD - value) / max(1, FNG_FEAR_THRESHOLD)
+        elif value <= 40:
+            # Fear range: panic selling = short opportunity
+            strength = (40 - value) / 40.0  # 0 to 1
             mult = 1.0 + strength * (fng_max_mult - 1.0)
-            return mult if direction == "long" else fng_min_mult + (1.0 - fng_min_mult) * (1.0 - strength)
+            return mult if direction == "short" else fng_min_mult + (1.0 - fng_min_mult) * (1.0 - strength)
         return 1.0
 
     def update_fng(self, value: int, classification: str, ts: float = None) -> None:
