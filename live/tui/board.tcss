@@ -236,7 +236,7 @@ Screen.short.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.short.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
 Screen.short.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
 Screen.short.view-grid #events { display: none; }
-Screen.compact.view-grid #top { height: 4; min-height: 4; max-height: 4; }
+Screen.compact.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.compact.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
 Screen.compact.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.compact.view-grid #events { height: 3; min-height: 0; }
