@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.60"
+ENGINE_VERSION = "v14.9.62"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -156,6 +156,30 @@ FNG_MIN_MULT = float(os.getenv("FNG_MIN_MULT", "0.75"))       # floor when F&G o
 FNG_GREED_THRESHOLD = int(os.getenv("FNG_GREED_THRESHOLD", "70"))
 FNG_FEAR_THRESHOLD = int(os.getenv("FNG_FEAR_THRESHOLD", "30"))
 FNG_CSV_PATH = os.getenv("FNG_CSV_PATH", "sim/fear_greed_history.csv")
+
+# Liquidation flow guard (XOOMAR/CoinMarketCap-style 24h long/short totals).
+# Liquidations are a risk signal, not a standalone entry: a long-liquidation
+# cascade means leverage is being flushed, while a short-squeeze spike means
+# crowded shorts are being forced out. Both are used only as an entry-quality
+# throttle on top of the existing strategy signal.
+LIQ_ENABLED = os.getenv("LIQ_ENABLED", "false").lower() == "true"
+LIQ_LONG_DOMINANCE = float(os.getenv("LIQ_LONG_DOMINANCE", "0.80"))
+LIQ_SHORT_DOMINANCE = float(os.getenv("LIQ_SHORT_DOMINANCE", "0.90"))
+LIQ_LONG_SPIKE = float(os.getenv("LIQ_LONG_SPIKE", "3.0"))
+LIQ_SHORT_SPIKE = float(os.getenv("LIQ_SHORT_SPIKE", "1.0"))
+LIQ_BLOCK_LONGS_ON_CASCADE = os.getenv("LIQ_BLOCK_LONGS_ON_CASCADE", "false").lower() == "true"
+LIQ_BLOCK_SHORTS_ON_SQUEEZE = os.getenv("LIQ_BLOCK_SHORTS_ON_SQUEEZE", "true").lower() == "true"
+LIQ_TREND_LOOKBACK_HOURS = int(os.getenv("LIQ_TREND_LOOKBACK_HOURS", "6"))
+
+# Order-book depth guard. Gate's ``interval=1`` book aggregates liquidity at
+# whole-number price levels, which is the view this filter uses: how much
+# buyer/seller liquidity sits within +/-20% of the mid, and whether either side
+# is unusually thin. Live-only: the replay CSV has no order-book history.
+DEPTH_GUARD_ENABLED = os.getenv("DEPTH_GUARD_ENABLED", "true").lower() == "true"
+DEPTH_BAND_PCT = float(os.getenv("DEPTH_BAND_PCT", "0.20"))
+DEPTH_THIN_RATIO = float(os.getenv("DEPTH_THIN_RATIO", "0.35"))
+DEPTH_WALL_RATIO = float(os.getenv("DEPTH_WALL_RATIO", "2.50"))
+DEPTH_MIN_LEVELS = int(os.getenv("DEPTH_MIN_LEVELS", "5"))
 
 # ----------------------------------------------------------------------
 # for_improvement experiment knobs (safe defaults match the original)
@@ -785,6 +809,39 @@ class V14MultiSlotPortfolioEngine:
         self.fng_value = None
         self.fng_classification = "unknown"
         self.fng_date = None
+        # Liquidation flow state. ``liq_history`` is a rolling list of
+        # (hour_ts, long_usd, short_usd) samples; the engine only needs the
+        # latest 24-168 hours for dominance and spike normalization.
+        self.liq_long_24h = 0.0
+        self.liq_short_24h = 0.0
+        self.liq_total_24h = 0.0
+        self.liq_long_dominance = 0.5
+        self.liq_short_dominance = 0.5
+        self.liq_long_spike = 1.0
+        self.liq_short_spike = 1.0
+        self.liq_last_update = 0.0
+        self.liq_last_fetch = 0.0
+        self.liq_source = ""
+        self.liq_history: deque = deque(maxlen=168)
+        self.liq_last_error = ""
+        self.liq_blocked_longs = 0
+        self.liq_blocked_shorts = 0
+        # Order-book depth state (whole-number levels within the configured
+        # +/- band). ``depth_bid_usd``/``depth_ask_usd`` are summed notional.
+        self.depth_bid_usd = 0.0
+        self.depth_ask_usd = 0.0
+        self.depth_bid_levels = 0
+        self.depth_ask_levels = 0
+        self.depth_mid = 0.0
+        self.depth_imbalance = 0.0
+        self.depth_bid_wall = 0.0
+        self.depth_ask_wall = 0.0
+        self.depth_thin_side = ""
+        self.depth_last_update = 0.0
+        self.depth_last_fetch = 0.0
+        self.depth_last_error = ""
+        self.depth_blocked_longs = 0
+        self.depth_blocked_shorts = 0
         self.macro_atr_1h = 0.50
         self.macro_atr_4h = 0.0
         self.macro_atr_1d = 0.0
@@ -1211,6 +1268,183 @@ class V14MultiSlotPortfolioEngine:
         self.fng_value = value
         self.fng_classification = classification
         self.fng_date = ts
+
+    def update_liquidation_flow(self, long_usd: float, short_usd: float,
+                                ts: float = None, source: str = "") -> None:
+        """Update the 24h liquidation split and derived risk ratios.
+
+        ``long_usd``/``short_usd`` are the latest rolling 24h totals. The
+        hourly history is used only to normalize the current total against its
+        own recent baseline, so a quiet market and a volatile one are judged
+        on the same scale.
+        """
+        long_usd = max(0.0, float(long_usd or 0.0))
+        short_usd = max(0.0, float(short_usd or 0.0))
+        now = float(ts if ts is not None else time.time())
+        self.liq_long_24h = long_usd
+        self.liq_short_24h = short_usd
+        self.liq_total_24h = long_usd + short_usd
+        if self.liq_total_24h > 0:
+            self.liq_long_dominance = long_usd / self.liq_total_24h
+            self.liq_short_dominance = short_usd / self.liq_total_24h
+        else:
+            self.liq_long_dominance = 0.5
+            self.liq_short_dominance = 0.5
+        # Keep one sample per UTC hour. The live refresh runs every few
+        # seconds and the offline replay every minute; appending each call
+        # would make the "baseline" track the current value and force every
+        # spike ratio to 1.0.
+        hour_key = int(now // 3600 * 3600)
+        if self.liq_history and int(self.liq_history[-1][0] // 3600 * 3600) == hour_key:
+            self.liq_history[-1] = (hour_key, long_usd, short_usd)
+        else:
+            self.liq_history.append((hour_key, long_usd, short_usd))
+        # Normalize each side against its own trailing mean. The live feed
+        # supplies rolling 6h totals; keep a 7-day baseline so one busy hour
+        # cannot become the baseline for the next spike.
+        samples = list(self.liq_history)
+        if len(samples) >= 48:
+            long_mean = sum(s[1] for s in samples) / len(samples)
+            short_mean = sum(s[2] for s in samples) / len(samples)
+            self.liq_long_spike = long_usd / long_mean if long_mean > 0 else 1.0
+            self.liq_short_spike = short_usd / short_mean if short_mean > 0 else 1.0
+        else:
+            self.liq_long_spike = 1.0
+            self.liq_short_spike = 1.0
+        self.liq_last_update = now
+        self.liq_source = str(source or self.liq_source)
+
+    def liquidation_entry_guard(self, direction: str) -> Dict[str, Any]:
+        """Return whether liquidation flow permits a new entry.
+
+        A long-liquidation cascade (longs dominate and spike) blocks new longs
+        because the forced-selling wave is still in progress. A short-squeeze
+        spike (shorts dominate and spike) blocks new shorts because the
+        forced-buying wave is still in progress. Everything else passes.
+        """
+        if not LIQ_ENABLED or self.liq_total_24h <= 0:
+            return {"ok": True, "reason": "disabled/no data"}
+        # The live payload is a rolling 24h total refreshed every few seconds.
+        # In replay, the same field is recomputed from hourly history, so a
+        # zero total at the start of a window means the guard is not ready
+        # yet; do not silently pass a real cascade just because the feed is
+        # warming up.
+        if getattr(self, "liq_last_update", 0.0) <= 0.0:
+            return {"ok": True, "reason": "no sample yet"}
+        if direction == "long":
+            if (LIQ_BLOCK_LONGS_ON_CASCADE
+                    and self.liq_long_dominance >= LIQ_LONG_DOMINANCE
+                    and self.liq_long_spike >= LIQ_LONG_SPIKE):
+                return {
+                    "ok": False,
+                    "reason": (f"long-liquidation cascade "
+                               f"({self.liq_long_dominance*100:.0f}% long, "
+                               f"{self.liq_long_spike:.1f}x baseline)"),
+                }
+            return {"ok": True, "reason": "long flow clear"}
+        if direction == "short":
+            if (LIQ_BLOCK_SHORTS_ON_SQUEEZE
+                    and self.liq_short_dominance >= LIQ_SHORT_DOMINANCE
+                    and self.liq_short_spike >= LIQ_SHORT_SPIKE):
+                return {
+                    "ok": False,
+                    "reason": (f"short-liquidation dominance "
+                               f"({self.liq_short_dominance*100:.0f}% short, "
+                               f"{self.liq_short_spike:.1f}x baseline)"),
+                }
+            return {"ok": True, "reason": "short flow clear"}
+        return {"ok": True, "reason": "unknown direction"}
+
+    def update_order_book_depth(self, bids: Iterable, asks: Iterable,
+                                mid: float = 0.0) -> None:
+        """Aggregate whole-number order-book levels inside the depth band.
+
+        ``bids``/``asks`` are ``(price, size)`` pairs in base units. Gate's
+        ``interval=1`` endpoint already groups them by integer price, so this
+        method also re-groups defensively for any provider.
+        """
+        def grouped(rows: Iterable) -> Dict[int, float]:
+            out: Dict[int, float] = {}
+            for row in rows or []:
+                try:
+                    price = float(row[0])
+                    size = float(row[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if price <= 0 or size <= 0:
+                    continue
+                level = int(round(price))
+                out[level] = out.get(level, 0.0) + size
+            return out
+
+        bid_levels = grouped(bids)
+        ask_levels = grouped(asks)
+        if mid <= 0 and bid_levels and ask_levels:
+            mid = (max(bid_levels) + min(ask_levels)) / 2.0
+        mid = float(mid or 0.0)
+        self.depth_mid = mid
+        if mid <= 0:
+            self.depth_bid_usd = self.depth_ask_usd = 0.0
+            self.depth_bid_levels = self.depth_ask_levels = 0
+            self.depth_bid_wall = self.depth_ask_wall = 0.0
+            self.depth_imbalance = 0.0
+            self.depth_thin_side = ""
+            self.depth_last_update = time.time()
+            return
+        low = mid * (1.0 - DEPTH_BAND_PCT)
+        high = mid * (1.0 + DEPTH_BAND_PCT)
+        bid_rows = {p: s for p, s in bid_levels.items() if low <= p <= mid}
+        ask_rows = {p: s for p, s in ask_levels.items() if mid <= p <= high}
+        self.depth_bid_usd = sum(p * s for p, s in bid_rows.items())
+        self.depth_ask_usd = sum(p * s for p, s in ask_rows.items())
+        self.depth_bid_levels = len(bid_rows)
+        self.depth_ask_levels = len(ask_rows)
+        self.depth_bid_wall = max((p * s for p, s in bid_rows.items()), default=0.0)
+        self.depth_ask_wall = max((p * s for p, s in ask_rows.items()), default=0.0)
+        total = self.depth_bid_usd + self.depth_ask_usd
+        self.depth_imbalance = ((self.depth_bid_usd - self.depth_ask_usd) / total
+                                if total > 0 else 0.0)
+        thin = []
+        if self.depth_bid_levels < DEPTH_MIN_LEVELS:
+            thin.append("bids")
+        if self.depth_ask_levels < DEPTH_MIN_LEVELS:
+            thin.append("asks")
+        if self.depth_bid_usd > 0 and self.depth_ask_usd > 0:
+            ratio = self.depth_bid_usd / self.depth_ask_usd
+            if ratio <= DEPTH_THIN_RATIO:
+                thin.append("bids")
+            elif ratio >= 1.0 / DEPTH_THIN_RATIO:
+                thin.append("asks")
+        self.depth_thin_side = ",".join(sorted(set(thin)))
+        self.depth_last_update = time.time()
+
+    def depth_entry_guard(self, direction: str) -> Dict[str, Any]:
+        """Return whether the visible book supports a new entry.
+
+        A long needs buyers below the mid. If the bid side is thin or an ask
+        wall dominates, the entry is blocked. A short needs sellers above the
+        mid; a thin ask side or a bid wall blocks it. Missing depth data passes
+        (fail-open) so a temporary feed outage cannot stop the book.
+        """
+        if not DEPTH_GUARD_ENABLED or self.depth_last_update <= 0:
+            return {"ok": True, "reason": "disabled/no data"}
+        if self.depth_bid_usd <= 0 or self.depth_ask_usd <= 0:
+            return {"ok": True, "reason": "incomplete book"}
+        if direction == "long":
+            if "bids" in self.depth_thin_side:
+                return {"ok": False, "reason": "thin bid depth (buyers absent)"}
+            if (self.depth_ask_wall > 0 and self.depth_bid_wall > 0
+                    and self.depth_ask_wall / self.depth_bid_wall >= DEPTH_WALL_RATIO):
+                return {"ok": False, "reason": "ask wall overhead"}
+            return {"ok": True, "reason": "bid depth supports long"}
+        if direction == "short":
+            if "asks" in self.depth_thin_side:
+                return {"ok": False, "reason": "thin ask depth (sellers absent)"}
+            if (self.depth_bid_wall > 0 and self.depth_ask_wall > 0
+                    and self.depth_bid_wall / self.depth_ask_wall >= DEPTH_WALL_RATIO):
+                return {"ok": False, "reason": "bid wall below"}
+            return {"ok": True, "reason": "ask depth supports short"}
+        return {"ok": True, "reason": "unknown direction"}
 
     def fng_entry_allowed(self, direction: str) -> bool:
         """Fear & Greed entry filter.
@@ -3613,6 +3847,22 @@ class V14MultiSlotPortfolioEngine:
                     f"after a normal-RSI dip (latched={bool(count_dip)}); "
                     f"confirmed-bull 1x entry.")
             trigger_long = bool(long_trigger or recovery_long or reclaim_long)
+            if trigger_long:
+                liq_guard = self.liquidation_entry_guard("long")
+                if not liq_guard["ok"]:
+                    self.liq_blocked_longs += 1
+                    dash_logger.info(
+                        f"🛡️ [LIQUIDATION GUARD] Long entry blocked: "
+                        f"{liq_guard['reason']}.")
+                    trigger_long = False
+                else:
+                    depth_guard = self.depth_entry_guard("long")
+                    if not depth_guard["ok"]:
+                        self.depth_blocked_longs += 1
+                        dash_logger.info(
+                            f"🛡️ [DEPTH GUARD] Long entry blocked: "
+                            f"{depth_guard['reason']}.")
+                        trigger_long = False
             self._manage_long_bull(current_price, trigger_long,
                                    recovery=bool(recovery_long),
                                    confirm=bool(recovery_confirmed))
@@ -4346,6 +4596,18 @@ class V14MultiSlotPortfolioEngine:
                 f"🚫 [{strat_key}] Entry Blocked: F&G extreme fear "
                 f"({self.fng_value}) — short squeeze risk, blocking new shorts.")
             return
+        liq_guard = self.liquidation_entry_guard("short")
+        if not liq_guard["ok"]:
+            self.liq_blocked_shorts += 1
+            dash_logger.info(
+                f"🛡️ [{strat_key}] Entry Blocked: {liq_guard['reason']}.")
+            return
+        depth_guard = self.depth_entry_guard("short")
+        if not depth_guard["ok"]:
+            self.depth_blocked_shorts += 1
+            dash_logger.info(
+                f"🛡️ [{strat_key}] Entry Blocked: {depth_guard['reason']}.")
+            return
         if strat.is_paused:
             rem_pause = max(0.0, strat.paused_until - now)
             dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
@@ -5000,6 +5262,93 @@ class V14MultiSlotPortfolioEngine:
         except Exception:
             return {"value": None, "value_classification": "unknown"}
 
+    def fetch_liquidation_flow(self) -> Dict[str, Any]:
+        """Best-effort 6h long/short liquidation split for this market.
+
+        Uses XOOMAR's keyless hourly history (OKX, Gate.io, HTX) and sums the
+        last 6 completed hours. That is the same window used by the tested
+        offline guard. Falls back to Gate.io's own liquidation prints. Never
+        blocks the dashboard.
+        """
+        if not LIQ_ENABLED:
+            return {"ok": False, "reason": "disabled"}
+        now = time.time()
+        if now - getattr(self, "liq_last_fetch", 0.0) < 60.0:
+            return {"ok": True, "cached": True}
+        symbol = str(self.market).split("/")[0].upper()
+        try:
+            url = (f"https://xoomar.com/api/markets/liquidations/history"
+                   f"?symbol={symbol}USDT&limit=200")
+            req = urllib.request.Request(url, headers={"User-Agent": "v14-liq"})
+            with urllib.request.urlopen(req, timeout=8) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            rows = (payload or {}).get("data") or []
+            rows = sorted(rows, key=lambda r: str(r.get("hour", "")))[-LIQ_TREND_LOOKBACK_HOURS:]
+            if rows:
+                long_usd = sum(float(r.get("longUsd", 0.0) or 0.0) for r in rows)
+                short_usd = sum(float(r.get("shortUsd", 0.0) or 0.0) for r in rows)
+                self.update_liquidation_flow(long_usd, short_usd,
+                                             ts=time.time(), source="xoomar")
+                self.liq_last_fetch = now
+                return {"ok": True, "source": "xoomar",
+                        "long_usd": long_usd, "short_usd": short_usd}
+        except Exception as exc:
+            self.liq_last_error = str(exc)
+        try:
+            contract = f"{symbol}_USDT"
+            url = (f"https://api.gateio.ws/api/v4/futures/usdt/liq_orders"
+                   f"?contract={contract}&limit=1000")
+            req = urllib.request.Request(url, headers={"User-Agent": "v14-liq"})
+            with urllib.request.urlopen(req, timeout=8) as response:
+                rows = json.loads(response.read().decode("utf-8")) or []
+            long_usd = 0.0
+            short_usd = 0.0
+            for row in rows:
+                size = float(row.get("size", 0.0) or 0.0)
+                price = float(row.get("fill_price", 0.0) or 0.0)
+                if size > 0:
+                    long_usd += abs(size) * price
+                elif size < 0:
+                    short_usd += abs(size) * price
+            self.update_liquidation_flow(long_usd, short_usd,
+                                         ts=time.time(), source="gate")
+            self.liq_last_fetch = now
+            return {"ok": True, "source": "gate",
+                    "long_usd": long_usd, "short_usd": short_usd}
+        except Exception as exc:
+            self.liq_last_error = str(exc)
+            return {"ok": False, "reason": self.liq_last_error}
+
+    def fetch_order_book_depth(self) -> Dict[str, Any]:
+        """Best-effort whole-number order-book snapshot within the depth band.
+
+        Gate's ``interval=1`` book is already grouped by integer price, which is
+        the view this filter needs. Requests are throttled and never block the
+        dashboard.
+        """
+        if not DEPTH_GUARD_ENABLED:
+            return {"ok": False, "reason": "disabled"}
+        now = time.time()
+        if now - getattr(self, "depth_last_fetch", 0.0) < 10.0:
+            return {"ok": True, "cached": True}
+        try:
+            contract = str(self.market).split("/")[0].upper() + "_USDT"
+            url = (f"https://api.gateio.ws/api/v4/futures/usdt/order_book"
+                   f"?contract={contract}&limit=100&interval=1")
+            req = urllib.request.Request(url, headers={"User-Agent": "v14-depth"})
+            with urllib.request.urlopen(req, timeout=6) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            bids = [(float(row["p"]), float(row["s"]))
+                    for row in payload.get("bids", [])]
+            asks = [(float(row["p"]), float(row["s"]))
+                    for row in payload.get("asks", [])]
+            self.update_order_book_depth(bids, asks)
+            self.depth_last_fetch = now
+            return {"ok": True, "bids": len(bids), "asks": len(asks)}
+        except Exception as exc:
+            self.depth_last_error = str(exc)
+            return {"ok": False, "reason": self.depth_last_error}
+
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.
 
@@ -5240,6 +5589,38 @@ class V14MultiSlotPortfolioEngine:
                                       if max_notional > 0 else 0.0),
             },
             "fear_greed": self.fetch_fear_greed(),
+            "liquidation": {
+                "enabled": bool(LIQ_ENABLED),
+                "long_24h": number(getattr(self, "liq_long_24h", 0.0)),
+                "short_24h": number(getattr(self, "liq_short_24h", 0.0)),
+                "total_24h": number(getattr(self, "liq_total_24h", 0.0)),
+                "long_dominance": number(getattr(self, "liq_long_dominance", 0.5)),
+                "short_dominance": number(getattr(self, "liq_short_dominance", 0.5)),
+                "long_spike": number(getattr(self, "liq_long_spike", 1.0)),
+                "short_spike": number(getattr(self, "liq_short_spike", 1.0)),
+                "source": str(getattr(self, "liq_source", "")),
+                "updated": number(getattr(self, "liq_last_update", 0.0)),
+                "blocked_longs": int(getattr(self, "liq_blocked_longs", 0)),
+                "blocked_shorts": int(getattr(self, "liq_blocked_shorts", 0)),
+                "long_guard": self.liquidation_entry_guard("long"),
+                "short_guard": self.liquidation_entry_guard("short"),
+            },
+            "depth": {
+                "enabled": bool(DEPTH_GUARD_ENABLED),
+                "bid_usd": number(getattr(self, "depth_bid_usd", 0.0)),
+                "ask_usd": number(getattr(self, "depth_ask_usd", 0.0)),
+                "bid_levels": int(getattr(self, "depth_bid_levels", 0)),
+                "ask_levels": int(getattr(self, "depth_ask_levels", 0)),
+                "imbalance": number(getattr(self, "depth_imbalance", 0.0)),
+                "bid_wall": number(getattr(self, "depth_bid_wall", 0.0)),
+                "ask_wall": number(getattr(self, "depth_ask_wall", 0.0)),
+                "thin_side": str(getattr(self, "depth_thin_side", "")),
+                "updated": number(getattr(self, "depth_last_update", 0.0)),
+                "blocked_longs": int(getattr(self, "depth_blocked_longs", 0)),
+                "blocked_shorts": int(getattr(self, "depth_blocked_shorts", 0)),
+                "long_guard": self.depth_entry_guard("long"),
+                "short_guard": self.depth_entry_guard("short"),
+            },
             "strategies": strategies,
             "events": [str(e) for e in list(getattr(dash_events, "events", ()))[-120:]],
         }
@@ -5611,6 +5992,10 @@ class V14MultiSlotPortfolioEngine:
                         self.current_price = float(df_1m["close"].iloc[-1])
                         await self.update_account_balance()
                         await self.update_macro_gates()
+                        if LIQ_ENABLED:
+                            await asyncio.to_thread(self.fetch_liquidation_flow)
+                        if DEPTH_GUARD_ENABLED:
+                            await asyncio.to_thread(self.fetch_order_book_depth)
                         self.update_long_bull_regime(self.current_price)
                         self.evaluate_and_route_signals(df_1m, df_5m, df_15m)
                         await self.reconcile_active_order_status()

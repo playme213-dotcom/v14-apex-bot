@@ -337,3 +337,77 @@ def test_snapshot_exposes_broker_summary(monkeypatch, tmp_path) -> None:
     gross = (entry - snapshot_price) * size
     fees = entry * size * 0.0002 + snapshot_price * size * 0.0005
     assert broker["short_upnl"] == pytest.approx(gross - fees)
+
+
+def test_liquidation_guard_blocks_short_dominance(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_SHORT_DOMINANCE", 0.90)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_SHORT_SPIKE", 1.0)
+    engine.update_liquidation_flow(10_000.0, 90_000.0, ts=1_700_000_000)
+    guard = engine.liquidation_entry_guard("short")
+    assert guard["ok"] is False
+    assert "dominance" in guard["reason"]
+    engine.update_liquidation_flow(90_000.0, 10_000.0, ts=1_700_003_600)
+    assert engine.liquidation_entry_guard("short")["ok"] is True
+
+
+def test_liquidation_snapshot_reports_guard_state(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_SHORT_DOMINANCE", 0.90)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_SHORT_SPIKE", 1.0)
+    engine.update_liquidation_flow(10_000.0, 90_000.0, ts=1_700_000_000)
+    liq = engine.dashboard_snapshot()["liquidation"]
+    assert liq["enabled"] is True
+    assert liq["short_dominance"] == 0.9
+    assert liq["short_guard"]["ok"] is False
+
+
+def test_depth_guard_flags_thin_bid_side(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_MIN_LEVELS", 3)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_THIN_RATIO", 0.35)
+    bids = [(99.0, 1.0), (98.0, 1.0)]
+    asks = [(101.0, 100.0), (102.0, 100.0), (103.0, 100.0)]
+    engine.update_order_book_depth(bids, asks)
+    assert "bids" in engine.depth_thin_side
+    assert engine.depth_entry_guard("long")["ok"] is False
+    assert engine.depth_entry_guard("short")["ok"] is True
+
+
+def test_depth_guard_blocks_wall_against_direction(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_MIN_LEVELS", 2)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_WALL_RATIO", 2.5)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_THIN_RATIO", 0.01)
+    # Balanced level counts and notional so only the wall ratio trips.
+    bids = [(99.0, 4.0), (98.0, 4.0), (97.0, 4.0)]
+    asks = [(101.0, 50.0), (102.0, 4.0), (103.0, 4.0)]
+    engine.update_order_book_depth(bids, asks)
+    assert engine.depth_entry_guard("long")["ok"] is False
+    assert "ask wall" in engine.depth_entry_guard("long")["reason"]
+
+
+def test_depth_snapshot_reports_band_totals(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    bids = [(99.0, 2.0), (98.0, 2.0), (97.0, 2.0)]
+    asks = [(101.0, 2.0), (102.0, 2.0), (103.0, 2.0)]
+    engine.update_order_book_depth(bids, asks)
+    depth = engine.dashboard_snapshot()["depth"]
+    assert depth["enabled"] is True
+    assert depth["bid_usd"] > 0 and depth["ask_usd"] > 0
+    assert depth["bid_levels"] == 3 and depth["ask_levels"] == 3

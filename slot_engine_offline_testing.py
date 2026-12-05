@@ -39,6 +39,7 @@ from clock_patch import patch_module_clock  # noqa: E402
 from feature_cache import build_feature_cache, load_cache, save_cache  # noqa: E402
 from replay_market import SynchronizedMarket  # noqa: E402
 from sim.fng_loader import load_fear_greed_map, fng_for_ts  # noqa: E402
+from sim.liquidation_loader import load_liquidation_map, rolling_liquidation_totals  # noqa: E402
 from simulator import ReplayClock, SimulatedExchange  # noqa: E402
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
@@ -435,7 +436,12 @@ async def replay(args) -> dict:
             path.unlink()
 
     cache = ensure_cache(csv_path, cache_path, args.build_cache, df)
-    fng_map = load_fear_greed_map(args.fng_csv)
+    fng_map = load_fear_greed_map(getattr(args, "fng_csv", "sim/fear_greed_history.csv"))
+    liq_enabled = bool(getattr(args, "liq_enabled", False))
+    liq_map = (load_liquidation_map(getattr(args, "liq_csv", "sim/liquidation_history.csv"))
+               if liq_enabled else {})
+    if liq_enabled and not liq_map:
+        raise SystemExit("liquidation guard enabled but no hourly data loaded")
     market = SynchronizedMarket(df)
     clock = ReplayClock(float(market.ts[start]), speed=args.speed)
     module = load_base_engine(clock, stats_file)
@@ -627,11 +633,26 @@ async def replay(args) -> dict:
         if "atr_ratio" in cache:
             engine.atr_ratio = float(cache["atr_ratio"][i])
 
+        # Liquidation flow must be current before either the long overlay or
+        # the short dispatcher evaluates an entry. Updating it later in the
+        # loop would let the first entry decision use the previous hour's data.
+        if liq_map:
+            totals = rolling_liquidation_totals(float(cache_ts[i]), liq_map)
+            if totals is not None:
+                liq_long, liq_short = totals
+                engine.update_liquidation_flow(
+                    liq_long, liq_short, ts=float(cache_ts[i]), source="xoomar")
+
         if args.enable_long_bull:
             long_signal_ok = (bool(cache_long_trigger[i]) and bool(long_session_ok[i]) and
                               (cache_adx is None or float(cache_adx[i]) >= args.long_min_adx) and
                               (cache_long_ok is None or bool(cache_long_ok[i])))
             long_ok = long_signal_ok and bool(long_trend_filter[i])
+            if long_ok:
+                liq_guard = engine.liquidation_entry_guard("long")
+                if not liq_guard["ok"]:
+                    engine.liq_blocked_longs += 1
+                    long_ok = False
             if long_signal_ok and not long_ok:
                 blocked_counts["long_supertrend"] += 1
             if engine.long_short_conflict("long"):
@@ -759,8 +780,8 @@ async def replay(args) -> dict:
         # Update Fear & Greed state for this bar (daily forward-fill)
         fng_value, fng_cls = fng_for_ts(float(cache_ts[i]), fng_map)
         engine.update_fng(fng_value, fng_cls, float(cache_ts[i]))
-        os.environ["FNG_ENABLED"] = "true" if args.fng_enabled else "false"
-        os.environ["FNG_MAX_MULT"] = str(args.fng_max_mult)
+        os.environ["FNG_ENABLED"] = "true" if getattr(args, "fng_enabled", False) else "false"
+        os.environ["FNG_MAX_MULT"] = str(getattr(args, "fng_max_mult", 1.25))
         engine.macro_pass = bool(cache_macro[i])
 
         if not short_regime_ok and consensus_lev <= 0:
@@ -1056,6 +1077,15 @@ async def replay(args) -> dict:
         "slot_usage_by_tier": slot_usage_by_tier,
         "conviction_stats": _conviction_stats(conviction_log),
         "blocked_checks": blocked_counts,
+        "liquidation": {
+            "enabled": bool(getattr(args, "liq_enabled", False)),
+            "long_dominance": float(getattr(args, "liq_long_dominance", 0.80)),
+            "short_dominance": float(getattr(args, "liq_short_dominance", 0.90)),
+            "long_spike": float(getattr(args, "liq_long_spike", 3.0)),
+            "short_spike": float(getattr(args, "liq_short_spike", 1.0)),
+            "blocked_longs": int(getattr(engine, "liq_blocked_longs", 0)),
+            "blocked_shorts": int(getattr(engine, "liq_blocked_shorts", 0)),
+        },
         "fees_paid": round(float(exchange.fees_paid), 2),
         "event_log": str(events_file),
         "portfolio_curve": curve,
@@ -1185,6 +1215,19 @@ def main() -> None:
                     help="max FNG size/conviction multiplier")
     ap.add_argument("--fng-enabled", action="store_true",
                     help="enable Fear & Greed conviction/size throttle")
+    ap.add_argument("--liq-csv", type=str, default="sim/liquidation_history.csv",
+                    help="hourly liquidation history CSV")
+    ap.add_argument("--liq-enabled", action="store_true",
+                    help="enable liquidation-flow entry guard")
+    ap.add_argument("--liq-long-dominance", type=float, default=0.80)
+    ap.add_argument("--liq-short-dominance", type=float, default=0.80)
+    ap.add_argument("--liq-long-spike", type=float, default=3.0)
+    ap.add_argument("--liq-short-spike", type=float, default=3.0)
+    ap.add_argument("--liq-block-longs", action="store_true",
+                    help="also block longs on a long-liquidation cascade")
+    ap.add_argument("--liq-block-shorts", action=argparse.BooleanOptionalAction,
+                    default=True,
+                    help="block shorts when short liquidations dominate")
     ap.add_argument("--long-time-stop-min", type=float, default=720.0)
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--quiet", action="store_true")
@@ -1198,6 +1241,13 @@ def main() -> None:
     if args.short_sl_4h_atr:
         os.environ["SL_ATR_MULT_OVERRIDE"] = str(args.short_sl_4h_atr)
     os.environ["BROKER_CONSENSUS_ENABLED"] = "true" if args.consensus_override else "false"
+    os.environ["LIQ_ENABLED"] = "true" if getattr(args, "liq_enabled", False) else "false"
+    os.environ["LIQ_LONG_DOMINANCE"] = str(getattr(args, "liq_long_dominance", 0.80))
+    os.environ["LIQ_SHORT_DOMINANCE"] = str(getattr(args, "liq_short_dominance", 0.90))
+    os.environ["LIQ_LONG_SPIKE"] = str(getattr(args, "liq_long_spike", 3.0))
+    os.environ["LIQ_SHORT_SPIKE"] = str(getattr(args, "liq_short_spike", 1.0))
+    os.environ["LIQ_BLOCK_LONGS_ON_CASCADE"] = "true" if getattr(args, "liq_block_longs", False) else "false"
+    os.environ["LIQ_BLOCK_SHORTS_ON_SQUEEZE"] = "true" if getattr(args, "liq_block_shorts", True) else "false"
     os.environ["BROKER_CONSENSUS_MIN_VOTES"] = str(args.consensus_min_votes)
     os.environ["BROKER_CONSENSUS_1X_PCT"] = str(args.consensus_1x_pct)
     os.environ["BROKER_CONSENSUS_2X_PCT"] = str(args.consensus_2x_pct)

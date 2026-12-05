@@ -1,3 +1,31 @@
+## v14.9.62 - 2026-12-06
+
+- Add whole-number order-book depth guard (Gate `interval=1`): sums visible
+  bid/ask notional inside +/-20% of mid, counts integer price levels, detects
+  a thin side and dominant walls. A long needs bid depth; a short needs ask
+  depth. Fail-open when the book is unavailable. Shown in the Gates panel as
+  BOOK DEPTH.
+- Depth requests are throttled to 10s and run off-thread; dashboard never
+  blocks on the exchange.
+- Add regression tests for thin-side, wall, and snapshot reporting.
+- Liquidation guard retained from v14.9.61 (6h SOL split, short dominance
+  >=90% blocks new shorts; +17.86% vs +16.90% baseline, DD 14.70% vs 14.81%).
+
+
+## v14.9.61 - 2026-12-06
+
+- Add liquidation-flow guard using free 6h SOL liquidation data (XOOMAR:
+  OKX/Gate.io/HTX), with a Gate.io fallback. When short liquidations dominate
+  >=90% of the last 6h, new shorts are blocked because that regime had the
+  worst realized performance (34.6% WR, -$58 on the baseline trade sample).
+- Offline A/B on the same window: baseline +16.90% / 66.82% WR / 14.81% DD
+  vs guarded +17.86% / 67.97% WR / 14.70% DD. Threshold sweep 0.75-0.95 was
+  monotonic toward 0.90, then weaker at 0.95.
+- Add `sim/liquidation_loader.py`, `sim/liquidation_history.csv`, and
+  `--liq-enabled` replay flags. Dashboard Gates panel shows the 6h L/S split.
+- Enable with `LIQ_ENABLED=1` (optionally `LIQ_SHORT_DOMINANCE=0.90`).
+
+
 # Live Package Versions
 
 ## v14.9.60 - 2026-12-06

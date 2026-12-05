@@ -997,6 +997,46 @@ class Board(App):
             emoji = "🔴"
         return f"[{color}]{emoji} {value} {classification}[/]"
 
+    def _liquidation_line(self, data: dict[str, Any]) -> str:
+        """Render the 6h long/short liquidation split and guard state."""
+        liq = data.get("liquidation") or {}
+        if not liq.get("enabled"):
+            return "[#738794]off[/]"
+        total = float(liq.get("total_24h") or 0.0)
+        if total <= 0:
+            return "[#738794]warming up[/]"
+        long_share = float(liq.get("long_dominance") or 0.5) * 100.0
+        short_share = 100.0 - long_share
+        short_guard = liq.get("short_guard") or {}
+        if short_guard.get("ok", True):
+            state, color = "SHORTS OK", "#54d18c"
+        else:
+            state, color = "SHORTS BLOCKED", "#ef6b6b"
+        return (f"[#ef6b6b]L {long_share:.0f}%[/] "
+                f"[#54d18c]S {short_share:.0f}%[/] "
+                f"[{color}]{state}[/]")
+
+    def _depth_line(self, data: dict[str, Any]) -> str:
+        """Render whole-number order-book depth inside the +/-20% band."""
+        depth = data.get("depth") or {}
+        if not depth.get("enabled"):
+            return "[#738794]off[/]"
+        if float(depth.get("updated") or 0) <= 0:
+            return "[#738794]warming up[/]"
+        bid = float(depth.get("bid_usd") or 0.0)
+        ask = float(depth.get("ask_usd") or 0.0)
+        imbalance = float(depth.get("imbalance") or 0.0) * 100.0
+        thin = str(depth.get("thin_side") or "")
+        if thin:
+            state, color = f"THIN {thin.upper()}", "#ef6b6b"
+        else:
+            state, color = "DEPTH OK", "#54d18c"
+        col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+        return (f"[#54d18c]B ${bid/1e6:.1f}M[/] "
+                f"[#ef6b6b]A ${ask/1e6:.1f}M[/] "
+                f"[{col}]{imbalance:+.0f}%[/] "
+                f"[{color}]{state}[/]")
+
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
         equity = float(data.get("equity") or 0.0)
@@ -1189,6 +1229,8 @@ class Board(App):
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
             f"[#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
             f"[#738794]FEAR&GREED[/] {self._fear_greed_line(data)}",
+            f"[#738794]LIQUIDATION[/] {self._liquidation_line(data)}",
+            f"[#738794]BOOK DEPTH[/] {self._depth_line(data)}",
             "",
             "[bold #8fd7ff]BLOCK REASONS[/]",
         ]
