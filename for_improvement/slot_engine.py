@@ -62,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.53"
+ENGINE_VERSION = "v14.9.54"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -4894,9 +4894,16 @@ class V14MultiSlotPortfolioEngine:
                           {"ok": False, "reason": "unavailable"})
         total_notional = safe(lambda: self.current_portfolio_notional(price), 0.0)
         max_notional = safe(lambda: self.portfolio_notional_limit(), 0.0)
-        long_upnl = ((price - self.long_bull_entry) * self.long_bull_size
-                     if self.long_bull_active else 0.0)
-        short_upnl = sum((s.entry_price - price) * s.size for s in occupied)
+        long_upnl = (
+            (price - self.long_bull_entry) * self.long_bull_size
+            - (self.long_bull_entry * self.long_bull_size) * MAKER_FEE_PCT   # entry notional fee
+            - (price * self.long_bull_size) * TAKER_FEE_PCT                     # exit notional fee
+            if self.long_bull_active else 0.0)
+        short_upnl = sum(
+            (s.entry_price - price) * s.size
+            - (s.entry_price * s.size) * MAKER_FEE_PCT   # entry notional fee
+            - (price * s.size) * TAKER_FEE_PCT             # exit notional fee
+            for s in occupied)
         macro_reasons = [str(x) for x in getattr(self, "macro_hold_reasons", [])]
         safeguard = [str(x) for x in getattr(self, "macro_timing_safeguard_reasons", [])]
         invalidation = [str(x) for x in getattr(self, "macro_regime_invalidation_reasons", [])]

@@ -1,5 +1,10 @@
 # Live Package Versions
 
+## v14.9.54 - 2026-12-05
+
+- Align Capital UPNL with Broker UPNL: both now use fee-adjusted entry/exit
+  notional so the values match across the dashboard.
+
 ## v14.9.53 - 2026-12-05
 
 - Simplify 1H chart colors: strictly bright green (up) or bright red (down),
