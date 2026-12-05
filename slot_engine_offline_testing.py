@@ -760,6 +760,7 @@ async def replay(args) -> dict:
         fng_value, fng_cls = fng_for_ts(float(cache_ts[i]), fng_map)
         engine.update_fng(fng_value, fng_cls, float(cache_ts[i]))
         os.environ["FNG_ENABLED"] = "true" if args.fng_enabled else "false"
+        os.environ["FNG_MAX_MULT"] = str(args.fng_max_mult)
         engine.macro_pass = bool(cache_macro[i])
 
         if not short_regime_ok and consensus_lev <= 0:
@@ -1180,6 +1181,8 @@ def main() -> None:
     ap.add_argument("--long-min-hold-min", type=float, default=120.0)
     ap.add_argument("--fng-csv", type=str, default="sim/fear_greed_history.csv",
                     help="path to Fear & Greed history CSV")
+    ap.add_argument("--fng-max-mult", type=float, default=1.25,
+                    help="max FNG size/conviction multiplier")
     ap.add_argument("--fng-enabled", action="store_true",
                     help="enable Fear & Greed conviction/size throttle")
     ap.add_argument("--long-time-stop-min", type=float, default=720.0)

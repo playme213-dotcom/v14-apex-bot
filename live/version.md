@@ -1,5 +1,12 @@
 # Live Package Versions
 
+## v14.9.57 - 2026-12-05
+
+- Fix conditional order stacking: only ONE stop-loss order exists at a time on Gate.io. All existing conditional orders are cancelled before placing a new one. Order IDs are tracked per slot and cleared on cancel.
+- Fix layout: Execution and 1H Candle panels now balanced side by side at equal width (1fr each).
+- Add --fng-max-mult CLI arg to offline tester.
+
+
 ## v14.9.56 - 2026-12-05
 
 - Show Fear & Greed Index in the Cell overview subtitle (next to last event)

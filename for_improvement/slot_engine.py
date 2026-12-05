@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.56"
+ENGINE_VERSION = "v14.9.57"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1176,14 +1176,16 @@ class V14MultiSlotPortfolioEngine:
             return 1.0
         if value is None:
             return 1.0
+        fng_max_mult = float(_os.getenv("FNG_MAX_MULT", "1.25"))
+        fng_min_mult = float(_os.getenv("FNG_MIN_MULT", "0.75"))
         if value >= FNG_GREED_THRESHOLD:
             strength = (value - FNG_GREED_THRESHOLD) / max(1, (100 - FNG_GREED_THRESHOLD))
-            mult = 1.0 + strength * (FNG_MAX_MULT - 1.0)
-            return mult if direction == "short" else FNG_MIN_MULT + (1.0 - FNG_MIN_MULT) * (1.0 - strength)
+            mult = 1.0 + strength * (fng_max_mult - 1.0)
+            return mult if direction == "short" else fng_min_mult + (1.0 - fng_min_mult) * (1.0 - strength)
         elif value <= FNG_FEAR_THRESHOLD:
             strength = (FNG_FEAR_THRESHOLD - value) / max(1, FNG_FEAR_THRESHOLD)
-            mult = 1.0 + strength * (FNG_MAX_MULT - 1.0)
-            return mult if direction == "long" else FNG_MIN_MULT + (1.0 - FNG_MIN_MULT) * (1.0 - strength)
+            mult = 1.0 + strength * (fng_max_mult - 1.0)
+            return mult if direction == "long" else fng_min_mult + (1.0 - fng_min_mult) * (1.0 - strength)
         return 1.0
 
     def update_fng(self, value: int, classification: str, ts: float = None) -> None:
@@ -2575,7 +2577,12 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info("==========================================================================")
 
     async def arm_slot_exchange_stop(self, slot: PhysicalSlot):
-        """Places or updates an individual protective stop order on Gate.io for this slot."""
+        """Places or updates an individual protective stop order on Gate.io for this slot.
+
+        Only ONE conditional stop order exists at a time per slot. Before placing
+        a new order, ALL existing conditional orders on the exchange are cancelled
+        so redundant orders never stack up. Order IDs are tracked per slot.
+        """
         if self.is_long_slot(slot):
             await self.arm_long_exchange_stop()
             return
@@ -2583,10 +2590,15 @@ class V14MultiSlotPortfolioEngine:
             return
         target_sl = round(slot.sl_price, 2)
         target_qty = round(slot.size, 1)
+
+        # Cancel ALL existing conditional orders on the exchange first
+        # so only one conditional order exists at a time.
+        await self.cancel_all_slot_exchange_stops()
+
+        # Skip if nothing changed (same stop price and qty already armed)
         if slot.stop_order_id and abs(slot.stop_armed_price - target_sl) < 0.02 and abs(slot.stop_armed_size - target_qty) < 0.05:
             return
 
-        await self.cancel_slot_exchange_stop(slot)
         try:
             order = await self.exchange.create_order(
                 self.market,
@@ -2656,6 +2668,28 @@ class V14MultiSlotPortfolioEngine:
         slot.stop_order_id = None
         slot.stop_armed_price = 0.0
         slot.stop_armed_size = 0.0
+
+    async def cancel_all_slot_exchange_stops(self) -> None:
+        """Cancels ALL conditional stop orders on the exchange so only one exists at a time."""
+        if self.dry_run:
+            return
+        try:
+            open_triggers = await self.exchange.fetch_open_orders(self.market)
+            for o in open_triggers:
+                o_id = str(o.get("id"))
+                try:
+                    await self.exchange.cancel_order(o_id, self.market, params={"trigger": True})
+                    dash_logger.info(f"🧹 Cancelled redundant conditional order {o_id} on Gate.io.")
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.warning(f"Could not fetch open orders for cleanup: {e}")
+        # Clear all tracked stop order IDs
+        for slot in self.slots.values():
+            if slot.stop_order_id:
+                slot.stop_order_id = None
+                slot.stop_armed_price = 0.0
+                slot.stop_armed_size = 0.0
 
     async def reconcile_active_order_status(self):
         """Polls Gate.io to verify if conditional Master or Slot SL fired on exchange, and reconciles positions."""
