@@ -12,6 +12,7 @@ from rich.markup import escape
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Static,
                              TabbedContent, TabPane)
@@ -68,6 +69,32 @@ def _cell(value: Any, width: int, align: str) -> str:
     return _align(text, width, align)
 
 
+CHART_BLOCKS = "▁▂▃▄▅▆▇█"
+CHART_GREEN = ("#246044", "#2c8054", "#39aa6d", "#48cc82", "#70e6a4")
+CHART_RED = ("#693139", "#8f3d46", "#bd4d57", "#e35d67", "#ff8790")
+
+
+def _chart_markup(rows: list[list[Any]]) -> str:
+    """Render up to one day of 1H candles with height-scaled color.
+
+    The color and block height are relative to the largest 1H range in the
+    latest 24 candles (24 hours = one day). Quiet candles stay dark/short and
+    expanding candles become bright/tall, so volatility is visible at a glance.
+    """
+    visible = rows[-24:]
+    ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
+    largest = max(ranges, default=0.0)
+    cells = []
+    for row, candle_range in zip(visible, ranges):
+        strength = candle_range / largest if largest > 0 else 0.0
+        level = min(len(CHART_BLOCKS) - 1, max(0, int(round(strength * 7))))
+        rising = _number(row[3]) >= _number(row[0])
+        palette = CHART_GREEN if rising else CHART_RED
+        color = palette[min(len(palette) - 1, level * len(palette) // len(CHART_BLOCKS))]
+        cells.append(f"[{color}]{CHART_BLOCKS[level]}[/]")
+    return "".join(cells)
+
+
 SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
@@ -103,6 +130,47 @@ COMPACT_SLOT_COLUMNS = (
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
 STRATEGY_SORT_DESC_FIRST = {"WR", "DD", "FREQ", "R", "PROX", "WEIGHT", "LIVE", "LIVE PNL"}
+
+
+def _number(value: Any, default: float = 0.0) -> float:
+    """Coerce snapshot values for numeric sorting without crashing the board."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number == number else default
+
+
+class StrategyTable(DataTable):
+    """DataTable variant that toggles ON/OFF on the first click.
+
+    Textual only emits ``CellSelected`` when the clicked cell is already the
+    active cursor cell. With a row cursor the ON column never emits it, so the
+    board looked unresponsive until a second click. Resolve the click target
+    directly and let the app toggle the strategy on every ON-cell press.
+    """
+
+    def on_click(self, event: events.Click) -> None:
+        """Toggle ON cells before DataTable's internal click handler runs."""
+        meta = event.style.meta
+        row_index = meta.get("row")
+        column_index = meta.get("column")
+        if (event.button == 1 and row_index is not None and row_index >= 0
+                and column_index is not None
+                and column_index >= 0
+                and not meta.get("out_of_bounds", False)):
+            try:
+                cell_key = self.coordinate_to_cell_key(
+                    Coordinate(row_index, column_index))
+                column_key = str(getattr(cell_key.column_key, "value", ""))
+                row_key = str(getattr(cell_key.row_key, "value", ""))
+            except Exception:
+                column_key = row_key = ""
+            if column_key == "ON" and row_key:
+                self.cursor_coordinate = Coordinate(row_index, column_index)
+                self.app.run_worker(
+                    self.app._toggle_strategy(row_key), exclusive=True)
+                event.stop()
 
 
 class ModeScreen(ModalScreen[dict[str, str] | None]):
@@ -346,8 +414,8 @@ class Board(App):
         slots.mount(table)
 
         strategies = self.query_one("#strategies", Panel)
-        strategy_table = DataTable(id="strategy-table", zebra_stripes=True,
-                                   show_cursor=True)
+        strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
+                                       show_cursor=True)
         for label, width, align in STRATEGY_COLUMNS:
             strategy_table.add_column(_align(label, width, align), key=label,
                                       width=width)
@@ -360,8 +428,8 @@ class Board(App):
                                            width=width)
         slots_compact.mount(slots_compact_table)
         strategies_compact = self.query_one("#strategies-compact", Panel)
-        strategy_compact_table = DataTable(id="strategy-table-compact",
-                                           zebra_stripes=True, show_cursor=True)
+        strategy_compact_table = StrategyTable(id="strategy-table-compact",
+                                               zebra_stripes=True, show_cursor=True)
         for label, width, align in COMPACT_STRATEGY_COLUMNS:
             strategy_compact_table.add_column(_align(label, width, align), key=label,
                                               width=width)
@@ -497,9 +565,9 @@ class Board(App):
         rsi_col = "#ef6b6b" if rsi <= 20 or rsi > 70 else "#e2b34b" if rsi <= 30 else "#54d18c"
         if self.compact:
             chart = data.get("chart") or []
-            last = float(chart[-1][3]) if chart and len(chart[-1]) >= 4 else price
-            glyphs = "".join("🟩" if row[3] >= row[0] else "🟥"
-                             for row in chart[-5:] if len(row) >= 4)
+            valid = [row for row in chart if len(row) >= 4]
+            last = float(valid[-1][3]) if valid else price
+            spark = _chart_markup(valid[-5:])
             lines = [
                 f"[bold {price_col}]{_money(price, digits=0)}[/] "
                 f"[#738794]VW[/] {_money(vwap, digits=0)} "
@@ -507,6 +575,7 @@ class Board(App):
                 f"[#738794]RSI[/] [{rsi_col}]{rsi:.0f}[/] "
                 f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.0f} "
                 f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.1f}",
+                spark,
             ]
             self._query_text("market", Text.from_markup("\n".join(lines)))
             return
@@ -618,13 +687,13 @@ class Board(App):
         lows = [float(row[2]) for row in rows]
         closes = [float(row[3]) for row in rows]
         high, low, last = max(highs), min(lows), closes[-1]
-        glyphs = "".join("🟩" if row[3] >= row[0] else "🟥" for row in rows[-24:])
         change = (last / closes[0] - 1.0) * 100.0 if closes[0] else 0.0
         change_col = "#54d18c" if change >= 0 else "#ef6b6b"
+        chart = _chart_markup(rows)
         return [
             _kv("CHART", f"{len(rows)} × 1H  H {_money(high)}  L {_money(low)}  "
                          f"last [bold #8fd7ff]{_money(last)}[/] [{change_col}]{_pct(change)}[/]"),
-            glyphs,
+            chart,
             _kv("RANGE", _money(high - low)),
         ]
 
@@ -746,18 +815,28 @@ class Board(App):
                     value = (bool(row.get("in_position")), bool(row.get("paused")),
                              bool(row.get("enabled")), float(row.get("proximity_pct") or -100.0))
                 elif sort_key == "PROX":
-                    value = float(row.get("proximity_pct") or -100.0)
+                    value = _number(row.get("proximity_pct"), -100.0)
                 elif sort_key == "WR":
-                    value = float(row.get("win_rate") or 0.0)
+                    value = _number(row.get("win_rate"))
+                elif sort_key == "DD":
+                    value = _number(row.get("max_dd"))
+                elif sort_key == "FREQ":
+                    value = _number(row.get("annual_trades"), -1.0)
                 elif sort_key == "TF":
                     value = _plain(row.get("timeframe"))
                 elif sort_key == "R":
-                    value = (float(row.get("tp1_r") or 0.0),
-                             float(row.get("tp2_r") or 0.0))
+                    value = (_number(row.get("tp1_r")),
+                             _number(row.get("tp2_r")))
+                elif sort_key == "WEIGHT":
+                    value = _number(row.get("weight"))
+                elif sort_key == "LIVE":
+                    value = _number(row.get("live_closed_trades"))
+                elif sort_key == "LIVE PNL":
+                    value = _number(row.get("live_realized_pnl"))
                 elif sort_key == "ON":
                     value = not bool(row.get("enabled"))
                 else:
-                    value = _plain(row.get(sort_key.lower(), ""))
+                    value = _plain(row.get(sort_key.lower(), "")).casefold()
                 return (value, _plain(row.get("key")))
             strategies.sort(key=sort_value, reverse=self.strategy_sort_reverse)
         for row in strategies:
@@ -835,17 +914,6 @@ class Board(App):
             self._render_strategies(self.last_snapshot)
         self.notify(f"Sort: {key} {'descending' if self.strategy_sort_reverse else 'ascending'}",
                     severity="information")
-
-    def on_data_table_cell_selected(self, event: DataTable.CellSelected) -> None:
-        """Clicking the ON/OFF cell toggles that strategy immediately."""
-        if event.data_table.id not in ("strategy-table", "strategy-table-compact"):
-            return
-        column_key = str(getattr(event.cell_key.column_key, "value", ""))
-        if column_key != "ON":
-            return
-        row_key = str(getattr(event.cell_key.row_key, "value", ""))
-        if row_key:
-            self.run_worker(self._toggle_strategy(row_key), exclusive=True)
 
     def _strategy_row(self, key: str) -> dict[str, Any]:
         for row in self.last_snapshot.get("strategies") or []:

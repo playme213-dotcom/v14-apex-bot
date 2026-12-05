@@ -1122,6 +1122,26 @@ def run_supervisor(dry_run: bool, api_key: str = "", api_secret: str = "") -> No
     supervisor.run()
 
 
+def _saved_runtime_mode(default_dry: bool = True) -> tuple[bool, str, str]:
+    """Resume the persisted mode and its saved Gate credentials.
+
+    A release update restarts this supervisor without a menu. The prior
+    LIVE/DRY choice must survive the restart, and LIVE must reuse the saved
+    API key and secret rather than silently falling back to paper trading.
+    """
+    raw = os.getenv("DRY_RUN")
+    if raw is None:
+        dry_run = bool(default_dry)
+    else:
+        dry_run = raw.strip().lower() in ("true", "1", "yes", "dry", "dryrun")
+    api_key = os.getenv("GATE_API_KEY", "") or ""
+    api_secret = os.getenv("GATE_API_SECRET", "") or ""
+    if raw is None and os.getenv("AUTO_LIVE", "false").lower() in (
+            "true", "1", "yes") and api_key and api_secret:
+        dry_run = False
+    return dry_run, api_key, api_secret
+
+
 def run_local() -> None:
     """Run the slot engine on this PC without Vultr or the remote updater."""
     if not prepare_strategy_launch():
@@ -1162,18 +1182,19 @@ def run_local() -> None:
 
 def main():
     if "--supervisor-only" in sys.argv:
+        # Explicit operator flags win; otherwise resume the persisted mode and
+        # credentials so an updater restart cannot downgrade LIVE to DRY.
         if "--live" in sys.argv:
             dry_run = False
         elif "--dry" in sys.argv:
             dry_run = True
         else:
-            auto_live = os.getenv("AUTO_LIVE", "false").lower() in ("true", "1", "yes")
-            has_creds = bool(os.getenv("GATE_API_KEY") and os.getenv("GATE_API_SECRET"))
-            dry_run = not (auto_live and has_creds)
+            dry_run, api_key, api_secret = _saved_runtime_mode(default_dry=True)
         if not prepare_strategy_launch():
             return
-        api_key = os.getenv("GATE_API_KEY", "")
-        api_secret = os.getenv("GATE_API_SECRET", "")
+        if "--live" in sys.argv or "--dry" in sys.argv:
+            api_key = os.getenv("GATE_API_KEY", "")
+            api_secret = os.getenv("GATE_API_SECRET", "")
         print(f"Headless supervisor: {'DRY RUN' if dry_run else 'LIVE'} "
               f"| Version: {get_current_version()}", flush=True)
         BotSupervisor(dry_run=dry_run, api_key=api_key,

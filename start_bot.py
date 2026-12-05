@@ -1157,6 +1157,26 @@ def _supervisor_running(sock_path: str = "/tmp/v14_engine.sock") -> bool:
         return False
 
 
+def _saved_runtime_mode(default_dry: bool = True) -> tuple[bool, str, str]:
+    """Resume the persisted mode and its saved Gate credentials.
+
+    A release update restarts the supervisor without a menu. The prior LIVE/DRY
+    choice must survive that restart, and LIVE must reuse the saved API key and
+    secret instead of falling back to a blank or DRY configuration.
+    """
+    raw = os.getenv("DRY_RUN")
+    if raw is None:
+        dry_run = bool(default_dry)
+    else:
+        dry_run = raw.strip().lower() in ("true", "1", "yes", "dry", "dryrun")
+    api_key = os.getenv("GATE_API_KEY", "") or ""
+    api_secret = os.getenv("GATE_API_SECRET", "") or ""
+    if raw is None and os.getenv("AUTO_LIVE", "false").lower() in (
+            "true", "1", "yes") and api_key and api_secret:
+        dry_run = False
+    return dry_run, api_key, api_secret
+
+
 def _run_board() -> int:
     print("Starting V14 Textual Board. Press Q to quit the Board; the engine keeps trading.")
     print("Use V14_ANSI_CONSOLE=1 for the ANSI dashboard fallback.")
@@ -1229,15 +1249,25 @@ def run_local() -> None:
 
 def main():
     if "--supervisor-only" in sys.argv:
-        dry_run = "--live" not in sys.argv
+        # The resident updater starts this path without a menu. Honour the
+        # persisted DRY/LIVE choice and reuse the saved credentials on LIVE so
+        # an update restart cannot silently downgrade a live bot to paper.
+        if "--live" in sys.argv:
+            dry_run = False
+        elif "--dry" in sys.argv:
+            dry_run = True
+        else:
+            dry_run, _, _ = _saved_runtime_mode(default_dry=True)
+        api_key = os.getenv("GATE_API_KEY", "")
+        api_secret = os.getenv("GATE_API_SECRET", "")
         if not prepare_strategy_launch():
             return
         print(f"Detached supervisor: {'DRY RUN' if dry_run else 'LIVE'} "
               f"| Version: {get_current_version()}", flush=True)
         supervisor = BotSupervisor(
             dry_run=dry_run,
-            api_key=os.getenv("GATE_API_KEY", ""),
-            api_secret=os.getenv("GATE_API_SECRET", ""))
+            api_key=api_key,
+            api_secret=api_secret)
         supervisor.run()
         return
     # A legacy --daemon-reloaded supervisor must hand off to the resident

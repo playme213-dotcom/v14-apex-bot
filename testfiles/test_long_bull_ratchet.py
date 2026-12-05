@@ -239,6 +239,9 @@ def _short_policy_engine() -> SimpleNamespace:
         _rsi_band="normal",
         _rsi_probe_direction="",
         _rsi_extreme_seen=False,
+        _rsi_normal_dip_seen=False,
+        _rsi_normal_dip_time=0.0,
+        _rsi_reclaim_armed_band="",
         rsi_short_mode="normal",
         rsi_short_reason="",
         oversold_probe_only=False,
@@ -292,25 +295,27 @@ def test_rsi_recovery_long_requires_prior_extreme_oversold() -> None:
     engine._rsi_recovery_long_ok = MethodType(
         slot_engine.V14MultiSlotPortfolioEngine._rsi_recovery_long_ok, engine)
     kwargs = dict(
-        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True)
+        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True,
+        safeguard=True)
     # Entering 20-30 without first touching <=20 is not a recovery long.
     assert engine.update_rsi_short_policy(35.0, False, False, False) == "normal"
-    assert not engine._rsi_recovery_long_ok(
-        25.0, False, 1, **kwargs)
+    assert not engine._rsi_recovery_long_ok(25.0, **kwargs)
     assert engine.update_rsi_short_policy(18.0, False, False, False) == "block"
-    assert engine._rsi_recovery_long_ok(25.0, False, 1, **kwargs)
+    assert engine._rsi_recovery_long_ok(25.0, **kwargs)
 
 
-def test_rsi_recovery_long_requires_blocked_shorts_and_weak_funnel() -> None:
+def test_rsi_recovery_long_is_relaxed_bull_not_short_dependent() -> None:
     engine = _short_policy_engine()
     engine._rsi_recovery_long_ok = MethodType(
         slot_engine.V14MultiSlotPortfolioEngine._rsi_recovery_long_ok, engine)
     kwargs = dict(
-        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True)
+        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True,
+        safeguard=True)
     engine.update_rsi_short_policy(18.0, False, False, False)
-    assert not engine._rsi_recovery_long_ok(25.0, True, 1, **kwargs)
-    assert not engine._rsi_recovery_long_ok(25.0, False, 2, **kwargs)
-    assert engine._rsi_recovery_long_ok(25.0, False, 1, **kwargs)
+    # Rule 1 is a relaxed-bull recovery, not a short-gate fallback.
+    assert engine._rsi_recovery_long_ok(25.0, **kwargs)
+    kwargs["adx_ok"] = False
+    assert not engine._rsi_recovery_long_ok(25.0, **kwargs)
 
 
 def test_rsi_recovery_long_requires_bullish_confirmation() -> None:
@@ -318,15 +323,63 @@ def test_rsi_recovery_long_requires_bullish_confirmation() -> None:
     engine._rsi_recovery_long_ok = MethodType(
         slot_engine.V14MultiSlotPortfolioEngine._rsi_recovery_long_ok, engine)
     base = dict(
-        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True)
+        bullish_bar=True, close_above_ema60=True, adx_ok=True, session_ok=True,
+        safeguard=True)
     engine.update_rsi_short_policy(18.0, False, False, False)
-    for key in ("bullish_bar", "close_above_ema60", "adx_ok", "session_ok"):
+    for key in ("bullish_bar", "close_above_ema60", "adx_ok", "session_ok",
+                "safeguard"):
         kwargs = dict(base)
         kwargs[key] = False
-        assert not engine._rsi_recovery_long_ok(25.0, False, 1, **kwargs)
+        assert not engine._rsi_recovery_long_ok(25.0, **kwargs)
     # Outside the 20-30 recovery band is not eligible.
-    assert not engine._rsi_recovery_long_ok(19.5, False, 1, **base)
-    assert not engine._rsi_recovery_long_ok(31.0, False, 1, **base)
+    assert not engine._rsi_recovery_long_ok(19.5, **base)
+    assert not engine._rsi_recovery_long_ok(31.0, **base)
+
+
+def test_rule_two_normal_dip_reclaims_once_and_then_expires_its_memory() -> None:
+    engine = _short_policy_engine()
+    engine._rsi_reclaim_long_ok = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._rsi_reclaim_long_ok, engine)
+    engine._consume_rsi_reclaim_long = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._consume_rsi_reclaim_long, engine)
+
+    # Normal RSI dips into 20-30, arms the one-shot rule, then reclaims >30.
+    engine.update_rsi_short_policy(35.0, True, False, False)
+    engine.update_rsi_short_policy(27.0, True, False, True)
+    assert engine._rsi_reclaim_long_ok(
+        31.0, bull_confirm=True, safeguard=True, consume=True)
+    assert not engine._rsi_reclaim_long_ok(
+        32.0, bull_confirm=True, safeguard=True)
+
+    # A later dip can arm it again, but extreme oversold hands ownership to
+    # rule 1 and cancels the stale normal-dip memory.
+    engine.update_rsi_short_policy(35.0, True, False, False)
+    engine.update_rsi_short_policy(27.0, True, False, True)
+    assert engine._rsi_normal_dip_seen
+    engine.update_rsi_short_policy(19.0, False, False, False)
+    assert not engine._rsi_normal_dip_seen
+    assert not engine._rsi_reclaim_long_ok(
+        35.0, bull_confirm=True, safeguard=True)
+
+
+def test_long_entry_safeguard_blocks_falling_bar_and_accepts_rising_turn() -> None:
+    engine = SimpleNamespace(
+        _prev_rsi_1h=28.0, rsi_1h=32.0)
+    engine._long_entry_safeguard = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._long_entry_safeguard, engine)
+    falling = slot_engine.pd.DataFrame({
+        "close": [100.0] * 78 + [99.4, 99.0, 99.2],
+    })
+    ok, reason = engine._long_entry_safeguard(
+        falling, bullish_1m=False, close_above_ema60=False)
+    assert not ok and "not confirmed" in reason
+
+    rising = slot_engine.pd.DataFrame({
+        "close": [99.0] * 76 + [98.0, 98.5, 99.0, 99.5],
+    })
+    ok, reason = engine._long_entry_safeguard(
+        rising, bullish_1m=True, close_above_ema60=True)
+    assert ok and reason == "confirmed"
 
 
 def _manage_long_engine(*, bull_regime: bool, adx: float = 45.0):
@@ -358,6 +411,7 @@ def _manage_long_engine(*, bull_regime: bool, adx: float = 45.0):
         long_bull_tp=0.0,
         long_bull_tp1_hit=False,
         long_bull_tp1_realized=0.0,
+        long_bull_recovery=False,
         long_bull_be_active=False,
         long_bull_trail_active=False,
         long_bull_entry_time=0.0,
@@ -380,9 +434,12 @@ def _manage_long_engine(*, bull_regime: bool, adx: float = 45.0):
     engine._long_bull_tp1_price = lambda price: 0.0
     engine._long_conviction_score = lambda price: 50.0
     engine._maybe_replace_long = lambda price, trigger: None
+    engine._rearm_long_stop_async = lambda: None
     engine.arm_long_exchange_stop = lambda: asyncio.sleep(0)
     engine._manage_long_bull = MethodType(
         slot_engine.V14MultiSlotPortfolioEngine._manage_long_bull, engine)
+    engine._scale_long_recovery = MethodType(
+        slot_engine.V14MultiSlotPortfolioEngine._scale_long_recovery, engine)
     return engine, slot
 
 
@@ -392,14 +449,42 @@ def test_rsi_recovery_long_enters_hard_one_x_without_bull_regime() -> None:
     assert engine.long_bull_active
     assert engine.long_bull_leverage == 1.0
     assert engine.exchange.opened == [(20.0, 100.0, "LONG_BULL")]
+    assert engine.long_bull_recovery is True
     assert slot.reserved_for == "LONG_ONLY"
+
+
+def test_recovery_long_scales_to_2x_only_after_confirmation() -> None:
+    engine, _ = _manage_long_engine(bull_regime=False, adx=50.0)
+    engine._manage_long_bull(100.0, True, recovery=True)
+    assert engine.exchange.opened == [(20.0, 100.0, "LONG_BULL")]
+    # No trigger and no confirmation must neither replace nor scale the long.
+    engine._manage_long_bull(100.0, False, recovery=False, confirm=False)
+    assert engine.exchange.opened == [(20.0, 100.0, "LONG_BULL")]
+    # Confirmed bull: add the second tranche to the full 2x budget.
+    engine._manage_long_bull(100.0, False, recovery=False, confirm=True)
+    assert engine.long_bull_size == 40.0
+    assert engine.exchange.opened == [
+        (20.0, 100.0, "LONG_BULL"), (20.0, 100.0, "LONG_BULL")]
+    assert engine.long_bull_leverage == 2.0
+    assert engine.long_bull_recovery is False
+
+
+def test_recovery_scale_uses_original_entry_for_target_size() -> None:
+    engine, _ = _manage_long_engine(bull_regime=False, adx=50.0)
+    engine._manage_long_bull(100.0, True, recovery=True)
+    engine._manage_long_bull(110.0, False, recovery=False, confirm=True)
+    # Target stays anchored to the 100.0 first-tranche entry, so the position
+    # reaches the same 40 SOL 2x budget instead of shrinking with drifted price.
+    assert engine.long_bull_size == 40.0
+    assert engine.exchange.opened == [
+        (20.0, 100.0, "LONG_BULL"), (20.0, 110.0, "LONG_BULL")]
 
 
 def test_long_budget_doubles_notional_at_2x() -> None:
     engine, _ = _manage_long_engine(bull_regime=True, adx=50.0)
     engine._manage_long_bull(100.0, True, recovery=False)
-    assert engine.long_bull_leverage == 2.0
-    assert engine.exchange.opened == [(40.0, 100.0, "LONG_BULL")]
+    assert engine.long_bull_leverage == 1.0
+    assert engine.exchange.opened == [(20.0, 100.0, "LONG_BULL")]
 
 
 def test_normal_long_requires_bull_regime() -> None:

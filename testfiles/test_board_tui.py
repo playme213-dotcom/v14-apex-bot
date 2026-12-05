@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
 textual = pytest.importorskip("textual")
 
-from live.tui.app import Board, ModeScreen, _markup  # noqa: E402
+from live.tui.app import Board, ModeScreen, _chart_markup, _markup  # noqa: E402
 
 
 SAMPLE = {
@@ -342,6 +342,81 @@ def test_strategy_header_click_toggles_sort_direction_every_time() -> None:
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
+
+
+def test_strategy_numeric_sort_uses_actual_values_and_both_directions() -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        rows = [
+            dict(SAMPLE["strategies"][0], key=f"STRAT_{idx}", annual_trades=freq,
+                 max_dd=dd, live_closed_trades=live,
+                 live_realized_pnl=pnl, enabled=bool(enabled))
+            for idx, (freq, dd, live, pnl, enabled) in enumerate((
+                (40, 22.0, 1, -5.0, False),
+                (300, 4.0, 9, 75.0, True),
+                (120, 11.0, 4, 20.0, True),
+            ))
+        ]
+        try:
+            app.strategy_sort = "FREQ"
+            app.strategy_sort_reverse = True
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            table = app.query_one("#strategy-table", textual.widgets.DataTable)
+            assert [table.get_row_at(i)[1].strip() for i in range(3)] == [
+                "STRAT_1", "STRAT_2", "STRAT_0"]
+            app.strategy_sort_reverse = False
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            assert [table.get_row_at(i)[1].strip() for i in range(3)] == [
+                "STRAT_0", "STRAT_2", "STRAT_1"]
+            for column, expected_desc in (("DD", "STRAT_0"), ("LIVE", "STRAT_1"),
+                                          ("LIVE PNL", "STRAT_1")):
+                app.strategy_sort = column
+                app.strategy_sort_reverse = True
+                app._render_strategies(dict(SAMPLE, strategies=rows))
+                assert table.get_row_at(0)[1].strip() == expected_desc
+            app.strategy_sort = "ON"
+            app.strategy_sort_reverse = False
+            app._render_strategies(dict(SAMPLE, strategies=rows))
+            ordered = [str(table._row_locations.get_key(i).value)
+                       for i in range(3)]
+            # Ascending ON sort puts enabled strategies (ON=0) first.
+            assert ordered == ["STRAT_1", "STRAT_2", "STRAT_0"]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_strategy_on_cell_toggles_on_first_click(monkeypatch) -> None:
+    async def run():
+        app, pilot, context = await _mounted((160, 45))
+        calls = []
+
+        def fake_request(action, sock_path=None, **payload):
+            calls.append((action, payload))
+            return {"status": "ok", "message": "ok"}
+
+        import live.tui.app as app_module
+        monkeypatch.setattr(app_module, "request", fake_request)
+        try:
+            app.refresh_snapshot = lambda: None
+            app.last_snapshot = SAMPLE
+            # Row cursor is Textual's default; the ON cell must still work on
+            # the first click without requiring a prior selection.
+            await pilot.click("#strategy-table-compact", offset=(1, 1))
+            await pilot.pause(0.3)
+            assert calls == [("strategy_disable",
+                              {"strategy": "CVD_ACCEL_SNIPER"})]
+        finally:
+            await context.__aexit__(None, None, None)
+    asyncio.run(run())
+
+
+def test_chart_intensity_scales_with_1h_bar_range() -> None:
+    rows = [[100, 101, 99.5, 100.5], [101, 110, 90, 105], [105, 106, 104.9, 105.5]]
+    markup = _chart_markup(rows)
+    assert "[#246044]" in markup and "[#70e6a4]" in markup
+    assert "▁" in markup and "▂" in markup
+    assert "█" in markup
 
 
 def test_consolidated_view_renders_the_1h_chart_panel() -> None:

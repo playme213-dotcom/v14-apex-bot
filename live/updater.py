@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.35"
+VERSION = "v14.9.36"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,11 +57,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': '0cd846f66302ccefec6116ffc1265b31f7a0f4dedeae0cb6c72c6e967dda0c30',
-    'VERSION': 'd515b4f13cc29b4e3efaa89b9cd0562351e377066ca629330966585ec1ab14f4',
+    'VERSION': '7edf3d91e28b194635da7cb0fc66c35771b2d206e7ce0ab40b25419043d76cde',
     'bot.py': '52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': 'ea0e0326a8fe3d4038a616f6e45f04829ad1c21bbe4309f6601fd9c172c4fcac',
+    'for_improvement/slot_engine.py': '2cdbe6f7b66537f7a80647a94ffe7a8f103f802dfb6d56781b211d5836825472',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/paths.py': '29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120',
     'live/pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
@@ -94,7 +94,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/wavelet_osc.py': 'dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6',
     'live/slot_engine.py': '11371bfae5fd49275ba03790d6b58e0cb936628ebb756944e376f3c46357edbb',
     'live/start.py': 'e72f38a31303eb46f506a0139242f64f14d8f1e0d9396960fc098088a8a54216',
-    'live/start_bot.py': 'ce28c0a184b802e7777b63e8e504f9a34a5413fa5077309cc53dbce9cf76b07f',
+    'live/start_bot.py': '6a864880d449eeedf3b27520e5d7a4165e55c2c1cabec705419bd7c5b9b114ed',
     'live/strategies/_TEMPLATE.py': 'c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928',
     'live/strategies/carter_sqz.py': '6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb',
     'live/strategies/cvd_accel_sniper.py': 'b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a',
@@ -113,10 +113,10 @@ FILES: dict[str, str] = {
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '01e0daa9bc6909f216839474bedc324389f39fd868832b3e673fecec58b8fbfb',
+    'live/tui/app.py': 'c65e18be60a5b4016572f93ca8162d1025360ad80b03c1643f6975698d183384',
     'live/tui/board.tcss': '827d40c8a690dc31f317820e5b56c1e1f93ce87669d7401698024fd3c7167203',
     'live/tui/client.py': '8ea807cab3ba18ce523974f002fba2ca0f46dcfb46013a02d0f927a960dda172',
-    'live/version.md': 'e410e011e2a168dad02260848ded6f42a3b5f2a23257b30ce0114edf4a30c6bb',
+    'live/version.md': '3b6155a8dc994f5dab2cdedb54b2d33ad28d98a5d57c09e635c902faaee226c7',
     'pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
     'pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',
@@ -149,7 +149,7 @@ FILES: dict[str, str] = {
     'sim/feature_cache.py': '380a975a46f0f0a957500d8b843bbad06842e44f9d6949891968f60ad345cd91',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',
     'slot_engine.py': '5a5069c7ce5b0372c6038498f1bf970fa895b44babfd81f69f4a229d650edd73',
-    'start_bot.py': '7ac9bbb92b0ec6147cdb3fb284f31a50c2d98735f399bb9dbf77255a4320b98f',
+    'start_bot.py': '2344e8a0791891ad2cb06bf21e0e1c1b590f4d46300f7c02d3c4951b20bc6d30',
     'strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'v14_board.py': 'd0938a83d786132236b986d7823c1585daabfff3e1eeb2d30c29b3eada7b546d',

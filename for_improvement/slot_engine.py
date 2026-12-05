@@ -61,7 +61,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.35"
+ENGINE_VERSION = "v14.9.36"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -160,8 +160,20 @@ LONG_BULL_RUNNER_TRAIL_DISTANCE_R = max(0.0, float(
 LONG_BULL_BUDGET_PCT = float(os.getenv("LONG_BULL_BUDGET_PCT", "0.20"))
 LONG_BULL_BUDGET_UNITS = "notional"
 LONG_BULL_MAX_LEVERAGE = max(0.0, float(os.getenv("LONG_BULL_MAX_LEVERAGE", "2.0")))
-# Long overlay may size 2x when the bull regime is strong (ADX >= this).
-LONG_BULL_X2_ADX = float(os.getenv("LONG_BULL_X2_ADX", "25.0"))
+# The extreme-oversold recovery starts at 1x. Once RSI has left the 20-30 band
+# (above 30) and the full bull filter confirms, that same position may add up
+# to the 2x allocation. All other long rules stay at 1x.
+LONG_RECOVERY_STAGE2 = os.getenv("LONG_RECOVERY_STAGE2", "true").lower() == "true"
+# Every long entry must show a completed upward turn before it is allowed. This
+# is deliberately stricter than a raw 1m green bar: at an extreme-oversold low
+# a green candle can still be a falling-knife pause.
+LONG_ENTRY_SAFEGUARD = os.getenv(
+    "LONG_ENTRY_SAFEGUARD", "true").lower() == "true"
+# A normal-RSI dip into 20-30 may produce one 1x long when RSI returns above 30
+# and the bull filter confirms. The dip memory expires so a stale signal cannot
+# sit armed indefinitely.
+LONG_RECOVERY_MAX_AGE_SECS = max(
+    0.0, float(os.getenv("LONG_RECOVERY_MAX_AGE_SECS", "14400")))
 LONG_FLEX_SLOT_MIN_LEV = max(0.0, float(os.getenv("LONG_FLEX_SLOT_MIN_LEV", "1.0")))
 LONG_FLEX_SLOT_MAX_LEV = max(LONG_FLEX_SLOT_MIN_LEV,
                              float(os.getenv("LONG_FLEX_SLOT_MAX_LEV", "2.0")))
@@ -764,6 +776,12 @@ class V14MultiSlotPortfolioEngine:
         self._rsi_band = "normal"
         self._rsi_probe_direction = ""
         self._rsi_extreme_seen = False
+        # Rule 2 memory: normal RSI (>30) fell into 20-30 and has not yet
+        # produced its one allowed 1x entry after reclaiming 30. ``armed``
+        # survives the return above 30 and is consumed by that entry.
+        self._rsi_normal_dip_seen = False
+        self._rsi_normal_dip_time = 0.0
+        self._rsi_reclaim_armed_band = ""
         self.rsi_short_mode = "normal"
         self.rsi_short_reason = ""
         self.atr_ratio = 1.0
@@ -785,6 +803,9 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_tp1_dist = 0.0
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
+        # True while the long came from the extreme-oversold recovery path and
+        # has not yet completed its 1x -> 2x confirmation scale-in.
+        self.long_bull_recovery = False
         self.long_bull_be_active = False
         self.long_bull_trail_active = False
         self.long_bull_entry_time = 0.0
@@ -1192,16 +1213,15 @@ class V14MultiSlotPortfolioEngine:
         except ImportError:
             return len(plain)
 
-    def _rsi_recovery_long_ok(self, rsi: float, short_entry_ok: bool,
-                              funnel_score: int, *, bullish_bar: bool,
+    def _rsi_recovery_long_ok(self, rsi: float, *, bullish_bar: bool,
                               close_above_ema60: bool, adx_ok: bool,
-                              session_ok: bool) -> bool:
-        """Allow a hard-1x long only after an extreme-oversold RSI recovery.
+                              session_ok: bool, safeguard: bool) -> bool:
+        """Rule 1: extreme oversold, then a relaxed-bull 1x probe in 20-30.
 
-        The latch is set while RSI is at/below 20 and cleared once it leaves the
-        20-30 recovery band. A long is allowed only when shorts are effectively
-        unavailable: the short entry gate is blocked and the funnel has at most
-        one passing step. Normal bull-regime longs are unaffected.
+        The full structural bull regime is not required yet. The probe only
+        needs an upward 1m turn, a relaxed ADX/session filter, and the shared
+        long safeguard. Once RSI clears 30 and the full bull filter confirms,
+        ``_scale_long_recovery`` may add the second tranche up to 2x.
         """
         rsi = float(rsi)
         if not bool(getattr(self, "_rsi_extreme_seen", False)):
@@ -1209,12 +1229,11 @@ class V14MultiSlotPortfolioEngine:
         if not (20.0 < rsi <= 30.0):
             return False
         return bool(
-            not short_entry_ok
-            and int(funnel_score) <= 1
-            and bullish_bar
+            bullish_bar
             and close_above_ema60
             and adx_ok
             and session_ok
+            and safeguard
         )
 
     def update_rsi_short_policy(self, rsi: float, short_entry_ok: bool,
@@ -1252,11 +1271,21 @@ class V14MultiSlotPortfolioEngine:
         if rsi <= 20.0:
             band = "extreme"
             self._rsi_extreme_seen = True
+            self._rsi_normal_dip_seen = False
         elif rsi > 30.0:
             self._rsi_extreme_seen = False
             band = "normal"
         else:
             band = "probe"
+
+        # Rule 2: remember a normal-RSI dip into 20-30. It is consumed by the
+        # first confirmed 1x entry after RSI reclaims 30, and expires rather
+        # than staying armed forever.
+        if (latch and band == "probe" and prev_band == "normal"
+                and not bool(getattr(self, "_rsi_extreme_seen", False))):
+            self._rsi_normal_dip_seen = True
+            self._rsi_normal_dip_time = time.time()
+            self._rsi_reclaim_armed_band = "normal_dip"
 
         direction = getattr(self, "_rsi_probe_direction", "")
         if band == "probe":
@@ -1296,6 +1325,72 @@ class V14MultiSlotPortfolioEngine:
             self.rsi_short_reason = reason
             self.oversold_probe_only = mode in ("probe_down", "probe_up")
         return mode
+
+    def _rsi_reclaim_long_ok(self, rsi: float, *, bull_confirm: bool,
+                             safeguard: bool, consume: bool = False) -> bool:
+        """Rule 2: normal RSI dipped to 20-30, then reclaimed 30.
+
+        This is a single 1x long, never the 2x recovery tranche. The dip memory
+        is cleared when RSI touches extreme oversold (rule 1 owns that path) or
+        when the configured age expires.
+        """
+        if not bool(getattr(self, "_rsi_normal_dip_seen", False)):
+            return False
+        if getattr(self, "_rsi_reclaim_armed_band", "") != "normal_dip":
+            return False
+        started = float(getattr(self, "_rsi_normal_dip_time", 0.0))
+        if LONG_RECOVERY_MAX_AGE_SECS > 0 and started > 0:
+            if time.time() - started > LONG_RECOVERY_MAX_AGE_SECS:
+                self._rsi_normal_dip_seen = False
+                self._rsi_reclaim_armed_band = ""
+                return False
+        if not (float(rsi) > 30.0 and bull_confirm and safeguard):
+            return False
+        if consume:
+            self._consume_rsi_reclaim_long()
+        return True
+
+    def _consume_rsi_reclaim_long(self) -> None:
+        self._rsi_normal_dip_seen = False
+        self._rsi_normal_dip_time = 0.0
+        self._rsi_reclaim_armed_band = ""
+
+    def _long_entry_safeguard(self, df_1m: pd.DataFrame,
+                              bullish_1m: bool,
+                              close_above_ema60: bool) -> tuple[bool, str]:
+        """Confirm an actual upward turn before any long entry.
+
+        Extreme-oversold bounces are prone to false starts. Require the last
+        closed 1m bar to be green, above the 60-bar EMA, above its prior close,
+        and accompanied by rising 1H RSI or positive 1m momentum. This gate is
+        shared by normal bull entries, the extreme-oversold probe, and the
+        rule-2 reclaim path so no long can bypass it.
+        """
+        if not LONG_ENTRY_SAFEGUARD:
+            return True, "disabled"
+        if not (bullish_1m and close_above_ema60):
+            return False, "1m turn not confirmed"
+        if len(df_1m) < 4:
+            return False, "insufficient 1m history"
+        closes = df_1m["close"].astype(float)
+        bar_close = float(closes.iloc[-2])
+        prev_close = float(closes.iloc[-3])
+        if bar_close <= prev_close:
+            return False, "closed 1m bar still falling/flat"
+        ema20_1m = float(closes.iloc[-82:-2].ewm(span=20, adjust=False).mean().iloc[-1])
+        # A sharp oversold turn can still be closing below EMA20; allowing that
+        # only when it is a genuine impulse (positive momentum) avoids both
+        # knife-catching and locking out the first valid reclaim candle.
+        stance_ok = bar_close >= ema20_1m
+        rsi_prev = float(getattr(self, "_prev_rsi_1h", self.rsi_1h))
+        rsi_now = float(self.rsi_1h)
+        rsi_rising = np.isfinite(rsi_prev) and rsi_now > rsi_prev
+        momentum = bar_close - float(closes.iloc[-6:-2].mean())
+        if not (rsi_rising or momentum > 0):
+            return False, "RSI and 1m momentum both flat/down"
+        if not stance_ok and momentum <= 0:
+            return False, "closed 1m bar below EMA20 without impulse"
+        return True, "confirmed"
 
     def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
         """Explain the non-signal filters that can block an otherwise valid strike."""
@@ -1654,6 +1749,7 @@ class V14MultiSlotPortfolioEngine:
                     "tp": self.long_bull_tp,
                     "tp1_hit": self.long_bull_tp1_hit,
                     "tp1_realized": self.long_bull_tp1_realized,
+                "recovery": bool(getattr(self, "long_bull_recovery", False)),
                     "entry_time": self.long_bull_entry_time,
                     "slot_no": self.long_bull_slot_no,
                     "be_active": self.long_bull_be_active,
@@ -1860,6 +1956,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_tp = float(saved.get("tp", self.long_bull_entry + LONG_BULL_TP_R * risk))
         self.long_bull_tp1_hit = bool(saved.get("tp1_hit", False))
         self.long_bull_tp1_realized = float(saved.get("tp1_realized", 0.0))
+        self.long_bull_recovery = bool(saved.get("recovery", False))
         self.long_bull_entry_time = float(saved.get("entry_time", time.time()))
         self.long_bull_bars_held = 0
         self.long_bull_regime_break_bars = 0
@@ -3208,44 +3305,71 @@ class V14MultiSlotPortfolioEngine:
         sig_obi_25 = bool(dist_25 <= 0.20 and upper_wick >= bar_body * 1.2 and bar_close < bar_open)
         sig_obi_1 = bool(dist_10 <= 0.15 and upper_wick >= bar_body * 1.1 and bar_close < bar_open)
 
-        # The fixed-1x long overlay trades the opposite regime, so it must be
-        # evaluated before the short-only macro gate. Keep the existing bull
-        # trigger, and add a strict recovery fallback when an extreme-oversold
-        # RSI has risen back into 20-30 while almost every short filter is shut.
+        # The long overlay trades the opposite regime, so it is evaluated before
+        # the short-only macro gate. Every long path shares one safeguard: a
+        # completed 1m turn plus rising RSI or positive momentum. Rule 1 enters
+        # a 1x probe from the extreme-oversold band and scales to 2x only after
+        # RSI reclaims 30 with the full bull filter. Rules 2 and 3 stay at 1x.
         recovery_long = False
+        reclaim_long = False
         if ENABLE_LONG_BULL:
             ema60_1m = float(df_1m["close"].iloc[-60:].ewm(span=60, adjust=False).mean().iloc[-1])
             bar_ts = pd.to_datetime(float(df_1m["timestamp"].iloc[-1]), unit="s", utc=True)
             session_ok = LONG_BULL_SESSION_START <= bar_ts.hour < LONG_BULL_SESSION_END
             bullish_1m = bool(bar_close > bar_open and bar_close > ema60_1m)
+            safeguard_ok, safeguard_reason = self._long_entry_safeguard(
+                df_1m, bullish_1m, bool(bar_close > ema60_1m))
             long_trigger = bool(
                 bullish_1m
                 and self.macro_adx_1h >= LONG_BULL_MIN_ADX
                 and session_ok
+                and safeguard_ok
             )
-            short_decision = self.short_entry_decision(current_price)
-            short_entry_ok = short_decision["mode"] != "block"
-            funnel_score = sum([
-                bool(self.funnel_candle_ok), bool(self.funnel_sweep_ok),
-                bool(self.funnel_volume_ok), bool(self.funnel_m15_ok),
-            ])
+            # RSI > 30 after the extreme-oversold latch: the 2x confirmation
+            # opportunity. Requiring the full bull filter prevents a weak bounce
+            # from receiving the full allocation.
+            recovery_confirmed = bool(
+                getattr(self, "long_bull_active", False)
+                and getattr(self, "long_bull_recovery", False)
+                and float(self.rsi_1h) > 30.0
+                and LONG_RECOVERY_STAGE2
+                and self.bull_regime
+                and safeguard_ok
+                and self.macro_adx_1h >= LONG_BULL_MIN_ADX
+                and session_ok
+            )
             recovery_long = self._rsi_recovery_long_ok(
                 float(self.rsi_1h),
-                short_entry_ok,
-                funnel_score,
                 bullish_bar=bool(bar_close > bar_open),
                 close_above_ema60=bool(bar_close > ema60_1m),
                 adx_ok=bool(self.macro_adx_1h >= LONG_BULL_MIN_ADX),
                 session_ok=bool(session_ok),
+                safeguard=bool(safeguard_ok),
+            )
+            reclaim_long = bool(
+                not recovery_long
+                and self.bull_regime
+                and self._rsi_reclaim_long_ok(
+                    float(self.rsi_1h), bull_confirm=True,
+                    safeguard=bool(safeguard_ok), consume=False)
             )
             if recovery_long:
                 dash_logger.info(
                     f"🌱 [RSI RECOVERY LONG] 1H RSI {self.rsi_1h:.1f} recovered "
-                    f"from <=20; shorts blocked and funnel {funnel_score}/4. "
-                    f"Opening hard-1x long."
+                    f"from <=20; relaxed-bull 1x probe ({safeguard_reason})."
                 )
-            self._manage_long_bull(current_price, bool(long_trigger or recovery_long),
-                                   recovery=bool(recovery_long and not long_trigger))
+            if reclaim_long:
+                count_dip = getattr(self, "_rsi_normal_dip_seen", False)
+                dash_logger.info(
+                    f"🌱 [RSI RECLAIM LONG] 1H RSI {self.rsi_1h:.1f} reclaimed 30 "
+                    f"after a normal-RSI dip (latched={bool(count_dip)}); "
+                    f"confirmed-bull 1x entry.")
+            trigger_long = bool(long_trigger or recovery_long or reclaim_long)
+            self._manage_long_bull(current_price, trigger_long,
+                                   recovery=bool(recovery_long),
+                                   confirm=bool(recovery_confirmed))
+            if reclaim_long and self.long_bull_active:
+                self._consume_rsi_reclaim_long()
 
         # --- DISPATCH TO SOVEREIGN SLOTS ---
         # RSI >30 keeps the normal macro rule. Inside 20-30 the shared RSI
@@ -3566,15 +3690,27 @@ class V14MultiSlotPortfolioEngine:
             self._close_long_bull(price, "LONG_REGIME_EXIT")
 
     def _manage_long_bull(self, price: float, trigger: bool,
-                          recovery: bool = False) -> None:
-        """Fixed-1x spot-style long overlay for confirmed bull regimes.
+                          recovery: bool = False, confirm: bool = False) -> None:
+        """Long overlay with three entry rules and one shared safeguard.
 
-        This deliberately bypasses the slot/leverage machinery: no scaling,
-        no shorts, and a hard 1x notional. Normal entries require the bull
-        regime. The RSI recovery fallback is also allowed without that regime,
-        but remains strictly 1x because the flex path still checks bull_regime.
+        Rule 1 (extreme oversold): after RSI <=20, a 20-30 recovery opens a 1x
+        probe under the relaxed bull filter. Once RSI clears 30 and the full
+        bull filter confirms, the position may add its second tranche to reach
+        the 2x budget.
+
+        Rule 2 (normal dip): after RSI >30 dipped into 20-30 and reclaimed 30,
+        a confirmed bull entry opens 1x for that recovery only.
+
+        Rule 3 (normal bull): a confirmed bull entry with no shorts open opens
+        1x. Every path remains long/short exclusive and uses the shared entry
+        safeguard before sizing, so an extreme-oversold bounce is never entered
+        on a raw green candle alone.
         """
         if self.long_bull_active:
+            if not trigger and not confirm:
+                return
+            if confirm and self._scale_long_recovery(price):
+                return
             self._maybe_replace_long(price, trigger)
             return
         if not trigger or not (self.bull_regime or recovery):
@@ -3590,9 +3726,9 @@ class V14MultiSlotPortfolioEngine:
             return
         # The long budget is notional: 20% of equity at 1x, 40% at the 2x
         # flex. It is separate from the short tiers and never pools with them.
+        # Rules 2 and 3 are confirmed-bull but capped at 1x. Only rule 1 may
+        # reach 2x, and only through _scale_long_recovery after confirmation.
         long_lev = 1.0
-        if self.bull_regime and self.macro_adx_1h >= LONG_BULL_X2_ADX:
-            long_lev = LONG_FLEX_SLOT_MAX_LEV
         long_lev = min(max(long_lev, LONG_FLEX_SLOT_MIN_LEV),
                        LONG_BULL_MAX_LEVERAGE, LONG_FLEX_SLOT_MAX_LEV)
         long_leverage = 2.0 if long_lev >= 1.5 else 1.0
@@ -3628,6 +3764,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_tp = 0.0  # runner: managed by trailing stop, no hard TP
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
+        self.long_bull_recovery = bool(recovery)
         self.long_bull_be_active = False
         self.long_bull_trail_active = False
         self.long_bull_entry_time = now
@@ -3654,6 +3791,55 @@ class V14MultiSlotPortfolioEngine:
                 pass
         self.current_price = price
         self.save_statistics()
+
+    def _scale_long_recovery(self, price: float) -> bool:
+        """Add the 2x confirmation tranche to an open 1x recovery long.
+
+        The original entry and initial stop are kept so R-based BE/trailing
+        stays anchored to the first tranche. Only the quantity grows, from the
+        1x budget to the full 2x budget. Returns True when a scale-in happened.
+        """
+        if not LONG_RECOVERY_STAGE2 or not self.long_bull_active:
+            return False
+        if not getattr(self, "long_bull_recovery", False):
+            return False
+        if float(getattr(self, "long_bull_leverage", 1.0)) >= 2.0:
+            self.long_bull_recovery = False
+            return False
+        target_lev = min(max(LONG_FLEX_SLOT_MAX_LEV, LONG_FLEX_SLOT_MIN_LEV),
+                         LONG_BULL_MAX_LEVERAGE)
+        if target_lev < 1.5:
+            return False
+        target_notional = max(self.account_equity
+                              * max(LONG_BULL_BUDGET_PCT, 0.0) * target_lev, 0.0)
+        if self.max_portfolio_notional_pct > 0:
+            available = max(0.0, self.portfolio_notional_limit()
+                            - self.current_portfolio_notional(price))
+            target_notional = min(target_notional, self.long_mark_notional(price) + available)
+        target_qty = round(target_notional / (self.long_bull_entry + 1e-9), 1)
+        add_qty = round(target_qty - float(self.long_bull_size), 1)
+        if add_qty < 0.1:
+            return False
+        required_margin = (add_qty * price) / LEVERAGE_BASIS
+        if not self.dry_run and self.free_margin < required_margin + 1.0:
+            dash_logger.info(
+                f"⏸️ [LONG 2X HELD] Free margin ${self.free_margin:.2f} < "
+                f"required ${required_margin:.2f} for {add_qty} SOL add.")
+            return False
+        if hasattr(self.exchange, "open_long"):
+            self.exchange.open_long(add_qty, price, strategy="LONG_BULL")
+        elif not self.dry_run:
+            asyncio.create_task(self._submit_long_entry(add_qty))
+        self.long_bull_size = round(float(self.long_bull_size) + add_qty, 1)
+        self.long_bull_leverage = 2.0
+        self.long_bull_recovery = False
+        self._rearm_long_stop_async()
+        dash_logger.info(
+            f"🚀 [LONG 2X CONFIRMED] RSI cleared 30 with filters; added "
+            f"{add_qty:.1f} SOL at ${price:.2f} | position "
+            f"{self.long_bull_size:.1f} SOL @ 2x budget.")
+        self.save_statistics()
+        return True
 
     def _long_conviction_score(self, price: float) -> float:
         """Conviction for the fixed-1x long. Mirrors the broker score inputs."""
@@ -3757,6 +3943,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_size = 0.0
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
+        self.long_bull_recovery = False
         self.long_bull_be_active = False
         self.long_bull_trail_active = False
         if self.long_bull_slot_no is not None and self.long_bull_slot_no in self.slots:

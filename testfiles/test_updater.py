@@ -119,6 +119,51 @@ def test_default_launch_is_textual_with_ansi_fallback() -> None:
     assert "V14_HEADLESS" in watcher
 
 
+def test_supervisor_resumes_saved_live_mode_and_credentials(monkeypatch) -> None:
+    """An updater restart must not silently downgrade LIVE to paper."""
+    import start_bot
+    from live import start_bot as live_start_bot
+
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("AUTO_LIVE", "true")
+    monkeypatch.setenv("GATE_API_KEY", "saved-key")
+    monkeypatch.setenv("GATE_API_SECRET", "saved-secret")
+    for launcher in (start_bot, live_start_bot):
+        assert launcher._saved_runtime_mode(default_dry=True) == (
+            False, "saved-key", "saved-secret")
+
+    monkeypatch.setenv("DRY_RUN", "true")
+    for launcher in (start_bot, live_start_bot):
+        assert launcher._saved_runtime_mode(default_dry=False) == (
+            True, "saved-key", "saved-secret")
+
+
+def test_supervisor_only_start_uses_persisted_credentials(monkeypatch) -> None:
+    import start_bot
+
+    captured = {}
+
+    class FakeSupervisor:
+        def __init__(self, dry_run, api_key, api_secret):
+            captured.update(dry_run=dry_run, api_key=api_key,
+                            api_secret=api_secret)
+
+        def run(self):
+            captured["ran"] = True
+
+    monkeypatch.setattr(start_bot, "BotSupervisor", FakeSupervisor)
+    monkeypatch.setattr(start_bot, "prepare_strategy_launch", lambda: True)
+    monkeypatch.setattr(start_bot.sys, "argv", ["start_bot.py", "--supervisor-only"])
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("GATE_API_KEY", "saved-key")
+    monkeypatch.setenv("GATE_API_SECRET", "saved-secret")
+    start_bot.main()
+    assert captured == {
+        "dry_run": False, "api_key": "saved-key",
+        "api_secret": "saved-secret", "ran": True,
+    }
+
+
 def test_connect_keeps_engine_separate_from_textual_board() -> None:
     text = (ROOT / "connect.sh").read_text(encoding="utf-8")
     assert "tmux new-session -d -s v14engine" in text

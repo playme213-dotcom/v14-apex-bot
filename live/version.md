@@ -1,5 +1,17 @@
 # Live Package Versions
 
+## v14.9.36 - 2026-12-05
+
+- Add the staged long-recovery rules: relaxed-bull 1x probe after extreme
+  oversold, a 2x confirmation tranche only after RSI clears 30 with the full
+  bull filter, and one 1x normal-dip reclaim entry.
+- Require an upward 1m turn safeguard on every long signal so an oversold
+  descending bar cannot be bought solely because it is green.
+- Preserve the operator's LIVE/DRY mode and saved Gate credentials across
+  release restarts in both the root and live launchers.
+- Fix Strategy Desk numeric sorting for DD, FREQ, LIVE, and LIVE PNL, make ON
+  cells toggle on the first click, and scale the 1H chart intensity by range.
+
 ## v14.9.35 - 2026-12-05
 
 - Fix Strategy Desk header clicks toggling sort twice in Textual 8.2.8. The
