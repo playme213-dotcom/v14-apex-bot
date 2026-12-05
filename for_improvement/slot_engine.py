@@ -62,7 +62,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.46"
+ENGINE_VERSION = "v14.9.47"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config

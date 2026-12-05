@@ -932,3 +932,42 @@ def test_execution_panel_has_status_emoji_and_capital_math_is_consistent() -> No
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())
+
+
+def test_newer_release_reexecs_textual_board_with_its_view(monkeypatch) -> None:
+    app = Board(sock_path="/tmp/custom-engine.sock", interval=2.5)
+    app._running_version = "v14.9.46"
+    app.layout_mode = "grid"
+    calls = []
+
+    def fake_execv(executable, argv):
+        calls.append((executable, argv))
+        raise SystemExit(0)
+
+    monkeypatch.setattr("live.tui.app.os.execv", fake_execv)
+    monkeypatch.setattr(app, "_installed_version", lambda: "v14.9.47")
+    try:
+        app._restart_after_update()
+    except SystemExit:
+        pass
+    assert len(calls) == 1
+    executable, argv = calls[0]
+    assert executable == sys.executable
+    assert argv[0] == sys.executable
+    assert argv[1].endswith("v14_board.py")
+    assert argv[argv.index("--socket") + 1] == "/tmp/custom-engine.sock"
+    assert argv[argv.index("--interval") + 1] == "2.5"
+    assert argv[argv.index("--layout") + 1] == "grid"
+
+
+@pytest.mark.parametrize("installed", ["v14.9.46", "v14.9.45", "", "invalid"])
+def test_same_or_older_release_does_not_restart_board(monkeypatch,
+                                                      installed) -> None:
+    app = Board(sock_path="/tmp/custom-engine.sock", interval=2.5)
+    app._running_version = "v14.9.46"
+    calls = []
+    monkeypatch.setattr("live.tui.app.os.execv",
+                        lambda *args: calls.append(args))
+    monkeypatch.setattr(app, "_installed_version", lambda: installed)
+    app._restart_after_update()
+    assert calls == []

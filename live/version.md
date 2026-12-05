@@ -1,5 +1,12 @@
 # Live Package Versions
 
+## v14.9.47 - 2026-12-05
+
+- Restart the Textual dashboard automatically after the updater installs a
+  newer release. The board re-execs `v14_board.py` on its existing one-second
+  tick while preserving the socket, refresh interval, and Cell/Consolidated
+  view, so an attached tmux client stays attached.
+
 ## v14.9.46 - 2026-12-05
 
 - Make Cell a read-only summary of the consolidated dashboard: overview,

@@ -4,8 +4,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
@@ -19,6 +22,26 @@ from textual.widgets import (Button, DataTable, Header, Input, Static,
                              TabbedContent, TabPane)
 
 from .client import DEFAULT_SOCKET, mode_request, request, snapshot
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _version_parts(value: Any) -> tuple[int, ...]:
+    """Parse dotted release labels while ignoring non-numeric decoration."""
+    return tuple(int(part) for part in re.findall(r"\d+", str(value)))
+
+
+def _is_newer_version(installed: Any, running: Any) -> bool:
+    """Return True only for a valid release newer than the running board."""
+    current = _version_parts(running)
+    candidate = _version_parts(installed)
+    if not current or not candidate:
+        return False
+    width = max(len(current), len(candidate))
+    current += (0,) * (width - len(current))
+    candidate += (0,) * (width - len(candidate))
+    return candidate > current
 
 
 def _money(value: Any, signed: bool = False, digits: int = 2) -> str:
@@ -583,6 +606,8 @@ class Board(App):
         super().__init__()
         self.sock_path = sock_path
         self.interval = max(0.25, float(interval))
+        self._running_version = self._installed_version()
+        self._restart_pending = False
         self.last_snapshot: dict[str, Any] = {}
         self.last_error = "connecting to engine"
         self.compact = False
@@ -719,10 +744,49 @@ class Board(App):
         self.set_interval(1.0, self._update_clock)
 
     def _update_clock(self) -> None:
+        self._restart_after_update()
         data = self.last_snapshot
         if not data:
             return
         self._render_footer(data)
+
+    @staticmethod
+    def _installed_version() -> str:
+        try:
+            return (PROJECT_ROOT / "VERSION").read_text(
+                encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _restart_after_update(self) -> None:
+        """Re-exec the Board once the updater installs a newer release.
+
+        The updater hot-swaps files while this process keeps running the old
+        Python modules. Replacing the process in place loads the new Board code
+        without disturbing an attached tmux client or the trading engine.
+        """
+        if self._restart_pending:
+            return
+        installed = self._installed_version()
+        if not _is_newer_version(installed, self._running_version):
+            return
+        board = PROJECT_ROOT / "v14_board.py"
+        if not board.is_file():
+            return
+        self._restart_pending = True
+        args = [
+            sys.executable,
+            str(board),
+            "--socket", self.sock_path,
+            "--interval", str(self.interval),
+            "--layout", self._resolved_layout(),
+        ]
+        try:
+            os.execv(sys.executable, args)
+        except OSError as exc:
+            self._restart_pending = False
+            self.notify(f"Board update ready; restart failed: {exc}",
+                        severity="error")
 
     def _active_strategy_table(self) -> DataTable | None:
         widget_id = ("#strategy-table-compact" if self._resolved_layout() == "compact"
