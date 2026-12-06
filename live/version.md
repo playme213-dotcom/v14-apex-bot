@@ -1,3 +1,14 @@
+## v14.9.67 - 2026-12-06
+
+- Finalize the right-side BOOK DEPTH panel: one vertical panel spanning the
+  Slot Ledger and Strategy Desk rows. Whole-number price on the left,
+  proportional volume bar on the right, with the size printed inside the bar.
+- Show eight ask levels above the touch and eight bid levels below it, from
+  the same Gate `interval=1` book used by the depth guard.
+- Panel content is a Static child so the ladder updates reliably; width 34
+  columns and height 29 lines to cover both rows.
+
+
 ## v14.9.66 - 2026-12-06
 
 - Add a right-side BOOK DEPTH panel beside the Slot Ledger and Strategy Desk.
