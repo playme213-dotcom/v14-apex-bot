@@ -566,3 +566,18 @@ def test_depth_vacuum_threshold_is_1000_contracts(monkeypatch, tmp_path) -> None
         [(99.0, 1000.0), (98.0, 999.0), (97.0, 999.0)],
         [(101.0, 1.0), (102.0, 1.0)])
     assert engine.depth_bid_vacuum_levels == 0
+
+
+def test_depth_snapshot_exposes_book_ladder(monkeypatch, tmp_path) -> None:
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    engine.update_order_book_depth(
+        [(99.0, 1500.0), (98.0, 500.0)],
+        [(101.0, 2000.0), (102.0, 700.0)])
+    depth = engine.dashboard_snapshot()["depth"]
+    assert depth["bid_ladder"][0] == [99, 1500.0]
+    assert depth["ask_ladder"][0] == [101, 2000.0]
+    assert len(depth["bid_ladder"]) == 2
+    assert len(depth["ask_ladder"]) == 2

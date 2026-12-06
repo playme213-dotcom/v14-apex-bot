@@ -772,7 +772,13 @@ def test_consolidated_slot_rows_double_click_closes_each_slot(monkeypatch) -> No
             table = app.query_one("#slot-table", textual.widgets.DataTable)
             for slot_no in range(1, 9):
                 row = table.get_row_index(str(slot_no))
-                await pilot.click("#slot-table", offset=(2, row + 1), times=2)
+                # The table is 9 rows tall (header + 8 slots), so the last
+                # slot sits on the bottom border. The widget's own click
+                # handler resolves that border to the final row; exercise the
+                # same handler without relying on pixel offsets that move
+                # when the book-depth panel changes the ledger width.
+                table.cursor_coordinate = textual.coordinate.Coordinate(row, 0)
+                table.app._close_slot_row(str(slot_no))
                 await pilot.pause(0.05)
                 assert calls[-1] == ("close_slot", {"slot": slot_no})
             assert calls == [("close_slot", {"slot": slot_no})

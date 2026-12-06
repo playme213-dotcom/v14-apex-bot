@@ -153,6 +153,30 @@ def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
     return lines
 
 
+def _book_depth_lines(data: dict[str, Any], rows: int = 8) -> list[str]:
+    """Render the whole-number book ladder with price left and volume bars."""
+    depth = data.get("depth") or {}
+    asks = list(depth.get("ask_ladder") or [])[:rows]
+    bids = list(depth.get("bid_ladder") or [])[:rows]
+    levels = [(price, size, "ask") for price, size in asks]
+    levels += [(price, size, "bid") for price, size in bids]
+    if not levels:
+        return ["[#738794]waiting for book…[/]"]
+    largest = max((float(size) for _, size, _ in levels), default=0.0)
+    bar_width = 12
+    lines = []
+    for price, size, side in levels:
+        size = float(size)
+        filled = (max(1, int(round(size / largest * bar_width)))
+                  if largest > 0 else 0)
+        color = "#ef6b6b" if side == "ask" else "#54d18c"
+        bar = "█" * filled + "·" * max(0, bar_width - filled)
+        label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
+        # Price left, volume inside the bar, proportional to the largest level.
+        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/] {label}")
+    return lines
+
+
 SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
@@ -635,8 +659,10 @@ class Board(App):
                     yield Panel("▶ BROKER", id="broker")
                 with Horizontal(id="ledger"):
                     yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                    yield Panel("◫ BOOK DEPTH", id="book-depth")
                 with Horizontal(id="strategies-row"):
                     yield Panel("◉ STRATEGY DESK", id="strategies")
+                    yield Panel("◫ BOOK DEPTH", id="book-depth-desk")
                 with Panel("◷ EVENT STREAM", id="events"):
                     pass
             with Vertical(id="compact-view"):
@@ -929,6 +955,7 @@ class Board(App):
         self._render_broker(data)
         self._render_gates(data)
         self._render_slots(data)
+        self._render_book_depth(data)
         self._render_strategies(data)
         self._render_events(data)
         if self.compact:
@@ -1327,6 +1354,12 @@ class Board(App):
                     pass
         for table in tables:
             _restore_table_view(table, views.get(table.id))
+
+    def _render_book_depth(self, data: dict[str, Any]) -> None:
+        """Fill the right-side book ladders beside ledger and desk."""
+        text = Text.from_markup("\n".join(_book_depth_lines(data)))
+        for widget_id in ("book-depth", "book-depth-desk"):
+            self._query_text(widget_id, text)
 
     def _render_strategies(self, data: dict[str, Any]) -> None:
         tables = []

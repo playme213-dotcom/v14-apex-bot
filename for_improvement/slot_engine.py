@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.65"
+ENGINE_VERSION = "v14.9.66"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -200,6 +200,8 @@ DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "1000"))
 DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
 DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
+# Visible ladder rows per side for the board's book-depth panel.
+DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "8"))
 
 # ----------------------------------------------------------------------
 # for_improvement experiment knobs (safe defaults match the original)
@@ -858,6 +860,8 @@ class V14MultiSlotPortfolioEngine:
         self.depth_ask_wall = 0.0
         self.depth_bid_levels_map: Dict[int, float] = {}
         self.depth_ask_levels_map: Dict[int, float] = {}
+        self.depth_bid_ladder: List[list] = []
+        self.depth_ask_ladder: List[list] = []
         self.depth_bid_vacuum_levels = 0
         self.depth_ask_vacuum_levels = 0
         self.depth_vacuum_side = ""
@@ -1428,6 +1432,14 @@ class V14MultiSlotPortfolioEngine:
         self.depth_ask_wall = max((p * s for p, s in ask_rows.items()), default=0.0)
         self.depth_bid_levels_map = dict(bid_rows)
         self.depth_ask_levels_map = dict(ask_rows)
+        self.depth_bid_ladder = [
+            [int(price), float(size)]
+            for price, size in sorted(bid_rows.items(), reverse=True)[:DEPTH_LADDER_ROWS]
+        ]
+        self.depth_ask_ladder = [
+            [int(price), float(size)]
+            for price, size in sorted(ask_rows.items())[:DEPTH_LADDER_ROWS]
+        ]
         def vacuum_count(rows: Dict[int, float], start: int, step: int,
                          limit: int) -> int:
             """Consecutive hollow integer levels from the touch inward."""
@@ -5821,6 +5833,8 @@ class V14MultiSlotPortfolioEngine:
                 "vacuum_side": str(getattr(self, "depth_vacuum_side", "")),
                 "bid_vacuum_levels": int(getattr(self, "depth_bid_vacuum_levels", 0)),
                 "ask_vacuum_levels": int(getattr(self, "depth_ask_vacuum_levels", 0)),
+                "bid_ladder": [list(row) for row in getattr(self, "depth_bid_ladder", [])],
+                "ask_ladder": [list(row) for row in getattr(self, "depth_ask_ladder", [])],
                 "updated": number(getattr(self, "depth_last_update", 0.0)),
                 "blocked_longs": int(getattr(self, "depth_blocked_longs", 0)),
                 "blocked_shorts": int(getattr(self, "depth_blocked_shorts", 0)),

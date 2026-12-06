@@ -1,3 +1,15 @@
+## v14.9.66 - 2026-12-06
+
+- Add a right-side BOOK DEPTH panel beside the Slot Ledger and Strategy Desk.
+  Whole-number price levels on the left, proportional volume bars on the right,
+  with the size printed inside/next to each bar. Eight ask levels above and
+  eight bid levels below the touch.
+- Engine snapshot now carries the top ladder rows (`bid_ladder`/`ask_ladder`)
+  built from the same Gate `interval=1` book used by the depth guard.
+- Ledger/desk table heights remain 9/16 rows; the book panels occupy the
+  remaining width in each row.
+
+
 ## v14.9.65 - 2026-12-06
 
 - Hollow-level threshold raised from 100 to 1000 contracts. A whole-number
