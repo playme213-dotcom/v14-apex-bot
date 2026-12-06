@@ -1,3 +1,9 @@
+## v14.9.96 - 2026-12-06
+
+- The REGIME strip dot now shows the vote score inline (e.g. SHORT L26/N31/S43)
+  so the L/N/S percentages are always visible, not only in the gates panel.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.95 - 2026-12-06
 
 - Only the directional vote blocks direction. Converted remaining soft

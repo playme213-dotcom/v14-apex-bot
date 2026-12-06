@@ -1568,15 +1568,19 @@ class Board(App):
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
 
-        # Directional regime: 3-way state from all filters/gates.
+        # Directional regime: 3-way state + the L/N/S score shares on the dot.
         regime = data.get("directional") or {}
         state = str(regime.get("state") or "neutral")
+        lsh = float(regime.get("long_share") or 0)
+        nsh = float(regime.get("neutral_share") or 0)
+        ssh = float(regime.get("short_share") or 0)
+        score = f"L{lsh:.0f}/N{nsh:.0f}/S{ssh:.0f}"
         if state == "short":
-            items.append(("REGIME", G, "SHORT"))
+            items.append(("REGIME", G, f"SHORT {score}"))
         elif state == "long":
-            items.append(("REGIME", G, "LONG/probe"))
+            items.append(("REGIME", G, f"LONG/probe {score}"))
         else:
-            items.append(("REGIME", W, "REST"))
+            items.append(("REGIME", W, f"REST {score}"))
 
         # DEPTH guard (long side)
         depth = data.get("depth") or {}
