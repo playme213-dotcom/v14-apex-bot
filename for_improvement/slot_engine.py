@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.72"
+ENGINE_VERSION = "v14.9.73"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -196,7 +196,7 @@ DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "250000"))
 # and block/scale.
 DEPTH_VACUUM_ENABLED = os.getenv("DEPTH_VACUUM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_VACUUM_BAND_PCT = float(os.getenv("DEPTH_VACUUM_BAND_PCT", "0.02"))
-DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "1000"))
+DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "10000"))
 DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
 DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))

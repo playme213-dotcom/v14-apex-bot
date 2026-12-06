@@ -1,4 +1,10 @@
 
+## v14.9.73 - 2026-12-06
+
+- Raise liquidation-vacuum hollow-level threshold from 1000 to 10000 contracts:
+  levels under 10k contracts are considered empty and easily consumed by whales.
+- Commit version string alignment across all release touch points.
+
 ## v14.9.72 - 2026-12-06
 
 - Wire book-profile bias into entry sizing. When book imbalance strongly
