@@ -114,7 +114,7 @@ FILES: dict[str, str] = {
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     'live/tui/app.py': '2f5bf4ee49587b882de85fdcc51f5d2d9c19c6105d169924464a6c97e3b3f894',
-    'live/tui/board.tcss': '4436f0a4c1f4a8c3a8eb6d13d21301aec0f2b78222ebd6d761995263ee6a73bf',
+    'live/tui/board.tcss': 'fc02b72af9a8323e5b2522f1af4d94cf9215a4e376bd0c6177807befb11bc42e',
     'live/tui/client.py': '8ea807cab3ba18ce523974f002fba2ca0f46dcfb46013a02d0f927a960dda172',
     'live/version.md': '40933115cdce623b8bde2bc36a8fcfaf084299ec0d781646072883e150f978e5',
     'pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',

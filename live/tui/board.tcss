@@ -46,9 +46,9 @@ Header {
 }
 #book-right {
     width: 1fr;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 58;
+    min-height: 58;
+    max-height: 58;
     layout: horizontal;
 }
 #book-depth {
