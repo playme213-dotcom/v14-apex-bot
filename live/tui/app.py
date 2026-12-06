@@ -641,18 +641,16 @@ class GateStrip(Static):
     the strip reads at a glance directly under the title bar.
     """
 
-    def render(self) -> Text:
-        return Text("")
-
     def set_indicators(self, items: list[tuple[str, str, str]]) -> None:
-        """items: (label, color, state_word). Color is a hex string."""
+        """items: (label, color, state_word). Color is a hex string.
+
+        Renders compactly as ``●LABEL value`` so every gate fits one row.
+        """
         parts = []
         for label, color, word in items:
-            parts.append(
-                f"[{color}]●[/] [#c9d6e2]{label}[/]"
-                f"[#738794]{word}[/]"
-            )
-        self.update(Text.from_markup("  ".join(parts)))
+            tail = f" [#738794]{word}[/]" if word else ""
+            parts.append(f"[{color}]●[/] [#c9d6e2]{label}[/]{tail}")
+        self.update(Text.from_markup(" ".join(parts)))
 
 
 class Board(App):
@@ -1481,18 +1479,15 @@ class Board(App):
         items: list[tuple[str, str, str]] = []
 
         # MACRO regime
-        items.append(("MACRO", G if data.get("macro_pass") else R,
-                      "OK" if data.get("macro_pass") else "FILT"))
+        items.append(("MACRO", G if data.get("macro_pass") else R, ""))
 
         # ENTRY gate (price vs VWAP band)
-        items.append(("ENTRY", G if data.get("entry_gate_ok") else R,
-                      "PASS" if data.get("entry_gate_ok") else "BLOCK"))
+        items.append(("ENTRY", G if data.get("entry_gate_ok") else R, ""))
 
         # FUNNEL score x/4
         funnel = data.get("funnel") or {}
         score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
-        items.append(("FUNNEL", G if score >= 4 else R if score == 0 else W,
-                      f"{score}/4"))
+        items.append(("FNL", G if score >= 4 else R if score == 0 else W, f"{score}/4"))
 
         # RSI regime
         rsi = float(data.get("rsi_1h") or 0)
@@ -1502,7 +1497,7 @@ class Board(App):
         fg = data.get("fear_greed") or {}
         fg_val = fg.get("value")
         if fg_val is None:
-            items.append(("FNG", W, "—"))
+            items.append(("FNG", W, ""))
         else:
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
@@ -1510,43 +1505,40 @@ class Board(App):
         # LIQUIDATION guard (short side shown; long side is symmetric)
         liq = data.get("liquidation") or {}
         if not liq.get("enabled"):
-            items.append(("LIQ", W, "off"))
+            items.append(("LIQ", W, ""))
         elif float(liq.get("total_24h") or 0) <= 0:
-            items.append(("LIQ", W, "warm"))
+            items.append(("LIQ", W, ""))
         else:
             sg = liq.get("short_guard") or {}
-            items.append(("LIQ", G if sg.get("ok", True) else R,
-                          "OK" if sg.get("ok", True) else "BLK"))
+            items.append(("LIQ", G if sg.get("ok", True) else R, ""))
 
         # DEPTH guard (long side)
         depth = data.get("depth") or {}
         if not depth.get("enabled"):
-            items.append(("DEPTH", W, "off"))
+            items.append(("DEP", W, ""))
         elif float(depth.get("updated") or 0) <= 0:
-            items.append(("DEPTH", W, "warm"))
+            items.append(("DEP", W, ""))
         else:
             lg = depth.get("long_guard") or {}
             ok = lg.get("ok", True)
             thin = bool(depth.get("thin_side"))
             vac = bool(depth.get("vacuum_side"))
-            items.append(("DEPTH", G if ok and not thin and not vac else R,
-                          "OK" if ok and not thin and not vac else "BLK"))
+            items.append(("DEP", G if ok and not thin and not vac else R, ""))
 
         # TP ROOM
         room = (depth.get("tp_room") or {})
-        items.append(("TPROOM", G if room.get("enabled") else W,
-                      "ON" if room.get("enabled") else "off"))
+        items.append(("TP", G if room.get("enabled") else W, ""))
 
         # BTC lead
         btc_side = str(depth.get("btc_bias_side") or "")
         if float(depth.get("btc_last_update") or 0) <= 0:
-            items.append(("BTC", W, "warm"))
+            items.append(("BTC", W, ""))
         elif btc_side == "long":
-            items.append(("BTC", G, "BID"))
+            items.append(("BTC", G, "bid"))
         elif btc_side == "short":
-            items.append(("BTC", R, "ASK"))
+            items.append(("BTC", R, "ask"))
         else:
-            items.append(("BTC", W, "flat"))
+            items.append(("BTC", W, ""))
 
         strip.set_indicators(items)
 
