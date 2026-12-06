@@ -1,3 +1,17 @@
+## v14.9.100 - 2026-12-06
+
+- Reverted the plugin engine's trading logic to the proven profitable build
+  (v14.9.91): hard macro/VWAP/funnel filters, no vote hard-gate in entry.
+  The directional vote remains DISPLAY-ONLY (regime, L/N/S score, boosts).
+- Offline 1-year SOL replay results:
+    baseline (v14.9.91)           : +64.84% PnL, 71.94% WR, 12.61% DD, 802 tr/yr
+    + BLOCK_RELAXED_ENTRIES=true  : +75.27% PnL, 75.28% WR,  9.06% DD, 547 tr/yr
+    full tight preset             : +77.70% PnL, 78.23% WR,  6.32% DD, 128 tr/yr
+  The vote-gated variants tested NEGATIVE (-17%/-2.6%), so the vote is kept
+  out of the trade path.
+- Live .env should set BLOCK_RELAXED_ENTRIES=true for the strict 4/4 funnel.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.99 - 2026-12-06
 
 - Entry timing is never delayed by regime hysteresis: direction_gate() now
