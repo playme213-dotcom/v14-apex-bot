@@ -1,3 +1,11 @@
+## v14.9.99 - 2026-12-06
+
+- Entry timing is never delayed by regime hysteresis: direction_gate() now
+  uses the RAW (instant) vote to allow/deny trades. The committed (smoothed)
+  state is display-only, so the dashboard stays calm while entries still fire
+  on the first valid tick.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.98 - 2026-12-06
 
 - Regime hysteresis: a new directional state must lead continuously for

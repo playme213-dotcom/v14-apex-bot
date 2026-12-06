@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.98"
+ENGINE_VERSION = "v14.9.99"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1470,7 +1470,10 @@ class V14MultiSlotPortfolioEngine:
           - regime NEUTRAL -> both block
         """
         regime = self.directional_regime()
-        state = regime.get("state")
+        # Trade decisions use the RAW (instant) vote so entry timing is never
+        # delayed by the dashboard's hysteresis. The smoothed/committed state
+        # is only for display.
+        state = regime.get("raw_state") or regime.get("state")
         net = regime.get("net", 0.0)
         if direction == "long":
             if state == "long":
