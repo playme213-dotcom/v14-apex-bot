@@ -1,3 +1,8 @@
+
+## v14.9.71 - 2026-12-06
+
+- Fix book profile bias color style ('neutral' was not a valid Textual color)
+  causing dashboard render error when no book bias present.
 ## v14.9.69 - 2026-12-06
 
 - Merge book-profile fields into the DEPTH panel line so bias/wall/momentum

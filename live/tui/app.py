@@ -1109,7 +1109,7 @@ class Board(App):
         breakout = str(profile.get("breakout_side") or "")
         breakout_active = bool(profile.get("breakout"))
         col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
-        bias_text = f"{bias.upper()} {strength:.0f}%" if bias else "neutral"
+        bias_text = f"[{col}]{bias.upper()} {strength:.0f}%[/]" if bias else ""
         bt_text = f"{breakout.upper()}!" if breakout_active else ""
         return (f"[{col}]{imbalance:+.0f}%[/] "
                 f"[{bias_text}] "
