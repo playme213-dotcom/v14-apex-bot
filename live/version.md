@@ -1,3 +1,12 @@
+## v14.9.90 - 2026-12-06
+
+- 3-way regime: NEUTRAL now blocks/rests both sides; SHORT allows shorts;
+  PRIORITY LONG allows longs and shorts only as a 4/4-funnel 1x probe.
+- Order-book votes (SOL depth + BTC) are high-value: their weight scales up
+  with imbalance strength (up to +50% at 60% imbalance). A heavily one-sided
+  book counts for more than a marginal bias.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.89 - 2026-12-06
 
 - Directional regime is a direct weighted comparison: the side with more

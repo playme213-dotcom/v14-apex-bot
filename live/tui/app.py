@@ -1492,7 +1492,7 @@ class Board(App):
         elif state == "long":
             label, color = "PRIORITY LONG (short=1x probe, 4/4)", "#e2b34b"
         else:
-            label, color = "NEUTRAL", "#738794"
+            label, color = "NEUTRAL — REST/BLOCK", "#738794"
         return (f"[#738794]REGIME[/] [{color}]{label}[/] "
                 f"[#738794]net {net:+.2f} (L{lw:.1f}/S{sw:.1f})[/] "
                 f"[#54d18c]L:{','.join(lv) or '-'}[/] "
@@ -1564,7 +1564,7 @@ class Board(App):
         elif state == "long":
             items.append(("REGIME", "#e2b34b", "LONG/probe"))
         else:
-            items.append(("REGIME", W, "neutral"))
+            items.append(("REGIME", W, "REST"))
 
         # DEPTH guard (long side)
         depth = data.get("depth") or {}
