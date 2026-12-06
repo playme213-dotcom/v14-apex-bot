@@ -40,15 +40,23 @@ Header {
 #book-row {
     layout: horizontal;
     width: 1fr;
-    height: 1fr;
+    height: 29;
+    min-height: 29;
+    max-height: 29;
 }
 #book-left {
     width: 1fr;
+    height: 29;
+    min-height: 29;
+    max-height: 29;
 }
 #book-depth {
     width: 34;
     min-width: 34;
     max-width: 34;
+    height: 29;
+    min-height: 29;
+    max-height: 29;
 }
 #strategies, #strategies-compact {
     height: 1fr;
