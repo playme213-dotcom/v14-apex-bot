@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.97"
+ENGINE_VERSION = "v14.9.98"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -458,6 +458,9 @@ DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # 
 # Direct weighted comparison: the larger side wins; only a near-tie within
 # this band is NEUTRAL. Default 0.01 means any real lead decides.
 DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "1.5"))  # percent lead required to leave NEUTRAL
+# Hysteresis: a new regime state must lead for this many seconds before the
+# committed state flips, so live ticks do not make it flicker.
+DIRECTIONAL_CONFIRM_SECS = float(os.getenv("DIRECTIONAL_CONFIRM_SECS", "20"))
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
@@ -4986,8 +4989,35 @@ class V14MultiSlotPortfolioEngine:
             state = top_state          # long or short bucket leads
         else:
             state = "neutral"          # neutral leads, or too close to call
+
+        # Hysteresis: only commit a state change after it has led continuously
+        # for DIRECTIONAL_CONFIRM_SECS, so the regime does not flicker.
+        raw_state = state
+        now = time.time()
+        pending = getattr(self, "_regime_pending", "")
+        pending_since = getattr(self, "_regime_pending_since", 0.0)
+        committed = getattr(self, "_regime_committed", "")
+        if not committed:
+            # First evaluation: adopt immediately.
+            self._regime_committed = raw_state
+            self._regime_pending = raw_state
+            self._regime_pending_since = now
+            committed = raw_state
+        elif raw_state == committed:
+            # Agrees with the committed state: clear any pending flip.
+            self._regime_pending = raw_state
+            self._regime_pending_since = now
+        else:
+            if pending != raw_state:
+                self._regime_pending = raw_state
+                self._regime_pending_since = now
+            elif (now - pending_since) >= DIRECTIONAL_CONFIRM_SECS:
+                self._regime_committed = raw_state
+                committed = raw_state
+        state = committed
         return {
             "state": state,
+            "raw_state": raw_state,
             "long_votes": long_votes,
             "short_votes": short_votes,
             "neutral_votes": neutral_votes,

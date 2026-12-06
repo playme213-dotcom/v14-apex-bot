@@ -1,3 +1,11 @@
+## v14.9.98 - 2026-12-06
+
+- Regime hysteresis: a new directional state must lead continuously for
+  DIRECTIONAL_CONFIRM_SECS (default 20s) before the committed state flips,
+  so the vote no longer flickers between SHORT/NEUTRAL on every 0.5s tick.
+  The raw state is still reported as raw_state for the dashboard.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.97 - 2026-12-06
 
 - Fix: macro_pass no longer hard-returns before strategy signal collection
