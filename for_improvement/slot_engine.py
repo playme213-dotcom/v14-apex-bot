@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.82"
+ENGINE_VERSION = "v14.9.83"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1405,18 +1405,29 @@ class V14MultiSlotPortfolioEngine:
             return "long"
         return ""
 
+    def liquidation_short_probe_only(self) -> bool:
+        """True when short liquidations dominate, so shorts get probe-only size.
+
+        When long liquidations are smaller than short liquidations, the flow
+        prioritizes longs and lets shorts enter only as a 1x probe.
+        """
+        if not LIQ_ENABLED or self.liq_total_24h <= 0:
+            return False
+        if getattr(self, "liq_last_update", 0.0) <= 0.0:
+            return False
+        return self.liquidation_flow_side() == "long"
+
     def liquidation_entry_guard(self, direction: str) -> Dict[str, Any]:
         """Return whether liquidation flow permits a new entry.
 
         Two rules, both only active when LIQ_ENABLED:
 
-        1. Aligned-side favor: when long liquidations outweigh shorts, the
-           forced-selling flush favors shorts, so shorts are allowed past the
-           liquidation gate (every other filter still applies). Symmetric for
-           a short-squeeze favoring longs.
-        2. Opposing-side block: a long-liquidation cascade blocks new longs
-           because the forced-selling wave is still in progress; a
-           short-squeeze spike blocks new shorts. Everything else passes.
+        1. long > short: the forced-selling flush favors shorts, so shorts
+           are allowed past the liquidation gate (every other filter applies)
+           and longs are held out of the flush.
+        2. long < short: longs are the priority side; shorts are allowed only
+           as a 1x probe (see liquidation_short_probe_only), never hard-blocked.
+        3. A genuine long-liquidation cascade still blocks new longs.
         """
         if not LIQ_ENABLED or self.liq_total_24h <= 0:
             return {"ok": True, "reason": "disabled/no data"}
@@ -1431,13 +1442,8 @@ class V14MultiSlotPortfolioEngine:
         short_pct = (1.0 - self.liq_long_dominance) * 100.0
 
         if direction == "long":
-            # Long-flush favors shorts: do not add longs into the flush.
-            if LIQ_FAVOR_ALIGNED_SIDE and favored == "short":
-                return {
-                    "ok": False,
-                    "reason": (f"long-flush favors shorts "
-                               f"({long_pct:.0f}% long liquidations)"),
-                }
+            # Longs are the priority side when short liquidations dominate;
+            # they are only blocked by a real long-liquidation cascade.
             if (LIQ_BLOCK_LONGS_ON_CASCADE
                     and self.liq_long_dominance >= LIQ_LONG_DOMINANCE
                     and self.liq_long_spike >= LIQ_LONG_SPIKE):
@@ -1447,25 +1453,23 @@ class V14MultiSlotPortfolioEngine:
                                f"({long_pct:.0f}% long, "
                                f"{self.liq_long_spike:.1f}x baseline)"),
                 }
+            if LIQ_FAVOR_ALIGNED_SIDE and favored == "short":
+                return {
+                    "ok": False,
+                    "reason": (f"long-flush favors shorts "
+                               f"({long_pct:.0f}% long liquidations)"),
+                }
             return {"ok": True, "reason": "long flow clear"}
 
         if direction == "short":
-            # Aligned side: longs being flushed favors shorts. Allow shorts
-            # past the liquidation gate; F&G/depth/TP-room still apply.
+            # Aligned side (longs being flushed): shorts allowed. The other
+            # side (short squeeze) is never hard-blocked; it enters as a 1x
+            # probe via liquidation_short_probe_only().
             if LIQ_FAVOR_ALIGNED_SIDE and favored == "short":
                 return {
                     "ok": True,
                     "reason": (f"long-flush favors shorts "
                                f"({long_pct:.0f}% long liquidations)"),
-                }
-            if (LIQ_BLOCK_SHORTS_ON_SQUEEZE
-                    and self.liq_short_dominance >= LIQ_SHORT_DOMINANCE
-                    and self.liq_short_spike >= LIQ_SHORT_SPIKE):
-                return {
-                    "ok": False,
-                    "reason": (f"short-liquidation dominance "
-                               f"({short_pct:.0f}% short, "
-                               f"{self.liq_short_spike:.1f}x baseline)"),
                 }
             return {"ok": True, "reason": "short flow clear"}
         return {"ok": True, "reason": "unknown direction"}
@@ -5101,7 +5105,17 @@ class V14MultiSlotPortfolioEngine:
             # The 20-30 band is always a 1x probe. A consensus 2x fallback must
             # not upgrade it, and scale-in stays disabled while the band holds.
             consensus_leverage = 0.0
-        if volume_probe:
+        # Liquidation priority: when short liquidations dominate (longs are the
+        # priority side), shorts may still enter but only as a 1x probe.
+        liq_short_probe = self.liquidation_short_probe_only()
+        if liq_short_probe:
+            consensus_leverage = 0.0
+        if liq_short_probe:
+            effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
+            stage_num = 1
+            stage_name = ("Stage 1 (liquidation priority: long > short, "
+                          "short probe 1x)")
+        elif volume_probe:
             effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
             stage_num = 1
             stage_name = "Stage 1 (volume-profile continuation probe 1x)"

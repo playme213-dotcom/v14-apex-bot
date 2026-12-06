@@ -1,3 +1,12 @@
+## v14.9.83 - 2026-12-06
+
+- Liquidation priority refinement: long > short liquidations -> shorts are
+  allowed at normal size (longs held out of the flush). long < short ->
+  longs are the priority side and shorts enter only as a 1x probe, never
+  hard-blocked. A genuine long-liquidation cascade still blocks longs.
+- Dashboard shows "LONG PRIORITY / SHORT PROBE" when shorts are probe-only.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.82 - 2026-12-06
 
 - Liquidation flow now favors the aligned side: when long liquidations

@@ -1110,7 +1110,7 @@ class Board(App):
         if favored == "short":
             state, color = "SHORTS ALLOW", "#54d18c"
         elif favored == "long":
-            state, color = "LONGS ALLOW", "#54d18c"
+            state, color = "LONG PRIORITY / SHORT PROBE", "#e2b34b"
         else:
             state, color = "BALANCED", "#738794"
         return (f"[#ef6b6b]L {long_share:.0f}%[/] "
@@ -1509,7 +1509,8 @@ class Board(App):
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
 
-        # LIQUIDATION flow: favored side gets ALLOW (green), opposing BLOCK (red)
+        # LIQUIDATION flow: long>short -> shorts allowed; long<short -> longs
+        # priority and shorts enter only as a 1x probe.
         liq = data.get("liquidation") or {}
         if not liq.get("enabled"):
             items.append(("LIQ", W, ""))
@@ -1520,7 +1521,7 @@ class Board(App):
             if favored == "short":
                 items.append(("LIQ", G, "short"))
             elif favored == "long":
-                items.append(("LIQ", G, "long"))
+                items.append(("LIQ", "#e2b34b", "L>probe"))
             else:
                 items.append(("LIQ", W, ""))
 
