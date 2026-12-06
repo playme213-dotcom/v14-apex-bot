@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.67"
+ENGINE_VERSION = "v14.9.68"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -202,6 +202,16 @@ DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
 # Visible ladder rows per side for the board's book-depth panel.
 DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "8"))
+
+
+# Book-profile reads. The same visible book feeds conviction color:
+# imbalance bias, wall distance to the target, book momentum (wall growth
+# per refresh), and breakout timing (wall absorption vs printing).
+DEPTH_BOOK_PROFILE_ENABLED = os.getenv("DEPTH_BOOK_PROFILE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+DEPTH_IMBALANCE_BIAS_THRESHOLD = float(os.getenv("DEPTH_IMBALANCE_BIAS_THRESHOLD", "0.20"))
+DEPTH_WALL_DISTANCE_PCT = float(os.getenv("DEPTH_WALL_DISTANCE_PCT", "0.05"))
+DEPTH_MOMENTUM_THRESHOLD_PCT = float(os.getenv("DEPTH_MOMENTUM_THRESHOLD_PCT", "0.10"))
+DEPTH_BREAKOUT_WINDOW_SECS = int(os.getenv("DEPTH_BREAKOUT_WINDOW_SECS", "300"))
 
 # ----------------------------------------------------------------------
 # for_improvement experiment knobs (safe defaults match the original)
@@ -872,6 +882,16 @@ class V14MultiSlotPortfolioEngine:
         self.depth_blocked_longs = 0
         self.depth_blocked_shorts = 0
         self.macro_atr_1h = 0.50
+        self.depth_bias_side = ""
+        self.depth_bias_strength = 0.0
+        self.depth_wall_distance_pct = 0.0
+        self.depth_book_momentum = 0.0
+        self.depth_prev_bid_usd = 0.0
+        self.depth_prev_ask_usd = 0.0
+        self.depth_prev_update = 0.0
+        self.depth_breakout_side = ""
+        self.depth_breakout_armed = False
+        self.depth_breakout_time = 0.0
         self.macro_atr_4h = 0.0
         self.macro_atr_1d = 0.0
         self.macro_low_4h = 0.0
@@ -1485,6 +1505,8 @@ class V14MultiSlotPortfolioEngine:
                 thin.append("asks")
         self.depth_thin_side = ",".join(sorted(set(thin)))
         self.depth_last_update = time.time()
+        if DEPTH_BOOK_PROFILE_ENABLED:
+            self.depth_book_profile()
 
     def depth_entry_guard(self, direction: str) -> Dict[str, Any]:
         """Return whether the visible book supports a new entry.
@@ -1617,6 +1639,94 @@ class V14MultiSlotPortfolioEngine:
         if levels >= DEPTH_VACUUM_SCALE_LEVELS:
             return max(0.0, min(1.0, DEPTH_VACUUM_SCALE))
         return 1.0
+
+    def depth_book_profile(self) -> Dict[str, Any]:
+        """Summarize the visible book as conviction color: imbalance bias,
+        wall distance, momentum, and breakout timing.
+
+        All fields are best-effort and never block an entry by themselves;
+        they are extra conviction color shown on the dashboard.
+        """
+        if not DEPTH_BOOK_PROFILE_ENABLED or self.depth_last_update <= 0:
+            return {
+                "ok": False, "reason": "disabled/no data",
+                "bias_side": "", "bias_strength": 0.0, "imbalance": 0.0,
+                "wall_distance_pct": 0.0, "wall_side": "", "wall_usd": 0.0,
+                "book_momentum": 0.0, "breakout_side": "", "breakout": False,
+            }
+        bid_usd = self.depth_bid_usd
+        ask_usd = self.depth_ask_usd
+        total = bid_usd + ask_usd
+        imbalance = (bid_usd - ask_usd) / total if total > 0 else 0.0
+        # Imbalance bias: strong one-sided depth leans conviction that way.
+        bias_side = ""
+        bias_strength = 0.0
+        if imbalance >= DEPTH_IMBALANCE_BIAS_THRESHOLD:
+            bias_side = "long"
+            bias_strength = min(1.0, imbalance)
+        elif imbalance <= -DEPTH_IMBALANCE_BIAS_THRESHOLD:
+            bias_side = "short"
+            bias_strength = min(1.0, abs(imbalance))
+        # Wall distance: nearest large wall vs price in pct of mid.
+        mid = float(self.depth_mid or 0.0)
+        wall_side = ""
+        wall_distance_pct = 0.0
+        wall_usd = 0.0
+        if mid > 0:
+            side_levels = self.depth_bid_levels_map if bias_side == "long" else self.depth_ask_levels_map
+            best = None
+            for price, size in side_levels.items():
+                usd = price * size
+                if usd < DEPTH_TP_WALL_MIN_USD:
+                    continue
+                dist = abs(price - mid) / mid
+                if best is None or dist < best[0]:
+                    best = (dist, price, usd)
+            if best is not None:
+                wall_distance_pct, wall_price, wall_usd = best
+                wall_side = "bid" if wall_price < mid else "ask"
+        # Momentum: percent change of bid/ask notional since last refresh.
+        now = time.time()
+        book_momentum = 0.0
+        if self.depth_prev_update > 0 and now - self.depth_prev_update > 0:
+            bid_delta = (bid_usd - self.depth_prev_bid_usd) / max(self.depth_prev_bid_usd, 1e-9)
+            ask_delta = (ask_usd - self.depth_prev_ask_usd) / max(self.depth_prev_ask_usd, 1e-9)
+            # Book momentum: net of the two sides, clamped.
+            book_momentum = max(-1.0, min(1.0, (bid_delta - ask_delta) / 2.0))
+        self.depth_prev_bid_usd = bid_usd
+        self.depth_prev_ask_usd = ask_usd
+        self.depth_prev_update = now
+        # Breakout timing: a large wall thinning toward its distance threshold
+        # while momentum pushes toward it means the wall may be absorbed soon.
+        breakout_side = ""
+        breakout = False
+        if wall_side and wall_distance_pct <= DEPTH_WALL_DISTANCE_PCT:
+            if bias_side == "long" and wall_side == "bid" and book_momentum > DEPTH_MOMENTUM_THRESHOLD_PCT:
+                breakout_side = "long"
+                breakout = True
+            elif bias_side == "short" and wall_side == "ask" and book_momentum < -DEPTH_MOMENTUM_THRESHOLD_PCT:
+                breakout_side = "short"
+                breakout = True
+        self.depth_bias_side = bias_side
+        self.depth_bias_strength = bias_strength
+        self.depth_wall_distance_pct = wall_distance_pct
+        self.depth_book_momentum = book_momentum
+        self.depth_breakout_side = breakout_side
+        self.depth_breakout_armed = breakout
+        self.depth_breakout_time = now if breakout else self.depth_breakout_time
+        return {
+            "ok": True,
+            "bias_side": bias_side,
+            "bias_strength": round(bias_strength, 3),
+            "imbalance": round(imbalance, 3),
+            "wall_distance_pct": round(wall_distance_pct, 3),
+            "wall_side": wall_side,
+            "wall_usd": round(wall_usd, 2),
+            "book_momentum": round(book_momentum, 3),
+            "breakout_side": breakout_side,
+            "breakout": bool(breakout),
+            "updated": now,
+        }
 
     def fng_entry_allowed(self, direction: str) -> bool:
         """Fear & Greed entry filter.
@@ -5846,6 +5956,7 @@ class V14MultiSlotPortfolioEngine:
                     "full_clear_pct": DEPTH_TP_FULL_CLEAR_PCT,
                     "min_scale": DEPTH_TP_MIN_SCALE,
                 },
+                "book_profile": safe(lambda: self.depth_book_profile(), {}),
             },
             "strategies": strategies,
             "events": [str(e) for e in list(getattr(dash_events, "events", ()))[-120:]],

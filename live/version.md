@@ -1,3 +1,13 @@
+## v14.9.68 - 2026-12-06
+
+- Add full book-profile conviction color on top of the depth guard:
+  imbalance bias (bid/ask notional skew), wall distance to the target in
+  pct of mid, book momentum (wall growth per refresh), and breakout timing
+  (wall thinning into momentum). Shown in the Gates panel as BOOK PROFILE.
+- Configurable via DEPTH_BOOK_PROFILE_ENABLED, DEPTH_IMBALANCE_BIAS_THRESHOLD,
+  DEPTH_WALL_DISTANCE_PCT, DEPTH_MOMENTUM_THRESHOLD_PCT,
+  DEPTH_BREAKOUT_WINDOW_SECS.
+
 ## v14.9.67 - 2026-12-06
 
 - Finalize the right-side BOOK DEPTH panel: one vertical panel spanning the

@@ -172,13 +172,8 @@ def _book_depth_lines(data: dict[str, Any], rows: int = 8) -> list[str]:
         color = "#ef6b6b" if side == "ask" else "#54d18c"
         bar = "█" * filled + "·" * max(0, bar_width - filled)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
-        # Price left, proportional bar right, volume printed inside the bar.
-        if len(label) <= bar_width:
-            start = max(0, (bar_width - len(label)) // 2)
-            bar = bar[:start] + label + bar[start + len(label):]
-        else:
-            bar = f"{bar} {label}"
-        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/]")
+        # Price left, proportional bar right, volume beside the bar.
+        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/] {label}")
     return lines
 
 
@@ -1084,6 +1079,30 @@ class Board(App):
                 f"[#738794]FULL >{float(room.get('full_clear_pct', 0))*100:.0f}%[/] "
                 f"[#738794]MIN {float(room.get('min_scale', 0))*100:.0f}%[/]")
 
+    def _book_profile_line(self, data: dict[str, Any]) -> str:
+        """Show book-profile conviction color: bias, wall distance,
+        momentum, and breakout timing."""
+        depth = data.get("depth") or {}
+        profile = depth.get("book_profile") or {}
+        if not profile.get("ok"):
+            return "[#738794]book profile off[/]"
+        bias = str(profile.get("bias_side") or "")
+        strength = float(profile.get("bias_strength") or 0.0) * 100.0
+        imbalance = float(profile.get("imbalance") or 0.0) * 100.0
+        wall_dist = float(profile.get("wall_distance_pct") or 0.0) * 100.0
+        wall_side = str(profile.get("wall_side") or "")
+        momentum = float(profile.get("book_momentum") or 0.0) * 100.0
+        breakout = str(profile.get("breakout_side") or "")
+        breakout_active = bool(profile.get("breakout"))
+        col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+        bias_text = f"{bias.upper()} {strength:.0f}%" if bias else "neutral"
+        bt_text = f"{breakout.upper()}!" if breakout_active else ""
+        return (f"[{col}]{imbalance:+.0f}%[/] "
+                f"[{bias_text}] "
+                f"wall {wall_side} {wall_dist:.0f}% "
+                f"mom {momentum:+.0f}% "
+                f"{bt_text}")
+
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
         equity = float(data.get("equity") or 0.0)
@@ -1274,6 +1293,7 @@ class Board(App):
             f"[#738794]LIQ[/] {self._liquidation_line(data)}",
             f"[#738794]DEPTH[/] {self._depth_line(data)}",
             f"[#738794]TP ROOM[/] {self._tp_room_line(data)}",
+            f"[#738794]BOOK PROFILE[/] {self._book_profile_line(data)},"
             f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]  "
             f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
