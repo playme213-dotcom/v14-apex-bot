@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.91"
+ENGINE_VERSION = "v14.9.92"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -457,21 +457,21 @@ DIRECTIONAL_REGIME_ENABLED = os.getenv("DIRECTIONAL_REGIME_ENABLED", "true").low
 DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # weighted net to leave neutral
 # Direct weighted comparison: the larger side wins; only a near-tie within
 # this band is NEUTRAL. Default 0.01 means any real lead decides.
-DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "0.01"))
+DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "0.001"))
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
 # deliberately non-round (and pairwise non-additive) so no combination of
 # ordinary filters equals another. Liquidity is highest.
 DIRECTIONAL_WEIGHTS = {
-    "LIQ": float(os.getenv("DIRECTIONAL_W_LIQ", "3.13")),
-    "DEPTH": float(os.getenv("DIRECTIONAL_W_DEPTH", "1.71")),
-    "BTC": float(os.getenv("DIRECTIONAL_W_BTC", "1.43")),
-    "FNG": float(os.getenv("DIRECTIONAL_W_FNG", "1.09")),
-    "BULL": float(os.getenv("DIRECTIONAL_W_BULL", "0.97")),
-    "MACRO": float(os.getenv("DIRECTIONAL_W_MACRO", "1.19")),
-    "RSI": float(os.getenv("DIRECTIONAL_W_RSI", "1.07")),
-    "GATE": float(os.getenv("DIRECTIONAL_W_GATE", "1.31")),
+    "LIQ": float(os.getenv("DIRECTIONAL_W_LIQ", "3.1711")),
+    "DEPTH": float(os.getenv("DIRECTIONAL_W_DEPTH", "1.7387")),
+    "BTC": float(os.getenv("DIRECTIONAL_W_BTC", "1.5487")),
+    "FNG": float(os.getenv("DIRECTIONAL_W_FNG", "1.0523")),
+    "BULL": float(os.getenv("DIRECTIONAL_W_BULL", "0.9183")),
+    "MACRO": float(os.getenv("DIRECTIONAL_W_MACRO", "1.2711")),
+    "RSI": float(os.getenv("DIRECTIONAL_W_RSI", "0.9920")),
+    "GATE": float(os.getenv("DIRECTIONAL_W_GATE", "1.3654")),
 }
 # Liquidity warning asymmetry: when liquidation reads long-flush (danger for
 # shorts), it votes harder than when it merely favors shorts.
@@ -1455,13 +1455,52 @@ class V14MultiSlotPortfolioEngine:
             return "long"
         return ""
 
+    def direction_gate(self, direction: str) -> Dict[str, Any]:
+        """Single execute gate: the directional vote decides whether a side
+        may trade, and in what mode.
+
+        Returns ``allowed`` (bool), ``mode`` ("normal" | "probe" | "block"),
+        and a ``reason``. This is the toggle the strategy execution checks
+        before opening a position:
+          - regime LONG  -> longs normal; shorts probe (needs 4/4 funnel)
+          - regime SHORT -> shorts normal; longs block
+          - regime NEUTRAL -> both block
+        """
+        regime = self.directional_regime()
+        state = regime.get("state")
+        net = regime.get("net", 0.0)
+        if direction == "long":
+            if state == "long":
+                return {"allowed": True, "mode": "normal", "state": state,
+                        "net": net, "reason": "regime LONG"}
+            return {"allowed": False, "mode": "block", "state": state,
+                    "net": net,
+                    "reason": f"regime {state.upper()} blocks longs"}
+        if direction == "short":
+            if state == "short":
+                return {"allowed": True, "mode": "normal", "state": state,
+                        "net": net, "reason": "regime SHORT"}
+            if state == "long":
+                # Shorts are the non-priority side: 1x probe only, and only
+                # with a strict 4/4 funnel confirmation.
+                if self.funnel_pass_strict:
+                    return {"allowed": True, "mode": "probe", "state": state,
+                            "net": net, "reason": "regime LONG: short 1x probe (4/4)"}
+                return {"allowed": False, "mode": "block", "state": state,
+                        "net": net,
+                        "reason": "regime LONG: short probe needs 4/4 funnel"}
+            return {"allowed": False, "mode": "block", "state": state,
+                    "net": net, "reason": f"regime {state.upper()} blocks shorts"}
+        return {"allowed": False, "mode": "block", "state": state,
+                "net": net, "reason": "unknown direction"}
+
     def liquidation_short_probe_only(self) -> bool:
         """True when the book is in PRIORITY LONG, so shorts get 1x probe size.
 
         The directional regime aggregates every filter; when it resolves to
         "long", shorts may still enter but only as a 1x probe.
         """
-        return self.directional_regime().get("state") == "long"
+        return self.direction_gate("short").get("mode") == "probe"
 
     def liquidation_entry_guard(self, direction: str) -> Dict[str, Any]:
         """Return whether liquidation flow permits a new entry.
@@ -4287,25 +4326,17 @@ class V14MultiSlotPortfolioEngine:
                     f"confirmed-bull 1x entry.")
             trigger_long = bool(long_trigger or recovery_long or reclaim_long)
             if trigger_long:
-                regime = self.directional_regime()
-                state = regime.get("state")
-                if state == "short":
+                gate = self.direction_gate("long")
+                if not gate["allowed"]:
                     self.liq_blocked_longs += 1
                     dash_logger.info(
-                        f"🛡️ [DIRECTIONAL] Long blocked: regime SHORT "
-                        f"(net {regime['net']:+.2f}, L {regime['long_weight']}"
-                        f"/S {regime['short_weight']}).")
-                    trigger_long = False
-                elif state == "neutral":
-                    self.liq_blocked_longs += 1
-                    dash_logger.info(
-                        f"🛡️ [DIRECTIONAL] Long blocked: regime NEUTRAL "
-                        f"(net {regime['net']:+.2f}) — resting.")
+                        f"🛡️ [DIRECTIONAL] Long blocked: {gate['reason']} "
+                        f"(net {gate['net']:+.2f}).")
                     trigger_long = False
                 else:
                     dash_logger.info(
-                        f"🗳️ [DIRECTIONAL] Long allowed: PRIORITY LONG "
-                        f"(net {regime['net']:+.2f}).")
+                        f"🗳️ [DIRECTIONAL] Long allowed: {gate['reason']} "
+                        f"(net {gate['net']:+.2f}).")
                 if trigger_long:
                     liq_guard = self.liquidation_entry_guard("long")
                     if not liq_guard["ok"]:
@@ -5321,17 +5352,11 @@ class V14MultiSlotPortfolioEngine:
         #   SHORT   -> shorts allowed at normal size
         #   NEUTRAL -> block/rest both sides
         #   LONG    -> shorts allowed only as a 1x probe with a 4/4 funnel
-        _regime = self.directional_regime()
-        _rstate = _regime.get("state")
-        if _rstate == "neutral":
+        _gate = self.direction_gate("short")
+        if not _gate["allowed"]:
             dash_logger.info(
-                f"⏸️ [{strat_key}] Entry Blocked: regime NEUTRAL "
-                f"(net {_regime.get('net', 0):+.2f}) — resting.")
-            return
-        if _rstate == "long" and not self.funnel_pass_strict:
-            dash_logger.info(
-                f"⏸️ [{strat_key}] PRIORITY LONG: short needs a 4/4 funnel "
-                f"for the 1x probe; skipping.")
+                f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']} "
+                f"(net {_gate['net']:+.2f}).")
             return
         # Directional filters vote, they do not block. When vote-only mode is
         # on, an adverse F&G/liquidation/depth reading scales the entry down

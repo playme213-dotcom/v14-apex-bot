@@ -1,3 +1,13 @@
+## v14.9.92 - 2026-12-06
+
+- Vote scoring uses fine 4-decimal per-filter weights (LIQ highest 3.1711),
+  chosen so no combination of filters collides. Tie margin lowered to 0.001.
+  Across all 6561 vote partitions only the empty vote is neutral (~0.015%),
+  and <=3/6561 even with the order-book strength boost at its extremes.
+- Direction vote is now the execute gate: direction_gate() is the single
+  toggle that allows/blocks each side before a strategy runs.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.91 - 2026-12-06
 
 - Dashboard status uses a strict 3-color palette only: blue = healthy/allowed,
