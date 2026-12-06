@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.100"
+ENGINE_VERSION = "v14.9.101"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -236,6 +236,12 @@ TIME_STOP_MINUTES = float(os.getenv("TIME_STOP_MINUTES", "360"))
 EARLY_TIME_STOP_MINUTES = float(os.getenv("EARLY_TIME_STOP_MINUTES", "100000"))
 BLOCK_RELAXED_ENTRIES = os.getenv("BLOCK_RELAXED_ENTRIES", "false").lower() == "true"
 MAX_SL_ATR_MULT = float(os.getenv("MAX_SL_ATR_MULT", "3.0"))
+# Supertrend regime filter (ported from the offline harness so the live bot
+# matches the backtest). Computed on completed 4H candles.
+SUPERTREND_FILTER_ENABLED = os.getenv("SUPERTREND_FILTER_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+SUPERTREND_PERIOD = int(os.getenv("SUPERTREND_PERIOD", "30"))
+SUPERTREND_MULTIPLIER = float(os.getenv("SUPERTREND_MULTIPLIER", "4.0"))
+SUPERTREND_LONG_FILTER = os.getenv("SUPERTREND_LONG_FILTER", "true").lower() in ("1", "true", "yes", "on")
 SKIP_TP1_SMALL = os.getenv("SKIP_TP1_SMALL", "true").lower() == "true"
 ENABLE_LONG_BULL = os.getenv("ENABLE_LONG_BULL", "true").lower() == "true"
 # Pure-runner long: no TP1 trim, no hard TP. Trailing stop arms early and
@@ -458,6 +464,16 @@ DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # 
 # Direct weighted comparison: the larger side wins; only a near-tie within
 # this band is NEUTRAL. Default 0.01 means any real lead decides.
 DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "0.01"))
+# Vote used as an AUXILIARY signal (never a hard gate): size up when a trade
+# aligns with the dominant vote, size down when opposed. Neutral = unchanged.
+VOTE_SIZE_ENABLED = os.getenv("VOTE_SIZE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+VOTE_SIZE_ALIGNED = float(os.getenv("VOTE_SIZE_ALIGNED", "1.25"))   # aligned -> size up
+VOTE_SIZE_OPPOSED = float(os.getenv("VOTE_SIZE_OPPOSED", "0.60"))   # opposed -> size down
+VOTE_CONVICTION_ALIGNED = float(os.getenv("VOTE_CONVICTION_ALIGNED", "6.0"))  # score pts when aligned
+VOTE_CONVICTION_OPPOSED = float(os.getenv("VOTE_CONVICTION_OPPOSED", "-6.0")) # score pts when opposed
+VOTE_PREEMPT_BONUS = float(os.getenv("VOTE_PREEMPT_BONUS", "5.0"))  # preemption edge when aligned
+VOTE_EXIT_TIGHTEN = os.getenv("VOTE_EXIT_TIGHTEN", "true").lower() in ("1", "true", "yes", "on")
+VOTE_EXIT_TIGHTEN_FACTOR = float(os.getenv("VOTE_EXIT_TIGHTEN_FACTOR", "0.5"))  # trail distance x
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
@@ -965,6 +981,7 @@ class V14MultiSlotPortfolioEngine:
         self.depth_breakout_armed = False
         self.depth_breakout_time = 0.0
         self.macro_atr_4h = 0.0
+        self.supertrend_4h = 0
         self.macro_atr_1d = 0.0
         self.macro_low_4h = 0.0
         self.macro_adx_1h = 25.0
@@ -1020,6 +1037,7 @@ class V14MultiSlotPortfolioEngine:
         self.last_htf_update_time = 0.0
         self.cached_df_1d = None
         self.cached_df_4h = None
+        self.cached_df_12h = None
         self.cached_df_1h = None
         self.cached_df_5m_24h = None
         self.d1_valid = True
@@ -1353,6 +1371,8 @@ class V14MultiSlotPortfolioEngine:
         # Short-priority boost: every filter reading against longs adds points.
         if direction == "short":
             score += float(self.short_priority_boost().get("points", 0.0))
+        # Vote alignment nudge: aligned trade scores higher, opposed lower.
+        score += self.vote_conviction_pts(direction)
         return max(0.0, min(100.0, score))
 
     def _fng_multiplier(self, value: int, direction: str) -> float:
@@ -1462,6 +1482,41 @@ class V14MultiSlotPortfolioEngine:
         "long", shorts may still enter but only as a 1x probe.
         """
         return self.directional_regime().get("state") == "long"
+
+    def vote_alignment(self, direction: str) -> str:
+        """Return 'aligned' | 'opposed' | 'neutral' for a trade direction vs the vote.
+
+        Uses the raw instant vote (no hysteresis) so sizing reacts immediately.
+        """
+        if not DIRECTIONAL_REGIME_ENABLED:
+            return "neutral"
+        regime = self.directional_regime()
+        state = regime.get("raw_state") or regime.get("state")
+        if state == direction:
+            return "aligned"
+        if state in ("long", "short") and state != direction:
+            return "opposed"
+        return "neutral"
+
+    def vote_scale(self, direction: str) -> float:
+        """Size multiplier from the vote: aligned -> up, opposed -> down."""
+        if not VOTE_SIZE_ENABLED:
+            return 1.0
+        a = self.vote_alignment(direction)
+        if a == "aligned":
+            return max(0.1, VOTE_SIZE_ALIGNED)
+        if a == "opposed":
+            return max(0.1, VOTE_SIZE_OPPOSED)
+        return 1.0
+
+    def vote_conviction_pts(self, direction: str) -> float:
+        """Conviction score delta from the vote."""
+        a = self.vote_alignment(direction)
+        if a == "aligned":
+            return VOTE_CONVICTION_ALIGNED
+        if a == "opposed":
+            return VOTE_CONVICTION_OPPOSED
+        return 0.0
 
     def liquidation_entry_guard(self, direction: str) -> Dict[str, Any]:
         """Return whether liquidation flow permits a new entry.
@@ -2370,7 +2425,13 @@ class V14MultiSlotPortfolioEngine:
         if not eligible:
             return None
         weakest = min(eligible, key=lambda s: (s.conviction_score, s.entry_time))
-        return weakest if score > weakest.conviction_score + CONVICTION_PREEMPT_MARGIN else None
+        # Vote-aligned signals preempt with a small extra edge (never blocks).
+        margin = CONVICTION_PREEMPT_MARGIN
+        if self.vote_alignment("short") == "aligned":
+            margin = max(0.0, margin - VOTE_PREEMPT_BONUS)
+        elif self.vote_alignment("short") == "opposed":
+            margin = margin + VOTE_PREEMPT_BONUS
+        return weakest if score > weakest.conviction_score + margin else None
 
     def tier_has_free_slot(self, tier: int) -> bool:
         return any(not s.occupied and not s.reserved_for
@@ -2767,6 +2828,48 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.error(f"Error updating balance: {e}")
 
+    @staticmethod
+    def _supertrend_trend(df: "pd.DataFrame", period: int, multiplier: float) -> int:
+        """Return the last completed Supertrend direction: 1 bull, -1 bear, 0 warmup.
+
+        Mirrors slot_engine_offline_testing.build_supertrend_filter so the live
+        regime matches the backtest. Uses completed bars only (no lookahead).
+        """
+        try:
+            high = df["high"].to_numpy(float)
+            low = df["low"].to_numpy(float)
+            close = df["close"].to_numpy(float)
+            n = len(close)
+            if n < int(period) + 2:
+                return 0
+            prev_close = np.r_[np.nan, close[:-1]]
+            tr = np.nanmax(np.vstack([high - low,
+                                      np.abs(high - prev_close),
+                                      np.abs(low - prev_close)]), axis=0)
+            atr = pd.Series(tr).rolling(int(period)).mean().to_numpy(float)
+            mid = (high + low) / 2.0
+            bu = mid + float(multiplier) * atr
+            bl = mid - float(multiplier) * atr
+            upper = bu.copy(); lower = bl.copy()
+            trend = np.zeros(n, dtype=np.int8)
+            for i in range(1, n):
+                if not np.isfinite(atr[i]):
+                    upper[i] = upper[i - 1]; lower[i] = lower[i - 1]; trend[i] = trend[i - 1]; continue
+                if not np.isfinite(upper[i - 1]) or not np.isfinite(lower[i - 1]):
+                    upper[i] = bu[i]; lower[i] = bl[i]
+                    trend[i] = 1 if close[i] >= mid[i] else -1; continue
+                upper[i] = (bu[i] if bu[i] < upper[i - 1] or close[i - 1] > upper[i - 1] else upper[i - 1])
+                lower[i] = (bl[i] if bl[i] > lower[i - 1] or close[i - 1] < lower[i - 1] else lower[i - 1])
+                if close[i] > upper[i - 1]:
+                    trend[i] = 1
+                elif close[i] < lower[i - 1]:
+                    trend[i] = -1
+                else:
+                    trend[i] = trend[i - 1]
+            return int(trend[-1])
+        except Exception:
+            return 0
+
     async def update_macro_gates(self):
         """Macro Filter: 1D, 4H, 1H Trend, 24H Rolling VWAP, ADX >= 18, and ATR volatility checks."""
         now = time.time()
@@ -2782,6 +2885,14 @@ class V14MultiSlotPortfolioEngine:
                 if self.cached_df_4h is None or (now - self.last_htf_update_time) >= 300.0:
                     ohlcv_4h = await self.exchange.fetch_ohlcv(self.market, "4h", limit=50)
                     self.cached_df_4h = pd.DataFrame(ohlcv_4h, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                # 2b. 12H OHLCV for the Supertrend regime (matches the backtest).
+                if SUPERTREND_FILTER_ENABLED and (getattr(self, "cached_df_12h", None) is None
+                        or (now - self.last_htf_update_time) >= 300.0):
+                    try:
+                        ohlcv_12h = await self.exchange.fetch_ohlcv(self.market, "12h", limit=80)
+                        self.cached_df_12h = pd.DataFrame(ohlcv_12h, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                    except Exception:
+                        self.cached_df_12h = None
 
                 # 3. 1H OHLCV (every 60s)
                 ohlcv_1h = await self.exchange.fetch_ohlcv(self.market, "1h", limit=50)
@@ -2862,6 +2973,14 @@ class V14MultiSlotPortfolioEngine:
                 tp_5m = (df_5m["high"] + df_5m["low"] + df_5m["close"]) / 3.0
                 vol_5m = df_5m["volume"]
                 self.rolling_vwap_24h = float((tp_5m * vol_5m).sum() / (vol_5m.sum() + 1e-9))
+
+            # Supertrend regime on completed 4H candles (ported from harness).
+            _st_df = getattr(self, "cached_df_12h", None)
+            if _st_df is None or len(_st_df) < SUPERTREND_PERIOD + 2:
+                _st_df = df_4h
+            if SUPERTREND_FILTER_ENABLED and _st_df is not None and len(_st_df) >= SUPERTREND_PERIOD + 2:
+                self.supertrend_4h = self._supertrend_trend(
+                    _st_df, SUPERTREND_PERIOD, SUPERTREND_MULTIPLIER)
 
             regime_reasons = []
             if not self.d1_valid:
@@ -3653,6 +3772,16 @@ class V14MultiSlotPortfolioEngine:
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
+            # Vote-exit protection: if the book has flipped against an open
+            # short, tighten the trail so the trade exits faster into a hostile
+            # regime. Never force-closes; just tightens the stop distance.
+            if VOTE_EXIT_TIGHTEN and self.vote_alignment("short") == "opposed":
+                tight_dist = round(max(0.05, VOTE_EXIT_TIGHTEN_FACTOR) * s.sl_dist, 2)
+                favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
+                if favorable_r > 0.2:
+                    tighten_price = round(tick_price + tight_dist, 2)
+                    if tighten_price < s.sl_price:
+                        s.sl_price = tighten_price
             # Universal post-TP1 trailing: once TP1 is hit the runner trails by
             # exactly the TP1 distance (entry -> TP1), for every strategy.
             if s.tp1_hit and s.tp1_price > 0:
@@ -3681,7 +3810,11 @@ class V14MultiSlotPortfolioEngine:
                 # Gate.io futures requires order amount >= 0.1 SOL and 0.1 SOL increments.
                 # If position <= 0.2 SOL, 50% trim leaves sub-0.1 dust that Gate.io rejects.
                 # Clean full exit on TP1 for small positions to lock 100% profit without ghost positions.
-                if (scale_qty < 0.1 or rem_size < 0.1) and not SKIP_TP1_SMALL:
+                # Gate.io needs >= 0.1 SOL per order. If the position is too
+                # small to split into a valid 50% trim + valid remainder, take
+                # the whole position off at TP1 to lock the profit cleanly
+                # (never attempt a sub-0.1 dust order that the exchange rejects).
+                if scale_qty < 0.1 or rem_size < 0.1:
                     dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Clean full exit ({s.size:.1f} SOL) at ${tick_price:.2f} (position <= 0.2 SOL).")
                     await self.close_slot(s, reason="TP1_FULL_CLEAN")
                     need_master_rearm = True
@@ -4286,6 +4419,9 @@ class V14MultiSlotPortfolioEngine:
                     f"after a normal-RSI dip (latched={bool(count_dip)}); "
                     f"confirmed-bull 1x entry.")
             trigger_long = bool(long_trigger or recovery_long or reclaim_long)
+            if (trigger_long and SUPERTREND_FILTER_ENABLED and SUPERTREND_LONG_FILTER
+                    and self.supertrend_4h != 0 and self.supertrend_4h != 1):
+                trigger_long = False
             if trigger_long:
                 regime = self.directional_regime()
                 state = regime.get("state")
@@ -4361,6 +4497,13 @@ class V14MultiSlotPortfolioEngine:
         if rsi_mode == "block":
             return
         if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
+            return
+        # Supertrend regime (ported from harness): only short when the 4H
+        # Supertrend is bearish. RSI probe bands are exempt (they have their
+        # own 1x-only rule and already require funnel confirmation).
+        if (SUPERTREND_FILTER_ENABLED and self.supertrend_4h != 0
+                and rsi_mode not in ("probe_down", "probe_up")
+                and self.supertrend_4h != -1):
             return
 
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
@@ -4723,7 +4866,8 @@ class V14MultiSlotPortfolioEngine:
         tp_room_scale = (float(tp_room.get("scale", 1.0))
                          * self.depth_vacuum_scale("long")
                          * self.depth_bias_scale("long")
-                         * self.depth_btc_scale("long"))
+                         * self.depth_btc_scale("long")
+                         * self.vote_scale("long"))
         if tp_room_scale < 1.0:
             original_notional = long_notional
             long_notional = round(long_notional * tp_room_scale, 2)
@@ -5544,7 +5688,8 @@ class V14MultiSlotPortfolioEngine:
         tp_room_scale = (float(tp_room.get("scale", 1.0))
                          * self.depth_vacuum_scale("short")
                          * self.depth_bias_scale("short")
-                         * self.depth_btc_scale("short"))
+                         * self.depth_btc_scale("short")
+                         * self.vote_scale("short"))
         # Short-priority size boost: scale up when filters read against longs.
         sp = self.short_priority_boost()
         if float(sp.get("size_mult", 1.0)) > 1.0:

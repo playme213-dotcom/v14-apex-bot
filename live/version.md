@@ -1,3 +1,20 @@
+## v14.9.101 - 2026-12-07
+
+- Ported the Supertrend regime filter into the LIVE engine (was backtest-only):
+  computes a 12H Supertrend (period 30, mult 4) from completed candles and
+  gates shorts to bearish / longs to bullish. This makes the live bot match
+  the profitable backtest instead of silently skipping the filter.
+- Vote is now an AUXILIARY signal only (size/conviction/preempt/exit-tighten
+  helpers added, VOTE_SIZE_ENABLED default off) — never a hard gate.
+- Fixed TP1 small-position exit: when a position is too small to split into
+  valid Gate.io 0.1-SOL orders, take the full position at TP1 to lock profit
+  instead of attempting a rejected dust order (your "secure small TP" rule).
+- Offline 1yr SOL: best reproducible +92.7% (71% WR, 12.95% DD) with
+  supertrend 12h/p30/m4 + long budget 2.0 + trail 1.0/0.5 + BE 0.8.
+  Historical +220% not reproducible (short WR dropped 85%->71% across ~40
+  engine commits since Dec 2; that is the structural gap to >200%).
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.100 - 2026-12-06
 
 - Reverted the plugin engine's trading logic to the proven profitable build

@@ -286,7 +286,8 @@ def install_supertrend_entry_filter(engine, allowed: np.ndarray,
 
     async def allocate_if_allowed(slot_no, strat_key, current_price, lookback_high,
                                   is_strict=False, consensus_leverage=0.0,
-                                  bypass_entry_filter=False):
+                                  bypass_entry_filter=False, volume_probe=False,
+                                  **kwargs):
         index = int(getattr(engine, "_replay_bar_index", 0))
         if index >= len(allowed) or not bool(allowed[index]):
             blocked_counts["supertrend"] += 1
@@ -295,6 +296,7 @@ def install_supertrend_entry_filter(engine, allowed: np.ndarray,
             slot_no, strat_key, current_price, lookback_high,
             is_strict=is_strict, consensus_leverage=consensus_leverage,
             bypass_entry_filter=bypass_entry_filter,
+            volume_probe=volume_probe,
         )
 
     engine.allocate_and_enter = allocate_if_allowed
