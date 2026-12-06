@@ -113,7 +113,7 @@ FILES: dict[str, str] = {
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '5349bda5ae5307a26aaaa9debae06a8631ba9c52ad78adc44c6b87721d24785e',
+    'live/tui/app.py': 'c0824c6ef714fb733d3734b011dfe03fd8e9fe6d727d635fb353741bc13e395f',
     'live/tui/board.tcss': 'f474e1cd46db888fdb3c6e7e263d8643b0c99ea2d3988305fa29b92f59367084',
     'live/tui/client.py': '8ea807cab3ba18ce523974f002fba2ca0f46dcfb46013a02d0f927a960dda172',
     'live/version.md': '54b84b5acdccf42005064e98a39e5991fcc614b5c64addf2f779efbd5de1ab5d',

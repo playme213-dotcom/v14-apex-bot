@@ -1529,6 +1529,17 @@ class Board(App):
         room = (depth.get("tp_room") or {})
         items.append(("TP", G if room.get("enabled") else W, ""))
 
+        # SOL book bias (own order book imbalance)
+        sol_imb = float(depth.get("imbalance") or 0.0)
+        if not depth.get("enabled") or float(depth.get("updated") or 0) <= 0:
+            items.append(("SOL", W, ""))
+        elif sol_imb >= 0.20:
+            items.append(("SOL", G, "bid"))
+        elif sol_imb <= -0.20:
+            items.append(("SOL", R, "ask"))
+        else:
+            items.append(("SOL", W, ""))
+
         # BTC lead
         btc_side = str(depth.get("btc_bias_side") or "")
         if float(depth.get("btc_last_update") or 0) <= 0:
