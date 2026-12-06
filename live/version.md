@@ -1,3 +1,27 @@
+## v14.9.89 - 2026-12-06
+
+- Directional regime is a direct weighted comparison: the side with more
+  weighted votes wins (short>long -> SHORT; long>short -> PRIORITY LONG).
+  Only a near-tie is NEUTRAL (DIRECTIONAL_TIE_MARGIN=0.01).
+- Per-filter weights, liquidity highest: LIQ 3.0 (x1.5 danger -> 4.5),
+  DEPTH/BTC 1.2, FNG/BULL/MACRO/RSI/GATE 1.0. Liquidity alone outweighs any
+  two ordinary filters.
+- PRIORITY LONG shorts are 1x probe AND require a 4/4 funnel; otherwise the
+  short is skipped.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.88 - 2026-12-06
+
+- Filters/gates no longer hard-block; they only vote. FNG, liquidation, depth,
+  TP-room, and the entry gate scale size and feed the directional regime
+  instead of returning. DIRECTIONAL_VOTE_ONLY=1 controls this.
+- Add symmetric short_priority_boost(): filters reading against longs add
+  short conviction + size (mirror of the long boost). SHORT↑ dot + SHORT BOOST
+  line on the dashboard.
+- Genuine risk controls (disabled strategy, daily loss, margin, min qty,
+  cooldowns) still block.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.87 - 2026-12-06
 
 - Directional regime now uses weighted votes instead of a plain count.

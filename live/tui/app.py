@@ -1385,6 +1385,7 @@ class Board(App):
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
             self._long_priority_line(data),
             self._directional_line(data),
+            self._short_priority_line(data),
             f"[#738794]GATE[/] [#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
             f"[#738794]F&G[/] {self._fear_greed_line(data)}",
         ]
@@ -1489,13 +1490,25 @@ class Board(App):
         if state == "short":
             label, color = "SHORT ALLOWED", "#54d18c"
         elif state == "long":
-            label, color = "PRIORITY LONG (short=1x probe)", "#e2b34b"
+            label, color = "PRIORITY LONG (short=1x probe, 4/4)", "#e2b34b"
         else:
             label, color = "NEUTRAL", "#738794"
         return (f"[#738794]REGIME[/] [{color}]{label}[/] "
                 f"[#738794]net {net:+.2f} (L{lw:.1f}/S{sw:.1f})[/] "
                 f"[#54d18c]L:{','.join(lv) or '-'}[/] "
                 f"[#ef6b6b]S:{','.join(sv) or '-'}[/]")
+
+    def _short_priority_line(self, data: dict[str, Any]) -> str:
+        """Show which filters currently boost short conviction/size."""
+        sp = data.get("short_priority") or {}
+        aligned = [str(x) for x in (sp.get("aligned") or [])]
+        pts = float(sp.get("points") or 0.0)
+        mult = float(sp.get("size_mult") or 1.0)
+        if not aligned:
+            return "[#738794]SHORT BOOST[/] —"
+        return (f"[#738794]SHORT BOOST[/] [#54d18c]+{pts:.0f} pts[/] "
+                f"[#738794]x{mult:.2f} size[/] "
+                f"[#8fd7ff]{', '.join(aligned)}[/]")
 
     def _long_priority_line(self, data: dict[str, Any]) -> str:
         """Show which filters currently boost long conviction/size."""
@@ -1592,14 +1605,13 @@ class Board(App):
         else:
             items.append(("BTC", W, ""))
 
-        # LONG PRIORITY boost: how many filters read against shorts
+        # Priority boosts: how many filters read against the other side
         lp = data.get("long_priority") or {}
-        aligned = lp.get("aligned") or []
-        pts = float(lp.get("points") or 0.0)
-        if pts > 0:
-            items.append(("LONG↑", G, f"+{pts:.0f}"))
-        else:
-            items.append(("LONG↑", W, ""))
+        lpts = float(lp.get("points") or 0.0)
+        items.append(("LONG↑", G if lpts > 0 else W, f"+{lpts:.0f}" if lpts > 0 else ""))
+        sp = data.get("short_priority") or {}
+        spts = float(sp.get("points") or 0.0)
+        items.append(("SHORT↑", G if spts > 0 else W, f"+{spts:.0f}" if spts > 0 else ""))
 
         strip.set_indicators(items)
 
