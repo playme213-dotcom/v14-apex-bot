@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.96"
+ENGINE_VERSION = "v14.9.97"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -4391,8 +4391,15 @@ class V14MultiSlotPortfolioEngine:
         )
         if rsi_mode == "block":
             return
-        if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
-            return
+        # Macro is a vote, not a hard block. Only stop signal collection when
+        # the directional regime forbids the short side; otherwise the macro
+        # reading is already reflected in the vote and in entry sizing.
+        if not DIRECTIONAL_VOTE_ONLY:
+            if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
+                return
+        else:
+            if self.direction_gate("short").get("mode") == "block":
+                return
 
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
         anchor_high = max(lookback_high, bar_high) if not pd.isna(lookback_high) else recent_15m_high

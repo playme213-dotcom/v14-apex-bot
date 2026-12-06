@@ -1,3 +1,12 @@
+## v14.9.97 - 2026-12-06
+
+- Fix: macro_pass no longer hard-returns before strategy signal collection
+  under vote-only. Previously a filtered macro (price above VWAP) aborted
+  the whole dispatch loop, so no strategy could trigger even when the vote
+  allowed the short side. Now only the directional vote can stop the side;
+  macro stays a vote + sizing factor.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.96 - 2026-12-06
 
 - The REGIME strip dot now shows the vote score inline (e.g. SHORT L26/N31/S43)
