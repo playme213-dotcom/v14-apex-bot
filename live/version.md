@@ -1,3 +1,12 @@
+## v14.9.80 - 2026-12-06
+
+- Board now reflows to the terminal size. The tmux window was stuck in
+  `window-size manual` from scripted resizes, so attaching from a different
+  terminal never resized the board. Board resets the window to `latest` on
+  mount and re-renders on every resize event.
+- Add `window-size latest` + `aggressive-resize` to .tmux.conf.
+- Regenerate updater manifest hashes; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.79 - 2026-12-06
 
 - Slot ledger and Strategy Desk now expand into the full terminal width.

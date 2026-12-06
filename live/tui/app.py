@@ -5,6 +5,8 @@ import argparse
 import asyncio
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -605,6 +607,31 @@ class ClearStatsButton(Static):
         event.stop()
 
 
+def _enable_tmux_autosize() -> None:
+    """Make the enclosing tmux window follow the client terminal size.
+
+    Previous sessions may leave the window in ``manual`` mode (e.g. after a
+    scripted resize), which pins the board to a stale size so it never reflows
+    when a client attaches at a different resolution. Reset it to ``latest``
+    when the board is running inside tmux.
+    """
+    if not os.getenv("TMUX"):
+        return
+    tmux = shutil.which("tmux")
+    if not tmux:
+        return
+    pane = os.getenv("TMUX_PANE", "")
+    target = pane or ""
+    for args in (["set-option", "-w", "-t", target, "window-size", "latest"],
+                 ["resize-window", "-t", target, "-A"]):
+        try:
+            subprocess.run([tmux, *args], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=2)
+        except Exception:
+            pass
+
+
 class Board(App):
     TITLE = "V14 APEX"
     SUB_TITLE = "Trading Board"
@@ -705,6 +732,7 @@ class Board(App):
         yield Static("", id="shortcut-footer")
 
     def on_mount(self) -> None:
+        _enable_tmux_autosize()
         self._build_tables()
         self._sync_layout()
         self.set_interval(self.interval, self.refresh_snapshot)
@@ -712,6 +740,13 @@ class Board(App):
 
     def on_resize(self, event) -> None:
         self._sync_layout()
+        # Re-render immediately at the new geometry so wide panels reflow
+        # instead of keeping the previous terminal's column layout.
+        if self.last_snapshot:
+            try:
+                self._render(self.last_snapshot)
+            except Exception:
+                pass
 
     def _sync_layout(self) -> None:
         self.narrow = self.size.width <= 90
