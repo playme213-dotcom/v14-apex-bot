@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.92"
+ENGINE_VERSION = "v14.9.93"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -457,7 +457,7 @@ DIRECTIONAL_REGIME_ENABLED = os.getenv("DIRECTIONAL_REGIME_ENABLED", "true").low
 DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # weighted net to leave neutral
 # Direct weighted comparison: the larger side wins; only a near-tie within
 # this band is NEUTRAL. Default 0.01 means any real lead decides.
-DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "0.001"))
+DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "1.5"))  # percent lead required to leave NEUTRAL
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
@@ -4926,16 +4926,20 @@ class V14MultiSlotPortfolioEngine:
 
         long_votes = [n for n, s_, _ in (_unpack(v) for v in votes) if s_ == "long"]
         short_votes = [n for n, s_, _ in (_unpack(v) for v in votes) if s_ == "short"]
-        # Weighted tally. Liquidity is weighted highest; when it reads
-        # long-flush (danger for shorts) it is amplified further. Order-book
-        # votes (SOL depth / BTC) get a high-value boost when the imbalance is
-        # strong, so a heavily one-sided book counts for more.
+        neutral_votes = [n for n, s_, _ in (_unpack(v) for v in votes)
+                         if s_ not in ("long", "short")]
+
+        # Three-bucket weighted tally: SHORT / NEUTRAL / LONG. Every filter's
+        # weight lands in exactly one bucket, so the three shares always sum
+        # to 100%. The largest share wins. Liquidity is weighted highest; when
+        # it reads long-flush (danger for shorts) it is amplified further.
+        # Order-book votes (SOL depth / BTC) get a high-value boost when the
+        # imbalance is strong.
         long_weight = 0.0
         short_weight = 0.0
+        neutral_weight = 0.0
         weights = {}
         for name, side, strength in (_unpack(v) for v in votes):
-            if side not in ("long", "short"):
-                continue
             w = float(DIRECTIONAL_WEIGHTS.get(name, 1.0))
             if name == "LIQ" and side == "long":
                 w *= DIRECTIONAL_LIQ_DANGER_MULT
@@ -4943,42 +4947,50 @@ class V14MultiSlotPortfolioEngine:
                     and DIRECTIONAL_ORDERBOOK_STRENGTH_FULL > 0):
                 frac = min(1.0, max(0.0, strength) / DIRECTIONAL_ORDERBOOK_STRENGTH_FULL)
                 w *= 1.0 + DIRECTIONAL_ORDERBOOK_STRENGTH_BOOST * frac
-            weights[name] = round(w, 2)
+            weights[name] = round(w, 4)
             if side == "long":
                 long_weight += w
-            else:
+            elif side == "short":
                 short_weight += w
-        # Continuous tie-breaker: signed imbalance strength per side so two
-        # otherwise-equal tallies still resolve by how strong the books are.
-        long_strength = 0.0
-        short_strength = 0.0
-        for name, side, strength in (_unpack(v) for v in votes):
-            if name not in ("DEPTH", "BTC") or side not in ("long", "short"):
-                continue
-            if side == "long":
-                long_strength += strength
             else:
-                short_strength += strength
-        strength_tie = round((long_strength - short_strength) * 1e-3, 6)
-        net = round(long_weight - short_weight, 2)
-        # Fold the tiny strength tie-breaker in so exact ties are broken.
-        net = round(net + strength_tie, 6)
-        # Direct comparison: whichever side carries more weighted votes wins.
-        # A near-tie (within the margin band) is the only NEUTRAL outcome.
-        if not DIRECTIONAL_REGIME_ENABLED:
-            state = "neutral"
-        elif net > 0 and abs(net) >= DIRECTIONAL_TIE_MARGIN:
-            state = "long"      # long weight > short weight -> priority long
-        elif net < 0 and abs(net) >= DIRECTIONAL_TIE_MARGIN:
-            state = "short"     # short weight > long weight -> short allowed
+                neutral_weight += w
+
+        total_weight = long_weight + short_weight + neutral_weight
+        if total_weight > 0:
+            long_share = long_weight / total_weight * 100.0
+            short_share = short_weight / total_weight * 100.0
+            neutral_share = neutral_weight / total_weight * 100.0
         else:
+            long_share = short_share = neutral_share = 0.0
+
+        # The largest of the three shares wins. A share only decides if it
+        # leads the next-largest by at least the tie margin (in percent); an
+        # exact three-way split rests.
+        shares = {"long": long_share, "short": short_share,
+                  "neutral": neutral_share}
+        ordered = sorted(shares.items(), key=lambda kv: kv[1], reverse=True)
+        top_state, top_share = ordered[0]
+        second_share = ordered[1][1]
+        lead = top_share - second_share
+        net = round(long_share - short_share, 2)
+        if not DIRECTIONAL_REGIME_ENABLED or total_weight <= 0:
             state = "neutral"
+        elif lead >= DIRECTIONAL_TIE_MARGIN and top_state != "neutral":
+            state = top_state          # long or short bucket leads
+        else:
+            state = "neutral"          # neutral leads, or too close to call
         return {
             "state": state,
             "long_votes": long_votes,
             "short_votes": short_votes,
+            "neutral_votes": neutral_votes,
             "long_weight": round(long_weight, 2),
             "short_weight": round(short_weight, 2),
+            "neutral_weight": round(neutral_weight, 2),
+            "long_share": round(long_share, 1),
+            "short_share": round(short_share, 1),
+            "neutral_share": round(neutral_share, 1),
+            "lead": round(lead, 2),
             "net": net,
             "votes": {v[0]: v[1] for v in votes},
             "weights": weights,

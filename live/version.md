@@ -1,3 +1,11 @@
+## v14.9.93 - 2026-12-06
+
+- Vote tally is now a normalized 3-bucket share: SHORT / NEUTRAL / LONG(+probe)
+  always sum to 100%. The largest share wins; a lead under 1.5% rests
+  (NEUTRAL). Neutral (empty) votes now carry real weight in the neutral bucket.
+- Dashboard DIRECTIONAL line shows L/N/S percentages.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.92 - 2026-12-06
 
 - Vote scoring uses fine 4-decimal per-filter weights (LIQ highest 3.1711),

@@ -1501,10 +1501,14 @@ class Board(App):
             label, color = "PRIORITY LONG (short=1x probe, 4/4)", STATUS_BLUE
         else:
             label, color = "NEUTRAL — REST/BLOCK", STATUS_WHITE
+        lsh = float(regime.get("long_share") or 0)
+        ssh = float(regime.get("short_share") or 0)
+        nsh = float(regime.get("neutral_share") or 0)
         return (f"[#738794]REGIME[/] [{color}]{label}[/] "
-                f"[#738794]net {net:+.2f} (L{lw:.1f}/S{sw:.1f})[/] "
-                f"[{STATUS_BLUE}]L:{','.join(lv) or '-'}[/] "
-                f"[#ef6b6b]S:{','.join(sv) or '-'}[/]")
+                f"[{STATUS_BLUE}]L {lsh:.0f}%[/] "
+                f"[{STATUS_WHITE}]N {nsh:.0f}%[/] "
+                f"[{STATUS_RED}]S {ssh:.0f}%[/] "
+                f"[#738794]L:{','.join(lv) or '-'} S:{','.join(sv) or '-'}[/]")
 
     def _short_priority_line(self, data: dict[str, Any]) -> str:
         """Show which filters currently boost short conviction/size."""
