@@ -40,32 +40,32 @@ Header {
 #book-row {
     layout: horizontal;
     width: 1fr;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 30;
+    min-height: 30;
+    max-height: 30;
 }
 #book-right {
     width: 1fr;
-    height: 58;
-    min-height: 58;
-    max-height: 58;
+    height: 30;
+    min-height: 30;
+    max-height: 30;
     layout: horizontal;
 }
 #book-depth {
     width: 34;
     min-width: 34;
     max-width: 34;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 30;
+    min-height: 30;
+    max-height: 30;
 }
 #book-depth-btc {
     width: 34;
     min-width: 34;
     max-width: 34;
-    height: 29;
-    min-height: 29;
-    max-height: 29;}
+    height: 30;
+    min-height: 30;
+    max-height: 30;}
 
 
 #strategies, #strategies-compact {

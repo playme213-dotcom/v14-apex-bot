@@ -153,7 +153,7 @@ def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
     return lines
 
 
-def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 6) -> list[str]:
+def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12) -> list[str]:
     """Render the whole-number book ladder with price left and volume bars."""
     depth = data.get("depth") or {}
     if market == "BTC":
@@ -667,7 +667,7 @@ class Board(App):
                             yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
                         with Horizontal(id="strategies-row"):
                             yield Panel("◉ STRATEGY DESK", id="strategies")
-                    with Horizontal(id="book-right"):
+                    with Vertical(id="book-right"):
                         with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
                             yield Static("", id="book-depth-text")
                         with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
