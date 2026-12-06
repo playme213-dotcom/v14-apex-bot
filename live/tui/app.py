@@ -1064,10 +1064,24 @@ class Board(App):
         else:
             state, color = "DEPTH OK", "#54d18c"
         col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+        profile = depth.get("book_profile") or {}
+        bias = str(profile.get("bias_side") or "")
+        strength = float(profile.get("bias_strength") or 0.0) * 100.0
+        mom = float(profile.get("book_momentum") or 0.0) * 100.0
+        wd = float(profile.get("wall_distance_pct") or 0.0) * 100.0
+        ws = str(profile.get("wall_side") or "")
+        bo = bool(profile.get("breakout"))
+        bo_side = str(profile.get("breakout_side") or "")
+        bias_txt = f"{bias.upper()} {strength:.0f}%" if bias else ""
+        mom_txt = f"mom {mom:+.0f}%"
+        wall_txt = f"wall {ws} {wd:.0f}%" if ws else ""
+        bo_txt = f"BO {bo_side.upper()}!" if bo else ""
+        extras = " ".join(x for x in [bias_txt, wall_txt, mom_txt, bo_txt] if x)
         return (f"[#54d18c]B ${bid/1e6:.1f}M[/] "
                 f"[#ef6b6b]A ${ask/1e6:.1f}M[/] "
                 f"[{col}]{imbalance:+.0f}%[/] "
-                f"[{color}]{state}[/]")
+                f"[{color}]{state}[/] "
+                f"{extras}")
 
     def _tp_room_line(self, data: dict[str, Any]) -> str:
         """Show whether the visible book has room for the nearest target."""

@@ -1,3 +1,10 @@
+## v14.9.69 - 2026-12-06
+
+- Merge book-profile fields into the DEPTH panel line so bias/wall/momentum
+  stay visible at a glance without scrolling the Gates panel.
+- Book profile shows: bid/ask imbalance %, bias side + strength, nearest wall
+  side/distance, book momentum %, and breakout flag.
+
 ## v14.9.68 - 2026-12-06
 
 - Add full book-profile conviction color on top of the depth guard:
