@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.81"
+ENGINE_VERSION = "v14.9.82"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -170,6 +170,12 @@ LIQ_SHORT_SPIKE = float(os.getenv("LIQ_SHORT_SPIKE", "1.0"))
 LIQ_BLOCK_LONGS_ON_CASCADE = os.getenv("LIQ_BLOCK_LONGS_ON_CASCADE", "false").lower() in ("1", "true", "yes", "on")
 LIQ_BLOCK_SHORTS_ON_SQUEEZE = os.getenv("LIQ_BLOCK_SHORTS_ON_SQUEEZE", "true").lower() in ("1", "true", "yes", "on")
 LIQ_TREND_LOOKBACK_HOURS = int(os.getenv("LIQ_TREND_LOOKBACK_HOURS", "6"))
+# Long-flush favors shorts: when long liquidations outweigh short liquidations
+# (longs being force-sold), shorts are the aligned side. Shorts stay gated by
+# every other filter (F&G, depth, TP room); this only lifts the liquidation
+# block for the aligned side.
+LIQ_FAVOR_ALIGNED_SIDE = os.getenv("LIQ_FAVOR_ALIGNED_SIDE", "true").lower() in ("1", "true", "yes", "on")
+LIQ_FAVOR_LONG_SHARE = float(os.getenv("LIQ_FAVOR_LONG_SHARE", "0.55"))
 
 # Order-book depth guard. Gate's ``interval=1`` book aggregates liquidity at
 # whole-number price levels, which is the view this filter uses: how much
@@ -1382,42 +1388,83 @@ class V14MultiSlotPortfolioEngine:
         self.liq_last_update = now
         self.liq_source = str(source or self.liq_source)
 
+    def liquidation_flow_side(self) -> str:
+        """Return the side the liquidation flow favors.
+
+        When long liquidations outweigh short liquidations, longs are being
+        force-sold, so the flow favors shorts (and vice-versa). Below the
+        favor threshold the flow is balanced and returns an empty string.
+        """
+        if not LIQ_ENABLED or self.liq_total_24h <= 0:
+            return ""
+        if getattr(self, "liq_last_update", 0.0) <= 0.0:
+            return ""
+        if self.liq_long_dominance >= LIQ_FAVOR_LONG_SHARE:
+            return "short"
+        if (1.0 - self.liq_long_dominance) >= LIQ_FAVOR_LONG_SHARE:
+            return "long"
+        return ""
+
     def liquidation_entry_guard(self, direction: str) -> Dict[str, Any]:
         """Return whether liquidation flow permits a new entry.
 
-        A long-liquidation cascade (longs dominate and spike) blocks new longs
-        because the forced-selling wave is still in progress. A short-squeeze
-        spike (shorts dominate and spike) blocks new shorts because the
-        forced-buying wave is still in progress. Everything else passes.
+        Two rules, both only active when LIQ_ENABLED:
+
+        1. Aligned-side favor: when long liquidations outweigh shorts, the
+           forced-selling flush favors shorts, so shorts are allowed past the
+           liquidation gate (every other filter still applies). Symmetric for
+           a short-squeeze favoring longs.
+        2. Opposing-side block: a long-liquidation cascade blocks new longs
+           because the forced-selling wave is still in progress; a
+           short-squeeze spike blocks new shorts. Everything else passes.
         """
         if not LIQ_ENABLED or self.liq_total_24h <= 0:
             return {"ok": True, "reason": "disabled/no data"}
-        # The live payload is a rolling 24h total refreshed every few seconds.
-        # In replay, the same field is recomputed from hourly history, so a
-        # zero total at the start of a window means the guard is not ready
+        # A zero total at the start of a window means the guard is not ready
         # yet; do not silently pass a real cascade just because the feed is
         # warming up.
         if getattr(self, "liq_last_update", 0.0) <= 0.0:
             return {"ok": True, "reason": "no sample yet"}
+
+        favored = self.liquidation_flow_side()
+        long_pct = self.liq_long_dominance * 100.0
+        short_pct = (1.0 - self.liq_long_dominance) * 100.0
+
         if direction == "long":
+            # Long-flush favors shorts: do not add longs into the flush.
+            if LIQ_FAVOR_ALIGNED_SIDE and favored == "short":
+                return {
+                    "ok": False,
+                    "reason": (f"long-flush favors shorts "
+                               f"({long_pct:.0f}% long liquidations)"),
+                }
             if (LIQ_BLOCK_LONGS_ON_CASCADE
                     and self.liq_long_dominance >= LIQ_LONG_DOMINANCE
                     and self.liq_long_spike >= LIQ_LONG_SPIKE):
                 return {
                     "ok": False,
                     "reason": (f"long-liquidation cascade "
-                               f"({self.liq_long_dominance*100:.0f}% long, "
+                               f"({long_pct:.0f}% long, "
                                f"{self.liq_long_spike:.1f}x baseline)"),
                 }
             return {"ok": True, "reason": "long flow clear"}
+
         if direction == "short":
+            # Aligned side: longs being flushed favors shorts. Allow shorts
+            # past the liquidation gate; F&G/depth/TP-room still apply.
+            if LIQ_FAVOR_ALIGNED_SIDE and favored == "short":
+                return {
+                    "ok": True,
+                    "reason": (f"long-flush favors shorts "
+                               f"({long_pct:.0f}% long liquidations)"),
+                }
             if (LIQ_BLOCK_SHORTS_ON_SQUEEZE
                     and self.liq_short_dominance >= LIQ_SHORT_DOMINANCE
                     and self.liq_short_spike >= LIQ_SHORT_SPIKE):
                 return {
                     "ok": False,
                     "reason": (f"short-liquidation dominance "
-                               f"({self.liq_short_dominance*100:.0f}% short, "
+                               f"({short_pct:.0f}% short, "
                                f"{self.liq_short_spike:.1f}x baseline)"),
                 }
             return {"ok": True, "reason": "short flow clear"}
@@ -6042,6 +6089,8 @@ class V14MultiSlotPortfolioEngine:
                 "updated": number(getattr(self, "liq_last_update", 0.0)),
                 "blocked_longs": int(getattr(self, "liq_blocked_longs", 0)),
                 "blocked_shorts": int(getattr(self, "liq_blocked_shorts", 0)),
+                "favored_side": self.liquidation_flow_side(),
+                "favor_threshold": LIQ_FAVOR_LONG_SHARE,
                 "long_guard": self.liquidation_entry_guard("long"),
                 "short_guard": self.liquidation_entry_guard("short"),
             },

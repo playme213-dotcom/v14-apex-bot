@@ -1092,7 +1092,12 @@ class Board(App):
         return f"[{color}]{emoji} {value} {classification}[/]"
 
     def _liquidation_line(self, data: dict[str, Any]) -> str:
-        """Render the 6h long/short liquidation split and guard state."""
+        """Render the 24h long/short liquidation split and the favored side.
+
+        When long liquidations dominate, the forced-selling flush favors
+        shorts; the aligned side is shown as ALLOW and the opposing side as
+        BLOCK.
+        """
         liq = data.get("liquidation") or {}
         if not liq.get("enabled"):
             return "[#738794]off[/]"
@@ -1101,11 +1106,13 @@ class Board(App):
             return "[#738794]warming up[/]"
         long_share = float(liq.get("long_dominance") or 0.5) * 100.0
         short_share = 100.0 - long_share
-        short_guard = liq.get("short_guard") or {}
-        if short_guard.get("ok", True):
-            state, color = "SHORTS OK", "#54d18c"
+        favored = str(liq.get("favored_side") or "")
+        if favored == "short":
+            state, color = "SHORTS ALLOW", "#54d18c"
+        elif favored == "long":
+            state, color = "LONGS ALLOW", "#54d18c"
         else:
-            state, color = "SHORTS BLOCKED", "#ef6b6b"
+            state, color = "BALANCED", "#738794"
         return (f"[#ef6b6b]L {long_share:.0f}%[/] "
                 f"[#54d18c]S {short_share:.0f}%[/] "
                 f"[{color}]{state}[/]")
@@ -1502,15 +1509,20 @@ class Board(App):
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
 
-        # LIQUIDATION guard (short side shown; long side is symmetric)
+        # LIQUIDATION flow: favored side gets ALLOW (green), opposing BLOCK (red)
         liq = data.get("liquidation") or {}
         if not liq.get("enabled"):
             items.append(("LIQ", W, ""))
         elif float(liq.get("total_24h") or 0) <= 0:
             items.append(("LIQ", W, ""))
         else:
-            sg = liq.get("short_guard") or {}
-            items.append(("LIQ", G if sg.get("ok", True) else R, ""))
+            favored = str(liq.get("favored_side") or "")
+            if favored == "short":
+                items.append(("LIQ", G, "short"))
+            elif favored == "long":
+                items.append(("LIQ", G, "long"))
+            else:
+                items.append(("LIQ", W, ""))
 
         # DEPTH guard (long side)
         depth = data.get("depth") or {}

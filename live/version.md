@@ -1,3 +1,13 @@
+## v14.9.82 - 2026-12-06
+
+- Liquidation flow now favors the aligned side: when long liquidations
+  outweigh short liquidations (>= 55%), shorts are allowed past the
+  liquidation gate and longs are blocked into the flush. Symmetric for a
+  short-squeeze favoring longs. Every other filter (F&G, depth, TP room)
+  still applies. Enable with LIQ_ENABLED=1.
+- Dashboard shows the favored side (SHORTS ALLOW / LONGS ALLOW / BALANCED).
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.81 - 2026-12-06
 
 - Add a gate/filter status strip directly under the title bar. Each filter
