@@ -23,6 +23,8 @@ Header {
     color: #c9d6e2;
     overflow: hidden;
     text-overflow: ellipsis;
+    content-align: center middle;
+    text-align: center;
 }
 #board {
     layout: vertical;
