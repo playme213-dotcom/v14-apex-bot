@@ -1,3 +1,8 @@
+## v14.9.78 - 2026-12-06
+
+- Book depth ladders show 24 lines each (12 asks + 12 bids) instead of 12,
+  with a slimmer 30-column panel so the taller ladder fits the right column.
+- Bump ENGINE_VERSION and VERSION to v14.9.78.
 
 ## v14.9.73 - 2026-12-06
 

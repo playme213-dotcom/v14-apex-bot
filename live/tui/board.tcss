@@ -52,17 +52,17 @@ Header {
     layout: horizontal;
 }
 #book-depth {
-    width: 34;
-    min-width: 34;
-    max-width: 34;
+    width: 30;
+    min-width: 30;
+    max-width: 30;
     height: 30;
     min-height: 30;
     max-height: 30;
 }
 #book-depth-btc {
-    width: 34;
-    min-width: 34;
-    max-width: 34;
+    width: 30;
+    min-width: 30;
+    max-width: 30;
     height: 30;
     min-height: 30;
     max-height: 30;}
