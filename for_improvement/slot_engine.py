@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.73"
+ENGINE_VERSION = "v14.9.74"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -202,6 +202,14 @@ DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
 # Visible ladder rows per side for the board's book-depth panel.
 DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "8"))
+
+
+# BTC book-depth profile. BTC leads SOL; its order book is used as an
+# independent conviction modifier for SOL entries.
+DEPTH_BTC_ENABLED = os.getenv("DEPTH_BTC_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+DEPTH_BTC_SYMBOL = os.getenv("DEPTH_BTC_SYMBOL", "BTC_USDT")
+DEPTH_BTC_IMBALANCE_THRESHOLD = float(os.getenv("DEPTH_BTC_IMBALANCE_THRESHOLD", "0.20"))
+DEPTH_BTC_IMPACT_MAX = float(os.getenv("DEPTH_BTC_IMPACT_MAX", "0.30"))  # max scale on strong signal
 
 
 # Book-profile reads. The same visible book feeds conviction color:
@@ -881,6 +889,15 @@ class V14MultiSlotPortfolioEngine:
         self.depth_last_error = ""
         self.depth_blocked_longs = 0
         self.depth_blocked_shorts = 0
+
+        # BTC book-depth profile state
+        self.depth_btc_bid_usd = 0.0
+        self.depth_btc_ask_usd = 0.0
+        self.depth_btc_imbalance = 0.0
+        self.depth_btc_bias_side = ""
+        self.depth_btc_imbalance_pct = 0.0
+        self.depth_btc_last_update = 0.0
+        self.depth_btc_last_fetch = 0.0
         self.macro_atr_1h = 0.50
         self.depth_bias_side = ""
         self.depth_bias_strength = 0.0
@@ -1659,6 +1676,26 @@ class V14MultiSlotPortfolioEngine:
             return max(DEPTH_TP_MIN_SCALE, 1.0 - bias_strength)
         if direction == "short" and bias_side == "long":
             return max(DEPTH_TP_MIN_SCALE, 1.0 - bias_strength)
+        return 1.0
+
+    def depth_btc_scale(self, direction: str) -> float:
+        """Scale size when BTC book imbalance opposes the trade direction.
+
+        BTC leads SOL; strong BTC bid/ask imbalance predicts directional
+        momentum. Scale size down when BTC book opposes the entry direction,
+        never block — the engine's own risk gates handle hard blocks.
+        """
+        if not DEPTH_BTC_ENABLED or not DEPTH_GUARD_ENABLED:
+            return 1.0
+        bias_side = self.depth_btc_bias_side
+        bias_strength = self.depth_btc_imbalance_pct / 100.0
+        if bias_strength <= DEPTH_BTC_IMBALANCE_THRESHOLD:
+            return 1.0
+        # Opposing BTC bias: BTC book strongly favors the opposite direction
+        if direction == "long" and bias_side == "short":
+            return max(DEPTH_TP_MIN_SCALE, 1.0 - bias_strength * DEPTH_BTC_IMPACT_MAX)
+        if direction == "short" and bias_side == "long":
+            return max(DEPTH_TP_MIN_SCALE, 1.0 - bias_strength * DEPTH_BTC_IMPACT_MAX)
         return 1.0
 
     def depth_book_profile(self) -> Dict[str, Any]:
@@ -4545,7 +4582,8 @@ class V14MultiSlotPortfolioEngine:
             return
         tp_room_scale = (float(tp_room.get("scale", 1.0))
                          * self.depth_vacuum_scale("long")
-                         * self.depth_bias_scale("long"))
+                         * self.depth_bias_scale("long")
+                         * self.depth_btc_scale("long"))
         if tp_room_scale < 1.0:
             original_notional = long_notional
             long_notional = round(long_notional * tp_room_scale, 2)
@@ -5063,7 +5101,8 @@ class V14MultiSlotPortfolioEngine:
             return
         tp_room_scale = (float(tp_room.get("scale", 1.0))
                          * self.depth_vacuum_scale("short")
-                         * self.depth_bias_scale("short"))
+                         * self.depth_bias_scale("short")
+                         * self.depth_btc_scale("short"))
 
         if slot.conviction_score <= 0:
             slot.conviction_score = float(
@@ -5696,6 +5735,49 @@ class V14MultiSlotPortfolioEngine:
         except Exception as exc:
             self.depth_last_error = str(exc)
             return {"ok": False, "reason": self.depth_last_error}
+
+    def fetch_order_book_depth_btc(self) -> Dict[str, Any]:
+        """Best-effort whole-number order-book snapshot for BTC_USDT.
+
+        BTC leads SOL; its book imbalance is used as a leading conviction
+        modifier for SOL entries. Requests are throttled and never block
+        the dashboard.
+        """
+        if not DEPTH_BTC_ENABLED:
+            return {"ok": False, "reason": "disabled"}
+        now = time.time()
+        if now - getattr(self, "depth_btc_last_fetch", 0.0) < 10.0:
+            return {"ok": True, "cached": True}
+        try:
+            contract = str(DEPTH_BTC_SYMBOL).upper()
+            if "_" not in contract:
+                contract = contract + "_USDT"
+            url = (f"https://api.gateio.ws/api/v4/futures/usdt/order_book"
+                   f"?contract={contract}&limit=100&interval=1")
+            req = urllib.request.Request(url, headers={"User-Agent": "v14-depth-btc"})
+            with urllib.request.urlopen(req, timeout=6) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            bids = [(float(row["p"]), float(row["s"]))
+                    for row in payload.get("bids", [])]
+            asks = [(float(row["p"]), float(row["s"]))
+                    for row in payload.get("asks", [])]
+            bid_usd = sum(b * s for b, s in bids)
+            ask_usd = sum(a * s for a, s in asks)
+            total = bid_usd + ask_usd
+            imbalance = (bid_usd - ask_usd) / total if total > 0 else 0.0
+            self.depth_btc_bid_usd = bid_usd
+            self.depth_btc_ask_usd = ask_usd
+            self.depth_btc_imbalance = imbalance
+            self.depth_btc_bias_side = "long" if imbalance >= DEPTH_BTC_IMBALANCE_THRESHOLD else (
+                "short" if imbalance <= -DEPTH_BTC_IMBALANCE_THRESHOLD else "")
+            self.depth_btc_imbalance_pct = imbalance * 100.0
+            self.depth_btc_last_update = now
+            self.depth_btc_last_fetch = now
+            return {"ok": True, "bids": len(bids), "asks": len(asks),
+                    "imbalance": imbalance, "side": self.depth_btc_bias_side}
+        except Exception as exc:
+            self.depth_btc_last_error = str(exc)
+            return {"ok": False, "reason": self.depth_btc_last_error}
 
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.
@@ -6356,6 +6438,8 @@ class V14MultiSlotPortfolioEngine:
                             await asyncio.to_thread(self.fetch_liquidation_flow)
                         if DEPTH_GUARD_ENABLED:
                             await asyncio.to_thread(self.fetch_order_book_depth)
+                        if DEPTH_BTC_ENABLED:
+                            await asyncio.to_thread(self.fetch_order_book_depth_btc)
                         self.update_long_bull_regime(self.current_price)
                         self.evaluate_and_route_signals(df_1m, df_5m, df_15m)
                         await self.reconcile_active_order_status()
