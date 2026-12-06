@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.75"
+ENGINE_VERSION = "v14.9.76"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -201,7 +201,7 @@ DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
 DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
 # Visible ladder rows per side for the board's book-depth panel.
-DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "8"))
+DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "24"))
 
 
 # BTC book-depth profile. BTC leads SOL; its order book is used as an
