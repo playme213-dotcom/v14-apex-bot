@@ -1,4 +1,13 @@
 
+## v14.9.72 - 2026-12-06
+
+- Wire book-profile bias into entry sizing. When book imbalance strongly
+  favors the opposite direction, scale entry size down (floor 25% of tier
+  allocation) instead of blocking outright — TP room and entry guard handle
+  hard blocks.
+- Fix book depth panel ordering: all levels sorted by price descending for
+  a clean ladder instead of asks-then-bids.
+
 ## v14.9.71 - 2026-12-06
 
 - Fix book profile bias color style ('neutral' was not a valid Textual color)

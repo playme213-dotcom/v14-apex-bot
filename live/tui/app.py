@@ -160,6 +160,7 @@ def _book_depth_lines(data: dict[str, Any], rows: int = 8) -> list[str]:
     bids = list(depth.get("bid_ladder") or [])[:rows]
     levels = [(price, size, "ask") for price, size in asks]
     levels += [(price, size, "bid") for price, size in bids]
+    levels.sort(key=lambda x: x[0], reverse=True)
     if not levels:
         return ["[#738794]waiting for book…[/]"]
     largest = max((float(size) for _, size, _ in levels), default=0.0)

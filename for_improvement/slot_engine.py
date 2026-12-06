@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.71"
+ENGINE_VERSION = "v14.9.72"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -1638,6 +1638,27 @@ class V14MultiSlotPortfolioEngine:
             return 0.0
         if levels >= DEPTH_VACUUM_SCALE_LEVELS:
             return max(0.0, min(1.0, DEPTH_VACUUM_SCALE))
+        return 1.0
+
+    def depth_bias_scale(self, direction: str) -> float:
+        """Scale size when book imbalance opposes the trade direction.
+
+        A strong book imbalance against the entry direction means the wall
+        of liquidity must be absorbed first. Scale size down to avoid
+        catching a falling knife, but never block — TP room and entry guard
+        handle hard blocks.
+        """
+        if not DEPTH_BOOK_PROFILE_ENABLED or not DEPTH_GUARD_ENABLED:
+            return 1.0
+        bias_side = self.depth_bias_side
+        bias_strength = self.depth_bias_strength
+        if bias_strength <= DEPTH_IMBALANCE_BIAS_THRESHOLD:
+            return 1.0
+        # Opposing bias: book strongly favors the opposite direction
+        if direction == "long" and bias_side == "short":
+            return max(DEPTH_TP_MIN_SCALE, 1.0 - bias_strength)
+        if direction == "short" and bias_side == "long":
+            return max(DEPTH_TP_MIN_SCALE, 1.0 - bias_strength)
         return 1.0
 
     def depth_book_profile(self) -> Dict[str, Any]:
@@ -4523,7 +4544,8 @@ class V14MultiSlotPortfolioEngine:
                 f"🛡️ [TP ROOM] Long entry blocked: {tp_room['reason']}.")
             return
         tp_room_scale = (float(tp_room.get("scale", 1.0))
-                         * self.depth_vacuum_scale("long"))
+                         * self.depth_vacuum_scale("long")
+                         * self.depth_bias_scale("long"))
         if tp_room_scale < 1.0:
             original_notional = long_notional
             long_notional = round(long_notional * tp_room_scale, 2)
@@ -5040,7 +5062,8 @@ class V14MultiSlotPortfolioEngine:
                 f"🛡️ [{strat_key}] Entry Blocked: {tp_room['reason']}.")
             return
         tp_room_scale = (float(tp_room.get("scale", 1.0))
-                         * self.depth_vacuum_scale("short"))
+                         * self.depth_vacuum_scale("short")
+                         * self.depth_bias_scale("short"))
 
         if slot.conviction_score <= 0:
             slot.conviction_score = float(
