@@ -37,6 +37,12 @@ Header {
 #status { width: 1fr; min-width: 28; }
 #chart { width: 1fr; }
 #slots { width: 1fr; }
+#book-left {
+    width: 1fr;
+    height: 30;
+    min-height: 30;
+    max-height: 30;
+}
 #book-row {
     layout: horizontal;
     width: 1fr;
@@ -45,7 +51,9 @@ Header {
     max-height: 30;
 }
 #book-right {
-    width: 1fr;
+    width: 60;
+    min-width: 60;
+    max-width: 60;
     height: 30;
     min-height: 30;
     max-height: 30;

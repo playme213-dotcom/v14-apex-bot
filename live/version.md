@@ -1,3 +1,10 @@
+## v14.9.79 - 2026-12-06
+
+- Slot ledger and Strategy Desk now expand into the full terminal width.
+  The book-depth column is pinned to its 60-col content width instead of
+  sharing the row 50/50, so the left panels reclaim the leftover space.
+- Regenerate updater manifest hashes; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.78 - 2026-12-06
 
 - Book depth ladders show 24 lines each (12 asks + 12 bids) instead of 12,
