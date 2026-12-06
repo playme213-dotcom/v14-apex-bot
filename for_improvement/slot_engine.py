@@ -5787,6 +5787,23 @@ class V14MultiSlotPortfolioEngine:
         except Exception:
             return {"value": None, "value_classification": "unknown"}
 
+    FNG_CACHE_SECS = 120.0
+
+    def cached_fear_greed(self) -> Dict[str, Any]:
+        """Return Fear & Greed from a short-lived cache, refreshing at most
+        every FNG_CACHE_SECS. The dashboard snapshot must never block on this
+        HTTP call; a stale-but-recent reading is fine for a display refresh.
+        """
+        now = time.time()
+        last = float(getattr(self, "_fng_cache_at", 0.0) or 0.0)
+        cached = getattr(self, "_fng_cache_value", None)
+        if cached is not None and (now - last) < self.FNG_CACHE_SECS:
+            return cached
+        value = self.fetch_fear_greed()
+        self._fng_cache_value = value
+        self._fng_cache_at = now
+        return value
+
     def fetch_liquidation_flow(self) -> Dict[str, Any]:
         """Best-effort 6h long/short liquidation split for this market.
 
@@ -6166,7 +6183,8 @@ class V14MultiSlotPortfolioEngine:
                 "notional_util_pct": (number(total_notional) / max_notional * 100.0
                                       if max_notional > 0 else 0.0),
             },
-            "fear_greed": self.fetch_fear_greed(),
+            "fear_greed": safe(lambda: self.cached_fear_greed(),
+                                   {"value": None, "value_classification": "unknown"}),
             "liquidation": {
                 "enabled": bool(LIQ_ENABLED),
                 "long_24h": number(getattr(self, "liq_long_24h", 0.0)),
