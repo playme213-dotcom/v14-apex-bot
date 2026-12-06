@@ -116,7 +116,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '2264a50dcbc9374cf93c2673f67e052ed71b77270d45710fe8cd73868dc519a4',
     'live/tui/board.tcss': '182cdd3761d1c3cbdbed81c5bf6238ea5e1bc7b75aee192f2bb126fd9d498d64',
     'live/tui/client.py': '8ea807cab3ba18ce523974f002fba2ca0f46dcfb46013a02d0f927a960dda172',
-    'live/version.md': '401c98c7139fc3ce5b1390e1b7ef350b135cee6f0221ebf41764e0b476aebfb3',
+    'live/version.md': '0a10a1cc2147f09c0864fc4b9314a6ca29e74af48780f7a2e77f7f98ac53bfc0',
     'pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
     'pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',
