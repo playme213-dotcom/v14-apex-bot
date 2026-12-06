@@ -1546,6 +1546,14 @@ class Board(App):
 
         # MACRO regime
         items.append(("MACRO", G if data.get("macro_pass") else R, ""))
+        # Supertrend 4H/12H direction: bullish=blue, bearish=red, warmup=white
+        st = int(data.get("supertrend_4h") or 0)
+        if st == 1:
+            items.append(("ST", G, "bull"))
+        elif st == -1:
+            items.append(("ST", R, "bear"))
+        else:
+            items.append(("ST", W, ""))
 
         # ENTRY gate (price vs VWAP band)
         items.append(("ENTRY", G if data.get("entry_gate_ok") else R, ""))

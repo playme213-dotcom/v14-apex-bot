@@ -1,3 +1,12 @@
+## v14.9.102 - 2026-12-07
+
+- Expose supertrend_4h in the snapshot and add an ST dot to the gate strip
+  (blue=bullish, red=bearish, white=warmup) so the live Supertrend regime is
+  visible and verifiable.
+- Live .env aligned to the engine's real var names (SUPERTREND_FILTER_ENABLED,
+  SUPERTREND_LONG_FILTER, SUPERTREND_PERIOD=30, SUPERTREND_MULTIPLIER=4.0).
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.101 - 2026-12-07
 
 - Ported the Supertrend regime filter into the LIVE engine (was backtest-only):

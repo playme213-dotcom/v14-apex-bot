@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.101"
+ENGINE_VERSION = "v14.9.102"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -6609,6 +6609,7 @@ class V14MultiSlotPortfolioEngine:
             "rsi_extreme_seen": bool(getattr(self, "_rsi_extreme_seen", False)),
             "market_state": int(getattr(self, "market_state", 0)),
             "macro_pass": bool(getattr(self, "macro_pass", False)),
+            "supertrend_4h": int(getattr(self, "supertrend_4h", 0)),
             "long_priority": safe(lambda: self.long_priority_boost(),
                                   {"points": 0.0, "filters": [], "aligned": [], "size_mult": 1.0}),
             "short_priority": safe(lambda: self.short_priority_boost(),
