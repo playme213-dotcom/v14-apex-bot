@@ -1,3 +1,13 @@
+## v14.9.86 - 2026-12-06
+
+- Single 3-way directional regime aggregated from every filter/gate:
+  SHORT ALLOWED / NEUTRAL / PRIORITY LONG (shorts 1x probe). Each filter
+  casts a long/short/neutral vote and the net majority decides the state.
+- Longs blocked only in SHORT regime; shorts never hard-blocked, forced to
+  1x probe in LONG regime. Liquidation is now one vote, not a standalone gate.
+- Dashboard: REGIME dot + DIRECTIONAL line with vote breakdown.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.85 - 2026-12-06
 
 - Fix intermittent "engine link lost": the dashboard_snapshot IPC handler

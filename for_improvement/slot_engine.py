@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.85"
+ENGINE_VERSION = "v14.9.86"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -448,6 +448,13 @@ LONG_PRIORITY_BOOST_ENABLED = os.getenv("LONG_PRIORITY_BOOST_ENABLED", "true").l
 LONG_PRIORITY_POINTS = float(os.getenv("LONG_PRIORITY_POINTS", "6.0"))      # score pts per aligned filter
 LONG_PRIORITY_MAX_POINTS = float(os.getenv("LONG_PRIORITY_MAX_POINTS", "30.0"))
 LONG_PRIORITY_SIZE_BOOST_MAX = float(os.getenv("LONG_PRIORITY_SIZE_BOOST_MAX", "0.25"))  # +25% size cap
+# Directional regime: every filter/gate casts a vote, and the majority decides
+# one of three states for the whole book:
+#   "short"   -> SHORT ALLOWED (longs blocked)
+#   "neutral" -> both sides allowed at normal size
+#   "long"    -> PRIORITY LONG, shorts allowed only as a 1x probe
+DIRECTIONAL_REGIME_ENABLED = os.getenv("DIRECTIONAL_REGIME_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+DIRECTIONAL_VOTE_MARGIN = int(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2"))  # net votes to leave neutral
 # Validated full-year candidate: the four short engines below, plus the
 # fixed-1x bull overlay. Every unused replacement strategy was tested and none
 # beat this pool; see sim/profile_sweep/catalog.md.
@@ -1413,16 +1420,12 @@ class V14MultiSlotPortfolioEngine:
         return ""
 
     def liquidation_short_probe_only(self) -> bool:
-        """True when short liquidations dominate, so shorts get probe-only size.
+        """True when the book is in PRIORITY LONG, so shorts get 1x probe size.
 
-        When long liquidations are smaller than short liquidations, the flow
-        prioritizes longs and lets shorts enter only as a 1x probe.
+        The directional regime aggregates every filter; when it resolves to
+        "long", shorts may still enter but only as a 1x probe.
         """
-        if not LIQ_ENABLED or self.liq_total_24h <= 0:
-            return False
-        if getattr(self, "liq_last_update", 0.0) <= 0.0:
-            return False
-        return self.liquidation_flow_side() == "long"
+        return self.directional_regime().get("state") == "long"
 
     def liquidation_entry_guard(self, direction: str) -> Dict[str, Any]:
         """Return whether liquidation flow permits a new entry.
@@ -4248,21 +4251,30 @@ class V14MultiSlotPortfolioEngine:
                     f"confirmed-bull 1x entry.")
             trigger_long = bool(long_trigger or recovery_long or reclaim_long)
             if trigger_long:
-                liq_guard = self.liquidation_entry_guard("long")
-                if not liq_guard["ok"]:
+                regime = self.directional_regime()
+                if regime["state"] == "short":
                     self.liq_blocked_longs += 1
                     dash_logger.info(
-                        f"🛡️ [LIQUIDATION GUARD] Long entry blocked: "
-                        f"{liq_guard['reason']}.")
+                        f"🛡️ [DIRECTIONAL] Long blocked: regime SHORT "
+                        f"(long votes {regime['long_votes']}, short votes "
+                        f"{regime['short_votes']}).")
                     trigger_long = False
                 else:
-                    depth_guard = self.depth_entry_guard("long")
-                    if not depth_guard["ok"]:
-                        self.depth_blocked_longs += 1
+                    liq_guard = self.liquidation_entry_guard("long")
+                    if not liq_guard["ok"]:
+                        self.liq_blocked_longs += 1
                         dash_logger.info(
-                            f"🛡️ [DEPTH GUARD] Long entry blocked: "
-                            f"{depth_guard['reason']}.")
+                            f"🛡️ [LIQUIDATION GUARD] Long entry blocked: "
+                            f"{liq_guard['reason']}.")
                         trigger_long = False
+                    else:
+                        depth_guard = self.depth_entry_guard("long")
+                        if not depth_guard["ok"]:
+                            self.depth_blocked_longs += 1
+                            dash_logger.info(
+                                f"🛡️ [DEPTH GUARD] Long entry blocked: "
+                                f"{depth_guard['reason']}.")
+                            trigger_long = False
             self._manage_long_bull(current_price, trigger_long,
                                    recovery=bool(recovery_long),
                                    confirm=bool(recovery_confirmed))
@@ -4765,6 +4777,73 @@ class V14MultiSlotPortfolioEngine:
             f"{self.long_bull_size:.1f} SOL @ 2x budget.")
         self.save_statistics()
         return True
+
+    def directional_regime(self) -> Dict[str, Any]:
+        """Aggregate every filter/gate into one 3-way directional state.
+
+        Each filter casts a vote of "long", "short", or "" (neutral). The
+        majority with a margin decides the book state:
+          - "short"   -> SHORT ALLOWED: shorts normal, longs blocked
+          - "neutral" -> NEUTRAL: both sides normal
+          - "long"    -> PRIORITY LONG: longs normal, shorts 1x probe only
+        The per-filter votes are returned for the dashboard.
+        """
+        votes: list[tuple[str, str]] = []
+
+        # 1) Liquidation flow: long<short (flow favors longs) -> long vote.
+        if LIQ_ENABLED and getattr(self, "liq_total_24h", 0.0) > 0 \
+                and getattr(self, "liq_last_update", 0.0) > 0.0:
+            side = self.liquidation_flow_side()
+            votes.append(("LIQ", side))  # "long" / "short" / ""
+        # 2) SOL book bias.
+        votes.append(("DEPTH", self.depth_bias_side if self.depth_bias_side in ("long", "short") else ""))
+        # 3) BTC lead bias.
+        votes.append(("BTC", self.depth_btc_bias_side if self.depth_btc_bias_side in ("long", "short") else ""))
+        # 4) Fear & Greed: fear -> long, greed -> short, middle -> neutral.
+        fng = self.fng_value
+        if fng is None:
+            votes.append(("FNG", ""))
+        elif int(fng) <= 40:
+            votes.append(("FNG", "long"))
+        elif int(fng) >= 60:
+            votes.append(("FNG", "short"))
+        else:
+            votes.append(("FNG", ""))
+        # 5) Bull regime.
+        votes.append(("BULL", "long" if self.bull_regime else ""))
+        # 6) Macro pass (bullish structure) vs filtered (bearish).
+        votes.append(("MACRO", "long" if self.macro_pass else "short"))
+        # 7) RSI: oversold -> long, overbought -> short, middle -> neutral.
+        rsi = float(getattr(self, "rsi_1h", 50.0))
+        if rsi <= 30.0:
+            votes.append(("RSI", "long"))
+        elif rsi >= 70.0:
+            votes.append(("RSI", "short"))
+        else:
+            votes.append(("RSI", ""))
+        # 8) Entry gate: price below VWAP band (short gate passes) -> short;
+        #    gate blocked (price above VWAP) -> long-side.
+        gate = self.short_entry_gate_status(self.current_price or 0.0)
+        votes.append(("GATE", "short" if gate.get("ok", True) else "long"))
+
+        long_votes = [name for name, side in votes if side == "long"]
+        short_votes = [name for name, side in votes if side == "short"]
+        net = len(long_votes) - len(short_votes)
+        if not DIRECTIONAL_REGIME_ENABLED:
+            state = "neutral"
+        elif net >= DIRECTIONAL_VOTE_MARGIN:
+            state = "long"
+        elif net <= -DIRECTIONAL_VOTE_MARGIN:
+            state = "short"
+        else:
+            state = "neutral"
+        return {
+            "state": state,
+            "long_votes": long_votes,
+            "short_votes": short_votes,
+            "net": net,
+            "votes": {name: side for name, side in votes},
+        }
 
     def long_priority_boost(self) -> Dict[str, Any]:
         """Aggregate how many filters/gates currently read *against shorts*.
@@ -6149,6 +6228,9 @@ class V14MultiSlotPortfolioEngine:
             "macro_pass": bool(getattr(self, "macro_pass", False)),
             "long_priority": safe(lambda: self.long_priority_boost(),
                                   {"points": 0.0, "filters": [], "aligned": [], "size_mult": 1.0}),
+            "directional": safe(lambda: self.directional_regime(),
+                                {"state": "neutral", "long_votes": [],
+                                 "short_votes": [], "net": 0, "votes": {}}),
             "macro_reasons": macro_reasons, "safeguard_reasons": safeguard,
             "invalidation_reasons": invalidation,
             "entry_gate_ok": bool(entry_gate.get("ok", False)),

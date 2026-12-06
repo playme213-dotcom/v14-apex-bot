@@ -1384,6 +1384,7 @@ class Board(App):
             f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
             self._long_priority_line(data),
+            self._directional_line(data),
             f"[#738794]GATE[/] [#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
             f"[#738794]F&G[/] {self._fear_greed_line(data)}",
         ]
@@ -1476,6 +1477,24 @@ class Board(App):
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
 
+    def _directional_line(self, data: dict[str, Any]) -> str:
+        """Show the 3-way directional regime and the votes behind it."""
+        regime = data.get("directional") or {}
+        state = str(regime.get("state") or "neutral")
+        lv = [str(x) for x in (regime.get("long_votes") or [])]
+        sv = [str(x) for x in (regime.get("short_votes") or [])]
+        net = int(regime.get("net") or 0)
+        if state == "short":
+            label, color = "SHORT ALLOWED", "#54d18c"
+        elif state == "long":
+            label, color = "PRIORITY LONG (short=1x probe)", "#e2b34b"
+        else:
+            label, color = "NEUTRAL", "#738794"
+        return (f"[#738794]REGIME[/] [{color}]{label}[/] "
+                f"[#738794]net {net:+d}[/] "
+                f"[#54d18c]L:{','.join(lv) or '-'}[/] "
+                f"[#ef6b6b]S:{','.join(sv) or '-'}[/]")
+
     def _long_priority_line(self, data: dict[str, Any]) -> str:
         """Show which filters currently boost long conviction/size."""
         lp = data.get("long_priority") or {}
@@ -1522,21 +1541,15 @@ class Board(App):
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
 
-        # LIQUIDATION flow: long>short -> shorts allowed; long<short -> longs
-        # priority and shorts enter only as a 1x probe.
-        liq = data.get("liquidation") or {}
-        if not liq.get("enabled"):
-            items.append(("LIQ", W, ""))
-        elif float(liq.get("total_24h") or 0) <= 0:
-            items.append(("LIQ", W, ""))
+        # Directional regime: 3-way state from all filters/gates.
+        regime = data.get("directional") or {}
+        state = str(regime.get("state") or "neutral")
+        if state == "short":
+            items.append(("REGIME", G, "SHORT"))
+        elif state == "long":
+            items.append(("REGIME", "#e2b34b", "LONG/probe"))
         else:
-            favored = str(liq.get("favored_side") or "")
-            if favored == "short":
-                items.append(("LIQ", G, "short"))
-            elif favored == "long":
-                items.append(("LIQ", "#e2b34b", "L>probe"))
-            else:
-                items.append(("LIQ", W, ""))
+            items.append(("REGIME", W, "neutral"))
 
         # DEPTH guard (long side)
         depth = data.get("depth") or {}
