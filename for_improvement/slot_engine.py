@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.74"
+ENGINE_VERSION = "v14.9.75"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -6055,6 +6055,12 @@ class V14MultiSlotPortfolioEngine:
                 "blocked_shorts": int(getattr(self, "depth_blocked_shorts", 0)),
                 "long_guard": self.depth_entry_guard("long"),
                 "short_guard": self.depth_entry_guard("short"),
+                "btc_bid_usd": number(getattr(self, "depth_btc_bid_usd", 0.0)),
+                "btc_ask_usd": number(getattr(self, "depth_btc_ask_usd", 0.0)),
+                "btc_imbalance": number(getattr(self, "depth_btc_imbalance", 0.0)),
+                "btc_bias_side": str(getattr(self, "depth_btc_bias_side", "")),
+                "btc_imbalance_pct": number(getattr(self, "depth_btc_imbalance_pct", 0.0)),
+                "btc_last_update": number(getattr(self, "depth_btc_last_update", 0.0)),
                 "tp_room": {
                     "enabled": bool(DEPTH_TP_ROOM_ENABLED),
                     "min_clear_pct": DEPTH_TP_MIN_CLEAR_PCT,
