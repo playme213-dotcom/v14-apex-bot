@@ -1072,7 +1072,7 @@ class Board(App):
         ws = str(profile.get("wall_side") or "")
         bo = bool(profile.get("breakout"))
         bo_side = str(profile.get("breakout_side") or "")
-        bias_txt = f"{bias.upper()} {strength:.0f}%" if bias else ""
+        bias_txt = f"[{col}]{bias.upper()} {strength:.0f}%[/]" if bias else ""
         mom_txt = f"mom {mom:+.0f}%"
         wall_txt = f"wall {ws} {wd:.0f}%" if ws else ""
         bo_txt = f"BO {bo_side.upper()}!" if bo else ""
