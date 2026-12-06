@@ -272,7 +272,7 @@ Screen.compact #slots-compact {
     width: 1fr;
 }
 
-Screen.view-grid #top { height: 8; min-height: 8; max-height: 8; }
+Screen.view-grid #top { height: 13; min-height: 13; max-height: 13; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
 Screen.view-grid #status { width: 1fr; min-width: 30; }
 Screen.view-grid #chart { width: 1fr; min-width: 28; height: 10; min-height: 10; max-height: 10; }
