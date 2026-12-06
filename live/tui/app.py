@@ -657,12 +657,13 @@ class Board(App):
                     yield ExecutionPanel("▶ EXECUTION", id="status", classes="execution")
                     yield Panel("◷ 1H CANDLES", id="chart", classes="chart")
                     yield Panel("▶ BROKER", id="broker")
-                with Horizontal(id="ledger"):
-                    yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                with Horizontal(id="book-row"):
+                    with Vertical(id="book-left"):
+                        with Horizontal(id="ledger"):
+                            yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                        with Horizontal(id="strategies-row"):
+                            yield Panel("◉ STRATEGY DESK", id="strategies")
                     yield Panel("◫ BOOK DEPTH", id="book-depth")
-                with Horizontal(id="strategies-row"):
-                    yield Panel("◉ STRATEGY DESK", id="strategies")
-                    yield Panel("◫ BOOK DEPTH", id="book-depth-desk")
                 with Panel("◷ EVENT STREAM", id="events"):
                     pass
             with Vertical(id="compact-view"):
@@ -1356,10 +1357,9 @@ class Board(App):
             _restore_table_view(table, views.get(table.id))
 
     def _render_book_depth(self, data: dict[str, Any]) -> None:
-        """Fill the right-side book ladders beside ledger and desk."""
+        """Fill the right-side book ladder beside ledger and desk."""
         text = Text.from_markup("\n".join(_book_depth_lines(data)))
-        for widget_id in ("book-depth", "book-depth-desk"):
-            self._query_text(widget_id, text)
+        self._query_text("book-depth", text)
 
     def _render_strategies(self, data: dict[str, Any]) -> None:
         tables = []
