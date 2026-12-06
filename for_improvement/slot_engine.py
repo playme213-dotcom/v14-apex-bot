@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.94"
+ENGINE_VERSION = "v14.9.95"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -5410,17 +5410,27 @@ class V14MultiSlotPortfolioEngine:
                 f"({depth_guard['reason']}); vote-only, sizing x0.75.")
         if strat.is_paused:
             rem_pause = max(0.0, strat.paused_until - now)
-            dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
-            return
+            if not DIRECTIONAL_VOTE_ONLY:
+                dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
+                return
+            vote_scale *= 0.60
+            dash_logger.info(
+                f"🗳️ [{strat_key}] Losing-streak pause active "
+                f"({rem_pause/3600.0:.1f}h left); vote-only, sizing x0.60.")
         if ENTRY_REJECT_BACKOFF_SECS > 0 and strat.last_margin_reject_time > 0:
             reject_age = now - strat.last_margin_reject_time
             if reject_age < ENTRY_REJECT_BACKOFF_SECS:
                 rem_backoff = ENTRY_REJECT_BACKOFF_SECS - reject_age
+                if not DIRECTIONAL_VOTE_ONLY:
+                    dash_logger.info(
+                        f"⏸️  [{strat_key}] Entry Blocked: MARGIN REJECT BACKOFF "
+                        f"({rem_backoff/60.0:.1f}m remaining) | last: {strat.last_margin_reject_msg or 'broker rejection'}"
+                    )
+                    return
+                vote_scale *= 0.60
                 dash_logger.info(
-                    f"⏸️  [{strat_key}] Entry Blocked: MARGIN REJECT BACKOFF "
-                    f"({rem_backoff/60.0:.1f}m remaining) | last: {strat.last_margin_reject_msg or 'broker rejection'}"
-                )
-                return
+                    f"🗳️ [{strat_key}] Margin-reject backoff active "
+                    f"({rem_backoff/60.0:.1f}m left); vote-only, sizing x0.60.")
 
         # 2. Daily Loss Limit Check
         current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
@@ -5490,8 +5500,13 @@ class V14MultiSlotPortfolioEngine:
         cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
         clustered_slots = [s for s in self.slots.values() if s.occupied and abs(s.sl_price - sl_price) <= cluster_band]
         if len(clustered_slots) >= MAX_STOPS_PER_CLUSTER:
-            dash_logger.info(f"🛑 [STOP CLUSTER REJECT] {len(clustered_slots)} slots already have stops clustered within +/-${cluster_band:.2f} of ${sl_price:.2f}. Blocking [{strat_key}] to prevent domino stops.")
-            return
+            if not DIRECTIONAL_VOTE_ONLY:
+                dash_logger.info(f"🛑 [STOP CLUSTER REJECT] {len(clustered_slots)} slots already have stops clustered within +/-${cluster_band:.2f} of ${sl_price:.2f}. Blocking [{strat_key}] to prevent domino stops.")
+                return
+            vote_scale *= 0.60
+            dash_logger.info(
+                f"🗳️ [{strat_key}] Stop cluster ({len(clustered_slots)} near "
+                f"${sl_price:.2f}); vote-only, sizing x0.60.")
 
         # Sizing determination:
         # If strategy is reduced: probe 1x only (never scale in)
@@ -5617,6 +5632,7 @@ class V14MultiSlotPortfolioEngine:
                             self.current_portfolio_notional(current_price))
             target_notional = min(self.consensus_notional_budget(consensus_leverage),
                                   available)
+        vote_scale = max(0.25, vote_scale)  # never shrink below 25%
         if vote_scale < 1.0:
             target_notional = round(target_notional * vote_scale, 2)
             dash_logger.info(

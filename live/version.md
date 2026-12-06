@@ -1,3 +1,14 @@
+## v14.9.95 - 2026-12-06
+
+- Only the directional vote blocks direction. Converted remaining soft
+  blockers to size scales under vote-only: losing-streak pause, margin-reject
+  backoff, stop-cluster, signal-exhaustion (already), F&G/liq/depth/TP-room/
+  entry-gate. vote_scale floored at 0.25 so size never hits zero.
+- Remaining hard blocks are genuine capital/structural safety only: disabled
+  strategy, long/short conflict, daily loss limit, per-strategy cooldown,
+  free-margin floor, min qty/notional, portfolio notional cap.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.94 - 2026-12-06
 
 - The directional vote is the ONLY hard rule for direction. Filters
