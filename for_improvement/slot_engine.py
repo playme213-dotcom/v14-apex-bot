@@ -5768,6 +5768,8 @@ class V14MultiSlotPortfolioEngine:
             total = bid_usd + ask_usd
             self.depth_btc_bid_ladder = [(int(b[0]), float(b[1])) for b in bids[:DEPTH_LADDER_ROWS]]
             self.depth_btc_ask_ladder = [(int(a[0]), float(a[1])) for a in asks[:DEPTH_LADDER_ROWS]]
+            self.depth_btc_bid_ladder = [(int(b[0]), float(b[1])) for b in bids[:DEPTH_LADDER_ROWS]]
+            self.depth_btc_ask_ladder = [(int(a[0]), float(a[1])) for a in asks[:DEPTH_LADDER_ROWS]]
             imbalance = (bid_usd - ask_usd) / total if total > 0 else 0.0
             self.depth_btc_bid_usd = bid_usd
             self.depth_btc_ask_usd = ask_usd
