@@ -1,3 +1,12 @@
+## v14.9.85 - 2026-12-06
+
+- Fix intermittent "engine link lost": the dashboard_snapshot IPC handler
+  awaited a live Gate.io call (refresh_conditional_order_count) before
+  replying, so a slow exchange response stalled the board past its socket
+  timeout. The snapshot path now serves the cached count only.
+- Board client retries once on a transient blip and uses a 4s timeout.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.84 - 2026-12-06
 
 - Long-priority boost: every filter/gate reading against shorts (liquidation

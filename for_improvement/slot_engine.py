@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.84"
+ENGINE_VERSION = "v14.9.85"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -5493,10 +5493,11 @@ class V14MultiSlotPortfolioEngine:
         force = bool(action_data.get("force", False))
 
         if action in ("dashboard_snapshot", "snapshot", "status_snapshot"):
-            try:
-                await self.refresh_conditional_order_count()
-            except Exception:
-                pass
+            # Never call the exchange on the dashboard path. A slow Gate.io
+            # response here would stall the reply past the board's socket
+            # timeout and surface as an intermittent "engine link lost".
+            # The main loop already refreshes the conditional-order count on
+            # its own cadence, so the cached value is safe to serve.
             return {"status": "ok", "snapshot": self.dashboard_snapshot()}
 
         if action == "set_mode":

@@ -4,14 +4,14 @@ from __future__ import annotations
 import json
 import os
 import socket
+import time
 from typing import Any
 
 DEFAULT_SOCKET = "/tmp/v14_engine.sock"
 
 
-def request(action: str, sock_path: str = DEFAULT_SOCKET, timeout: float = 3.0,
-            **payload: Any) -> dict:
-    """Send one JSON line to the engine and read one JSON line back."""
+def _request_once(action: str, sock_path: str, timeout: float,
+                  payload: dict[str, Any]) -> dict:
     request_data = {"action": action, **payload}
     if not os.path.exists(sock_path):
         return {"status": "error", "message": f"engine socket not found: {sock_path}"}
@@ -33,6 +33,22 @@ def request(action: str, sock_path: str = DEFAULT_SOCKET, timeout: float = 3.0,
         return {"status": "error", "message": str(exc)}
     finally:
         client.close()
+
+
+def request(action: str, sock_path: str = DEFAULT_SOCKET, timeout: float = 4.0,
+            retries: int = 1, **payload: Any) -> dict:
+    """Send one JSON line to the engine and read one JSON line back.
+
+    A transient blip (engine briefly busy, socket not yet recreated) should
+    not surface as "engine link lost", so retry once before giving up.
+    """
+    response = _request_once(action, sock_path, timeout, payload)
+    for _ in range(max(0, retries)):
+        if response.get("status") == "ok":
+            break
+        time.sleep(0.15)
+        response = _request_once(action, sock_path, timeout, payload)
+    return response
 
 
 def snapshot(sock_path: str = DEFAULT_SOCKET) -> dict:
