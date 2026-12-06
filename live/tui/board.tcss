@@ -49,22 +49,23 @@ Header {
     height: 29;
     min-height: 29;
     max-height: 29;
+    layout: horizontal;
 }
 #book-depth {
     width: 34;
     min-width: 34;
     max-width: 34;
-    height: 1fr;
-    min-height: 0;
-    max-height: 1fr;
+    height: 29;
+    min-height: 29;
+    max-height: 29;
 }
 #book-depth-btc {
     width: 34;
     min-width: 34;
     max-width: 34;
-    height: 1fr;
-    min-height: 0;
-    max-height: 1fr;}
+    height: 29;
+    min-height: 29;
+    max-height: 29;}
 
 
 #strategies, #strategies-compact {
