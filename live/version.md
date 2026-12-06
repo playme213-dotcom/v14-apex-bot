@@ -1,3 +1,14 @@
+## v14.9.94 - 2026-12-06
+
+- The directional vote is the ONLY hard rule for direction. Filters
+  (F&G, liquidation, depth, TP-room, entry gate, signal-exhaustion) only
+  scale size under vote-only; they never block direction. Remaining blocks
+  are operational safety only: disabled strategy, losing-streak pause,
+  margin-reject backoff, daily loss limit, per-strategy cooldown,
+  stop-cluster, free margin, min qty/notional.
+- direction_gate() is the single execute toggle for long/short.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.93 - 2026-12-06
 
 - Vote tally is now a normalized 3-bucket share: SHORT / NEUTRAL / LONG(+probe)

@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.93"
+ENGINE_VERSION = "v14.9.94"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -5434,8 +5434,13 @@ class V14MultiSlotPortfolioEngine:
             return
 
         if strat.proximity_pct > 90.0:
-            dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
-            return
+            if not DIRECTIONAL_VOTE_ONLY:
+                dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
+                return
+            vote_scale *= 0.70
+            dash_logger.info(
+                f"🗳️ [{strat_key}] Signal exhausted (+{strat.proximity_pct:.0f}%); "
+                f"vote-only, sizing x0.70.")
         if now - strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS:
             remaining = STRATEGY_REENTRY_COOLDOWN_SECS - (now - strat.last_exit_time)
             dash_logger.info(
