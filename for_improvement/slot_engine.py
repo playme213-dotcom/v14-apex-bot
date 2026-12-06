@@ -4901,10 +4901,9 @@ class V14MultiSlotPortfolioEngine:
         # strong, so a heavily one-sided book counts for more.
         long_weight = 0.0
         short_weight = 0.0
+        neutral_weight = 0.0
         weights = {}
         for name, side, strength in (_unpack(v) for v in votes):
-            if side not in ("long", "short"):
-                continue
             w = float(DIRECTIONAL_WEIGHTS.get(name, 1.0))
             if name == "LIQ" and side == "long":
                 w *= DIRECTIONAL_LIQ_DANGER_MULT
@@ -4915,8 +4914,10 @@ class V14MultiSlotPortfolioEngine:
             weights[name] = round(w, 2)
             if side == "long":
                 long_weight += w
-            else:
+            elif side == "short":
                 short_weight += w
+            else:
+                neutral_weight += w
         # Continuous tie-breaker: signed imbalance strength per side so two
         # otherwise-equal tallies still resolve by how strong the books are.
         long_strength = 0.0
@@ -4942,12 +4943,24 @@ class V14MultiSlotPortfolioEngine:
             state = "short"     # short weight > long weight -> short allowed
         else:
             state = "neutral"
+        _tot = long_weight + short_weight + neutral_weight
+        if _tot > 0:
+            _lsh = round(long_weight / _tot * 100.0, 1)
+            _ssh = round(short_weight / _tot * 100.0, 1)
+            _nsh = round(neutral_weight / _tot * 100.0, 1)
+        else:
+            _lsh = _ssh = _nsh = 0.0
         return {
             "state": state,
+            "raw_state": state,
             "long_votes": long_votes,
             "short_votes": short_votes,
             "long_weight": round(long_weight, 2),
             "short_weight": round(short_weight, 2),
+            "neutral_weight": round(neutral_weight, 2),
+            "long_share": _lsh,
+            "short_share": _ssh,
+            "neutral_share": _nsh,
             "net": net,
             "votes": {v[0]: v[1] for v in votes},
             "weights": weights,
