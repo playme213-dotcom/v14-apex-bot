@@ -663,7 +663,8 @@ class Board(App):
                             yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
                         with Horizontal(id="strategies-row"):
                             yield Panel("◉ STRATEGY DESK", id="strategies")
-                    yield Panel("◫ BOOK DEPTH", id="book-depth")
+                    with Panel("◫ BOOK DEPTH", id="book-depth"):
+                        yield Static("", id="book-depth-text")
                 with Panel("◷ EVENT STREAM", id="events"):
                     pass
             with Vertical(id="compact-view"):
