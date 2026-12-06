@@ -622,14 +622,15 @@ def _enable_tmux_autosize() -> None:
         return
     pane = os.getenv("TMUX_PANE", "")
     target = pane or ""
-    for args in (["set-option", "-w", "-t", target, "window-size", "latest"],
-                 ["resize-window", "-t", target, "-A"]):
-        try:
-            subprocess.run([tmux, *args], check=False,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=2)
-        except Exception:
-            pass
+    # Only set the sizing policy; never call resize-window here. A scripted
+    # resize would flip the window back to 'manual' and re-pin the size.
+    try:
+        subprocess.run([tmux, "set-option", "-w", "-t", target,
+                        "window-size", "latest"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=2)
+    except Exception:
+        pass
 
 
 class Board(App):
