@@ -5765,6 +5765,10 @@ class V14MultiSlotPortfolioEngine:
                     for row in payload.get("asks", [])]
             bid_usd = sum(b * s for b, s in bids)
             ask_usd = sum(a * s for a, s in asks)
+            self.depth_btc_bid_ladder = [(int(b[0]), float(b[1]))
+                                         for b in bids[:DEPTH_LADDER_ROWS]]
+            self.depth_btc_ask_ladder = [(int(a[0]), float(a[1]))
+                                         for a in asks[:DEPTH_LADDER_ROWS]]
             total = bid_usd + ask_usd
             self.depth_btc_bid_ladder = [(int(b[0]), float(b[1])) for b in bids[:DEPTH_LADDER_ROWS]]
             self.depth_btc_ask_ladder = [(int(a[0]), float(a[1])) for a in asks[:DEPTH_LADDER_ROWS]]
