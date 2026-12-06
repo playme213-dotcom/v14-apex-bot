@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.83"
+ENGINE_VERSION = "v14.9.84"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -441,6 +441,13 @@ CONVICTION_RANK = {"RISKY": 0, "BALANCED": 1, "NORMAL": 2, "HIGH": 3}
 CONVICTION_RISKY_MAX = float(os.getenv("CONVICTION_RISKY_MAX", "60.0"))
 CONVICTION_BALANCED_MAX = float(os.getenv("CONVICTION_BALANCED_MAX", "63.0"))
 CONVICTION_NORMAL_MAX = float(os.getenv("CONVICTION_NORMAL_MAX", "67.0"))
+# Long-priority boost: when each filter/gate is reading "against shorts", that
+# reading is evidence for a long. Each aligned filter adds points to the long
+# conviction score, and the summed boost also scales long size up (capped).
+LONG_PRIORITY_BOOST_ENABLED = os.getenv("LONG_PRIORITY_BOOST_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+LONG_PRIORITY_POINTS = float(os.getenv("LONG_PRIORITY_POINTS", "6.0"))      # score pts per aligned filter
+LONG_PRIORITY_MAX_POINTS = float(os.getenv("LONG_PRIORITY_MAX_POINTS", "30.0"))
+LONG_PRIORITY_SIZE_BOOST_MAX = float(os.getenv("LONG_PRIORITY_SIZE_BOOST_MAX", "0.25"))  # +25% size cap
 # Validated full-year candidate: the four short engines below, plus the
 # fixed-1x bull overlay. Every unused replacement strategy was tested and none
 # beat this pool; see sim/profile_sweep/catalog.md.
@@ -4625,6 +4632,14 @@ class V14MultiSlotPortfolioEngine:
         long_leverage = 2.0 if long_lev >= 1.5 else 1.0
         long_notional = max(self.account_equity
                             * max(LONG_BULL_BUDGET_PCT, 0.0) * long_lev, 0.0)
+        # Long-priority size boost: scale up when filters read against shorts.
+        lp = self.long_priority_boost()
+        if lp.get("size_mult", 1.0) > 1.0:
+            boosted = round(long_notional * float(lp["size_mult"]), 2)
+            dash_logger.info(
+                f"⬆️ [LONG PRIORITY BOOST] filters aligned {lp.get('aligned')}; "
+                f"notional ${long_notional:,.2f} -> ${boosted:,.2f}.")
+            long_notional = boosted
         planned_tp1 = self._long_bull_tp1_price(price)
         tp_room = self.depth_tp_room("long", price, planned_tp1,
                                      notional=long_notional)
@@ -4751,6 +4766,63 @@ class V14MultiSlotPortfolioEngine:
         self.save_statistics()
         return True
 
+    def long_priority_boost(self) -> Dict[str, Any]:
+        """Aggregate how many filters/gates currently read *against shorts*.
+
+        Each aligned reading is evidence for a long, so it adds conviction
+        points and a small size multiplier. The list is returned for the
+        dashboard so the operator can see exactly which filters are boosting.
+        """
+        if not LONG_PRIORITY_BOOST_ENABLED:
+            return {"points": 0.0, "filters": [], "size_mult": 1.0}
+        hits: list[str] = []
+        # 1) Liquidation: longs being flushed (long>short) favors shorts, so a
+        #    short-dominant flow (long<short) is the long-aligned reading.
+        if LIQ_ENABLED and getattr(self, "liq_total_24h", 0.0) > 0 \
+                and getattr(self, "liq_last_update", 0.0) > 0.0:
+            if self.liquidation_flow_side() == "long":
+                hits.append("LIQ")
+        # 2) SOL book bias: bids dominate -> long aligned.
+        if self.depth_bias_side == "long":
+            hits.append("DEPTH")
+        # 3) BTC lead: BTC book bids dominate -> long aligned.
+        if self.depth_btc_bias_side == "long":
+            hits.append("BTC")
+        # 4) Fear & Greed: fear is the long-side regime for this book; extreme
+        #    greed is the short-side regime, so greed reads against longs.
+        fng = self.fng_value
+        if fng is not None:
+            if int(fng) <= 40:
+                hits.append("FNG")
+            elif int(fng) >= 60:
+                hits.append("FNG-")  # against long
+        # 5) Bull regime / macro pass: supportive for longs.
+        if self.bull_regime:
+            hits.append("BULL")
+        if self.macro_pass:
+            hits.append("MACRO")
+        # 6) RSI: oversold (<=30) is long-side; overbought (>=70) is short-side.
+        rsi = float(getattr(self, "rsi_1h", 50.0))
+        if rsi <= 30.0:
+            hits.append("RSI")
+        elif rsi >= 70.0:
+            hits.append("RSI-")  # against long
+        # 7) Entry gate: when the short gate is blocked (price above VWAP),
+        #    that is an against-short reading.
+        gate = self.short_entry_gate_status(self.current_price or 0.0)
+        if not gate.get("ok", True):
+            hits.append("GATE")
+
+        aligned = [h for h in hits if not h.endswith("-")]
+        points = min(LONG_PRIORITY_MAX_POINTS, len(aligned) * LONG_PRIORITY_POINTS)
+        # Size boost scales with the fraction of aligned filters, capped.
+        size_mult = 1.0
+        if aligned:
+            frac = min(1.0, len(aligned) / 6.0)
+            size_mult = 1.0 + LONG_PRIORITY_SIZE_BOOST_MAX * frac
+        return {"points": points, "filters": hits,
+                "aligned": aligned, "size_mult": size_mult}
+
     def _long_conviction_score(self, price: float) -> float:
         """Conviction for the fixed-1x long. Mirrors the broker score inputs."""
         score = 35.0
@@ -4768,6 +4840,8 @@ class V14MultiSlotPortfolioEngine:
                 score += 4.0
         if 35.0 <= self.rsi_1h <= 65.0:
             score += 6.0
+        # Long-priority boost: every filter reading against shorts adds points.
+        score += float(self.long_priority_boost().get("points", 0.0))
         return max(0.0, min(100.0, score))
 
     def _long_bull_tp_price(self, price: float, sl_dist: float) -> float:
@@ -6055,6 +6129,8 @@ class V14MultiSlotPortfolioEngine:
             "rsi_extreme_seen": bool(getattr(self, "_rsi_extreme_seen", False)),
             "market_state": int(getattr(self, "market_state", 0)),
             "macro_pass": bool(getattr(self, "macro_pass", False)),
+            "long_priority": safe(lambda: self.long_priority_boost(),
+                                  {"points": 0.0, "filters": [], "aligned": [], "size_mult": 1.0}),
             "macro_reasons": macro_reasons, "safeguard_reasons": safeguard,
             "invalidation_reasons": invalidation,
             "entry_gate_ok": bool(entry_gate.get("ok", False)),

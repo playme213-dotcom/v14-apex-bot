@@ -1383,6 +1383,7 @@ class Board(App):
             f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]  "
             f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
+            self._long_priority_line(data),
             f"[#738794]GATE[/] [#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
             f"[#738794]F&G[/] {self._fear_greed_line(data)}",
         ]
@@ -1475,6 +1476,18 @@ class Board(App):
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
 
+    def _long_priority_line(self, data: dict[str, Any]) -> str:
+        """Show which filters currently boost long conviction/size."""
+        lp = data.get("long_priority") or {}
+        aligned = [str(x) for x in (lp.get("aligned") or [])]
+        pts = float(lp.get("points") or 0.0)
+        mult = float(lp.get("size_mult") or 1.0)
+        if not aligned:
+            return "[#738794]LONG BOOST[/] —"
+        return (f"[#738794]LONG BOOST[/] [#54d18c]+{pts:.0f} pts[/] "
+                f"[#738794]x{mult:.2f} size[/] "
+                f"[#8fd7ff]{', '.join(aligned)}[/]")
+
     def _render_gate_strip(self, data: dict[str, Any]) -> None:
         """Update the dot strip under the title with each gate's live state."""
         try:
@@ -1563,6 +1576,15 @@ class Board(App):
             items.append(("BTC", R, "ask"))
         else:
             items.append(("BTC", W, ""))
+
+        # LONG PRIORITY boost: how many filters read against shorts
+        lp = data.get("long_priority") or {}
+        aligned = lp.get("aligned") or []
+        pts = float(lp.get("points") or 0.0)
+        if pts > 0:
+            items.append(("LONG↑", G, f"+{pts:.0f}"))
+        else:
+            items.append(("LONG↑", W, ""))
 
         strip.set_indicators(items)
 

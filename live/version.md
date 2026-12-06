@@ -1,3 +1,11 @@
+## v14.9.84 - 2026-12-06
+
+- Long-priority boost: every filter/gate reading against shorts (liquidation
+  favors longs, SOL/BTC bid bias, fear regime, bull/macro pass, oversold RSI,
+  short entry-gate block) now adds conviction points to longs and scales long
+  size up (capped +25%). Shown as a LONG↑ dot and a LONG BOOST line.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.83 - 2026-12-06
 
 - Liquidation priority refinement: long > short liquidations -> shorts are
