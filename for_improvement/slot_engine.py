@@ -894,6 +894,8 @@ class V14MultiSlotPortfolioEngine:
         self.depth_btc_bid_usd = 0.0
         self.depth_btc_ask_usd = 0.0
         self.depth_btc_imbalance = 0.0
+        self.depth_btc_bid_ladder = []
+        self.depth_btc_ask_ladder = []
         self.depth_btc_bias_side = ""
         self.depth_btc_imbalance_pct = 0.0
         self.depth_btc_last_update = 0.0
@@ -5764,6 +5766,8 @@ class V14MultiSlotPortfolioEngine:
             bid_usd = sum(b * s for b, s in bids)
             ask_usd = sum(a * s for a, s in asks)
             total = bid_usd + ask_usd
+            self.depth_btc_bid_ladder = [(int(b[0]), float(b[1])) for b in bids[:DEPTH_LADDER_ROWS]]
+            self.depth_btc_ask_ladder = [(int(a[0]), float(a[1])) for a in asks[:DEPTH_LADDER_ROWS]]
             imbalance = (bid_usd - ask_usd) / total if total > 0 else 0.0
             self.depth_btc_bid_usd = bid_usd
             self.depth_btc_ask_usd = ask_usd
@@ -6061,6 +6065,8 @@ class V14MultiSlotPortfolioEngine:
                 "btc_bias_side": str(getattr(self, "depth_btc_bias_side", "")),
                 "btc_imbalance_pct": number(getattr(self, "depth_btc_imbalance_pct", 0.0)),
                 "btc_last_update": number(getattr(self, "depth_btc_last_update", 0.0)),
+                "btc_bid_ladder": [list(row) for row in getattr(self, "depth_btc_bid_ladder", [])],
+                "btc_ask_ladder": [list(row) for row in getattr(self, "depth_btc_ask_ladder", [])],
                 "tp_room": {
                     "enabled": bool(DEPTH_TP_ROOM_ENABLED),
                     "min_clear_pct": DEPTH_TP_MIN_CLEAR_PCT,
