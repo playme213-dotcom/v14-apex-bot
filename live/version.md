@@ -1,3 +1,12 @@
+## v14.9.87 - 2026-12-06
+
+- Directional regime now uses weighted votes instead of a plain count.
+  Liquidation carries the most weight (2.5, x1.5 when it reads long-flush
+  danger for shorts), depth/BTC 1.5, trend/momentum filters 1.0. Liquidity
+  can now override several weaker opposing votes.
+- Dashboard DIRECTIONAL line shows the weighted net and L/S weight totals.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.86 - 2026-12-06
 
 - Single 3-way directional regime aggregated from every filter/gate:

@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.86"
+ENGINE_VERSION = "v14.9.87"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -454,7 +454,22 @@ LONG_PRIORITY_SIZE_BOOST_MAX = float(os.getenv("LONG_PRIORITY_SIZE_BOOST_MAX", "
 #   "neutral" -> both sides allowed at normal size
 #   "long"    -> PRIORITY LONG, shorts allowed only as a 1x probe
 DIRECTIONAL_REGIME_ENABLED = os.getenv("DIRECTIONAL_REGIME_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-DIRECTIONAL_VOTE_MARGIN = int(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2"))  # net votes to leave neutral
+DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # weighted net to leave neutral
+# Weighted votes: liquidity senses danger for shorts, so it carries more
+# weight than the trend/momentum filters. Weights are per-filter.
+DIRECTIONAL_WEIGHTS = {
+    "LIQ": float(os.getenv("DIRECTIONAL_W_LIQ", "2.5")),
+    "DEPTH": float(os.getenv("DIRECTIONAL_W_DEPTH", "1.5")),
+    "BTC": float(os.getenv("DIRECTIONAL_W_BTC", "1.5")),
+    "FNG": float(os.getenv("DIRECTIONAL_W_FNG", "1.0")),
+    "BULL": float(os.getenv("DIRECTIONAL_W_BULL", "1.0")),
+    "MACRO": float(os.getenv("DIRECTIONAL_W_MACRO", "1.0")),
+    "RSI": float(os.getenv("DIRECTIONAL_W_RSI", "1.0")),
+    "GATE": float(os.getenv("DIRECTIONAL_W_GATE", "1.0")),
+}
+# Liquidity warning asymmetry: when liquidation reads long-flush (danger for
+# shorts), it votes harder than when it merely favors shorts.
+DIRECTIONAL_LIQ_DANGER_MULT = float(os.getenv("DIRECTIONAL_LIQ_DANGER_MULT", "1.5"))
 # Validated full-year candidate: the four short engines below, plus the
 # fixed-1x bull overlay. Every unused replacement strategy was tested and none
 # beat this pool; see sim/profile_sweep/catalog.md.
@@ -4828,7 +4843,23 @@ class V14MultiSlotPortfolioEngine:
 
         long_votes = [name for name, side in votes if side == "long"]
         short_votes = [name for name, side in votes if side == "short"]
-        net = len(long_votes) - len(short_votes)
+        # Weighted tally. Liquidity is weighted highest; when it reads
+        # long-flush (danger for shorts) it is amplified further.
+        long_weight = 0.0
+        short_weight = 0.0
+        weights = {}
+        for name, side in votes:
+            if side not in ("long", "short"):
+                continue
+            w = float(DIRECTIONAL_WEIGHTS.get(name, 1.0))
+            if name == "LIQ" and side == "long":
+                w *= DIRECTIONAL_LIQ_DANGER_MULT
+            weights[name] = round(w, 2)
+            if side == "long":
+                long_weight += w
+            else:
+                short_weight += w
+        net = round(long_weight - short_weight, 2)
         if not DIRECTIONAL_REGIME_ENABLED:
             state = "neutral"
         elif net >= DIRECTIONAL_VOTE_MARGIN:
@@ -4841,8 +4872,11 @@ class V14MultiSlotPortfolioEngine:
             "state": state,
             "long_votes": long_votes,
             "short_votes": short_votes,
+            "long_weight": round(long_weight, 2),
+            "short_weight": round(short_weight, 2),
             "net": net,
             "votes": {name: side for name, side in votes},
+            "weights": weights,
         }
 
     def long_priority_boost(self) -> Dict[str, Any]:

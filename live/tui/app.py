@@ -1483,7 +1483,9 @@ class Board(App):
         state = str(regime.get("state") or "neutral")
         lv = [str(x) for x in (regime.get("long_votes") or [])]
         sv = [str(x) for x in (regime.get("short_votes") or [])]
-        net = int(regime.get("net") or 0)
+        net = float(regime.get("net") or 0)
+        lw = float(regime.get("long_weight") or 0)
+        sw = float(regime.get("short_weight") or 0)
         if state == "short":
             label, color = "SHORT ALLOWED", "#54d18c"
         elif state == "long":
@@ -1491,7 +1493,7 @@ class Board(App):
         else:
             label, color = "NEUTRAL", "#738794"
         return (f"[#738794]REGIME[/] [{color}]{label}[/] "
-                f"[#738794]net {net:+d}[/] "
+                f"[#738794]net {net:+.2f} (L{lw:.1f}/S{sw:.1f})[/] "
                 f"[#54d18c]L:{','.join(lv) or '-'}[/] "
                 f"[#ef6b6b]S:{','.join(sv) or '-'}[/]")
 
