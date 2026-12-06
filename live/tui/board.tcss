@@ -150,10 +150,10 @@ Header {
     min-width: 10;
     overflow: hidden;
 }
-.waiting { color: #e2b34b; }
-.good { color: #54d18c; }
+.waiting { color: #e6edf3; }
+.good { color: #5aa9ff; }
 .bad { color: #ef6b6b; }
-.warn { color: #e2b34b; }
+.warn { color: #e6edf3; }
 .muted { color: #738794; }
 .accent { color: #61c7ff; }
 .magenta { color: #d68cff; }
@@ -182,7 +182,7 @@ Header {
     min-width: 7;
     max-width: 7;
     content-align: right middle;
-    color: #e2b34b;
+    color: #e6edf3;
     background: #101821;
     text-style: bold;
 }

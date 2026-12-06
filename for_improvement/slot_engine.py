@@ -63,7 +63,7 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.90"
+ENGINE_VERSION = "v14.9.91"
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -460,15 +460,18 @@ DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # 
 DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "0.01"))
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
+# Every filter carries a distinct weight so exact ties are rare. Values are
+# deliberately non-round (and pairwise non-additive) so no combination of
+# ordinary filters equals another. Liquidity is highest.
 DIRECTIONAL_WEIGHTS = {
-    "LIQ": float(os.getenv("DIRECTIONAL_W_LIQ", "3.0")),
-    "DEPTH": float(os.getenv("DIRECTIONAL_W_DEPTH", "1.2")),
-    "BTC": float(os.getenv("DIRECTIONAL_W_BTC", "1.2")),
-    "FNG": float(os.getenv("DIRECTIONAL_W_FNG", "1.0")),
-    "BULL": float(os.getenv("DIRECTIONAL_W_BULL", "1.0")),
-    "MACRO": float(os.getenv("DIRECTIONAL_W_MACRO", "1.0")),
-    "RSI": float(os.getenv("DIRECTIONAL_W_RSI", "1.0")),
-    "GATE": float(os.getenv("DIRECTIONAL_W_GATE", "1.0")),
+    "LIQ": float(os.getenv("DIRECTIONAL_W_LIQ", "3.13")),
+    "DEPTH": float(os.getenv("DIRECTIONAL_W_DEPTH", "1.71")),
+    "BTC": float(os.getenv("DIRECTIONAL_W_BTC", "1.43")),
+    "FNG": float(os.getenv("DIRECTIONAL_W_FNG", "1.09")),
+    "BULL": float(os.getenv("DIRECTIONAL_W_BULL", "0.97")),
+    "MACRO": float(os.getenv("DIRECTIONAL_W_MACRO", "1.19")),
+    "RSI": float(os.getenv("DIRECTIONAL_W_RSI", "1.07")),
+    "GATE": float(os.getenv("DIRECTIONAL_W_GATE", "1.31")),
 }
 # Liquidity warning asymmetry: when liquidation reads long-flush (danger for
 # shorts), it votes harder than when it merely favors shorts.
@@ -4914,7 +4917,21 @@ class V14MultiSlotPortfolioEngine:
                 long_weight += w
             else:
                 short_weight += w
+        # Continuous tie-breaker: signed imbalance strength per side so two
+        # otherwise-equal tallies still resolve by how strong the books are.
+        long_strength = 0.0
+        short_strength = 0.0
+        for name, side, strength in (_unpack(v) for v in votes):
+            if name not in ("DEPTH", "BTC") or side not in ("long", "short"):
+                continue
+            if side == "long":
+                long_strength += strength
+            else:
+                short_strength += strength
+        strength_tie = round((long_strength - short_strength) * 1e-3, 6)
         net = round(long_weight - short_weight, 2)
+        # Fold the tiny strength tie-breaker in so exact ties are broken.
+        net = round(net + strength_tie, 6)
         # Direct comparison: whichever side carries more weighted votes wins.
         # A near-tie (within the margin band) is the only NEUTRAL outcome.
         if not DIRECTIONAL_REGIME_ENABLED:

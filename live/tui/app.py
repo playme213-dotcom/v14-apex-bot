@@ -99,9 +99,17 @@ def _cell(value: Any, width: int, align: str) -> str:
 CHART_BLOCKS = "▁▂▃▄▅▆▇█"
 # Normal candles render bright; long (tall) candles darken, short candles lighten.
 # Index 0 = lightest (short candle), index 3-4 = brightest (normal), index 7 = darkest (long candle).
-# Only two chart colors: bright green for up, bright red for down.
-CHART_GREEN = "#3ddc97"
-CHART_RED = "#ff6b6b"
+# Chart uses the same 3-color palette: blue for up, red for down.
+CHART_GREEN = "#5aa9ff"   # up candles = blue
+CHART_RED = "#ff5c5c"     # down candles = red
+
+# Strict 3-color status palette for gates/filters/regime: blue / white / red.
+#   BLUE  = healthy / allowed / open
+#   WHITE = neutral / standby / warming up
+#   RED   = blocked / adverse / caution
+STATUS_BLUE = "#5aa9ff"
+STATUS_WHITE = "#e6edf3"
+STATUS_RED = "#ef6b6b"
 
 
 def _chart_markup(rows: list[list[Any]]) -> str:
@@ -176,7 +184,7 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12)
         size = float(size)
         filled = (max(1, int(round(size / largest * bar_width)))
                   if largest > 0 else 0)
-        color = "#ef6b6b" if side == "ask" else "#54d18c"
+        color = "#ef6b6b" if side == "ask" else "#5aa9ff"
         bar = "█" * filled + "·" * max(0, bar_width - filled)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
         lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/] {label}")
@@ -507,14 +515,14 @@ class ClearStatsScreen(ModalScreen[bool]):
         width: 58; height: auto; max-height: 12;
         padding: 1 2; border: thick #a88235; background: #0e151c;
     }
-    #clear-title { color: #e2b34b; text-style: bold; }
+    #clear-title { color: #e6edf3; text-style: bold; }
     #clear-copy { color: #d6e2ea; height: auto; }
     #clear-buttons { height: 3; margin-top: 1; }
     #clear-buttons Static {
         width: 14; height: 3; margin-right: 1; padding: 0 1;
         content-align: center middle; text-style: bold;
     }
-    #confirm-clear { color: #0b0f14; background: #e2b34b; }
+    #confirm-clear { color: #0b0f14; background: #e6edf3; }
     #cancel-clear { color: #d6e2ea; background: #1d3a4d; }
     """
 
@@ -1034,9 +1042,9 @@ class Board(App):
         vwap = float(data.get("vwap") or 0.0)
         vwap_diff = ((price / vwap - 1.0) * 100.0) if vwap > 0 else 0.0
         price_col = "#8fd7ff"
-        vwap_col = "#54d18c" if vwap_diff >= 0 else "#ef6b6b"
+        vwap_col = "#5aa9ff" if vwap_diff >= 0 else "#ef6b6b"
         rsi = float(data.get("rsi_1h") or 0)
-        rsi_col = "#ef6b6b" if rsi <= 20 or rsi > 70 else "#e2b34b" if rsi <= 30 else "#54d18c"
+        rsi_col = "#ef6b6b" if rsi <= 20 or rsi > 70 else "#e6edf3" if rsi <= 30 else "#5aa9ff"
         if self.compact:
             chart = data.get("chart") or []
             valid = [row for row in chart if len(row) >= 4]
@@ -1081,13 +1089,13 @@ class Board(App):
             color = "#ef6b6b"   # extreme greed = red (caution)
             emoji = "🔴"
         elif value >= 55:
-            color = "#e2b34b"   # greed = yellow
+            color = "#e6edf3"   # greed = yellow
             emoji = "🟡"
         elif value >= 25:
-            color = "#54d18c"   # fear = green (buying opportunity)
+            color = "#5aa9ff"   # fear = green (buying opportunity)
             emoji = "🟢"
         else:
-            color = "#ff6b6b"   # extreme fear = red
+            color = STATUS_RED   # extreme fear = red
             emoji = "🔴"
         return f"[{color}]{emoji} {value} {classification}[/]"
 
@@ -1108,13 +1116,13 @@ class Board(App):
         short_share = 100.0 - long_share
         favored = str(liq.get("favored_side") or "")
         if favored == "short":
-            state, color = "SHORTS ALLOW", "#54d18c"
+            state, color = "SHORTS ALLOW", STATUS_BLUE
         elif favored == "long":
-            state, color = "LONG PRIORITY / SHORT PROBE", "#e2b34b"
+            state, color = "LONG PRIORITY / SHORT PROBE", STATUS_WHITE
         else:
-            state, color = "BALANCED", "#738794"
+            state, color = "BALANCED", STATUS_WHITE
         return (f"[#ef6b6b]L {long_share:.0f}%[/] "
-                f"[#54d18c]S {short_share:.0f}%[/] "
+                f"[#5aa9ff]S {short_share:.0f}%[/] "
                 f"[{color}]{state}[/]")
 
     def _depth_line(self, data: dict[str, Any]) -> str:
@@ -1134,8 +1142,8 @@ class Board(App):
         elif thin:
             state, color = f"THIN {thin.upper()}", "#ef6b6b"
         else:
-            state, color = "DEPTH OK", "#54d18c"
-        col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+            state, color = "DEPTH OK", "#5aa9ff"
+        col = "#5aa9ff" if imbalance >= 0 else "#ef6b6b"
         profile = depth.get("book_profile") or {}
         bias = str(profile.get("bias_side") or "")
         strength = float(profile.get("bias_strength") or 0.0) * 100.0
@@ -1149,7 +1157,7 @@ class Board(App):
         wall_txt = f"wall {ws} {wd:.0f}%" if ws else ""
         bo_txt = f"BO {bo_side.upper()}!" if bo else ""
         extras = " ".join(x for x in [bias_txt, wall_txt, mom_txt, bo_txt] if x)
-        return (f"[#54d18c]B ${bid/1e6:.1f}M[/] "
+        return (f"[#5aa9ff]B ${bid/1e6:.1f}M[/] "
                 f"[#ef6b6b]A ${ask/1e6:.1f}M[/] "
                 f"[{col}]{imbalance:+.0f}%[/] "
                 f"[{color}]{state}[/] "
@@ -1180,7 +1188,7 @@ class Board(App):
         momentum = float(profile.get("book_momentum") or 0.0) * 100.0
         breakout = str(profile.get("breakout_side") or "")
         breakout_active = bool(profile.get("breakout"))
-        col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+        col = "#5aa9ff" if imbalance >= 0 else "#ef6b6b"
         bias_text = f"[{col}]{bias.upper()} {strength:.0f}%[/]" if bias else ""
         bt_text = f"{breakout.upper()}!" if breakout_active else ""
         return (f"[{col}]{imbalance:+.0f}%[/] "
@@ -1212,7 +1220,7 @@ class Board(App):
         max_notional = float(totals.get("max_notional") or 0.0)
         util = float(totals.get("notional_util_pct") or 0.0)
         def col(value: float) -> str:
-            return "#54d18c" if value >= 0 else "#ef6b6b"
+            return "#5aa9ff" if value >= 0 else "#ef6b6b"
         if self.compact:
             lines = [
                 f"[bold #8fd7ff]{_money(equity)}[/] "
@@ -1246,8 +1254,8 @@ class Board(App):
         )
         macro_ok = bool(data.get("macro_pass"))
         gate_ok = bool(data.get("entry_gate_ok"))
-        macro = "#54d18c" if macro_ok else "#e2b34b"
-        gate = "#54d18c" if gate_ok else "#ef6b6b"
+        macro = "#5aa9ff" if macro_ok else "#e6edf3"
+        gate = "#5aa9ff" if gate_ok else "#ef6b6b"
         waiting = list(data.get("waiting") or [])
         wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
         long_data = data.get("long") or {}
@@ -1293,16 +1301,16 @@ class Board(App):
         upnl = float(broker.get("upnl") if broker.get("upnl") is not None
                      else totals.get("upnl") or 0.0)
         slots = ", ".join(f"{slot:02d}" for slot in (broker.get("slots") or []) if slot)
-        color = "#54d18c" if upnl >= 0 else "#ef6b6b"
-        mode_color = "#e2b34b" if mode == "DRY" else "#ef6b6b"
+        color = "#5aa9ff" if upnl >= 0 else "#ef6b6b"
+        mode_color = "#e6edf3" if mode == "DRY" else "#ef6b6b"
         cond_orders = int(broker.get("conditional_orders") or 0)
         tracked = int(broker.get("tracked_stops") or 0)
         # Risk colour: green if at/below the tracked stops (healthy), yellow if
         # slightly over, red if heavily stacked (the 100-order incident).
         if cond_orders <= max(tracked, 1) + 1:
-            cond_color = "#54d18c"
+            cond_color = "#5aa9ff"
         elif cond_orders <= 10:
-            cond_color = "#e2b34b"
+            cond_color = "#e6edf3"
         else:
             cond_color = "#ef6b6b"
         cond_text = (f"[{cond_color}]{cond_orders}[/]"
@@ -1353,7 +1361,7 @@ class Board(App):
         closes = [float(row[3]) for row in rows]
         high, low, last = max(highs), min(lows), closes[-1]
         change = (last / closes[0] - 1.0) * 100.0 if closes[0] else 0.0
-        change_col = "#54d18c" if change >= 0 else "#ef6b6b"
+        change_col = "#5aa9ff" if change >= 0 else "#ef6b6b"
         return [
             _kv("CHART", f"{min(24, len(rows))} × 1H  H {_money(high)}  L {_money(low)}  "
                          f"last [bold #8fd7ff]{_money(last)}[/] [{change_col}]{_pct(change)}[/]"),
@@ -1373,8 +1381,8 @@ class Board(App):
             f"{label}{'✓' if funnel.get(key) else '·'}"
             for label, key in (("C", "candle"), ("S", "sweep"), ("V", "volume"), ("15m", "m15"))
         )
-        macro = "#54d18c" if data.get("macro_pass") else "#e2b34b"
-        gate = "#54d18c" if data.get("entry_gate_ok") else "#ef6b6b"
+        macro = STATUS_BLUE if data.get("macro_pass") else STATUS_RED
+        gate = STATUS_BLUE if data.get("entry_gate_ok") else STATUS_RED
         lines = [
             f"[#738794]LIQ[/] {self._liquidation_line(data)}",
             f"[#738794]DEPTH[/] {self._depth_line(data)}",
@@ -1461,9 +1469,9 @@ class Board(App):
                     if occupied:
                         state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
                         table.update_cell(row_key, "STATE", Text(
-                            _cell(state, state_width, "center"), style="bold #e2b34b"))
+                            _cell(state, state_width, "center"), style="bold #e6edf3"))
                         pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
-                        pnl_style = "#54d18c" if float(slot.get("pnl_pct") or 0.0) >= 0 else "#ef6b6b"
+                        pnl_style = "#5aa9ff" if float(slot.get("pnl_pct") or 0.0) >= 0 else "#ef6b6b"
                         table.update_cell(row_key, "PNL", Text(
                             _cell(pnl_text, pnl_width, "right"), style=pnl_style))
                 except Exception:
@@ -1488,14 +1496,14 @@ class Board(App):
         lw = float(regime.get("long_weight") or 0)
         sw = float(regime.get("short_weight") or 0)
         if state == "short":
-            label, color = "SHORT ALLOWED", "#54d18c"
+            label, color = "SHORT ALLOWED", STATUS_BLUE
         elif state == "long":
-            label, color = "PRIORITY LONG (short=1x probe, 4/4)", "#e2b34b"
+            label, color = "PRIORITY LONG (short=1x probe, 4/4)", STATUS_BLUE
         else:
-            label, color = "NEUTRAL — REST/BLOCK", "#738794"
+            label, color = "NEUTRAL — REST/BLOCK", STATUS_WHITE
         return (f"[#738794]REGIME[/] [{color}]{label}[/] "
                 f"[#738794]net {net:+.2f} (L{lw:.1f}/S{sw:.1f})[/] "
-                f"[#54d18c]L:{','.join(lv) or '-'}[/] "
+                f"[{STATUS_BLUE}]L:{','.join(lv) or '-'}[/] "
                 f"[#ef6b6b]S:{','.join(sv) or '-'}[/]")
 
     def _short_priority_line(self, data: dict[str, Any]) -> str:
@@ -1506,7 +1514,7 @@ class Board(App):
         mult = float(sp.get("size_mult") or 1.0)
         if not aligned:
             return "[#738794]SHORT BOOST[/] —"
-        return (f"[#738794]SHORT BOOST[/] [#54d18c]+{pts:.0f} pts[/] "
+        return (f"[#738794]SHORT BOOST[/] [{STATUS_BLUE}]+{pts:.0f} pts[/] "
                 f"[#738794]x{mult:.2f} size[/] "
                 f"[#8fd7ff]{', '.join(aligned)}[/]")
 
@@ -1518,7 +1526,7 @@ class Board(App):
         mult = float(lp.get("size_mult") or 1.0)
         if not aligned:
             return "[#738794]LONG BOOST[/] —"
-        return (f"[#738794]LONG BOOST[/] [#54d18c]+{pts:.0f} pts[/] "
+        return (f"[#738794]LONG BOOST[/] [{STATUS_BLUE}]+{pts:.0f} pts[/] "
                 f"[#738794]x{mult:.2f} size[/] "
                 f"[#8fd7ff]{', '.join(aligned)}[/]")
 
@@ -1529,7 +1537,7 @@ class Board(App):
         except Exception:
             return
 
-        G, R, W = "#54d18c", "#ef6b6b", "#e6edf3"
+        G, R, W = STATUS_BLUE, STATUS_RED, STATUS_WHITE
         items: list[tuple[str, str, str]] = []
 
         # MACRO regime
@@ -1562,7 +1570,7 @@ class Board(App):
         if state == "short":
             items.append(("REGIME", G, "SHORT"))
         elif state == "long":
-            items.append(("REGIME", "#e2b34b", "LONG/probe"))
+            items.append(("REGIME", G, "LONG/probe"))
         else:
             items.append(("REGIME", W, "REST"))
 
@@ -1748,7 +1756,7 @@ class Board(App):
                 table = self.query_one(widget_id, DataTable)
                 on_width = dict((name, width) for name, width, _ in columns)["ON"]
                 table.update_cell(key, "ON", Text(
-                    _cell("...", on_width, "center"), style="bold #e2b34b"))
+                    _cell("...", on_width, "center"), style="bold #e6edf3"))
             except Exception:
                 pass
         response = await asyncio.to_thread(
@@ -1788,13 +1796,13 @@ class Board(App):
         stamp = datetime.fromtimestamp(float(data.get("timestamp") or 0), timezone.utc)
         if self.compact:
             self._query_text("footerbar", Text.from_markup(
-                f"[#738794]{stamp:%H:%M} UTC[/] [#54d18c]●[/] "
+                f"[#738794]{stamp:%H:%M} UTC[/] [#5aa9ff]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'} "
                 f"[#738794]G grid  C cell  A ansi  L live  D dry  [/]"))
             return
         self._query_text("footerbar", Text.from_markup(
-            f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
+            f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#5aa9ff]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
             "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  [/]"))

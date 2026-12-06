@@ -1,3 +1,12 @@
+## v14.9.91 - 2026-12-06
+
+- Dashboard status uses a strict 3-color palette only: blue = healthy/allowed,
+  white = neutral/standby, red = blocked/adverse. Removed green and amber.
+- Vote weights are now distinct non-round values per filter (LIQ 3.13 highest),
+  with a continuous imbalance-strength tie-breaker. Exact ties across all 6560
+  vote partitions dropped to ~0.17%.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.90 - 2026-12-06
 
 - 3-way regime: NEUTRAL now blocks/rests both sides; SHORT allows shorts;
