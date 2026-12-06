@@ -633,6 +633,28 @@ def _enable_tmux_autosize() -> None:
         pass
 
 
+class GateStrip(Static):
+    """Row of colored dots summarizing every entry filter and gate.
+
+    Each dot is a compact status light: green = open/healthy, red = blocking
+    or caution, white = neutral/warming up. The label sits next to the dot so
+    the strip reads at a glance directly under the title bar.
+    """
+
+    def render(self) -> Text:
+        return Text("")
+
+    def set_indicators(self, items: list[tuple[str, str, str]]) -> None:
+        """items: (label, color, state_word). Color is a hex string."""
+        parts = []
+        for label, color, word in items:
+            parts.append(
+                f"[{color}]●[/] [#c9d6e2]{label}[/]"
+                f"[#738794]{word}[/]"
+            )
+        self.update(Text.from_markup("  ".join(parts)))
+
+
 class Board(App):
     TITLE = "V14 APEX"
     SUB_TITLE = "Trading Board"
@@ -679,6 +701,7 @@ class Board(App):
             yield ControlBar()
             yield ClearStatsButton()
         yield Header(show_clock=True)
+        yield GateStrip("", id="gate-strip")
         with VerticalScroll(id="board"):
             with Vertical(id="grid-view"):
                 with Horizontal(id="top"):
@@ -1001,6 +1024,7 @@ class Board(App):
         self._render_gates(data)
         self._render_slots(data)
         self._render_book_depth(data)
+        self._render_gate_strip(data)
         self._render_strategies(data)
         self._render_events(data)
         if self.compact:
@@ -1445,6 +1469,86 @@ class Board(App):
         btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC")))
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
+
+    def _render_gate_strip(self, data: dict[str, Any]) -> None:
+        """Update the dot strip under the title with each gate's live state."""
+        try:
+            strip = self.query_one("#gate-strip", GateStrip)
+        except Exception:
+            return
+
+        G, R, W = "#54d18c", "#ef6b6b", "#e6edf3"
+        items: list[tuple[str, str, str]] = []
+
+        # MACRO regime
+        items.append(("MACRO", G if data.get("macro_pass") else R,
+                      "OK" if data.get("macro_pass") else "FILT"))
+
+        # ENTRY gate (price vs VWAP band)
+        items.append(("ENTRY", G if data.get("entry_gate_ok") else R,
+                      "PASS" if data.get("entry_gate_ok") else "BLOCK"))
+
+        # FUNNEL score x/4
+        funnel = data.get("funnel") or {}
+        score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
+        items.append(("FUNNEL", G if score >= 4 else R if score == 0 else W,
+                      f"{score}/4"))
+
+        # RSI regime
+        rsi = float(data.get("rsi_1h") or 0)
+        items.append(("RSI", G if 30 < rsi < 70 else R, f"{rsi:.0f}"))
+
+        # FEAR & GREED
+        fg = data.get("fear_greed") or {}
+        fg_val = fg.get("value")
+        if fg_val is None:
+            items.append(("FNG", W, "—"))
+        else:
+            fg_val = int(fg_val)
+            items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
+
+        # LIQUIDATION guard (short side shown; long side is symmetric)
+        liq = data.get("liquidation") or {}
+        if not liq.get("enabled"):
+            items.append(("LIQ", W, "off"))
+        elif float(liq.get("total_24h") or 0) <= 0:
+            items.append(("LIQ", W, "warm"))
+        else:
+            sg = liq.get("short_guard") or {}
+            items.append(("LIQ", G if sg.get("ok", True) else R,
+                          "OK" if sg.get("ok", True) else "BLK"))
+
+        # DEPTH guard (long side)
+        depth = data.get("depth") or {}
+        if not depth.get("enabled"):
+            items.append(("DEPTH", W, "off"))
+        elif float(depth.get("updated") or 0) <= 0:
+            items.append(("DEPTH", W, "warm"))
+        else:
+            lg = depth.get("long_guard") or {}
+            ok = lg.get("ok", True)
+            thin = bool(depth.get("thin_side"))
+            vac = bool(depth.get("vacuum_side"))
+            items.append(("DEPTH", G if ok and not thin and not vac else R,
+                          "OK" if ok and not thin and not vac else "BLK"))
+
+        # TP ROOM
+        room = (depth.get("tp_room") or {})
+        items.append(("TPROOM", G if room.get("enabled") else W,
+                      "ON" if room.get("enabled") else "off"))
+
+        # BTC lead
+        btc_side = str(depth.get("btc_bias_side") or "")
+        if float(depth.get("btc_last_update") or 0) <= 0:
+            items.append(("BTC", W, "warm"))
+        elif btc_side == "long":
+            items.append(("BTC", G, "BID"))
+        elif btc_side == "short":
+            items.append(("BTC", R, "ASK"))
+        else:
+            items.append(("BTC", W, "flat"))
+
+        strip.set_indicators(items)
 
     def _render_strategies(self, data: dict[str, Any]) -> None:
         tables = []

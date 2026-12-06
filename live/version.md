@@ -1,3 +1,11 @@
+## v14.9.81 - 2026-12-06
+
+- Add a gate/filter status strip directly under the title bar. Each filter
+  gets a colored dot: green = open/healthy, red = blocking/caution, white =
+  neutral or warming up. Covers MACRO, ENTRY, FUNNEL, RSI, FNG, LIQ, DEPTH,
+  TPROOM, and BTC lead.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
 ## v14.9.80 - 2026-12-06
 
 - Board now reflows to the terminal size. The tmux window was stuck in
