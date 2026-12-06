@@ -172,8 +172,13 @@ def _book_depth_lines(data: dict[str, Any], rows: int = 8) -> list[str]:
         color = "#ef6b6b" if side == "ask" else "#54d18c"
         bar = "█" * filled + "·" * max(0, bar_width - filled)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
-        # Price left, volume inside the bar, proportional to the largest level.
-        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/] {label}")
+        # Price left, proportional bar right, volume printed inside the bar.
+        if len(label) <= bar_width:
+            start = max(0, (bar_width - len(label)) // 2)
+            bar = bar[:start] + label + bar[start + len(label):]
+        else:
+            bar = f"{bar} {label}"
+        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/]")
     return lines
 
 
