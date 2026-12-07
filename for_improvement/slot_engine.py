@@ -63,7 +63,26 @@ try:
 except ImportError:
     pass
 
-ENGINE_VERSION = "v14.9.102"
+def _read_engine_version() -> str:
+    """Read the release version from the repo's VERSION file.
+
+    Keeping the banner tied to VERSION means the engine can never report a
+    stale release after an updater hot-swap.
+    """
+    try:
+        from pathlib import Path
+        for candidate in (Path(__file__).resolve().parents[1] / "VERSION",
+                          Path("/root/v14-bot/VERSION")):
+            if candidate.is_file():
+                value = candidate.read_text(encoding="utf-8").strip()
+                if value:
+                    return value
+    except Exception:
+        pass
+    return "v14.9.0"
+
+
+ENGINE_VERSION = _read_engine_version()
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
 # Load config
@@ -5339,21 +5358,21 @@ class V14MultiSlotPortfolioEngine:
                         "reason": (f"price below VWAP + short liquidity "
                                    f"(vote {state} {net:+.2f})"),
                         **base}
-            if state == "long":
-                strict_ok = (not ENTRY_GATE_PROBE_REQUIRE_STRICT
-                             or bool(getattr(self, "funnel_pass_strict", False)))
-                if strict_ok:
-                    return {"allowed": True, "mode": "probe",
-                            "leverage": ENTRY_GATE_PROBE_LEV,
-                            "reason": (f"PRIORITY LONG: short 1x probe with "
-                                       f"4/4 funnel (vote {net:+.2f})"),
-                            **base}
-                return {"allowed": False, "mode": "block", "leverage": 0.0,
-                        "reason": (f"PRIORITY LONG: short probe needs a 4/4 "
-                                   f"funnel (vote {net:+.2f})"),
+            # Catch-all: when the VWAP/liquidity grant does not fire, a short
+            # may still enter as a 1x probe, but only with the full 4/4
+            # funnel. This is the "probe short" arm of the rule and applies
+            # whether the vote is PRIORITY LONG or merely unaligned.
+            strict_ok = (not ENTRY_GATE_PROBE_REQUIRE_STRICT
+                         or bool(getattr(self, "funnel_pass_strict", False)))
+            if strict_ok:
+                return {"allowed": True, "mode": "probe",
+                        "leverage": ENTRY_GATE_PROBE_LEV,
+                        "reason": (f"short 1x probe with 4/4 funnel "
+                                   f"(price {side}, liq {liq_side or 'none'}, "
+                                   f"vote {state} {net:+.2f})"),
                         **base}
             return {"allowed": False, "mode": "block", "leverage": 0.0,
-                    "reason": (f"short needs price below VWAP + short liquidity "
+                    "reason": (f"short probe needs a 4/4 funnel "
                                f"(price {side}, liq {liq_side or 'none'}, "
                                f"vote {state} {net:+.2f})"),
                     **base}
