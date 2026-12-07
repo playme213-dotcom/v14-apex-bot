@@ -455,8 +455,10 @@ class SimulatedExchange:
             return
         slip = self.slippage_bps / 10000.0
         price = price * (1.0 + slip) if side == "buy" else price * (1.0 - slip)
-        # All engine entries/exits are market orders, so Gate's taker fee
-        # applies. maker_fee is exposed for limit-order experiments.
+        # Gate fee model: entries are charged the maker fee (0.02%), exits the
+        # taker fee (0.05%). self.fee is the taker rate; self.maker_fee is the
+        # entry rate. reduce_only fills (exits) are handled separately below.
+        entry_fee = abs(qty * price) * self.maker_fee
         fee = abs(qty * price) * self.fee
         self.fees_paid += fee
         self.cash -= fee
@@ -466,6 +468,10 @@ class SimulatedExchange:
         if not reduce_only:
             self._trade_seq += 1
             trade_id = f"t{self._trade_seq}"
+            # Entry pays the maker fee, not the taker fee.
+            self.fees_paid += (entry_fee - fee)
+            self.cash += (fee - entry_fee)
+            fee = entry_fee
             bar_time = str(self.current_bar.get("datetime")) if self.current_bar is not None else None
             # Gate.io nets all slots into one aggregate position per side. Keep
             # a weighted entry so exchange equity matches that account view.

@@ -59,6 +59,11 @@ OFFLINE_DEFAULTS = {
     "MAX_COMBINED_RISK_PCT": "5.5",
     "MAX_PORTFOLIO_NOTIONAL_PCT": "6.0",
     "MAX_SLOT_NOTIONAL_PCT": "6.0",
+    # Match the live .env so a replay uses the same 7-short + 1-long book.
+    # Live runs CONVICTION_ROUTING=false, which selects the 10-short layout
+    # unless SLOT_LAYOUT pins the 7-slot conviction book. Pin it here so the
+    # harness cannot silently test a different slot book than production.
+    "SLOT_LAYOUT": "conviction",
 }
 for _name, _value in OFFLINE_DEFAULTS.items():
     os.environ.setdefault(_name, _value)

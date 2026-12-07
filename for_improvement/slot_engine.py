@@ -343,8 +343,24 @@ CONVICTION_PREEMPT_MIN_HOLD_MIN = float(os.getenv("CONVICTION_PREEMPT_MIN_HOLD_M
 # and identical for every strategy.
 BE_LOCK_R = float(os.getenv("BE_LOCK_R", "0.2"))   # locked profit at BE trigger
 BE_TRIGGER_R = float(os.getenv("BE_TRIGGER_R", "1.0"))       # default BE trigger
-TRAIL_START_R = float(os.getenv("TRAIL_START_R", "1.5"))     # default trail arming
-TRAIL_DISTANCE_R = float(os.getenv("TRAIL_DISTANCE_R", "0.75"))  # default trail dist
+# Automatic early breakeven: arm BE at +0.2R without waiting for TP1. The lock
+# is kept small (0.05R) so the trade secures a little profit yet still has room
+# to run; strategies are active and can re-enter after an early exit.
+BE_AUTO_ARM_R = max(0.0, float(os.getenv("BE_AUTO_ARM_R", "0.8")))
+BE_AUTO_LOCK_R = max(0.0, float(os.getenv("BE_AUTO_LOCK_R", "0.05")))
+# Exit model: BE at +0.2R (auto, before TP1), then trail with a 1R distance
+# armed once price reaches +1R. TP1/TP2 still run, so the max target (TP2) is
+# taken on the runner while the trailing stop protects it.
+TRAIL_START_R = float(os.getenv("TRAIL_START_R", "1.0"))     # trail arms at +1R
+TRAIL_DISTANCE_R = float(os.getenv("TRAIL_DISTANCE_R", "0.5"))  # 0.5R trail distance
+# Dynamic trail: BE and trailing arm at the same trigger (BE_AUTO_ARM_R). The
+# trail starts wide (TRAIL_DISTANCE_START_R) and tightens linearly to
+# TRAIL_DISTANCE_END_R as profit grows to TRAIL_TIGHTEN_AT_R, so a runner keeps
+# room early and locks the move once it is extended.
+TRAIL_DISTANCE_START_R = max(0.0, float(os.getenv("TRAIL_DISTANCE_START_R", "1.0")))
+TRAIL_DISTANCE_END_R = max(0.0, float(os.getenv("TRAIL_DISTANCE_END_R", "0.5")))
+TRAIL_TIGHTEN_AT_R = max(0.0, float(os.getenv("TRAIL_TIGHTEN_AT_R", "3.0")))
+TRAIL_ARM_WITH_BE = os.getenv("TRAIL_ARM_WITH_BE", "false").lower() in ("1", "true", "yes", "on")
 # After TP1 the stop locks in +0.2R of profit for every strategy.
 TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.2"))
 # Universal post-TP1 trailing: distance = the TP1 distance (entry -> TP1).
@@ -3865,23 +3881,48 @@ class V14MultiSlotPortfolioEngine:
                 need_master_rearm = True
                 continue
 
-            # Breakeven Ratchet (slot-owned policy)
-            if s.trailing_start_r > 0 and s.trailing_distance_r > 0:
-                favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
-                if favorable_r >= s.trailing_start_r:
-                    trail_price = round(tick_price + s.trailing_distance_r * s.sl_dist, 2)
-                    if trail_price < s.sl_price:
-                        s.sl_price = trail_price
-                        dash_logger.info(
-                            f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] TRAILING STOP "
-                            f"{favorable_r:.2f}R -> ${s.sl_price:.2f}"
-                        )
-            if not s.be_active and tick_price <= (s.entry_price - (s.be_r * s.sl_dist)):
-                s.sl_price = min(s.sl_price, round(s.entry_price - BE_LOCK_R * s.sl_dist, 2))
+            # Combined BE + trailing. BE and the trailing stop arm at the SAME
+            # trigger (BE_AUTO_ARM_R, default +0.2R). The trail starts at
+            # TRAIL_DISTANCE_START_R (1R) and tightens linearly toward
+            # TRAIL_DISTANCE_END_R (0.5R) as profit grows to TRAIL_TIGHTEN_AT_R.
+            favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
+            be_trigger_r = s.be_r
+            if BE_AUTO_ARM_R > 0:
+                be_trigger_r = (min(be_trigger_r, BE_AUTO_ARM_R)
+                                if be_trigger_r > 0 else BE_AUTO_ARM_R)
+            armed = s.be_active
+            if not armed and tick_price <= (s.entry_price - (be_trigger_r * s.sl_dist)):
+                auto_armed = (BE_AUTO_ARM_R > 0
+                              and be_trigger_r <= BE_AUTO_ARM_R + 1e-9)
+                lock_r = BE_AUTO_LOCK_R if auto_armed else BE_LOCK_R
+                s.sl_price = min(s.sl_price, round(s.entry_price - lock_r * s.sl_dist, 2))
                 s.be_active = True
-                dash_logger.info(f"🎯 [SLOT-{s.slot_no:02d} | {strat.key}] INVESTOR BE RATCHET: Share {s.size:.2f} SOL locked at ${s.sl_price:.2f} (Reached +{s.be_r}R)")
+                armed = True
+                dash_logger.info(
+                    f"🎯 [SLOT-{s.slot_no:02d} | {strat.key}] AUTO BE @ +{be_trigger_r:.2f}R: "
+                    f"Share {s.size:.2f} SOL locked at ${s.sl_price:.2f} (+{lock_r:.2f}R secured)")
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
+            # Trailing stop: arms with BE, distance tightens 1R -> 0.5R.
+            if TRAIL_ARM_WITH_BE:
+                trail_active = armed
+                trail_start_r = be_trigger_r
+            else:
+                trail_active = True
+                trail_start_r = s.trailing_start_r
+            if (trail_active and s.sl_dist > 0
+                    and TRAIL_DISTANCE_START_R > 0 and favorable_r >= trail_start_r):
+                span = max(TRAIL_TIGHTEN_AT_R - trail_start_r, 1e-9)
+                frac = min(1.0, max(0.0, (favorable_r - trail_start_r) / span))
+                dist_r = (TRAIL_DISTANCE_START_R
+                          + (TRAIL_DISTANCE_END_R - TRAIL_DISTANCE_START_R) * frac)
+                trail_price = round(tick_price + dist_r * s.sl_dist, 2)
+                if trail_price < s.sl_price:
+                    s.sl_price = trail_price
+                    dash_logger.info(
+                        f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] TRAILING STOP "
+                        f"{favorable_r:.2f}R dist {dist_r:.2f}R -> ${s.sl_price:.2f}"
+                    )
 
             # Vote-exit protection: if the book has flipped against an open
             # short, tighten the trail so the trade exits faster into a hostile
@@ -4858,20 +4899,33 @@ class V14MultiSlotPortfolioEngine:
                 self._rearm_long_stop_async()
         favorable_r = (price - self.long_bull_entry) / risk
         new_stop = float(self.long_bull_sl)
-        if LONG_BULL_PURE_RUNNER:
-            # Arm the trail early and ride; the runner exits on the trailing stop.
-            if (LONG_BULL_RUNNER_TRAIL_START_R >= 0
-                    and LONG_BULL_RUNNER_TRAIL_DISTANCE_R > 0
-                    and favorable_r >= LONG_BULL_RUNNER_TRAIL_START_R):
-                new_stop = max(new_stop,
-                               price - LONG_BULL_RUNNER_TRAIL_DISTANCE_R * risk)
-                self.long_bull_trail_active = True
-        if LONG_BULL_BE_R > 0 and not self.long_bull_be_active and favorable_r >= LONG_BULL_BE_R:
-            new_stop = max(new_stop, self.long_bull_entry + LONG_BULL_BE_LOCK_R * risk)
+        # Combined BE + trailing for the long overlay: both arm at the same
+        # trigger (BE_AUTO_ARM_R). The trail starts wide (1R) and tightens
+        # toward 0.5R as profit grows to TRAIL_TIGHTEN_AT_R.
+        long_be_trigger_r = LONG_BULL_BE_R
+        if BE_AUTO_ARM_R > 0:
+            long_be_trigger_r = (min(long_be_trigger_r, BE_AUTO_ARM_R)
+                                 if long_be_trigger_r > 0 else BE_AUTO_ARM_R)
+        if long_be_trigger_r > 0 and not self.long_bull_be_active and favorable_r >= long_be_trigger_r:
+            auto_armed = (BE_AUTO_ARM_R > 0
+                          and long_be_trigger_r <= BE_AUTO_ARM_R + 1e-9)
+            lock_r = (max(LONG_BULL_BE_LOCK_R, BE_AUTO_LOCK_R)
+                      if auto_armed else LONG_BULL_BE_LOCK_R)
+            new_stop = max(new_stop, self.long_bull_entry + lock_r * risk)
             self.long_bull_be_active = True
-        if (LONG_BULL_TRAIL_START_R > 0 and LONG_BULL_TRAIL_DISTANCE_R > 0
-                and favorable_r >= LONG_BULL_TRAIL_START_R):
-            new_stop = max(new_stop, price - LONG_BULL_TRAIL_DISTANCE_R * risk)
+        if TRAIL_ARM_WITH_BE:
+            long_trail_active = self.long_bull_be_active
+            long_trail_start_r = long_be_trigger_r
+        else:
+            long_trail_active = True
+            long_trail_start_r = LONG_BULL_TRAIL_START_R
+        if (long_trail_active and TRAIL_DISTANCE_START_R > 0
+                and favorable_r >= long_trail_start_r):
+            span = max(TRAIL_TIGHTEN_AT_R - long_trail_start_r, 1e-9)
+            frac = min(1.0, max(0.0, (favorable_r - long_trail_start_r) / span))
+            dist_r = (TRAIL_DISTANCE_START_R
+                      + (TRAIL_DISTANCE_END_R - TRAIL_DISTANCE_START_R) * frac)
+            new_stop = max(new_stop, price - dist_r * risk)
             self.long_bull_trail_active = True
         # Post-TP1 runner trail: distance = the TP1 distance, same as the short side.
         if self.long_bull_tp1_hit and getattr(self, "long_bull_tp1_dist", 0.0) > 0:
@@ -6729,6 +6783,99 @@ class V14MultiSlotPortfolioEngine:
             self.depth_btc_last_error = str(exc)
             return {"ok": False, "reason": self.depth_btc_last_error}
 
+    def ticker_status_line(self) -> Dict[str, Any]:
+        """Final-decision ticker: the engine's real verdict after all rules.
+
+        This mirrors the actual dispatch stack, so "SHORT READY" only prints
+        when a short trigger would really be accepted right now (free slot +
+        hard gate allow). It is read-only and never mutates state.
+        """
+        def _num(v, d=0.0):
+            try:
+                return float(v)
+            except Exception:
+                return d
+
+        price = _num(getattr(self, "current_price", 0.0))
+        vwap = _num(getattr(self, "rolling_vwap_24h", 0.0))
+        occupied = sum(1 for sl in self.slots.values()
+                       if sl.occupied and not self.is_long_slot(sl))
+        total_short = len(self.short_slots())
+        free_short = max(0, total_short - occupied)
+        waiting = list(getattr(self, "waiting_queue", []) or [])
+        state = "neutral"
+        try:
+            state = str(self.directional_regime().get("state", "neutral"))
+        except Exception:
+            state = "neutral"
+        try:
+            long_gate = self.entry_direction_gate("long", price)
+        except Exception:
+            long_gate = {"allowed": False, "reason": "gate error"}
+        try:
+            short_gate = self.entry_direction_gate("short", price)
+        except Exception:
+            short_gate = {"allowed": False, "reason": "gate error"}
+
+        # 1) Open exposure is always the headline.
+        if occupied > 0 or getattr(self, "long_bull_active", False):
+            bits = []
+            if occupied > 0:
+                bits.append(f"{occupied} SHORT OPEN")
+            if getattr(self, "long_bull_active", False):
+                bits.append("LONG OPEN")
+            return {"kind": "in_position", "color": "blue",
+                    "text": " + ".join(bits) + " - managing exits"}
+
+        # 2) Book full -> probe waiting.
+        if free_short <= 0 and waiting:
+            names = ", ".join(str(w.get("strat", w)) for w in waiting[:3])
+            return {"kind": "waiting", "color": "white",
+                    "text": f"SHORT PROBE WAITING - book full, queue: {names}"}
+        if free_short <= 0:
+            return {"kind": "waiting", "color": "white",
+                    "text": "NEUTRAL RESTING - all short slots occupied"}
+
+        # 3) SHORT READY only if the real gate allows a short AND a slot is free.
+        if bool(short_gate.get("allowed")):
+            mode = str(short_gate.get("mode") or "normal")
+            lev = _num(short_gate.get("leverage"))
+            if mode == "probe":
+                return {"kind": "short_probe", "color": "white",
+                        "text": f"SHORT PROBE READY - 4/4 funnel, x{lev:.0f} "
+                                f"({free_short} slot{'s' if free_short != 1 else ''} free)"}
+            return {"kind": "short_ready", "color": "blue",
+                    "text": f"SHORT READY - price below VWAP + short liquidity, "
+                            f"x{lev:.0f} ({free_short} slot{'s' if free_short != 1 else ''} free)"}
+
+        # 4) LONG READY only if the real long gate allows it.
+        if bool(long_gate.get("allowed")):
+            return {"kind": "long_ready", "color": "blue",
+                    "text": f"LONG READY - price above VWAP + long liquidity, "
+                            f"x{_num(long_gate.get('leverage')):.0f}"}
+
+        # 5) Nothing allowed -> explain the actual blocker from the gate reason.
+        if state == "long":
+            why = short_gate.get("reason") or "PRIORITY LONG - shorts limited to 1x probe"
+            return {"kind": "resting", "color": "white",
+                    "text": f"LONG READY / SHORT PROBE WAITING - {why}"}
+        if state == "short":
+            why = long_gate.get("reason") or "short regime - longs blocked"
+            return {"kind": "resting", "color": "white",
+                    "text": f"SHORT ALLOWED - {why}"}
+        side = "inside"
+        if vwap > 0 and price > 0:
+            if price >= vwap * 1.01:
+                side = "above"
+            elif price <= vwap * 0.99:
+                side = "below"
+        if side == "inside" and vwap > 0:
+            why = f"price inside VWAP band (${vwap:.2f})"
+        else:
+            why = short_gate.get("reason") or long_gate.get("reason") or "filters unaligned"
+        return {"kind": "resting", "color": "white",
+                "text": f"NEUTRAL RESTING - {why}"}
+
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.
 
@@ -7044,7 +7191,9 @@ class V14MultiSlotPortfolioEngine:
                 "book_profile": safe(lambda: self.depth_book_profile(), {}),
             },
             "strategies": strategies,
-            "events": [str(e) for e in list(getattr(dash_events, "events", ()))[-120:]],
+            "ticker": safe(lambda: self.ticker_status_line(),
+                           {"kind": "resting", "color": "white",
+                            "text": "NEUTRAL RESTING - waiting for state"}),
         }
         try:
             snapshot["chart"] = [
