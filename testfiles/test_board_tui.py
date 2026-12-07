@@ -178,9 +178,9 @@ def test_compact_board_fits_80x24_and_keeps_columns_aligned() -> None:
             assert app._resolved_layout() == "compact"
             table = app.query_one("#strategy-table-compact", textual.widgets.DataTable)
             row = table.get_row_at(0)
-            assert len(row[0]) == 3
-            assert len(row[1]) == 18
-            assert row[0] == " ON"
+            assert len(row[0]) == 4
+            assert len(row[1]) == 20
+            assert row[0] == " ON "
         finally:
             await context.__aexit__(None, None, None)
     asyncio.run(run())

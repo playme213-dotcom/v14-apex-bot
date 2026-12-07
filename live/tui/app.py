@@ -130,17 +130,23 @@ def _chart_markup(rows: list[list[Any]]) -> str:
     return "".join(cells)
 
 
-def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
+def _chart_plot(rows: list[list[Any]], height: int = 7,
+                width: int = 48) -> list[str]:
     """Render 24 1H candles as tall vertical bars for the chart panel.
 
     Bars occupy two columns each for a wider, denser chart. Color is strictly
     bright green (up) or bright red (down). Bar height is scaled purely by
     each candle's price range relative to the largest range in the latest
-    24 candles.
+    24 candles. ``width`` is the panel's usable columns: the newest candles
+    are kept and older bars are dropped instead of wrapping the panel.
     """
     visible = rows[-24:]
     if not visible:
         return []
+    # Two cells per candle; never emit more than the panel can show.
+    per_bar = 2
+    slots = max(1, int(width) // per_bar)
+    visible = visible[-slots:]
     ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
     largest = max(ranges, default=0.0)
     levels = []
@@ -216,14 +222,13 @@ COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
 MAX_STRATEGY_DESK_ROWS = 15
 STRATEGY_DESK_CHROME = 3  # panel border/title + DataTable header
 COMPACT_STRATEGY_COLUMNS = (
-    ("ON", 3, "center"), ("KEY", 18, "left"), ("TF", 4, "center"),
-    ("WR", 7, "right"), ("R", 10, "center"), ("PROX", 9, "right"),
-    ("STATE", 9, "center"),
+    ("ON", 4, "center"), ("KEY", 20, "left"), ("TF", 4, "center"),
+    ("WR", 7, "right"), ("DD", 7, "right"), ("FREQ", 6, "right"),
+    ("R", 9, "center"), ("PROX", 8, "right"), ("STATE", 10, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("STATE", 6, "center"), ("STRATEGY", 16, "left"),
-    ("SIZE", 4, "right"), ("ENTRY", 8, "right"), ("PNL", 13, "right"),
-    ("R", 6, "right"),
+    ("SLOT", 8, "left"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
+    ("SIZE", 4, "right"), ("PNL", 11, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -779,12 +784,16 @@ class Board(App):
                 pass
 
     def _sync_layout(self) -> None:
-        self.narrow = self.size.width <= 90
+        # Below ~120 columns the side-by-side Cell panes squeeze the tables
+        # into wrapped rows that read like oversized text. Give the desk the
+        # full width and drop the secondary details pane there.
+        self.narrow = self.size.width <= 120
         compact = self._resolved_layout() == "compact"
         compact_chrome = compact or self.narrow
         try:
             self.screen.set_class(compact_chrome, "compact")
             self.screen.set_class(self.size.height <= 34, "short")
+            self.screen.set_class(self.narrow, "narrow")
         except Exception:
             pass
         headers = self.query(Header)
@@ -829,7 +838,7 @@ class Board(App):
 
         strategies = self.query_one("#strategies", Panel)
         strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
-                                       show_cursor=True)
+                                       show_cursor=True, cell_padding=0)
         for label, width, align in STRATEGY_COLUMNS:
             strategy_table.add_column(_align(label, width, align), key=label,
                                       width=width)
@@ -850,7 +859,8 @@ class Board(App):
         slots_detail.mount(slots_detail_table)
         strategies_compact = self.query_one("#strategies-compact", Panel)
         strategy_compact_table = StrategyTable(id="strategy-table-compact",
-                                               zebra_stripes=True, show_cursor=True)
+                                               zebra_stripes=True, show_cursor=True,
+                                               cell_padding=0)
         for label, width, align in COMPACT_STRATEGY_COLUMNS:
             strategy_compact_table.add_column(_align(label, width, align), key=label,
                                               width=width)
@@ -1086,18 +1096,14 @@ class Board(App):
             return "[#738794]—[/]  [#738794]" + classification + "[/]"
         value = int(value)
         if value >= 75:
-            color = "#ef6b6b"   # extreme greed = red (caution)
-            emoji = "🔴"
+            color = STATUS_RED      # extreme greed = red (caution)
         elif value >= 55:
-            color = "#e6edf3"   # greed = yellow
-            emoji = "🟡"
+            color = STATUS_WHITE    # greed = neutral
         elif value >= 25:
-            color = "#5aa9ff"   # fear = green (buying opportunity)
-            emoji = "🟢"
+            color = STATUS_BLUE     # fear = blue (buying opportunity)
         else:
-            color = STATUS_RED   # extreme fear = red
-            emoji = "🔴"
-        return f"[{color}]{emoji} {value} {classification}[/]"
+            color = STATUS_RED      # extreme fear = red
+        return f"[{color}]● {value} {classification}[/]"
 
     def _liquidation_line(self, data: dict[str, Any]) -> str:
         """Render the 24h long/short liquidation split and the favored side.
@@ -1262,12 +1268,12 @@ class Board(App):
         if self.compact:
             mode = "DRY" if data.get("dry_run") else "LIVE"
             lines = [
-                f"[#738794]MACRO[/] [{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILT'}[/] "
-                f"[#738794]ENTRY[/] [{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]",
-                f"[#738794]FUNNEL[/] 🧭 {score}/4 "
-                + " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
-                           for label, key in (("C", "candle"), ("S", "sweep"),
-                                              ("V", "volume"), ("15m", "m15"))),
+                f"[#738794]MACRO[/] [{macro}]{'OPEN' if macro_ok else 'FILT'}[/] "
+                f"[#738794]ENTRY[/] [{gate}]{'PASS' if gate_ok else 'BLOCK'}[/] "
+                f"[#738794]FNL[/] {score}/4",
+                " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
+                         for label, key in (("C", "candle"), ("S", "sweep"),
+                                            ("V", "volume"), ("15m", "m15"))),
             ]
             text = Text.from_markup("\n".join(lines))
             self._query_text("status", text)
@@ -1326,7 +1332,6 @@ class Board(App):
                 f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/] "
                 f"[#738794]SLOTS[/] {_markup(slots) or 'none'}",
                 f"[#738794]COND ORDERS[/] {cond_text}",
-                "[#738794]double-click execution to flatten · X broker[/]",
             ]
             self._query_text("broker-compact", Text.from_markup("\n".join(lines)))
             try:
@@ -1371,7 +1376,32 @@ class Board(App):
     def _render_chart(self, data: dict[str, Any]) -> None:
         """Fill the dedicated 1H panel in the consolidated view."""
         candles = [row for row in (data.get("chart") or []) if len(row) >= 4]
-        lines = self._chart_lines(data) + _chart_plot(candles)
+        width, panel_height = 48, 10
+        for widget_id in ("#chart", "#chart-compact"):
+            try:
+                panel = self.query_one(widget_id)
+                if panel.size.width > 4:
+                    width = int(panel.size.width) - 2
+                    panel_height = max(4, int(panel.size.height))
+                    break
+            except Exception:
+                continue
+        header = self._chart_lines(data)
+        if width < 60 and candles:
+            # Narrow panel: compact the two header rows into one so the bars
+            # keep their rows. The label and candle count stay explicit.
+            highs = [float(row[1]) for row in candles]
+            lows = [float(row[2]) for row in candles]
+            closes = [float(row[3]) for row in candles]
+            change = ((closes[-1] / closes[0] - 1.0) * 100.0
+                      if closes[0] else 0.0)
+            change_col = "#5aa9ff" if change >= 0 else "#ef6b6b"
+            header = [f"[#738794]CHART[/] {min(24, len(candles))} × 1H "
+                      f"H {_money(max(highs))} L {_money(min(lows))} "
+                      f"[{change_col}]{_pct(change)}[/]"]
+        # Panel interior = height minus two border rows and the header lines.
+        plot_height = max(2, panel_height - 2 - len(header))
+        lines = header + _chart_plot(candles, height=plot_height, width=width)
         self._query_text("chart", Text.from_markup("\n".join(lines)))
 
     def _render_gates(self, data: dict[str, Any]) -> None:

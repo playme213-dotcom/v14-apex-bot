@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.104"
+VERSION = "v14.9.105"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,7 +57,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'ced9566f3ae1cea69c6446b46463133fbb20ade6051e8c5986a1c64d26c8c360',
+    'VERSION': '33884e489856a689a53afbea2aecad1f8beebff8fa5937f08f5be6065a06f057',
     'bot.py': '52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -113,10 +113,10 @@ FILES: dict[str, str] = {
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '5cbae8de5e3a550cd27e35cd63166600f84acfa319de981493f1112bf9530a52',
-    'live/tui/board.tcss': '02335e0064e43a41239314e96f43212646fb1fef7d1db85e56f0a7b00e3e938f',
+    'live/tui/app.py': 'f26c81a17aa2f790456ea4e91f4ce337947151704763b2a186360da7afabae53',
+    'live/tui/board.tcss': '6393819368eb75880a403aa18ab0496e897dea5d11358cc290e62cdb581e6611',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': 'f8f12144694c2bda1f588a127c31ffd1e56f8d4d117451bf5c62cc8600823d7b',
+    'live/version.md': '484da5744185d458fdec5c731f6cf328d96da6d60448c5f01f930d247e06b697',
     'pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
     'pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',

@@ -1,3 +1,17 @@
+## v14.9.105 - 2026-12-07
+
+- Fix the "font is too big" board on narrow consoles: compact tables no longer
+  exceed their panels (Strategy Desk was 74 cols in a 42-col pane, slots 60 in
+  43, chart 48 in 41), so rows stop wrapping and the layout stops looking
+  oversized.
+- Cell view below 120 columns now gives the Strategy Desk the full width and
+  hides the secondary details pane; the desk shows KEY/TF/WR/DD/FREQ/R/PROX/
+  STATE without horizontal scrolling.
+- Chart bars are clipped to the live panel width and height instead of
+  overflowing; the header collapses to one line on narrow panels.
+- Replace double-width color emoji in the narrow Cell view with single-cell
+  glyphs (the wide Consolidated view keeps them).
+
 ## v14.9.102 - 2026-12-07
 
 - Expose supertrend_4h in the snapshot and add an ST dot to the gate strip

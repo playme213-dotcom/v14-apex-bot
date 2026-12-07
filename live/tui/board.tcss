@@ -239,6 +239,7 @@ Screen.compact #strategies-compact {
     height: 18;
     min-height: 18;
     max-height: 18;
+    width: 1fr;
 }
 Screen.compact #cell-mid {
     height: 11;
@@ -257,6 +258,12 @@ Screen.compact #details {
     height: 1fr;
     min-height: 8;
 }
+Screen.narrow #details { display: none; }
+Screen.narrow #strategies-compact { width: 1fr; }
+/* Keep the compact ledger columns unwrapped on 80-column consoles by
+   giving the slot table a little more of the split row. */
+Screen.narrow #chart-compact { width: 0.85fr; }
+Screen.narrow #slots-compact { width: 1.15fr; }
 Screen.compact #details ContentTabs {
     height: 1;
     min-height: 1;

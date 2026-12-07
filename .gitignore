@@ -31,3 +31,6 @@ testing_strategies/__pycache__/
 bot_statistics.json
 
 # Migration archives are explicitly reviewed before being committed.
+
+# local TUI test venv
+.venv-tui-local/
