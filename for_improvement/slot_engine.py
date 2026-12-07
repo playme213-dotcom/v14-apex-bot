@@ -325,15 +325,11 @@ LONG_BULL_MAX_BARS = 300
 # fire on the adverse (losing) side — they never exit a winning trade early.
 # Longs: exit if price falls more than this pct below entry within the first
 # minutes of the trade (adverse excursion before regime-exit can bleed).
-LONG_EARLY_EXIT_ADV_PCT = float(os.getenv("LONG_EARLY_EXIT_ADV_PCT", "0.5"))
-LONG_EARLY_EXIT_MFE_MIN = float(os.getenv("LONG_EARLY_EXIT_MFE_MIN", "0.3"))
-LONG_EARLY_EXIT_MINS = float(os.getenv("LONG_EARLY_EXIT_MINS", "30"))
-LONG_EARLY_EXIT_MINS = float(os.getenv("LONG_EARLY_EXIT_MINS", "30"))
 # Shorts: exit if price rises more than this pct above entry within the first
 # minutes of the trade (adverse excursion before stop/time-stop can bleed).
+LONG_EARLY_EXIT_ADV_PCT = float(os.getenv("LONG_EARLY_EXIT_ADV_PCT", "0.5"))
+LONG_EARLY_EXIT_MINS = float(os.getenv("LONG_EARLY_EXIT_MINS", "30"))
 SHORT_EARLY_EXIT_ADV_PCT = float(os.getenv("SHORT_EARLY_EXIT_ADV_PCT", "0.6"))
-SHORT_EARLY_EXIT_MFE_MIN = float(os.getenv("SHORT_EARLY_EXIT_MFE_MIN", "0.3"))
-SHORT_EARLY_EXIT_MINS = float(os.getenv("SHORT_EARLY_EXIT_MINS", "30"))
 SHORT_EARLY_EXIT_MINS = float(os.getenv("SHORT_EARLY_EXIT_MINS", "30"))
 LONG_CONVICTION_REPLACE = os.getenv("LONG_CONVICTION_REPLACE", "true").lower() == "true"
 LONG_REPLACE_MIN_HOLD_MIN = float(os.getenv("LONG_REPLACE_MIN_HOLD_MIN", "30"))
@@ -730,6 +726,7 @@ class PhysicalSlot:
     stop_armed_size: float = 0.0
     conviction_score: float = 0.0   # score at entry, used for same-tier preemption
     mfe: float = 0.0                # max favorable excursion since entry (direction-normalized %)
+    mae: float = 0.0                # max adverse excursion since entry (direction-normalized %)
 
     def __post_init__(self):
         self.tier_label = f"{self.conviction} ({self.max_lev:.0f}x)"
@@ -762,8 +759,11 @@ class PhysicalSlot:
         self.be_active = False
         self.vol_locked = False
         self.scale_stage = 0
+        self.mae = 0.0
         self.order_id = None
         self.stop_order_id = None
+        self.tp2_order_id = None
+        self.mae = 0.0
         self.tp2_order_id = None
         self.stop_armed_price = 0.0
         self.stop_armed_size = 0.0
@@ -1092,6 +1092,7 @@ class V14MultiSlotPortfolioEngine:
         self.bull_regime = False
         self.long_bull_active = False
         self.long_bull_entry = 0.0
+        self.long_bull_mae = 0.0
         self.long_bull_peak = 0.0
         self.long_bull_mfe = 0.0
         self.long_bull_size = 0.0
@@ -1106,6 +1107,7 @@ class V14MultiSlotPortfolioEngine:
         # True while the long came from the extreme-oversold recovery path and
         # has not yet completed its 1x -> 2x confirmation scale-in.
         self.long_bull_recovery = False
+        self.long_bull_mae = 0.0
         self.long_bull_be_active = False
         self.long_bull_trail_active = False
         self.long_bull_mfe = 0.0
@@ -2777,6 +2779,7 @@ class V14MultiSlotPortfolioEngine:
                                 slot.active_strat_key = strat_key
                                 slot.entry_price = float(s_info.get("entry_price", entry_price))
                                 slot.mfe = 0.0
+                                slot.mae = 0.0
                                 slot.size = float(s_info.get("size", 0.0))
                                 slot.entry_time = float(s_info.get("entry_time", time.time()))
                                 slot.sl_dist = float(s_info.get("sl_dist", 0.60))
@@ -2809,6 +2812,7 @@ class V14MultiSlotPortfolioEngine:
                     slot.occupied = True
                     slot.active_strat_key = strat.key
                     slot.entry_price = entry_price
+                    slot.mae = 0.0
                     slot.mfe = 0.0
                     slot.size = diff if restored_size > 0 else contracts
                     slot.entry_time = time.time()
@@ -3842,6 +3846,9 @@ class V14MultiSlotPortfolioEngine:
             # Track max favorable excursion (direction-normalized %):
             # shorts profit as price falls; MFE rises when price drops below entry.
             s.mfe = max(s.mfe, (s.entry_price - tick_price) / max(s.entry_price, 1e-9) * 100.0)
+            # Track max adverse excursion (direction-normalized %):
+            # shorts lose when price rises above entry.
+            s.mae = max(s.mae, (tick_price - s.entry_price) / max(s.entry_price, 1e-9) * 100.0)
 
             # TELEMETRY EARLY EXIT (short): if price rises more than
             # SHORT_EARLY_EXIT_ADV_PCT above entry within the first
@@ -4839,6 +4846,8 @@ class V14MultiSlotPortfolioEngine:
         if risk <= 0:
             return
         self.long_bull_peak = max(getattr(self, "long_bull_peak", self.long_bull_entry), price)
+        self.long_bull_mae = max(getattr(self, "long_bull_mae", 0.0),
+                                 (self.long_bull_entry - price) / max(self.long_bull_entry, 1e-9) * 100.0)
         self.long_bull_mfe = max(getattr(self, "long_bull_mfe", 0.0),
                                  (price - self.long_bull_entry) / max(self.long_bull_entry, 1e-9) * 100.0)
         if LONG_BULL_METHOD == "chandelier" and LONG_BULL_CHANDELIER_1H_ATR > 0:
@@ -5667,6 +5676,7 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
         self.long_bull_recovery = False
+        self.long_bull_mae = 0.0
         self.long_bull_be_active = False
         self.long_bull_trail_active = False
         if self.long_bull_slot_no is not None and self.long_bull_slot_no in self.slots:
@@ -6222,6 +6232,7 @@ class V14MultiSlotPortfolioEngine:
             self._configure_strategy_slot(slot, strat)
         slot.entry_price = current_price
         slot.mfe = 0.0
+        slot.mae = 0.0
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist
         if stage_num == 1 and PROBE_TP1_HALF:
