@@ -1393,6 +1393,7 @@ class Board(App):
             f"[#738794]FUNNEL[/] {score}/4 {steps}",
             self._long_priority_line(data),
             self._directional_line(data),
+            self._vote_gate_line(data),
             self._short_priority_line(data),
             f"[#738794]GATE[/] [#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
             f"[#738794]F&G[/] {self._fear_greed_line(data)}",
@@ -1521,6 +1522,29 @@ class Board(App):
         return (f"[#738794]SHORT BOOST[/] [{STATUS_BLUE}]+{pts:.0f} pts[/] "
                 f"[#738794]x{mult:.2f} size[/] "
                 f"[#8fd7ff]{', '.join(aligned)}[/]")
+
+    def _vote_gate_line(self, data: dict[str, Any]) -> str:
+        """Show the VWAP-edge + liquidity execute gate and its vote sizing."""
+        gate = data.get("entry_gate") or {}
+        if not gate.get("enabled", False):
+            return "[#738794]VOTE GATE[/] disabled"
+        long_g = gate.get("long") or {}
+        short_g = gate.get("short") or {}
+        side = str(gate.get("vwap_side") or "?")
+        hollow = str(gate.get("hollow_side") or "")
+        lb = float(gate.get("vote_budget_long") or 1.0)
+        sb = float(gate.get("vote_budget_short") or 1.0)
+        def part(name: str, g: dict[str, Any], budget: float) -> str:
+            if g.get("allowed"):
+                mode = str(g.get("mode") or "normal")
+                lev = float(g.get("leverage") or 0.0)
+                tag = "probe" if mode == "probe" else "GO"
+                return (f"[{STATUS_BLUE}]{name} {tag} {lev:.0f}x[/] "
+                        f"[#738794]x{budget:.2f} budget[/]")
+            return f"[{STATUS_RED}]{name} BLOCK[/]"
+        hollow_txt = f" hollow:{hollow}" if hollow else ""
+        return (f"[#738794]VOTE GATE[/] price:{side}{hollow_txt}  "
+                f"{part('LONG', long_g, lb)}  {part('SHORT', short_g, sb)}")
 
     def _long_priority_line(self, data: dict[str, Any]) -> str:
         """Show which filters currently boost long conviction/size."""

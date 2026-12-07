@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.102"
+VERSION = "v14.9.103"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,11 +57,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '8de397dbab52e8bd0f0d1f6c0e257297b7ea6c2c4d6b4f759b52deaf3340ac02',
+    'VERSION': 'f42b7affe300c94c6bddf3846a0bfdf2523fa2798f306c90f451f6cfabb2f977',
     'bot.py': '52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': 'bb414939eaf4250df079cc28e96e7f913ef1afc17b599b0c2a11c45bfd4a471a',
+    'for_improvement/slot_engine.py': '5f5c248aed96aa059174d55b7324a74e6c6086781f951c637d7ee7905fa52734',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/paths.py': '29d05a23e2942ab0ce39b8f10ce63890ac29805c685040a6008efc3fa8a56120',
     'live/pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
@@ -113,7 +113,7 @@ FILES: dict[str, str] = {
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '7c912f6279bb812d0a3472df55a453c690c5ebdfa4a0c3af88881fb82a721877',
+    'live/tui/app.py': '5cbae8de5e3a550cd27e35cd63166600f84acfa319de981493f1112bf9530a52',
     'live/tui/board.tcss': '02335e0064e43a41239314e96f43212646fb1fef7d1db85e56f0a7b00e3e938f',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
     'live/version.md': 'f8f12144694c2bda1f588a127c31ffd1e56f8d4d117451bf5c62cc8600823d7b',

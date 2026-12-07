@@ -581,3 +581,90 @@ def test_depth_snapshot_exposes_book_ladder(monkeypatch, tmp_path) -> None:
     assert depth["ask_ladder"][0] == [101, 2000.0]
     assert len(depth["bid_ladder"]) == 2
     assert len(depth["ask_ladder"]) == 2
+
+
+def test_vote_gate_short_needs_below_vwap_and_short_liquidity(
+        monkeypatch, tmp_path) -> None:
+    """The execute gate: below VWAP + short liquidity grants a 1x..5x short."""
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_VWAP_BAND_PCT", 1.0)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", True)
+    engine.rolling_vwap_24h = 100.0
+    engine.current_price = 97.0
+    engine.update_liquidation_flow(90_000.0, 10_000.0, ts=1_700_000_000)
+    gate = engine.entry_direction_gate("short", 97.0)
+    assert gate["allowed"] is True
+    assert gate["mode"] == "normal"
+    assert 1.0 <= gate["leverage"] <= 5.0
+    # Long is blocked: price is below VWAP and liquidity favors shorts.
+    long_gate = engine.entry_direction_gate("long", 97.0)
+    assert long_gate["allowed"] is False
+
+
+def test_vote_gate_long_needs_above_vwap_and_long_liquidity(
+        monkeypatch, tmp_path) -> None:
+    """Above VWAP + long liquidity grants a 1x..2x long, never more."""
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_VWAP_BAND_PCT", 1.0)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", True)
+    engine.rolling_vwap_24h = 100.0
+    engine.current_price = 103.0
+    engine.update_liquidation_flow(10_000.0, 90_000.0, ts=1_700_000_000)
+    gate = engine.entry_direction_gate("long", 103.0)
+    assert gate["allowed"] is True
+    assert gate["mode"] == "normal"
+    assert 1.0 <= gate["leverage"] <= 2.0
+    assert engine.entry_direction_gate("short", 103.0)["allowed"] is False
+
+
+def test_vote_gate_priority_long_short_is_1x_probe_with_4of4(
+        monkeypatch, tmp_path) -> None:
+    """A PRIORITY LONG vote lets a short in only as a 1x 4/4-funnel probe."""
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_PROBE_REQUIRE_STRICT", True)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", False)
+    engine.rolling_vwap_24h = 100.0
+    engine.current_price = 103.0
+    engine.macro_pass = False
+    engine.bull_regime = True
+    engine.rsi_1h = 25.0
+    engine.depth_bias_side = "long"
+    engine.depth_imbalance = 0.5
+    assert engine.directional_regime()["state"] == "long"
+    engine.funnel_pass_strict = False
+    blocked = engine.entry_direction_gate("short", 103.0)
+    assert blocked["allowed"] is False
+    assert "4/4" in blocked["reason"]
+    engine.funnel_pass_strict = True
+    probe = engine.entry_direction_gate("short", 103.0)
+    assert probe["allowed"] is True
+    assert probe["mode"] == "probe"
+    assert probe["leverage"] == 1.0
+
+
+def test_hollow_flow_counts_as_liquidity_leg(monkeypatch, tmp_path) -> None:
+    """An empty ladder plus matching flow can supply the liquidity read."""
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_GUARD_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_MIN_SIZE", 1000.0)
+    monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_SCALE_LEVELS", 2)
+    engine.rolling_vwap_24h = 100.0
+    engine.current_price = 97.0
+    engine.depth_last_update = 1.0
+    engine.depth_book_momentum = -0.5
+    engine.depth_bid_vacuum_levels = 3
+    engine.depth_ask_vacuum_levels = 0
+    assert engine.hollow_flow_side() == "short"
+    assert engine.liquidity_flow_side() == "short"

@@ -488,6 +488,8 @@ DIRECTIONAL_WEIGHTS = {
     "MACRO": float(os.getenv("DIRECTIONAL_W_MACRO", "1.19")),
     "RSI": float(os.getenv("DIRECTIONAL_W_RSI", "1.07")),
     "GATE": float(os.getenv("DIRECTIONAL_W_GATE", "1.31")),
+    "HOLLOW": float(os.getenv("DIRECTIONAL_W_HOLLOW", "1.62")),
+    "ADX": float(os.getenv("DIRECTIONAL_W_ADX", "1.24")),
 }
 # Liquidity warning asymmetry: when liquidation reads long-flush (danger for
 # shorts), it votes harder than when it merely favors shorts.
@@ -504,6 +506,50 @@ DIRECTIONAL_ORDERBOOK_STRENGTH_FULL = float(os.getenv("DIRECTIONAL_ORDERBOOK_STR
 # regime decides direction and sizing. Genuine risk controls (disabled
 # strategy, daily loss, margin, min qty, cooldowns) still apply.
 DIRECTIONAL_VOTE_ONLY = os.getenv("DIRECTIONAL_VOTE_ONLY", "true").lower() in ("1", "true", "yes", "on")
+# ----------------------------------------------------------------------
+# Vote-driven entry gate (the single execute toggle).
+# The aggregate vote no longer merely scales size: it decides whether a side
+# may trade, at what leverage ceiling, and whether a probe is required.
+#   price >= VWAP band  + liquidity favors long  -> LONG allowed, 1x..2x
+#   price <= VWAP band  + liquidity favors short -> SHORT allowed, 1x..5x
+#   any other combination                        -> SHORT probe, 4/4 funnel only
+# A side whose aggregate vote opposes it is rejected. Votes are the only
+# hard blocker: the legacy filters still vote, they no longer reject.
+ENTRY_GATE_ENABLED = os.getenv("ENTRY_GATE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+# Sideways band around the 24H VWAP where neither side has a VWAP edge.
+ENTRY_GATE_VWAP_BAND_PCT = max(0.0, float(os.getenv("ENTRY_GATE_VWAP_BAND_PCT", "1.0")))
+# Leverage ceilings per side when the gate grants a full (non-probe) entry.
+ENTRY_GATE_LONG_MIN_LEV = max(0.0, float(os.getenv("ENTRY_GATE_LONG_MIN_LEV", "1.0")))
+ENTRY_GATE_LONG_MAX_LEV = max(ENTRY_GATE_LONG_MIN_LEV,
+                              float(os.getenv("ENTRY_GATE_LONG_MAX_LEV", "2.0")))
+ENTRY_GATE_SHORT_MIN_LEV = max(0.0, float(os.getenv("ENTRY_GATE_SHORT_MIN_LEV", "1.0")))
+ENTRY_GATE_SHORT_MAX_LEV = max(ENTRY_GATE_SHORT_MIN_LEV,
+                               float(os.getenv("ENTRY_GATE_SHORT_MAX_LEV", "5.0")))
+# A probe is always 1x and needs the full 4/4 funnel.
+ENTRY_GATE_PROBE_LEV = max(0.0, float(os.getenv("ENTRY_GATE_PROBE_LEV", "1.0")))
+ENTRY_GATE_PROBE_REQUIRE_STRICT = os.getenv(
+    "ENTRY_GATE_PROBE_REQUIRE_STRICT", "true").lower() in ("1", "true", "yes", "on")
+# When true, every short (not only a probe) also needs the full 4/4 funnel.
+ENTRY_GATE_SHORT_REQUIRE_STRICT = os.getenv(
+    "ENTRY_GATE_SHORT_REQUIRE_STRICT", "false").lower() in ("1", "true", "yes", "on")
+# When true, the aggregate vote must also name the side (not just VWAP +
+# liquidity): a NEUTRAL vote does not grant a full entry.
+ENTRY_GATE_REQUIRE_VOTE_WIN = os.getenv(
+    "ENTRY_GATE_REQUIRE_VOTE_WIN", "false").lower() in ("1", "true", "yes", "on")
+# Vote-to-budget: the winning side's share of the total vote scales its
+# notional between these bounds. 50% share = 1.0x, 100% share = max boost.
+VOTE_BUDGET_SCALE_ENABLED = os.getenv("VOTE_BUDGET_SCALE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+VOTE_BUDGET_MIN = max(0.0, float(os.getenv("VOTE_BUDGET_MIN", "0.75")))
+VOTE_BUDGET_MAX = max(VOTE_BUDGET_MIN, float(os.getenv("VOTE_BUDGET_MAX", "1.50")))
+# The vote winner is never downsized: its budget runs 1.0x .. VOTE_BUDGET_MAX.
+VOTE_BUDGET_WINNER_MIN = max(1.0, float(os.getenv("VOTE_BUDGET_WINNER_MIN", "1.0")))
+# Extra notional the vote may add on top of a tier slot's allocation.
+VOTE_TIER_BOOST_MAX = max(0.0, float(os.getenv("VOTE_TIER_BOOST_MAX", "0.35")))
+# Hollow-book flow booster: a run of empty whole-number levels is a path for
+# aggressive flow. When the book profile shows hollow levels on a side and the
+# taker/flow momentum points the same way, that side's vote is amplified.
+VOTE_HOLLOW_BOOST_ENABLED = os.getenv("VOTE_HOLLOW_BOOST_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+VOTE_HOLLOW_BOOST = max(0.0, float(os.getenv("VOTE_HOLLOW_BOOST", "0.35")))  # +35% weight
 # Validated full-year candidate: the four short engines below, plus the
 # fixed-1x bull overlay. Every unused replacement strategy was tested and none
 # beat this pool; see sim/profile_sweep/catalog.md.
@@ -4423,51 +4469,30 @@ class V14MultiSlotPortfolioEngine:
                     and self.supertrend_4h != 0 and self.supertrend_4h != 1):
                 trigger_long = False
             if trigger_long:
-                regime = self.directional_regime()
-                state = regime.get("state")
-                if state == "short":
+                # The vote-driven gate is the only hard direction rule for
+                # longs too: price above VWAP + long liquidity, or a PRIORITY
+                # LONG vote. Everything else only casts a vote.
+                gate = self.entry_direction_gate("long", current_price)
+                if not gate["allowed"]:
                     self.liq_blocked_longs += 1
                     dash_logger.info(
-                        f"🛡️ [DIRECTIONAL] Long blocked: regime SHORT "
-                        f"(net {regime['net']:+.2f}, L {regime['long_weight']}"
-                        f"/S {regime['short_weight']}).")
-                    trigger_long = False
-                elif state == "neutral":
-                    self.liq_blocked_longs += 1
-                    dash_logger.info(
-                        f"🛡️ [DIRECTIONAL] Long blocked: regime NEUTRAL "
-                        f"(net {regime['net']:+.2f}) — resting.")
+                        f"🛡️ [ENTRY GATE] Long blocked: {gate['reason']}.")
                     trigger_long = False
                 else:
                     dash_logger.info(
-                        f"🗳️ [DIRECTIONAL] Long allowed: PRIORITY LONG "
-                        f"(net {regime['net']:+.2f}).")
-                if trigger_long:
+                        f"🗳️ [ENTRY GATE] Long allowed ({gate['mode']}, "
+                        f"x{float(gate.get('leverage') or 0):.0f} cap): "
+                        f"{gate['reason']}.")
                     liq_guard = self.liquidation_entry_guard("long")
                     if not liq_guard["ok"]:
-                        if not DIRECTIONAL_VOTE_ONLY:
-                            self.liq_blocked_longs += 1
-                            dash_logger.info(
-                                f"🛡️ [LIQUIDATION GUARD] Long entry blocked: "
-                                f"{liq_guard['reason']}.")
-                            trigger_long = False
-                        else:
-                            dash_logger.info(
-                                f"🗳️ [LIQUIDATION] Long adverse "
-                                f"({liq_guard['reason']}); vote-only.")
-                    if trigger_long:
-                        depth_guard = self.depth_entry_guard("long")
-                        if not depth_guard["ok"]:
-                            if not DIRECTIONAL_VOTE_ONLY:
-                                self.depth_blocked_longs += 1
-                                dash_logger.info(
-                                    f"🛡️ [DEPTH GUARD] Long entry blocked: "
-                                    f"{depth_guard['reason']}.")
-                                trigger_long = False
-                            else:
-                                dash_logger.info(
-                                    f"🗳️ [DEPTH] Long adverse "
-                                    f"({depth_guard['reason']}); vote-only.")
+                        dash_logger.info(
+                            f"🗳️ [LIQUIDATION] Long adverse "
+                            f"({liq_guard['reason']}); vote-only.")
+                    depth_guard = self.depth_entry_guard("long")
+                    if not depth_guard["ok"]:
+                        dash_logger.info(
+                            f"🗳️ [DEPTH] Long adverse "
+                            f"({depth_guard['reason']}); vote-only.")
             self._manage_long_bull(current_price, trigger_long,
                                    recovery=bool(recovery_long),
                                    confirm=bool(recovery_confirmed))
@@ -4632,9 +4657,6 @@ class V14MultiSlotPortfolioEngine:
                     continue
                 if chosen_strat.proximity_pct > 90.0 or chosen_strat.proximity_pct < 0.0:
                     continue
-                if not short_entry_ok:
-                    continue
-
                 if not self.has_free_short_slot():
                     preempt_slot = self.select_preempting_slot(
                         chosen_strat_key, current_price,
@@ -4838,12 +4860,25 @@ class V14MultiSlotPortfolioEngine:
         # flex. It is separate from the short tiers and never pools with them.
         # Rules 2 and 3 are confirmed-bull but capped at 1x. Only rule 1 may
         # reach 2x, and only through _scale_long_recovery after confirmation.
-        long_lev = 1.0
-        long_lev = min(max(long_lev, LONG_FLEX_SLOT_MIN_LEV),
-                       LONG_BULL_MAX_LEVERAGE, LONG_FLEX_SLOT_MAX_LEV)
+        # The entry gate's vote decides where on the 1x..2x long ladder this
+        # entry sits; a 2x tranche still needs the rule-1 confirmation path.
+        gate = self.entry_direction_gate("long", price)
+        gate_cap = float(gate.get("leverage") or ENTRY_GATE_LONG_MAX_LEV)
+        want_leverage = 2.0 if gate_cap >= 1.5 and not recovery else 1.0
+        long_lev = min(max(want_leverage, LONG_FLEX_SLOT_MIN_LEV),
+                       LONG_BULL_MAX_LEVERAGE, LONG_FLEX_SLOT_MAX_LEV,
+                       max(gate_cap, 1.0))
         long_leverage = 2.0 if long_lev >= 1.5 else 1.0
         long_notional = max(self.account_equity
                             * max(LONG_BULL_BUDGET_PCT, 0.0) * long_lev, 0.0)
+        # Vote-to-budget: the aggregate vote scales this long's notional.
+        vote_budget = self.vote_budget_scale("long")
+        if abs(vote_budget - 1.0) > 1e-9:
+            original_notional = long_notional
+            long_notional = round(long_notional * vote_budget, 2)
+            dash_logger.info(
+                f"🗳️ [VOTE BUDGET] Long x{vote_budget:.2f}: "
+                f"${original_notional:,.2f} -> ${long_notional:,.2f}.")
         # Long-priority size boost: scale up when filters read against shorts.
         lp = self.long_priority_boost()
         if lp.get("size_mult", 1.0) > 1.0:
@@ -4856,11 +4891,6 @@ class V14MultiSlotPortfolioEngine:
         tp_room = self.depth_tp_room("long", price, planned_tp1,
                                      notional=long_notional)
         if not tp_room["ok"]:
-            if not DIRECTIONAL_VOTE_ONLY:
-                self.depth_blocked_longs += 1
-                dash_logger.info(
-                    f"🛡️ [TP ROOM] Long entry blocked: {tp_room['reason']}.")
-                return
             dash_logger.info(
                 f"🗳️ [TP ROOM] Long adverse ({tp_room['reason']}); vote-only.")
         tp_room_scale = (float(tp_room.get("scale", 1.0))
@@ -4868,11 +4898,11 @@ class V14MultiSlotPortfolioEngine:
                          * self.depth_bias_scale("long")
                          * self.depth_btc_scale("long")
                          * self.vote_scale("long"))
-        if tp_room_scale < 1.0:
+        if abs(tp_room_scale - 1.0) > 1e-9:
             original_notional = long_notional
             long_notional = round(long_notional * tp_room_scale, 2)
             dash_logger.info(
-                f"🛡️ [TP ROOM] Long downsized ${original_notional:,.2f} -> "
+                f"🛡️ [BOOK/VOTE SCALE] Long ${original_notional:,.2f} -> "
                 f"${long_notional:,.2f} ({tp_room['reason']})."
             )
         qty = max(0.1, round(long_notional / (price + 1e-9), 1))
@@ -5017,8 +5047,10 @@ class V14MultiSlotPortfolioEngine:
             votes.append(("FNG", ""))
         # 5) Bull regime.
         votes.append(("BULL", "long" if self.bull_regime else ""))
-        # 6) Macro pass (bullish structure) vs filtered (bearish).
-        votes.append(("MACRO", "long" if self.macro_pass else "short"))
+        # 6) ``macro_pass`` is TRUE only when 1D/4H/1H are bearish and price is
+        #    below the VWAP ceiling: the short regime. So a pass is a SHORT
+        #    vote, and a filtered macro is the long-side reading.
+        votes.append(("MACRO", "short" if self.macro_pass else "long"))
         # 7) RSI: oversold -> long, overbought -> short, middle -> neutral.
         rsi = float(getattr(self, "rsi_1h", 50.0))
         if rsi <= 30.0:
@@ -5027,10 +5059,23 @@ class V14MultiSlotPortfolioEngine:
             votes.append(("RSI", "short"))
         else:
             votes.append(("RSI", ""))
-        # 8) Entry gate: price below VWAP band (short gate passes) -> short;
-        #    gate blocked (price above VWAP) -> long-side.
-        gate = self.short_entry_gate_status(self.current_price or 0.0)
-        votes.append(("GATE", "short" if gate.get("ok", True) else "long"))
+        # 8) Entry gate is the EXECUTE rule, not a voter: the VWAP edge is
+        #    already applied there. Voting it again would double-count the
+        #    same fact and let VWAP drown out the liquidity read, so it is
+        #    deliberately absent from the tally.
+        # 8b) ADX trend quality: a trending band supports shorts; chop or
+        #     exhaustion reads against them. This keeps the old ADX band's
+        #     quality signal as a voter instead of a silent pre-filter.
+        adx = float(getattr(self, "macro_adx_1h", 0.0) or 0.0)
+        if SHORT_ADX_MIN <= adx <= SHORT_ADX_MAX:
+            votes.append(("ADX", "short"))
+        elif adx > 0:
+            votes.append(("ADX", "long"))
+        else:
+            votes.append(("ADX", ""))
+        # 9) Hollow-book path: empty whole-number levels plus matching flow
+        #    momentum points at the side a whale sweep would print.
+        votes.append(("HOLLOW", self.hollow_flow_side()))
 
         def _unpack(vote):
             name, side = vote[0], vote[1]
@@ -5055,6 +5100,8 @@ class V14MultiSlotPortfolioEngine:
                     and DIRECTIONAL_ORDERBOOK_STRENGTH_FULL > 0):
                 frac = min(1.0, max(0.0, strength) / DIRECTIONAL_ORDERBOOK_STRENGTH_FULL)
                 w *= 1.0 + DIRECTIONAL_ORDERBOOK_STRENGTH_BOOST * frac
+            if name == "HOLLOW" and side in ("long", "short"):
+                w *= 1.0 + VOTE_HOLLOW_BOOST
             weights[name] = round(w, 2)
             if side == "long":
                 long_weight += w
@@ -5110,6 +5157,209 @@ class V14MultiSlotPortfolioEngine:
             "weights": weights,
         }
 
+    def vwap_side(self, price: Optional[float] = None) -> str:
+        """Classify price against the 24H VWAP band.
+
+        ``above`` = price is more than the band above VWAP (long-side edge),
+        ``below`` = more than the band below (short-side edge), ``inside`` =
+        inside the band, ``unknown`` = no VWAP yet.
+        """
+        vwap = float(getattr(self, "rolling_vwap_24h", 0.0) or 0.0)
+        px = float(price if price is not None else getattr(self, "current_price", 0.0) or 0.0)
+        if vwap <= 0 or px <= 0:
+            return "unknown"
+        band = max(0.0, ENTRY_GATE_VWAP_BAND_PCT) / 100.0
+        if px >= vwap * (1.0 + band):
+            return "above"
+        if px <= vwap * (1.0 - band):
+            return "below"
+        return "inside"
+
+    def hollow_flow_side(self) -> str:
+        """Direction the hollow-book path points to, if any.
+
+        A hollow bid ladder means a whale can sweep downward (short path); a
+        hollow ask ladder means upward (long path). The path only counts when
+        it is wide (>= ``DEPTH_VACUUM_SCALE_LEVELS``) and the flow momentum
+        agrees, so an empty book alone is not treated as a signal.
+        """
+        if not VOTE_HOLLOW_BOOST_ENABLED or not DEPTH_GUARD_ENABLED:
+            return ""
+        if float(getattr(self, "depth_last_update", 0.0) or 0.0) <= 0.0:
+            return ""
+        momentum = float(getattr(self, "depth_book_momentum", 0.0) or 0.0)
+        threshold = max(0.0, DEPTH_MOMENTUM_THRESHOLD_PCT)
+        bid_hollow = int(getattr(self, "depth_bid_vacuum_levels", 0) or 0)
+        ask_hollow = int(getattr(self, "depth_ask_vacuum_levels", 0) or 0)
+        wide = max(1, int(DEPTH_VACUUM_SCALE_LEVELS))
+        # Downward sweep: buyers missing below, sellers pushing.
+        if bid_hollow >= wide and momentum <= -threshold:
+            return "short"
+        # Upward sweep: sellers missing above, buyers pushing.
+        if ask_hollow >= wide and momentum >= threshold:
+            return "long"
+        return ""
+
+    def vote_budget_scale(self, direction: str) -> float:
+        """Scale notional by how strongly the aggregate vote backs a side.
+
+        The winning side's share of the *directional* vote (long + short,
+        neutral excluded) maps linearly from 50% (even split) to 100%
+        (unanimous) onto ``VOTE_BUDGET_WINNER_MIN`` .. ``VOTE_BUDGET_MAX``.
+        A side that is not the vote winner gets ``VOTE_BUDGET_MIN``, never
+        zero: the gate itself decides whether that side may trade at all.
+        """
+        if not VOTE_BUDGET_SCALE_ENABLED:
+            return 1.0
+        regime = self.directional_regime()
+        long_w = float(regime.get("long_weight") or 0.0)
+        short_w = float(regime.get("short_weight") or 0.0)
+        directional = long_w + short_w
+        if regime.get("state") != direction:
+            return VOTE_BUDGET_MIN
+        if directional <= 0:
+            return VOTE_BUDGET_WINNER_MIN
+        share = (long_w if direction == "long" else short_w) / directional
+        frac = min(1.0, max(0.0, (share - 0.5) / 0.5))
+        return VOTE_BUDGET_WINNER_MIN + frac * (VOTE_BUDGET_MAX - VOTE_BUDGET_WINNER_MIN)
+
+    def liquidity_flow_side(self) -> str:
+        """Combined liquidity read used by the entry gate.
+
+        Priority order:
+          1. Liquidation flow (highest-weight voter, senses short danger).
+          2. Hollow-book path (empty whole-number levels + matching flow).
+          3. Strong SOL book imbalance.
+          4. Strong BTC lead imbalance.
+        Returns "long"/"short" only for a real reading, else "".
+        """
+        liq = self.liquidation_flow_side()
+        if liq:
+            return liq
+        hollow = self.hollow_flow_side()
+        if hollow:
+            return hollow
+        if float(getattr(self, "depth_bias_strength", 0.0) or 0.0) >= DEPTH_IMBALANCE_BIAS_THRESHOLD:
+            bias = str(getattr(self, "depth_bias_side", "") or "")
+            if bias in ("long", "short"):
+                return bias
+        if abs(float(getattr(self, "depth_btc_imbalance", 0.0) or 0.0)) >= DEPTH_BTC_IMBALANCE_THRESHOLD:
+            bias = str(getattr(self, "depth_btc_bias_side", "") or "")
+            if bias in ("long", "short"):
+                return bias
+        return ""
+
+    def vote_leverage(self, direction: str, min_lev: float, max_lev: float) -> float:
+        """Pick a leverage inside the gate's range from the vote strength.
+
+        The granted side's share of the directional vote (long + short,
+        neutral excluded) maps 50% -> ``min_lev`` and 100% -> ``max_lev``.
+        A side the vote opposes is clamped to ``min_lev``; it is never
+        inverted. This is how votes "increase size/budget" without becoming
+        a second blocker.
+        """
+        if max_lev <= min_lev:
+            return max(0.0, max_lev)
+        regime = self.directional_regime()
+        long_w = float(regime.get("long_weight") or 0.0)
+        short_w = float(regime.get("short_weight") or 0.0)
+        directional = long_w + short_w
+        if directional <= 0:
+            return float(min_lev)
+        share = (long_w if direction == "long" else short_w) / directional
+        # Share of the directional vote: 50% -> min leverage, 100% -> max.
+        frac = min(1.0, max(0.0, (share - 0.5) / 0.5))
+        return round(float(min_lev) + frac * (float(max_lev) - float(min_lev)), 2)
+
+    def entry_direction_gate(self, direction: str,
+                             price: Optional[float] = None) -> Dict[str, Any]:
+        """The execute gate: 24H VWAP edge + liquidity flow, votes size it.
+
+        Short (1x..5x): price at least ``ENTRY_GATE_VWAP_BAND_PCT`` below the
+        24H VWAP AND liquidation flow favors shorts (long liquidations
+        dominate). The aggregate vote then picks the leverage inside 1x..5x.
+
+        Long (1x..2x): price at least the band above VWAP AND liquidation flow
+        favors longs (short liquidations dominate). The vote picks 1x..2x.
+
+        Anything else: no full entry. When the vote is PRIORITY LONG, a short
+        may still enter as a 1x probe and only with a full 4/4 funnel.
+
+        The hollow-book path (empty whole-number levels plus matching flow
+        momentum) stands in for the liquidity leg when the liquidation feed
+        has no reading, so a whale path helps both sides.
+        """
+        if not ENTRY_GATE_ENABLED:
+            return {"allowed": True, "mode": "normal", "leverage": 0.0,
+                    "reason": "gate disabled", "vwap_side": self.vwap_side(price),
+                    "liquidity_side": self.liquidation_flow_side(),
+                    "vote_state": self.directional_regime().get("state", "neutral")}
+        px = float(price if price is not None else getattr(self, "current_price", 0.0) or 0.0)
+        side = self.vwap_side(px)
+        liq = self.liquidation_flow_side()
+        hollow = self.hollow_flow_side()
+        liq_side = self.liquidity_flow_side()
+        regime = self.directional_regime()
+        state = regime.get("state", "neutral")
+        # Feed warm-up fallback: with no liquidity reading at all, only a
+        # clear directional vote may stand in for the liquidity leg. A
+        # NEUTRAL vote leaves the liquidity leg empty, so the gate does not
+        # invent a reading it does not have.
+        if not liq_side and state in ("long", "short"):
+            liq_side = state
+        net = float(regime.get("net", 0.0) or 0.0)
+        base = {"vwap_side": side, "liquidity_side": liq,
+                "hollow_side": hollow, "vote_state": state, "net": net}
+        require_vote = ENTRY_GATE_REQUIRE_VOTE_WIN and state not in ("long",)
+        if direction == "long":
+            if side == "above" and liq_side == "long" and not require_vote:
+                lev = self.vote_leverage("long", ENTRY_GATE_LONG_MIN_LEV,
+                                         ENTRY_GATE_LONG_MAX_LEV)
+                return {"allowed": True, "mode": "normal", "leverage": lev,
+                        "reason": (f"price above VWAP + long liquidity "
+                                   f"(vote {state} {net:+.2f})"),
+                        **base}
+            return {"allowed": False, "mode": "block", "leverage": 0.0,
+                    "reason": (f"long needs price above VWAP + long liquidity "
+                               f"(price {side}, liq {liq_side or 'none'}, "
+                               f"vote {state} {net:+.2f})"),
+                    **base}
+        if direction == "short":
+            if (side == "below" and liq_side == "short"
+                    and not (ENTRY_GATE_REQUIRE_VOTE_WIN and state == "long")):
+                if (ENTRY_GATE_SHORT_REQUIRE_STRICT
+                        and not bool(getattr(self, "funnel_pass_strict", False))):
+                    return {"allowed": False, "mode": "block", "leverage": 0.0,
+                            "reason": (f"short needs a 4/4 funnel "
+                                       f"(price {side}, vote {state} {net:+.2f})"),
+                            **base}
+                lev = self.vote_leverage("short", ENTRY_GATE_SHORT_MIN_LEV,
+                                         ENTRY_GATE_SHORT_MAX_LEV)
+                return {"allowed": True, "mode": "normal", "leverage": lev,
+                        "reason": (f"price below VWAP + short liquidity "
+                                   f"(vote {state} {net:+.2f})"),
+                        **base}
+            if state == "long":
+                strict_ok = (not ENTRY_GATE_PROBE_REQUIRE_STRICT
+                             or bool(getattr(self, "funnel_pass_strict", False)))
+                if strict_ok:
+                    return {"allowed": True, "mode": "probe",
+                            "leverage": ENTRY_GATE_PROBE_LEV,
+                            "reason": (f"PRIORITY LONG: short 1x probe with "
+                                       f"4/4 funnel (vote {net:+.2f})"),
+                            **base}
+                return {"allowed": False, "mode": "block", "leverage": 0.0,
+                        "reason": (f"PRIORITY LONG: short probe needs a 4/4 "
+                                   f"funnel (vote {net:+.2f})"),
+                        **base}
+            return {"allowed": False, "mode": "block", "leverage": 0.0,
+                    "reason": (f"short needs price below VWAP + short liquidity "
+                               f"(price {side}, liq {liq_side or 'none'}, "
+                               f"vote {state} {net:+.2f})"),
+                    **base}
+        return {"allowed": False, "mode": "block", "leverage": 0.0,
+                "reason": "unknown direction", **base}
+
     def long_priority_boost(self) -> Dict[str, Any]:
         """Aggregate how many filters/gates currently read *against shorts*.
 
@@ -5143,7 +5393,7 @@ class V14MultiSlotPortfolioEngine:
         # 5) Bull regime / macro pass: supportive for longs.
         if self.bull_regime:
             hits.append("BULL")
-        if self.macro_pass:
+        if not self.macro_pass:
             hits.append("MACRO")
         # 6) RSI: oversold (<=30) is long-side; overbought (>=70) is short-side.
         rsi = float(getattr(self, "rsi_1h", 50.0))
@@ -5156,6 +5406,13 @@ class V14MultiSlotPortfolioEngine:
         gate = self.short_entry_gate_status(self.current_price or 0.0)
         if not gate.get("ok", True):
             hits.append("GATE")
+        # 8) Hollow-book path: a downward sweep prints a long-side flush, so
+        #    it is evidence against shorts and therefore aligned with longs.
+        hollow = self.hollow_flow_side()
+        if hollow == "short":
+            hits.append("HOLLOW")
+        elif hollow == "long":
+            hits.append("HOLLOW-")  # against long
 
         aligned = [h for h in hits if not h.endswith("-")]
         points = min(LONG_PRIORITY_MAX_POINTS, len(aligned) * LONG_PRIORITY_POINTS)
@@ -5196,9 +5453,11 @@ class V14MultiSlotPortfolioEngine:
                 hits.append("FNG")
             elif int(fng) <= 40:
                 hits.append("FNG-")  # against short
-        # 5) Macro filtered (bearish structure) supports shorts; bull does not.
-        if not self.macro_pass:
+        # 5) Macro pass is the bearish structure and supports shorts.
+        if self.macro_pass:
             hits.append("MACRO")
+        else:
+            hits.append("MACRO-")  # bullish/neutral structure, against short
         if self.bull_regime:
             hits.append("BULL-")  # against short
         # 6) RSI: overbought (>=70) is short-side; oversold is against.
@@ -5212,6 +5471,13 @@ class V14MultiSlotPortfolioEngine:
         gate = self.short_entry_gate_status(self.current_price or 0.0)
         if gate.get("ok", True):
             hits.append("GATE")
+        # 8) Hollow-book path: an upward sweep is a squeeze risk for shorts;
+        #    a downward sweep is aligned with shorts.
+        hollow = self.hollow_flow_side()
+        if hollow == "long":
+            hits.append("HOLLOW")
+        elif hollow == "short":
+            hits.append("HOLLOW-")  # against short
 
         aligned = [h for h in hits if not h.endswith("-")]
         points = min(LONG_PRIORITY_MAX_POINTS, len(aligned) * LONG_PRIORITY_POINTS)
@@ -5474,60 +5740,35 @@ class V14MultiSlotPortfolioEngine:
         if not strat.enabled:
             dash_logger.info(f"🚫 [{strat_key}] Entry Blocked: Strategy is DISABLED by walk-forward safety audit.")
             return
-        # 1b. Directional regime is the ONLY hard gate on direction:
-        #   SHORT   -> shorts allowed at normal size
-        #   NEUTRAL -> block/rest both sides
-        #   LONG    -> shorts allowed only as a 1x probe with a 4/4 funnel
-        _regime = self.directional_regime()
-        _rstate = _regime.get("state")
-        if _rstate == "neutral":
+        # 1b. Vote-driven entry gate is the ONLY hard gate on direction:
+        #   price below VWAP + short liquidity -> shorts 1x..5x
+        #   price above VWAP + long liquidity  -> longs 1x..2x
+        #   anything else                      -> short 1x probe, 4/4 only
+        _gate = self.entry_direction_gate("short", current_price)
+        if not _gate["allowed"]:
             dash_logger.info(
-                f"⏸️ [{strat_key}] Entry Blocked: regime NEUTRAL "
-                f"(net {_regime.get('net', 0):+.2f}) — resting.")
+                f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
             return
-        if _rstate == "long" and not self.funnel_pass_strict:
-            dash_logger.info(
-                f"⏸️ [{strat_key}] PRIORITY LONG: short needs a 4/4 funnel "
-                f"for the 1x probe; skipping.")
-            return
-        # Directional filters vote, they do not block. When vote-only mode is
-        # on, an adverse F&G/liquidation/depth reading scales the entry down
-        # (or relies on the aggregate regime) instead of rejecting it. The
-        # aggregate regime already decides direction and the 1x-probe rule.
+        gate_probe = _gate.get("mode") == "probe"
+        gate_leverage = float(_gate.get("leverage") or 0.0)
+        # Filters vote; they never reject or down-size on their own. Their
+        # reading is already inside the aggregate vote and the gate above.
         vote_only = DIRECTIONAL_VOTE_ONLY
         vote_scale = 1.0
         if not self.fng_entry_allowed("short"):
-            if not vote_only:
-                dash_logger.info(
-                    f"🚫 [{strat_key}] Entry Blocked: F&G extreme fear "
-                    f"({self.fng_value}) — short squeeze risk, blocking new shorts.")
-                return
-            vote_scale *= 0.75
             dash_logger.info(
                 f"🗳️ [{strat_key}] F&G {self.fng_value} adverse to short; "
-                f"vote-only, sizing x0.75.")
+                f"vote-only (no block).")
         liq_guard = self.liquidation_entry_guard("short")
         if not liq_guard["ok"]:
-            if not vote_only:
-                self.liq_blocked_shorts += 1
-                dash_logger.info(
-                    f"🛡️ [{strat_key}] Entry Blocked: {liq_guard['reason']}.")
-                return
-            vote_scale *= 0.75
             dash_logger.info(
                 f"🗳️ [{strat_key}] Liquidation adverse to short "
-                f"({liq_guard['reason']}); vote-only, sizing x0.75.")
+                f"({liq_guard['reason']}); vote-only (no block).")
         depth_guard = self.depth_entry_guard("short")
         if not depth_guard["ok"]:
-            if not vote_only:
-                self.depth_blocked_shorts += 1
-                dash_logger.info(
-                    f"🛡️ [{strat_key}] Entry Blocked: {depth_guard['reason']}.")
-                return
-            vote_scale *= 0.75
             dash_logger.info(
                 f"🗳️ [{strat_key}] Depth adverse to short "
-                f"({depth_guard['reason']}); vote-only, sizing x0.75.")
+                f"({depth_guard['reason']}); vote-only (no block).")
         if strat.is_paused:
             rem_pause = max(0.0, strat.paused_until - now)
             dash_logger.info(f"⏸️  [{strat_key}] Entry Blocked: Strategy in LOSING STREAK PAUSE ({rem_pause/3600.0:.1f}h remaining).")
@@ -5566,16 +5807,9 @@ class V14MultiSlotPortfolioEngine:
         if not bypass_entry_filter:
             decision = self.short_entry_decision(current_price)
             if decision["mode"] == "block":
-                if not DIRECTIONAL_VOTE_ONLY:
-                    dash_logger.info(
-                        f"🚫 [{strat_key}] Entry Blocked: {decision['reason']} "
-                        f"(price ${current_price:.2f}, 24H VWAP ${self.rolling_vwap_24h:.2f})."
-                    )
-                    return
-                vote_scale *= 0.80
                 dash_logger.info(
                     f"🗳️ [{strat_key}] Entry gate adverse ({decision['reason']}); "
-                    f"vote-only, sizing x0.80.")
+                    f"vote-only (no block).")
             volume_probe = bool(volume_probe or decision["mode"] == "volume_probe")
         self.volume_probe_active = bool(volume_probe)
 
@@ -5623,18 +5857,15 @@ class V14MultiSlotPortfolioEngine:
         # PRIORITY LONG regime: shorts are allowed only as a 1x probe, and
         # only when the funnel confirms 4/4. Without a full funnel the short
         # is skipped entirely (the long side has priority).
-        liq_short_probe = self.liquidation_short_probe_only()
-        if liq_short_probe:
+        # The gate has already granted the side and its leverage ceiling. A
+        # probe is always 1x; a normal grant is capped at the gate ceiling.
+        # Conviction routing still selects the slot, but the gate decides how
+        # much leverage that slot may actually use.
+        if gate_probe:
             consensus_leverage = 0.0
-            if not self.funnel_pass_strict:
-                dash_logger.info(
-                    f"⏸️ [{strat_key}] PRIORITY LONG: short probe needs a 4/4 "
-                    f"funnel (currently not strict); skipping short entry.")
-                return
-        if liq_short_probe:
-            effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
+            effective_lev = min(ENTRY_GATE_PROBE_LEV, slot.max_lev)
             stage_num = 1
-            stage_name = ("Stage 1 (priority long: 4/4 funnel, short probe 1x)")
+            stage_name = "Stage 1 (vote probe: 4/4 funnel, 1x)"
         elif volume_probe:
             effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
             stage_num = 1
@@ -5655,17 +5886,20 @@ class V14MultiSlotPortfolioEngine:
             stage_num = 1
             stage_name = "Stage 1 (1x Reduced Risk Probe)"
         elif CONVICTION_ROUTING:
-            effective_lev = slot.max_lev
+            effective_lev = min(slot.max_lev, gate_leverage or slot.max_lev)
             stage_num = 2
-            stage_name = f"Conviction {slot.conviction} ({slot.max_lev:.0f}x)"
+            stage_name = f"Conviction {slot.conviction} ({effective_lev:.0f}x)"
         elif STAGE2_ENABLED and is_strict and (STAGE2_PROX_MIN <= strat.proximity_pct <= STAGE2_PROX_MAX):
-            effective_lev = slot.max_lev
+            effective_lev = min(slot.max_lev, gate_leverage or slot.max_lev)
             stage_num = 2
-            stage_name = f"Stage 2 ({slot.max_lev:.0f}x Full Dedicated Leverage)"
+            stage_name = f"Stage 2 ({effective_lev:.0f}x Full Dedicated Leverage)"
         else:
             effective_lev = min(PROBE_LEVERAGE_MULT, slot.max_lev)
             stage_num = 1
             stage_name = f"Stage 1 ({effective_lev:.1f}x Probe Sizing)"
+        # The gate ceiling is final: never let a legacy branch exceed it.
+        if gate_leverage > 0:
+            effective_lev = min(effective_lev, gate_leverage)
 
         # TP-room gate: the visible book must have enough clear liquidity
         # between entry and the strategy target. Use the strategy's own TP1
@@ -5678,18 +5912,14 @@ class V14MultiSlotPortfolioEngine:
         tp_room = self.depth_tp_room("short", current_price, planned_tp1,
                                      notional=0.0)
         if not tp_room["ok"]:
-            if not DIRECTIONAL_VOTE_ONLY:
-                self.depth_blocked_shorts += 1
-                dash_logger.info(
-                    f"🛡️ [{strat_key}] Entry Blocked: {tp_room['reason']}.")
-                return
             dash_logger.info(
                 f"🗳️ [{strat_key}] TP ROOM adverse ({tp_room['reason']}); vote-only.")
         tp_room_scale = (float(tp_room.get("scale", 1.0))
                          * self.depth_vacuum_scale("short")
                          * self.depth_bias_scale("short")
                          * self.depth_btc_scale("short")
-                         * self.vote_scale("short"))
+                         * self.vote_scale("short")
+                         * self.vote_budget_scale("short"))
         # Short-priority size boost: scale up when filters read against longs.
         sp = self.short_priority_boost()
         if float(sp.get("size_mult", 1.0)) > 1.0:
@@ -5728,6 +5958,15 @@ class V14MultiSlotPortfolioEngine:
             tier_pool = round(tier_pool * fng_mult, 2)
             target_notional = round(
                 tier_pool * self.stage_notional_factor(slot, stage_num), 2)
+            # The gate's leverage pick is expressed against the slot's full
+            # leverage. In tier mode the tier pool already owns the base
+            # budget, so the vote BOOSTS it (never cuts below baseline): a
+            # strong read lifts size up to ``VOTE_TIER_BOOST_MAX``, a weak
+            # read leaves the tier allocation untouched.
+            if gate_leverage > 0 and slot.max_lev > 0:
+                vote_frac = min(1.0, gate_leverage / slot.max_lev)
+                tier_boost = 1.0 + vote_frac * max(0.0, VOTE_TIER_BOOST_MAX)
+                target_notional = round(target_notional * tier_boost, 2)
         if consensus_leverage > 0:
             available = max(0.0, self.portfolio_notional_limit() -
                             self.current_portfolio_notional(current_price))
@@ -5738,13 +5977,13 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(
                 f"🗳️ [VOTE SCALE: {strat_key}] x{vote_scale:.2f} -> "
                 f"${target_notional:,.2f}.")
-        if tp_room_scale < 1.0:
+        if abs(tp_room_scale - 1.0) > 1e-9:
             original_notional = target_notional
             target_notional = round(target_notional * tp_room_scale, 2)
             dash_logger.info(
-                f"🛡️ [TP ROOM: {strat_key}] Downsizing "
+                f"🛡️ [BOOK/VOTE SCALE: {strat_key}] "
                 f"${original_notional:,.2f} -> ${target_notional:,.2f} "
-                f"({tp_room['reason']})."
+                f"(x{tp_room_scale:.2f}; {tp_room['reason']})."
             )
         target_qty = max(0.1, round(target_notional / (current_price + 1e-9), 1))
 
@@ -6617,6 +6856,17 @@ class V14MultiSlotPortfolioEngine:
             "directional": safe(lambda: self.directional_regime(),
                                 {"state": "neutral", "long_votes": [],
                                  "short_votes": [], "net": 0, "votes": {}}),
+            "entry_gate": {
+                "enabled": bool(ENTRY_GATE_ENABLED),
+                "vwap_side": self.vwap_side(self.current_price or 0.0),
+                "hollow_side": self.hollow_flow_side(),
+                "long": safe(lambda: self.entry_direction_gate("long", self.current_price or 0.0),
+                             {"allowed": False, "mode": "block", "reason": "n/a"}),
+                "short": safe(lambda: self.entry_direction_gate("short", self.current_price or 0.0),
+                              {"allowed": False, "mode": "block", "reason": "n/a"}),
+                "vote_budget_long": safe(lambda: round(self.vote_budget_scale("long"), 3), 1.0),
+                "vote_budget_short": safe(lambda: round(self.vote_budget_scale("short"), 3), 1.0),
+            },
             "macro_reasons": macro_reasons, "safeguard_reasons": safeguard,
             "invalidation_reasons": invalidation,
             "entry_gate_ok": bool(entry_gate.get("ok", False)),
