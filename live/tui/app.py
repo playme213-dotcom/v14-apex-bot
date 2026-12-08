@@ -736,11 +736,14 @@ class Board(App):
                             yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
                         with Horizontal(id="strategies-row"):
                             yield Panel("◉ STRATEGY DESK", id="strategies")
-                    with Horizontal(id="book-right"):
-                        with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
-                            yield Static("", id="book-depth-text")
-                        with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
-                            yield Static("", id="book-depth-btc-text")
+                    with Vertical(id="book-right"):
+                        with Horizontal(id="depth-row"):
+                            with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
+                                yield Static("", id="book-depth-text")
+                            with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
+                                yield Static("", id="book-depth-btc-text")
+                        with Panel("◈ CURRENT PHASE", id="phase"):
+                            yield Static("", id="phase-text")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -828,7 +831,8 @@ class Board(App):
 
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart",
-                         "chart-compact", "broker", "broker-compact"):
+                         "chart-compact", "broker", "broker-compact",
+                         "phase"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         for panel_id in ("gates-compact", "status-compact", "events-compact"):
@@ -1049,6 +1053,7 @@ class Board(App):
         self._render_gates(data)
         self._render_slots(data)
         self._render_book_depth(data)
+        self._render_phase(data)
         self._render_gate_strip(data)
         self._render_strategies(data)
         self._render_events(data)
@@ -1524,6 +1529,32 @@ class Board(App):
         btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows=16)))
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
+
+    def _render_phase(self, data: dict[str, Any]) -> None:
+        """Current trading phase derived from all gates and filters.
+
+        Mirrors the engine ticker verdict so the board shows the same final
+        decision: Short Probe / Short Full / Neutral / Long+Short Probe(4/4).
+        """
+        ticker = data.get("ticker") or {}
+        text = str(ticker.get("text", "") or "")
+        kind = str(ticker.get("kind", "resting"))
+        color = {
+            "short_ready": STATUS_BLUE, "short_probe": STATUS_WHITE,
+            "long_ready": STATUS_BLUE, "long_probe": STATUS_WHITE,
+            "in_position": "#d68cff", "waiting": STATUS_WHITE,
+            "resting": STATUS_WHITE,
+        }.get(kind, STATUS_WHITE)
+        # Headline = phase name; rest of the ticker is the explanation.
+        head, _, tail = text.partition(" - ")
+        for sep in (" — ", " ("):
+            if not tail and sep in text:
+                head, _, tail = text.partition(sep)
+                tail = sep.strip() + tail if sep == "(" else tail
+                break
+        body = (f"\n[#738794]{tail.strip()}[/]" if tail.strip() else "")
+        self._query_text("phase", Text.from_markup(
+            f"[bold {color}]{head.strip()}[/]{body}"))
 
     def _directional_line(self, data: dict[str, Any]) -> str:
         """Show the 3-way directional regime and the votes behind it."""

@@ -75,6 +75,12 @@ Header {
     min-height: 0;
     max-height: 1fr;
     align: left top;
+    layout: vertical;
+}
+#depth-row {
+    width: 1fr;
+    height: auto;
+    min-height: 0;
     layout: horizontal;
 }
 #book-depth {
@@ -90,6 +96,12 @@ Header {
     height: auto;
     min-height: 0;
     max-height: 20;
+}
+#phase {
+    width: 1fr;
+    height: auto;
+    min-height: 3;
+    max-height: 5;
 }
 
 #strategies, #strategies-compact {
