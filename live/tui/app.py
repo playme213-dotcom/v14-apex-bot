@@ -742,8 +742,7 @@ class Board(App):
                                 yield Static("", id="book-depth-text")
                             with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
-                        with Panel("◈ CURRENT PHASE", id="phase"):
-                            yield Static("", id="phase-text")
+                        yield Panel("◈ CURRENT PHASE", id="phase")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
