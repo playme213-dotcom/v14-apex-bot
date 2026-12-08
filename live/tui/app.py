@@ -1556,7 +1556,7 @@ class Board(App):
             "short_ready": STATUS_BLUE, "short_probe": STATUS_WHITE,
             "long_ready": STATUS_BLUE, "long_probe": STATUS_WHITE,
             "in_position": "#d68cff", "waiting": STATUS_WHITE,
-            "resting": STATUS_WHITE,
+            "consolidation": "#e0b84c", "resting": STATUS_WHITE,
         }.get(kind, STATUS_WHITE)
         # Headline = phase name; rest of the ticker is the explanation.
         head, _, tail = text.partition(" - ")
@@ -1668,6 +1668,14 @@ class Board(App):
         funnel = data.get("funnel") or {}
         score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
         items.append(("FNL", G if score >= 4 else R if score == 0 else W, f"{score}/4"))
+
+        # CONSOLIDATION filter: red when ranging (no clear trend), green trending.
+        mstate = int(data.get("market_state") or 0)
+        adx_1h = float(data.get("adx_1h") or 0)
+        if mstate == 2:
+            items.append(("CONSOL", R, f"ADX{adx_1h:.0f}"))
+        else:
+            items.append(("CONSOL", G, f"ADX{adx_1h:.0f}"))
 
         # RSI regime
         rsi = float(data.get("rsi_1h") or 0)

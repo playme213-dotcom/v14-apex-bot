@@ -345,6 +345,12 @@ CONVICTION_PREEMPT_MIN_HOLD_MIN = float(os.getenv("CONVICTION_PREEMPT_MIN_HOLD_M
 # give back gains.
 CONSOL_ADX_MAX = float(os.getenv("CONSOL_ADX_MAX", "20.0"))   # below this = consolidating
 CONSOL_ADX_MIN = float(os.getenv("CONSOL_ADX_MIN", "12.0"))   # below this = dead zone, no entries
+# Consolidation FILTER: when 1H ADX shows no clear trend (below
+# CONSOL_ADX_MAX) the market is ranging. By default entries are blocked on
+# both sides to avoid chop whipsaws; set CONSOL_FILTER_ENABLED=false to let
+# the old tighter-exit-only behaviour run instead.
+CONSOL_FILTER_ENABLED = os.getenv("CONSOL_FILTER_ENABLED", "true").lower() in (
+    "1", "true", "yes", "on")
 CONSOL_BE_R = max(0.0, float(os.getenv("CONSOL_BE_R", "0.2")))    # tight BE at +0.2R
 CONSOL_TP1_R = max(0.0, float(os.getenv("CONSOL_TP1_R", "0.8")))  # early TP1 at +0.8R
 CONSOL_TP2_R = max(0.0, float(os.getenv("CONSOL_TP2_R", "1.5")))  # early TP2 at +1.5R
@@ -3154,13 +3160,14 @@ class V14MultiSlotPortfolioEngine:
                 and self.macro_atr_1h >= 0.20
                 and rsi_val <= 72.0
             )
-            # Market state: 0 neutral/unknown, 1 trending, 2 consolidation (ranging)
+            # Market state: 0 neutral/unknown, 1 trending, 2 consolidation.
+            # ADX below CONSOL_ADX_MAX means no clear trend, i.e. the market
+            # is ranging/consolidating. Both the 12-20 "no clear trend" band
+            # and the dead zone below 12 count as consolidation (state 2).
             if adx_val >= CONSOL_ADX_MAX:
                 self.market_state = 1   # trending
-            elif adx_val <= CONSOL_ADX_MIN:
-                self.market_state = 2   # dead zone / consolidation
             else:
-                self.market_state = 1   # trending (between min and max is treated as trend)
+                self.market_state = 2   # consolidation / no clear trend
             self.macro_adx_1h = adx_val
         except Exception as e:
             logger.error(f"Error evaluating macro gates: {e}")
@@ -5478,6 +5485,20 @@ class V14MultiSlotPortfolioEngine:
                     "reason": "gate disabled", "vwap_side": self.vwap_side(price),
                     "liquidity_side": self.liquidation_flow_side(),
                     "vote_state": self.directional_regime().get("state", "neutral")}
+        # Consolidation filter: no clear 1H trend (ADX < CONSOL_ADX_MAX) means
+        # price is chopping sideways. Block new entries on both sides so the
+        # engine does not get whipsawed in the range. Set
+        # CONSOL_FILTER_ENABLED=false to fall back to tighter-exits-only.
+        if (CONSOL_FILTER_ENABLED
+                and int(getattr(self, "market_state", 0)) == 2):
+            return {"allowed": False, "mode": "block", "leverage": 0.0,
+                    "reason": (f"consolidation / no clear trend (ADX "
+                               f"{float(getattr(self, 'macro_adx_1h', 0.0)):.1f} "
+                               f"< {CONSOL_ADX_MAX:.0f})"),
+                    "vwap_side": self.vwap_side(price),
+                    "liquidity_side": self.liquidation_flow_side(),
+                    "consolidation": True,
+                    "vote_state": self.directional_regime().get("state", "neutral")}
         px = float(price if price is not None else getattr(self, "current_price", 0.0) or 0.0)
         side = self.vwap_side(px)
         liq = self.liquidation_flow_side()
@@ -6883,6 +6904,13 @@ class V14MultiSlotPortfolioEngine:
         if free_short <= 0:
             return {"kind": "waiting", "color": "white",
                     "text": "NEUTRAL - all short slots occupied"}
+
+        # 2b) Consolidation / no clear trend blocks all new entries.
+        if CONSOL_FILTER_ENABLED and int(getattr(self, "market_state", 0)) == 2:
+            adx = _num(getattr(self, "macro_adx_1h", 0.0))
+            return {"kind": "consolidation", "color": "white",
+                    "text": (f"CONSOLIDATION - NO CLEAR TREND (ADX {adx:.1f} "
+                             f"< {CONSOL_ADX_MAX:.0f}), entries paused")}
 
         # 3) SHORT allowed only if the real gate allows a short AND a slot is free.
         if bool(short_gate.get("allowed")):
