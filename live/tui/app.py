@@ -182,6 +182,7 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12)
     levels = [(price, size, "ask") for price, size in asks]
     levels += [(price, size, "bid") for price, size in bids]
     levels.sort(key=lambda x: x[0], reverse=True)
+    levels = levels[:rows]
     if not levels:
         return ["[#738794]waiting for book…[/]"]
     largest = max((float(size) for _, size, _ in levels), default=0.0)
@@ -735,8 +736,6 @@ class Board(App):
                             yield Static("", id="book-depth-text")
                         with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                             yield Static("", id="book-depth-btc-text")
-                with Panel("◷ EVENT STREAM", id="events"):
-                    pass
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -823,7 +822,7 @@ class Board(App):
         panel.styles.max_height = height
 
     def _build_tables(self) -> None:
-        for panel_id in ("market", "capital", "gates", "status", "chart", "events",
+        for panel_id in ("market", "capital", "gates", "status", "chart",
                          "chart-compact", "broker", "broker-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
