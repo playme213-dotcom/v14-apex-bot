@@ -1837,9 +1837,21 @@ class Board(App):
         self.refresh_snapshot()
 
     def _render_events(self, data: dict[str, Any]) -> None:
-        events = list(data.get("events") or [])
-        text = "\n".join(events[-80:]) if events else "no events yet"
-        self._query_text("events", Text.from_ansi(text))
+        """Render the live decision ticker: why the bot is trading / not trading."""
+        ticker = data.get("ticker") or {}
+        kind = str(ticker.get("kind", "resting"))
+        color_map = {
+            "short_ready": "#5aa9ff",
+            "long_ready": "#5aa9ff",
+            "short_probe": "#e6edf3",
+            "long_probe": "#e6edf3",
+            "in_position": "#d68cff",
+            "resting": "#738794",
+            "waiting": "#738794",
+        }
+        color = color_map.get(kind, "#738794")
+        text = ticker.get("text", "")
+        self._query_text("events", Text.from_markup(f"[{color}]{text}[/]"))
 
     def _render_compact_events(self, data: dict[str, Any]) -> None:
         try:

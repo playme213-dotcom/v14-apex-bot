@@ -60,7 +60,7 @@ SAMPLE = {
         "live_closed_trades": 2, "live_win_trades": 1, "live_realized_pnl": 10.0,
         "time_stop_min": 360.0, "margin_reject": "",
     }],
-    "events": ["entry event"], "chart": [[100, 102, 99, 101], [101, 103, 100, 100]],
+    "events": ["entry event"], "ticker": {"kind": "short_ready", "color": "#5aa9ff", "text": "SHORT READY - price below VWAP + short liquidity, x1.13 (3 slots free)"}, "chart": [[100, 102, 99, 101], [101, 103, 100, 100]],
 }
 
 
