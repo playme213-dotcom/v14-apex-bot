@@ -347,6 +347,8 @@ BE_TRIGGER_R = float(os.getenv("BE_TRIGGER_R", "1.0"))       # default BE trigge
 # is kept small (0.05R) so the trade secures a little profit yet still has room
 # to run; strategies are active and can re-enter after an early exit.
 BE_AUTO_ARM_R = max(0.0, float(os.getenv("BE_AUTO_ARM_R", "0.8")))
+BE_ARM_OFFSET_R = max(0.0, float(os.getenv("BE_ARM_OFFSET_R", "0.1")))
+BE_OFFSET_LOCK_R = max(0.0, float(os.getenv("BE_OFFSET_LOCK_R", "0.05")))
 BE_AUTO_LOCK_R = max(0.0, float(os.getenv("BE_AUTO_LOCK_R", "0.05")))
 # Exit model: BE at +0.2R (auto, before TP1), then trail with a 1R distance
 # armed once price reaches +1R. TP1/TP2 still run, so the max target (TP2) is
@@ -3882,16 +3884,19 @@ class V14MultiSlotPortfolioEngine:
                 continue
 
             # Combined BE + trailing. BE and the trailing stop arm at the SAME
-            # trigger (BE_AUTO_ARM_R, default +0.2R). The trail starts at
-            # TRAIL_DISTANCE_START_R (1R) and tightens linearly toward
-            # TRAIL_DISTANCE_END_R (0.5R) as profit grows to TRAIL_TIGHTEN_AT_R.
+            # trigger (BE_AUTO_ARM_R + BE_ARM_OFFSET_R, default +0.8R + 0.1R).
+            # The trail starts at TRAIL_DISTANCE_START_R (1R) and tightens
+            # linearly toward TRAIL_DISTANCE_END_R (0.5R) as profit grows to
+            # TRAIL_TIGHTEN_AT_R.
             favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
             be_trigger_r = s.be_r
             if BE_AUTO_ARM_R > 0:
                 be_trigger_r = (min(be_trigger_r, BE_AUTO_ARM_R)
                                 if be_trigger_r > 0 else BE_AUTO_ARM_R)
+            # Arm BE and trail at be_trigger_r + BE_ARM_OFFSET_R (+0.1R default)
+            arm_trigger = be_trigger_r + BE_ARM_OFFSET_R
             armed = s.be_active
-            if not armed and tick_price <= (s.entry_price - (be_trigger_r * s.sl_dist)):
+            if not armed and tick_price <= (s.entry_price - (arm_trigger * s.sl_dist)):
                 auto_armed = (BE_AUTO_ARM_R > 0
                               and be_trigger_r <= BE_AUTO_ARM_R + 1e-9)
                 lock_r = BE_AUTO_LOCK_R if auto_armed else BE_LOCK_R
@@ -3899,14 +3904,15 @@ class V14MultiSlotPortfolioEngine:
                 s.be_active = True
                 armed = True
                 dash_logger.info(
-                    f"🎯 [SLOT-{s.slot_no:02d} | {strat.key}] AUTO BE @ +{be_trigger_r:.2f}R: "
+                    f"🎯 [SLOT-{s.slot_no:02d} | {strat.key}] AUTO BE @ +{arm_trigger:.2f}R: "
                     f"Share {s.size:.2f} SOL locked at ${s.sl_price:.2f} (+{lock_r:.2f}R secured)")
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
-            # Trailing stop: arms with BE, distance tightens 1R -> 0.5R.
+            # Trailing stop: arms with BE at arm_trigger, distance tightens
+            # TRAIL_DISTANCE_START_R -> TRAIL_DISTANCE_END_R.
             if TRAIL_ARM_WITH_BE:
                 trail_active = armed
-                trail_start_r = be_trigger_r
+                trail_start_r = arm_trigger
             else:
                 trail_active = True
                 trail_start_r = s.trailing_start_r
@@ -4906,7 +4912,8 @@ class V14MultiSlotPortfolioEngine:
         if BE_AUTO_ARM_R > 0:
             long_be_trigger_r = (min(long_be_trigger_r, BE_AUTO_ARM_R)
                                  if long_be_trigger_r > 0 else BE_AUTO_ARM_R)
-        if long_be_trigger_r > 0 and not self.long_bull_be_active and favorable_r >= long_be_trigger_r:
+        arm_trigger = long_be_trigger_r + BE_ARM_OFFSET_R
+        if long_be_trigger_r > 0 and not self.long_bull_be_active and favorable_r >= arm_trigger:
             auto_armed = (BE_AUTO_ARM_R > 0
                           and long_be_trigger_r <= BE_AUTO_ARM_R + 1e-9)
             lock_r = (max(LONG_BULL_BE_LOCK_R, BE_AUTO_LOCK_R)
@@ -4915,7 +4922,7 @@ class V14MultiSlotPortfolioEngine:
             self.long_bull_be_active = True
         if TRAIL_ARM_WITH_BE:
             long_trail_active = self.long_bull_be_active
-            long_trail_start_r = long_be_trigger_r
+            long_trail_start_r = arm_trigger
         else:
             long_trail_active = True
             long_trail_start_r = LONG_BULL_TRAIL_START_R

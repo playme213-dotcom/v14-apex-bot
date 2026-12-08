@@ -1288,7 +1288,6 @@ class Board(App):
             _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
             _kv("WAIT", f"⏳ {len(waiting)}  {wait_text}"),
             _kv("LPNL", f"💰 {_money(long_data.get('upnl'), True)}"),
-            _kv("KEYS", "⌨ G consolidated · C cell · L live · D dry"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
 
