@@ -1158,6 +1158,8 @@ class V14MultiSlotPortfolioEngine:
         self.last_dash_time = 0.0
         self.engine_version = ENGINE_VERSION
         self.stats_file = STATS_FILE
+        self._entry_counts: Dict[str, int] = {}
+        self._engine_start_time: float = time.time()
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
         self.long_stop_order_id = None
@@ -1338,6 +1340,15 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(
                 f"   ⏸️  [{strat.key}] Backing off {ENTRY_REJECT_BACKOFF_SECS/60.0:.0f}m before retrying this entry."
             )
+
+    def _annual_trade_count(self, key: str) -> Optional[int]:
+        """Annualized signal frequency from actual strategy entry counts."""
+        counts = self._entry_counts.get(key, 0)
+        if counts <= 0:
+            return None
+        hours = max((time.time() - self._engine_start_time) / 3600.0, 1.0)
+        return int(round((counts / hours) * 8760))
+
         self.save_statistics()
 
     def portfolio_notional_limit(self) -> float:
@@ -6286,6 +6297,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Occupy physical slot
         slot.occupied = True
+        self._entry_counts[strat_key] = self._entry_counts.get(strat_key, 0) + 1
         slot.active_strat_key = strat_key
         if consensus_leverage > 0:
             self._configure_consensus_slot(slot)
