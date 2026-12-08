@@ -232,6 +232,12 @@ DataTable > .datatable--even-row {
 DataTable > .datatable--cursor {
     background: #1d3a4d;
 }
+DataTable > .datatable--row {
+    border-bottom: solid #1d3a4d 50%;
+}
+DataTable > .datatable--header {
+    border-bottom: solid #2b6f92 100%;
+}
 
 Screen.view-grid #compact-view { display: none; }
 Screen.view-compact #grid-view { display: none; }
