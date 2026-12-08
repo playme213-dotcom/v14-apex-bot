@@ -339,6 +339,16 @@ CONVICTION_PREEMPT_MARGIN = float(os.getenv("CONVICTION_PREEMPT_MARGIN", "3.0"))
 CONVICTION_PREEMPT_MIN_HOLD_MIN = float(os.getenv("CONVICTION_PREEMPT_MIN_HOLD_MIN", "30"))
 # Strategy-declared TP1/TP2 reward multiples are honored 1:1. The engine does
 # not rescale them, so ``tp1_r=1.8`` is exactly 1.8R in execution.
+# Consolidation / ranging phase detection: low ADX means price is chopping
+# sideways with no clear trend. In consolidation, entries are stricter and
+# exits are tightened (early BE + early TP) so a quick reversal does not
+# give back gains.
+CONSOL_ADX_MAX = float(os.getenv("CONSOL_ADX_MAX", "20.0"))   # below this = consolidating
+CONSOL_ADX_MIN = float(os.getenv("CONSOL_ADX_MIN", "12.0"))   # below this = dead zone, no entries
+CONSOL_BE_R = max(0.0, float(os.getenv("CONSOL_BE_R", "0.2")))    # tight BE at +0.2R
+CONSOL_TP1_R = max(0.0, float(os.getenv("CONSOL_TP1_R", "0.8")))  # early TP1 at +0.8R
+CONSOL_TP2_R = max(0.0, float(os.getenv("CONSOL_TP2_R", "1.5")))  # early TP2 at +1.5R
+
 # Breakeven, trailing stop, stop-loss placement and the filter are engine-owned
 # and identical for every strategy.
 BE_LOCK_R = float(os.getenv("BE_LOCK_R", "0.2"))   # locked profit at BE trigger
@@ -3144,6 +3154,13 @@ class V14MultiSlotPortfolioEngine:
                 and self.macro_atr_1h >= 0.20
                 and rsi_val <= 72.0
             )
+            # Market state: 0 neutral/unknown, 1 trending, 2 consolidation (ranging)
+            if adx_val >= CONSOL_ADX_MAX:
+                self.market_state = 1   # trending
+            elif adx_val <= CONSOL_ADX_MIN:
+                self.market_state = 2   # dead zone / consolidation
+            else:
+                self.market_state = 1   # trending (between min and max is treated as trend)
             self.macro_adx_1h = adx_val
         except Exception as e:
             logger.error(f"Error evaluating macro gates: {e}")
@@ -4159,6 +4176,18 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_r = strat.tp1_r
         slot.tp2_r = strat.tp2_r
         slot.time_stop_min = strat.time_stop_min
+        # Consolidation / ranging phase: tighten exits so a quick reversal does
+        # not give back gains. Early BE at +CONSOL_BE_R and early TP targets.
+        consol = int(getattr(self, "market_state", 0)) == 2
+        if consol:
+            slot.be_r = CONSOL_BE_R
+            slot.tp1_r = min(slot.tp1_r, CONSOL_TP1_R)
+            slot.tp2_r = min(slot.tp2_r, CONSOL_TP2_R)
+            slot.trailing_start_r = max(0.0, min(slot.trailing_start_r, CONSOL_BE_R))
+            slot.trailing_distance_r = min(slot.trailing_distance_r, 0.25)
+            dash_logger.info(
+                f"📉 [CONSOLIDATION PHASE] Slot {slot.slot_no:02d} tightened: "
+                f"BE @ +{CONSOL_BE_R:.2f}R, TP1 @ +{slot.tp1_r:.2f}R, TP2 @ +{slot.tp2_r:.2f}R")
 
     def _configure_consensus_slot(self, slot: "PhysicalSlot") -> None:
         """Apply broker-owned exits to a consensus fallback entry."""
