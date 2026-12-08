@@ -841,31 +841,26 @@ class Board(App):
         strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
                                        show_cursor=True, cell_padding=0)
         for label, width, align in STRATEGY_COLUMNS:
-            strategy_table.add_column(_align(label, width, align), key=label,
-                                      width=width)
+            strategy_table.add_column(_align(label, width, align), key=label, sortable=True, width=width)
         strategies.mount(strategy_table)
         slots_compact = self.query_one("#slots-compact", Panel)
         slots_compact_table = SlotTable(id="slot-table-compact", zebra_stripes=True,
                                         show_cursor=True, cell_padding=0)
         for label, width, align in COMPACT_SLOT_COLUMNS:
-            slots_compact_table.add_column(_align(label, width, align), key=label,
-                                           width=width)
+            slots_compact_table.add_column(_align(label, width, align), key=label, width=width)
         slots_compact.mount(slots_compact_table)
         slots_detail = self.query_one("#slots-detail", Panel)
         slots_detail_table = SlotTable(id="slot-table-detail", zebra_stripes=True,
                                        show_cursor=True, cell_padding=0)
         for label, width, align in COMPACT_SLOT_COLUMNS:
-            slots_detail_table.add_column(_align(label, width, align), key=label,
-                                          width=width)
+            slots_detail_table.add_column(_align(label, width, align), key=label, width=width)
         slots_detail.mount(slots_detail_table)
         strategies_compact = self.query_one("#strategies-compact", Panel)
         strategy_compact_table = StrategyTable(id="strategy-table-compact",
                                                zebra_stripes=True, show_cursor=True,
                                                cell_padding=0)
         for label, width, align in COMPACT_STRATEGY_COLUMNS:
-            strategy_compact_table.add_column(_align(label, width, align), key=label,
-                                              width=width)
-        strategies_compact.mount(strategy_compact_table)
+            strategy_compact_table.add_column(_align(label, width, align), key=label, sortable=True, width=width)
         self.set_interval(1.0, self._update_clock)
 
     def _update_clock(self) -> None:
