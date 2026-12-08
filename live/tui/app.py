@@ -170,7 +170,7 @@ def _chart_plot(rows: list[list[Any]], height: int = 7,
 
 
 def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12) -> list[str]:
-    """Render the whole-number book ladder with price left and volume bars."""
+    """Render the whole-number book ladder: asks (red, left) | bids (green, right)."""
     rows = max(rows, 24)
     depth = data.get("depth") or {}
     if market == "BTC":
@@ -179,23 +179,29 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12)
     else:
         asks = list(depth.get("ask_ladder") or [])[:rows]
         bids = list(depth.get("bid_ladder") or [])[:rows]
-    levels = [(price, size, "ask") for price, size in asks]
-    levels += [(price, size, "bid") for price, size in bids]
-    levels.sort(key=lambda x: x[0], reverse=True)
-    levels = levels[:rows]
-    if not levels:
+    if not asks and not bids:
         return ["[#738794]waiting for book…[/]"]
-    largest = max((float(size) for _, size, _ in levels), default=0.0)
-    bar_width = 10
-    lines = []
-    for price, size, side in levels:
+    largest = max([float(s) for _, s in asks] + [float(s) for _, s in bids],
+                  default=0.0)
+    bar_width = 6
+
+    def side(price: float, size: float, color: str) -> str:
         size = float(size)
         filled = (max(1, int(round(size / largest * bar_width)))
                   if largest > 0 else 0)
-        color = "#ef6b6b" if side == "ask" else "#5aa9ff"
         bar = "█" * filled + "·" * max(0, bar_width - filled)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
-        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/] {label}")
+        return f"[{color}]{price:>6.0f}{bar} {label:<5}[/]"
+
+    asks_sorted = sorted(asks, key=lambda x: x[0])
+    bids_sorted = sorted(bids, key=lambda x: x[0], reverse=True)
+    n = max(len(asks_sorted), len(bids_sorted))
+    blank = " " * 16
+    lines = []
+    for i in range(n):
+        left = side(*asks_sorted[i], "#ef6b6b") if i < len(asks_sorted) else blank
+        right = side(*bids_sorted[i], "#5aa9ff") if i < len(bids_sorted) else ""
+        lines.append(f"{left}  {right}")
     return lines
 
 
