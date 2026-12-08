@@ -169,9 +169,9 @@ def _chart_plot(rows: list[list[Any]], height: int = 7,
     return lines
 
 
-def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12) -> list[str]:
+def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16) -> list[str]:
     """Render book ladder as labelled ASK (red) then BID (green) blocks."""
-    rows = max(rows, 24)
+    rows = max(rows, 8)
     depth = data.get("depth") or {}
     if market == "BTC":
         asks = list(depth.get("btc_ask_ladder") or [])
@@ -1520,8 +1520,8 @@ class Board(App):
 
     def _render_book_depth(self, data: dict[str, Any]) -> None:
         """Fill the right-side book ladder beside ledger and desk."""
-        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL")))
-        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC")))
+        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL", rows=16)))
+        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows=16)))
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
 
