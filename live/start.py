@@ -33,6 +33,7 @@ GITHUB_API = os.getenv(
     "V14_GITHUB_API",
     "https://api.github.com/repos/playme213-dotcom/v14-apex-bot/contents/")
 CHECK_INTERVAL_SECONDS = 60
+TUI_SESSION = "v14bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "start.log"
@@ -156,6 +157,26 @@ def drifted_files(manifest: dict[str, str]) -> list[str]:
                   if file_hash(ROOT_DIR / name) != digest)
 
 
+def restart_tui_board() -> None:
+    """Restart the Textual Board tmux session after a TUI hot swap."""
+    try:
+        subprocess.run(["tmux", "kill-session", "-t", TUI_SESSION],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+    import time as _time
+    _time.sleep(1)
+    board = ROOT_DIR / "v14_board.py"
+    if not board.is_file():
+        return
+    cmd = ["tmux", "new-session", "-d", "-s", TUI_SESSION,
+           f"cd {ROOT_DIR} && exec {sys.executable} {board}"]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=15)
+    except Exception as exc:
+        log(f"TUI board restart failed: {exc}")
+
+
 def stop_bot(process: subprocess.Popen | None, timeout: int = 25) -> None:
     if process is None or process.poll() is not None:
         return
@@ -272,6 +293,12 @@ def main() -> int:
         elif file_hash(Path(__file__)) != start_hash:
             log("Launcher changed; reloading resident watcher")
             os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
+        # Restart the Textual Board when TUI files were swapped so the UI
+        # picks up app.py / board.tcss changes without a manual restart.
+        tui_swapped = any("live/tui/" in f for f in swapped)
+        if tui_swapped:
+            log("TUI files changed; restarting Textual Board")
+            restart_tui_board()
         # The temporary updater has been deleted by run_one_shot_updater.
         last_check = time.time()
 

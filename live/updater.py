@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.9.114"
+VERSION = "v14.9.115"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,7 +57,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'c40c7b189f7b78467f8913beb94f4bd57c6c133a06f132e9659d363424dc8be0',
+    'VERSION': '96d2176e6e61e9595b914b1a43ec5da111396684a3ef5c5695f0fcdf134af57e',
     'bot.py': '52690df3e736580744e1bd2754fc762352f0505ebb90537a4724f140b9345502',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -93,7 +93,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/vol_spike_fade.py': '4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc',
     'live/pool/strategies/wavelet_osc.py': 'dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6',
     'live/slot_engine.py': '416e48ca06bdd7a385c6c9c4087d43b1eb0844503ecca7b4170d6ee787c0cf9d',
-    'live/start.py': 'e72f38a31303eb46f506a0139242f64f14d8f1e0d9396960fc098088a8a54216',
+    'live/start.py': '2cd5c949d94c437b9c7cfc25207da3e6b85ed9d6fc31590b6032d7018594d0ef',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
     'live/strategies/_TEMPLATE.py': 'c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928',
     'live/strategies/carter_sqz.py': '6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb',
