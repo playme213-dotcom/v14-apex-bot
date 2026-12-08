@@ -48,7 +48,7 @@ Header {
 #gates { width: 1.35fr; }
 #status { width: 1fr; min-width: 28; }
 #chart { width: 1fr; }
-#slots { width: 1fr; }
+#slots { width: 1fr; height: 1fr; min-height: 0; max-height: 1fr; }
 #book-left {
     width: 1fr;
     height: 1fr;
@@ -90,8 +90,8 @@ Header {
     max-width: 30;
     height: 1fr;
     min-height: 0;
-    max-height: 1fr;}
-
+    max-height: 1fr;
+}
 
 #strategies, #strategies-compact {
     height: 1fr;
@@ -99,7 +99,7 @@ Header {
     width: 1fr;
 }
 #events {
-    height: 7;
+    height: 1fr;
     min-height: 5;
     width: 1fr;
 }
@@ -142,10 +142,6 @@ Header {
     height: 1fr;
 }
 #details .panel {
-    height: 100%;
-    width: 1fr;
-}
-.panel {
     background: #0e151c;
     border: round #2b6f92;
     border-title-color: #8fd7ff;
@@ -286,20 +282,18 @@ Screen.compact #slots-compact {
 
 Screen.view-grid #top { height: 13; min-height: 13; max-height: 13; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
-Screen.view-grid #status { width: 1fr; min-width: 30; }
-Screen.view-grid #chart { width: 1fr; min-width: 28; height: 10; min-height: 10; max-height: 10; }
-Screen.view-grid #ledger { height: 1fr; min-height: 0; max-height: 1fr; }
+Screen.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #broker { width: 1fr; min-width: 28; }
 Screen.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
 Screen.view-grid .panel { padding: 0; }
 Screen.short.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.short.view-grid #mid { height: 6; min-height: 6; max-height: 6; }
-Screen.short.view-grid #ledger { height: 1fr; min-height: 0; max-height: 1fr; }
+Screen.short.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.short.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
 Screen.short.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
 Screen.short.view-grid #events { display: none; }
 Screen.compact.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.compact.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
-Screen.compact.view-grid #ledger { height: 1fr; min-height: 0; max-height: 1fr; }
+Screen.compact.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.compact.view-grid #events { height: 3; min-height: 0; }
