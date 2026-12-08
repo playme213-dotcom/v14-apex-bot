@@ -222,13 +222,13 @@ COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
 MAX_STRATEGY_DESK_ROWS = 15
 STRATEGY_DESK_CHROME = 3  # panel border/title + DataTable header
 COMPACT_STRATEGY_COLUMNS = (
-    ("ON", 4, "center"), ("KEY", 20, "left"), ("TF", 4, "center"),
+    ("ON", 4, "center"), ("│", 1, "center"), ("KEY", 18, "left"), ("TF", 4, "center"),
     ("WR", 7, "right"), ("DD", 7, "right"), ("FREQ", 6, "right"),
     ("R", 9, "center"), ("PROX", 8, "right"), ("STATE", 10, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
-    ("SIZE", 4, "right"), ("PNL", 11, "right"),
+    ("SLOT", 8, "left"), ("│", 1, "center"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
+    ("SIZE", 8, "right"), ("PNL", 11, "right"), ("R", 6, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
