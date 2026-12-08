@@ -841,7 +841,7 @@ class Board(App):
         strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
                                        show_cursor=True, cell_padding=0)
         for label, width, align in STRATEGY_COLUMNS:
-            strategy_table.add_column(_align(label, width, align), key=label, sortable=True, width=width)
+            strategy_table.add_column(_align(label, width, align), key=label, width=width)
         strategies.mount(strategy_table)
         slots_compact = self.query_one("#slots-compact", Panel)
         slots_compact_table = SlotTable(id="slot-table-compact", zebra_stripes=True,
@@ -860,7 +860,7 @@ class Board(App):
                                                zebra_stripes=True, show_cursor=True,
                                                cell_padding=0)
         for label, width, align in COMPACT_STRATEGY_COLUMNS:
-            strategy_compact_table.add_column(_align(label, width, align), key=label, sortable=True, width=width)
+            strategy_compact_table.add_column(_align(label, width, align), key=label, width=width)
         self.set_interval(1.0, self._update_clock)
 
     def _update_clock(self) -> None:
