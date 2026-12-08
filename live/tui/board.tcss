@@ -104,6 +104,12 @@ Header {
     min-height: 4;
     max-height: 1fr;
 }
+#phase-text {
+    width: 1fr;
+    height: 1fr;
+    content-align: center middle;
+    text-align: center;
+}
 
 #strategies, #strategies-compact {
     height: 1fr;
@@ -314,6 +320,8 @@ Screen.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #broker { width: 1fr; min-width: 28; }
 Screen.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
+/* Right column must end exactly at the desk bottom: ledger (11) + desk (18). */
+Screen.view-grid #book-right { height: 29; min-height: 29; max-height: 29; }
 Screen.view-grid .panel { padding: 0; }
 Screen.short.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.short.view-grid #mid { height: 6; min-height: 6; max-height: 6; }
