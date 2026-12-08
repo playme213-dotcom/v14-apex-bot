@@ -628,12 +628,14 @@ class ClearStatsButton(Static):
 
 
 def _enable_tmux_autosize() -> None:
-    """Make the enclosing tmux window follow the client terminal size.
+    """Force the enclosing tmux window to follow the attached client size.
 
-    Previous sessions may leave the window in ``manual`` mode (e.g. after a
-    scripted resize), which pins the board to a stale size so it never reflows
-    when a client attaches at a different resolution. Reset it to ``latest``
-    when the board is running inside tmux.
+    A past scripted ``resize-window`` (or a manual resize) can flip a window to
+    ``window-size manual`` and ``aggressive-resize off``, which pins the board
+    to a stale geometry so it never reflows when a client attaches at a
+    different resolution. Re-assert the auto-size policy at global, window and
+    pane scope, and disable ``manual`` sizing on every enclosing pane. This is
+    idempotent and safe to call repeatedly.
     """
     if not os.getenv("TMUX"):
         return
@@ -641,16 +643,22 @@ def _enable_tmux_autosize() -> None:
     if not tmux:
         return
     pane = os.getenv("TMUX_PANE", "")
-    target = pane or ""
-    # Only set the sizing policy; never call resize-window here. A scripted
-    # resize would flip the window back to 'manual' and re-pin the size.
-    try:
-        subprocess.run([tmux, "set-option", "-w", "-t", target,
-                        "window-size", "latest"], check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=2)
-    except Exception:
-        pass
+    def run(*args: str) -> None:
+        try:
+            subprocess.run([tmux, *args], check=False,
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=2)
+        except Exception:
+            pass
+    # Global: follow the newest/largest client, and let inactive windows
+    # shrink to their content instead of the largest client.
+    run("set-option", "-g", "window-size", "latest")
+    run("set-option", "-g", "aggressive-resize", "on")
+    if not pane:
+        return
+    # Window + the pane's own option, so a leftover ``manual`` is overridden.
+    run("set-option", "-w", "-t", pane, "window-size", "latest")
+    run("set-option", "-p", "-t", pane, "window-size", "latest")
 
 
 class GateStrip(Static):
@@ -872,6 +880,12 @@ class Board(App):
 
     def _update_clock(self) -> None:
         self._restart_after_update()
+        # Re-assert tmux auto-size periodically so a stray manual resize or a
+        # fresh client attach reflows the board instead of pinning a stale size.
+        now = time.monotonic()
+        if now - getattr(self, "_last_autosize", 0.0) >= 5.0:
+            self._last_autosize = now
+            _enable_tmux_autosize()
         data = self.last_snapshot
         if not data:
             return
