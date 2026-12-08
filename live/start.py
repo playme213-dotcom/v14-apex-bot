@@ -295,7 +295,8 @@ def main() -> int:
             os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
         # Restart the Textual Board when TUI files were swapped so the UI
         # picks up app.py / board.tcss changes without a manual restart.
-        tui_swapped = any("live/tui/" in f for f in swapped)
+        # ``drift`` is the set of files the one-shot updater refreshed.
+        tui_swapped = code == 0 and any("live/tui/" in f for f in drift)
         if tui_swapped:
             log("TUI files changed; restarting Textual Board")
             restart_tui_board()
