@@ -1001,6 +1001,15 @@ class Board(App):
 
     def refresh_snapshot(self) -> None:
         data = snapshot(self.sock_path)
+        # Retry a few times before declaring the engine link lost, so brief
+        # socket blips don't flicker the whole board offline.
+        attempts = 0
+        while data.get("status") != "ok" and attempts < 3:
+            attempts += 1
+            self._query_text("footerbar", Text.from_markup(
+                f"[#e6edf3]reconnecting to engine ({attempts}/3)...[/]"))
+            time.sleep(0.25)
+            data = snapshot(self.sock_path)
         if data.get("status") != "ok":
             self.last_error = str(data.get("message", "engine unavailable"))
             self._render_offline()
