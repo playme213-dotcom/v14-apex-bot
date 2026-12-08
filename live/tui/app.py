@@ -170,38 +170,37 @@ def _chart_plot(rows: list[list[Any]], height: int = 7,
 
 
 def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 12) -> list[str]:
-    """Render the whole-number book ladder: asks (red, left) | bids (green, right)."""
+    """Render book ladder as labelled ASK (red) then BID (green) blocks."""
     rows = max(rows, 24)
     depth = data.get("depth") or {}
     if market == "BTC":
-        asks = [(row[0], row[1]) for row in depth.get("btc_ask_ladder", [])][:rows]
-        bids = [(row[0], row[1]) for row in depth.get("btc_bid_ladder", [])][:rows]
+        asks = list(depth.get("btc_ask_ladder") or [])
+        bids = list(depth.get("btc_bid_ladder") or [])
     else:
-        asks = list(depth.get("ask_ladder") or [])[:rows]
-        bids = list(depth.get("bid_ladder") or [])[:rows]
+        asks = list(depth.get("ask_ladder") or [])
+        bids = list(depth.get("bid_ladder") or [])
+    asks = [(float(r[0]), float(r[1])) for r in asks]
+    bids = [(float(r[0]), float(r[1])) for r in bids]
     if not asks and not bids:
         return ["[#738794]waiting for book…[/]"]
-    largest = max([float(s) for _, s in asks] + [float(s) for _, s in bids],
-                  default=0.0)
+    largest = max([s for _, s in asks] + [s for _, s in bids], default=0.0)
     bar_width = 6
+    half = max(1, (rows - 2) // 2)
 
-    def side(price: float, size: float, color: str) -> str:
-        size = float(size)
+    def fmt(price: float, size: float, color: str) -> str:
         filled = (max(1, int(round(size / largest * bar_width)))
                   if largest > 0 else 0)
         bar = "█" * filled + "·" * max(0, bar_width - filled)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
-        return f"[{color}]{price:>6.0f}{bar} {label:<5}[/]"
+        return f"[{color}]{price:>7.0f} {bar} {label:<5}[/]"
 
-    asks_sorted = sorted(asks, key=lambda x: x[0])
-    bids_sorted = sorted(bids, key=lambda x: x[0], reverse=True)
-    n = max(len(asks_sorted), len(bids_sorted))
-    blank = " " * 16
-    lines = []
-    for i in range(n):
-        left = side(*asks_sorted[i], "#ef6b6b") if i < len(asks_sorted) else blank
-        right = side(*bids_sorted[i], "#5aa9ff") if i < len(bids_sorted) else ""
-        lines.append(f"{left}  {right}")
+    # Asks: highest at top down to best ask (nearest spread) at bottom.
+    asks_sorted = sorted(asks, key=lambda x: x[0], reverse=True)[:half]
+    bids_sorted = sorted(bids, key=lambda x: x[0], reverse=True)[:half]
+    lines = ["[#ef6b6b bold]── ASK ──[/]"]
+    lines += [fmt(p, sz, "#ef6b6b") for p, sz in asks_sorted]
+    lines.append("[#5aa9ff bold]── BID ──[/]")
+    lines += [fmt(p, sz, "#5aa9ff") for p, sz in bids_sorted]
     return lines
 
 
