@@ -6841,31 +6841,31 @@ class V14MultiSlotPortfolioEngine:
                     "text": f"SHORT PROBE WAITING - book full, queue: {names}"}
         if free_short <= 0:
             return {"kind": "waiting", "color": "white",
-                    "text": "NEUTRAL RESTING - all short slots occupied"}
+                    "text": "NEUTRAL - all short slots occupied"}
 
-        # 3) SHORT READY only if the real gate allows a short AND a slot is free.
+        # 3) SHORT allowed only if the real gate allows a short AND a slot is free.
         if bool(short_gate.get("allowed")):
             mode = str(short_gate.get("mode") or "normal")
             lev = _num(short_gate.get("leverage"))
             if mode == "probe":
                 return {"kind": "short_probe", "color": "white",
-                        "text": f"SHORT PROBE READY - 4/4 funnel, x{lev:.0f} "
+                        "text": f"SHORT PROBE ALLOWED - 4/4 funnel, x{lev:.0f} "
                                 f"({free_short} slot{'s' if free_short != 1 else ''} free)"}
             return {"kind": "short_ready", "color": "blue",
-                    "text": f"SHORT READY - price below VWAP + short liquidity, "
+                    "text": f"SHORT FULL ALLOWED - price below VWAP + short liquidity, "
                             f"x{lev:.0f} ({free_short} slot{'s' if free_short != 1 else ''} free)"}
 
-        # 4) LONG READY only if the real long gate allows it.
+        # 4) LONG allowed only if the real long gate allows it.
         if bool(long_gate.get("allowed")):
             return {"kind": "long_ready", "color": "blue",
-                    "text": f"LONG READY - price above VWAP + long liquidity, "
+                    "text": f"LONG ALLOWED - price above VWAP + long liquidity, "
                             f"x{_num(long_gate.get('leverage')):.0f}"}
 
         # 5) Nothing allowed -> explain the actual blocker from the gate reason.
         if state == "long":
             why = short_gate.get("reason") or "PRIORITY LONG - shorts limited to 1x probe"
             return {"kind": "resting", "color": "white",
-                    "text": f"LONG READY / SHORT PROBE WAITING - {why}"}
+                    "text": f"LONG AND SHORT PROBE(4/4 FUNNEL) ALLOWED - {why}"}
         if state == "short":
             why = long_gate.get("reason") or "short regime - longs blocked"
             return {"kind": "resting", "color": "white",
@@ -6881,7 +6881,7 @@ class V14MultiSlotPortfolioEngine:
         else:
             why = short_gate.get("reason") or long_gate.get("reason") or "filters unaligned"
         return {"kind": "resting", "color": "white",
-                "text": f"NEUTRAL RESTING - {why}"}
+                "text": f"NEUTRAL - {why}"}
 
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.
