@@ -81,7 +81,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/sr_level_1d.py': '4dca96751c7a91e39ea9ae407af5bbe0d62bff3ca0c5208ae386b4e71f4167fb',
     'live/pool/strategies/sr_reject_15m.py': '4b7b780f20ddf6a99de59467f3254d7b12c5fc419788ff2cba8da048ca11b3b2',
     'live/pool/strategies/sr_swing_4h.py': '73c4b1ff6c57b1f0d4d02fae99d5a77384ed0377539308996d4b2acbda5a0986',
-    'live/slot_engine.py': '72c07e2f3230e7220b3581dfe5665d3296f3ca8e0031e769ac29a2eb16d5925a',
+    'live/slot_engine.py': 'a036365b26db0782fccdaf07c64326278b134240755ded367585216cd676de2c',
     'live/sr_levels.py': '014e32e3d2b44451b536f519aa917d9b995c9bcd4d8eeb87ac4532c5a18a6459',
     'live/start.py': '511e4f5e00b8afac349a30aa83f605a8b2dc1e93ad7aed1feb069e13742affee',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
