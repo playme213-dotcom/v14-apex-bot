@@ -178,6 +178,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         tf = self._strategy_timeframe(strat_key)
         return str((self._slot_sr.get(tf) or {}).get("sr_level") or "")
 
+    # ------------------------------------------------------------------
+    # GATE/FILTER AGENT — VWAP gate, governor cell verdict, spread/TP-room
+    #                   guards, entry_direction_gate
+    # ------------------------------------------------------------------
     def _governor_verdict(self, side: str, strat_key: str,
                           cap_lev: float) -> Any:
         """Governor verdict for this strategy's (side, TF, S/R) cell."""
@@ -192,6 +196,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sr": self._current_sr_level(strat_key),
         }
 
+    # ------------------------------------------------------------------
+    # DATA MANAGER — trade CSV persistence (root + journal), governor
+    #                state load/save, data-cleaner hook
+    # ------------------------------------------------------------------
     def _journal_obj(self) -> TradeJournal:
         """Journal placed beside the run's stats file (isolated per replay)."""
         path = journal_path_for(getattr(self, "stats_file", None),
@@ -247,6 +255,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._journal_obj().append(record)
         except Exception as exc:
             ENGINE.logger.debug(f"journal append failed: {exc}")
+        # Root trade-data CSV for governor / data-cleaner visibility (v14.10 root).
+        try:
+            root_csv = ROOT / "trade_data.csv"
+            new_file = not root_csv.exists()
+            import csv as _csv
+            with root_csv.open("a", newline="", encoding="utf-8") as fh:
+                w = _csv.writer(fh)
+                if new_file:
+                    w.writerow(["timestamp","mode","strategy","side","timeframe","sr_level","phase",
+                                "entry_ts","exit_ts","entry_price","exit_price","size","notional",
+                                "sl_dist","gross_r","reward_r","fees_usd","mfe_r","mae_r","quality",
+                                "pnl_usd","exit_reason","hold_min","slot_no"])
+                w.writerow([exit_ts, self._journal_mode, strategy, side, tf, sr_level, phase,
+                            entry_ts, exit_ts, record.entry_price, record.exit_price, record.size,
+                            record.notional, record.sl_dist, record.gross_r, record.reward_r,
+                            record.fees_usd, record.mfe_r, record.mae_r, record.quality,
+                            record.pnl_usd, record.exit_reason, record.hold_min, slot_no or ""])
+        except Exception as exc:
+            ENGINE.logger.debug(f"root trade_data.csv append failed: {exc}")
         return net_r
 
     def _maybe_clean_learning(self) -> None:
@@ -293,14 +320,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         entry_ts = float(getattr(slot, "entry_time", 0.0) or 0.0)
         tf = meta.get("tf") or self._strategy_timeframe(key)
         sr_level = meta.get("sr", "")
+        side = str(meta.get("side") or "short").lower()
         self._journal_trade(
-            strategy=key, side="short", tf=tf, sr_level=sr_level,
+            strategy=key, side=side, tf=tf, sr_level=sr_level,
             entry=entry, exit_price=exit_price, size=entry_size,
             sl_dist=dist, gross_usd=gross_usd, fees_usd=fees,
             mfe_r=mfe_r, mae_r=mae_r, pnl_usd=pnl_usd,
             exit_reason=reason or "MANUAL",
             entry_ts=entry_ts, slot_no=getattr(slot, "slot_no", None))
-        verdict = self.governor.record("short", tf, sr_level, reward_r)
+        verdict = self.governor.record(side, tf, sr_level, reward_r)
         self.governor.record_warning(verdict)
         try:
             self.governor.save(self.governor_file)
@@ -312,9 +340,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x")
 
     async def close_slot(self, slot, reason: str = "MANUAL"):
-        """Record Governor evidence before the base engine resets the slot."""
-        if (not self.is_long_slot(slot) and getattr(slot, "occupied", False)
-                and getattr(slot, "active_strat_key", None)):
+        """Record Governor evidence before the base engine resets the slot.
+
+        Hedge mode: every shared slot can hold a long or a short, so record
+        Governor evidence for whichever side the slot held.
+        """
+        if getattr(slot, "occupied", False) and getattr(slot, "active_strat_key", None):
             try:
                 self._governor_record(slot, self.current_price, reason)
             except Exception as exc:
@@ -414,6 +445,43 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         tp1 = round(price - tp1_r * sl_dist, 2)
         return not self._beta_levels_between(tp1, price, supports)
 
+    def _spread_ok(self, price: float, side: str) -> bool:
+        """Bid/ask spread check before entry.
+
+        Require mark between best bid and best ask and the spread within a
+        configurable ceiling so entries don't cross a wide, toxic book.
+        Longs enter at bid, shorts at ask.
+        """
+        if os.getenv("BETA_SPREAD_CHECK", "true").lower() not in (
+                "1", "true", "yes", "on"):
+            return True
+        bid_ladder = getattr(self, "depth_bid_ladder", None) or []
+        ask_ladder = getattr(self, "depth_ask_ladder", None) or []
+        if not bid_ladder or not ask_ladder:
+            return True
+        try:
+            best_bid = float(bid_ladder[0][0])
+            best_ask = float(ask_ladder[0][0])
+        except (IndexError, ValueError, TypeError):
+            return True
+        if best_bid <= 0 or best_ask <= 0 or best_ask <= best_bid:
+            return True
+        mid = (best_bid + best_ask) / 2.0
+        spread_pct = (best_ask - best_bid) / mid
+        max_spread = float(os.getenv("BETA_MAX_SPREAD_PCT", "0.005"))
+        if spread_pct > max_spread:
+            ENGINE.dash_logger.info(
+                f"🛑 [SPREAD BLOCK] spread {spread_pct*100:.2f}% > "
+                f"{max_spread*100:.2f}% (bid {best_bid}, ask {best_ask})")
+            return False
+        # Mark between bid and ask (sanity).
+        if not (best_bid <= price <= best_ask):
+            ENGINE.dash_logger.info(
+                f"🛑 [SPREAD BLOCK] price {price} outside bid/ask "
+                f"[{best_bid}, {best_ask}]")
+            return False
+        return True
+
     def _init_beta_exits(self) -> None:
         """Beta exit policy.
 
@@ -444,99 +512,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 and tick_price >= slot.entry_price * (1.0 + adv / 100.0))
 
     def _init_shared_slots(self) -> None:
-        """Turn the dedicated long slot into an ordinary book slot."""
-        for slot in self.slots.values():
-            if slot.reserved_for == "LONG_ONLY":
-                slot.reserved_for = None
-                slot.tier = 5
-                slot.max_lev = 2.0
-                slot.conviction = "BALANCED"
+        """Every slot is a shared book slot: long or short may occupy it."""
         self._shared_slot_book = True
-
-    def is_long_slot(self, slot) -> bool:
-        """A slot is a long only while the long overlay currently owns it."""
-        return bool(getattr(self, "long_bull_active", False)
-                    and getattr(self, "long_bull_slot_no", None) == getattr(slot, "slot_no", None))
 
     def short_slots(self):
         return list(self.slots.values())
-        # Local slot book owner; games that reference ENGINE close_slot would
-        # otherwise bypass the shared-slot routing.
-        self._local_close_slot = self.close_slot
-
-    @property
-    def long_bull_strat(self) -> str:
-        return getattr(self, "_long_bull_strat_key", "LONG_BULL")
-
-    @long_bull_strat.setter
-    def long_bull_strat(self, value: str) -> None:
-        self._long_bull_strat_key = value
-
-    @staticmethod
-    def short_may_override_long(is_strict: bool, consensus_leverage: float,
-                                funnel_ok: bool) -> bool:
-        """Shorts have priority: any live short signal may flatten a long."""
-        return True
-
-    def long_only_slot(self):
-        """Return a free shared slot for the long overlay (never a reserved one)."""
-        free = [s for s in self.slots.values()
-                if not s.occupied and not s.reserved_for and self._slot_is_enabled(s)]
-        if not free:
-            return None
-        return min(free, key=lambda s: (float(s.max_lev), s.slot_no))
-
-    def long_slot_is_free(self) -> bool:
-        return not self.long_bull_active and self.long_only_slot() is not None
-
-    def _clear_long_reservation(self) -> None:
-        """After a long closes, return its slot to the shared pool."""
-        for slot in self.slots.values():
-            if slot.reserved_for == "LONG_ONLY" and not slot.occupied:
-                slot.reserved_for = None
-
-    def _record_long_trade(self, exit_price: float, reason: str) -> None:
-        entry = float(getattr(self, "long_bull_entry", 0.0) or 0.0)
-        size = float(getattr(self, "long_bull_size", 0.0) or 0.0)
-        sl0 = float(getattr(self, "long_bull_initial_sl", 0.0) or 0.0)
-        if entry <= 0 or size <= 0 or sl0 <= 0 or sl0 >= entry:
-            return
-        dist = entry - sl0
-        partial = float(getattr(self, "long_bull_tp1_realized", 0.0) or 0.0)
-        gross = (float(exit_price) - entry) * size + partial
-        fees = (entry * size * float(ENGINE.MAKER_FEE_PCT)
-                + float(exit_price) * size * float(ENGINE.TAKER_FEE_PCT))
-        pnl = gross - fees
-        mfe_pct = float(getattr(self, "long_bull_mfe", 0.0) or 0.0)
-        mae_pct = float(getattr(self, "long_bull_mae", 0.0) or 0.0)
-        mfe_r = (mfe_pct / 100.0 * entry) / dist
-        mae_r = (mae_pct / 100.0 * entry) / dist
-        key = str(getattr(self, "long_bull_strat", "LONG_BULL"))
-        meta = self._strat_entry_meta.pop(key, {})
-        tf = meta.get("tf", "1h")
-        sr_level = meta.get("sr", "")
-        self._journal_trade(
-            strategy=key, side="long", tf=tf, sr_level=sr_level,
-            entry=entry, exit_price=float(exit_price), size=size,
-            sl_dist=dist, gross_usd=gross, fees_usd=fees,
-            mfe_r=mfe_r, mae_r=mae_r, pnl_usd=pnl,
-            exit_reason=reason or "MANUAL",
-            entry_ts=float(getattr(self, "long_bull_entry_time", 0.0) or 0.0),
-            slot_no=getattr(self, "long_bull_slot_no", None))
-        self.governor.record("long", tf, sr_level, gross / max(dist * size, 1e-9))
-
-    def _close_long_bull(self, price: float, reason: str) -> None:
-        """Journal the long, then let the base engine flatten it."""
-        if not getattr(self, "long_bull_active", False):
-            return
-        try:
-            self._record_long_trade(price, reason)
-            self._governor_record_persist()
-        except Exception as exc:
-            ENGINE.logger.debug(f"long journal failed: {exc}")
-        super()._close_long_bull(price, reason)
-        self._clear_long_reservation()
-        self._maybe_clean_learning()
 
     def _governor_record_persist(self) -> None:
         try:
@@ -558,23 +538,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return evaluator(df_1m, df_5m, df_15m, ctx)
         return plugin.evaluate(df_1m, df_5m, df_15m, ctx)
 
+    # ------------------------------------------------------------------
+    # ENTRY AGENT — signal validation, spread check, slot selection,
+    #               allocate_and_enter dispatch (hedge mode: long+short)
+    # ------------------------------------------------------------------
     def _plugin_triggers(self, df_1m, df_5m, df_15m, triggers,
                          current_price, lookback_high, strict, relaxed):
-        """S/R-aware plugin dispatch with desirability and long-overlay routing."""
+        """S/R-aware plugin dispatch.
+
+        Both long and short strategy signals flow into the same trigger list
+        and are dispatched by the normal entry path via allocate_and_enter
+        with the signal's declared direction. Hedge mode allows long and short
+        to coexist in separate slots.
+        """
         base_triggers = super()._plugin_triggers(
             df_1m, df_5m, df_15m, triggers, current_price, lookback_high,
             strict, relaxed)
         out = [key for key in base_triggers
                if self.strategy_pool.get(key) is not None
                and self.strategy_pool[key].enabled]
-        long_pick = None
-        long_best = 0.0
-        self._short_signal_live = bool(out)
+        builtin = set(triggers)
         for key, plugin in list(self._enabled_plugins()):
             profile = self.strategy_pool[key]
             if profile.in_position:
                 continue
-            builtin = set(triggers)
             signal = self._strategy_signal(plugin, key, df_1m, df_5m, df_15m,
                                            current_price, lookback_high,
                                            strict, relaxed, builtin)
@@ -586,88 +573,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if not sr_level and os.getenv("BETA_REQUIRE_SR", "true").lower() in (
                     "1", "true", "yes", "on"):
                 continue
-            if side == "long":
-                if long_pick is None or signal.desirability > long_best:
-                    long_pick = (key, signal, sr_level)
-                    long_best = signal.desirability
-                continue
             self._strat_entry_meta[key] = {"tf": self._strategy_timeframe(key),
-                                           "sr": sr_level}
+                                           "sr": sr_level,
+                                           "side": side}
             self.strategy_pool[key].desirability = float(signal.desirability)
             if key not in out:
                 out.append(key)
-
-        self._short_signal_live = bool(out)
-        if long_pick is not None:
-            try:
-                if self._long_overlay_allowed(current_price, long_pick[0]):
-                    self._try_long_overlay(*long_pick, current_price)
-            except Exception as exc:
-                ENGINE.logger.debug(f"long overlay failed: {exc}")
         return out
 
-    def _long_slot(self):
-        for slot in self.slots.values():
-            if self.is_long_slot(slot):
-                return slot
-        return None
-
-    def _long_overlay_allowed(self, price: float, strat_key: str) -> bool:
-        if getattr(self, "long_bull_active", False):
-            return False
-        if getattr(self, "_short_signal_live", False):
-            return False
-        return self.long_only_slot() is not None
-
-    def _try_long_overlay(self, strat_key: str, signal: Any, sr_level: str,
-                          price: float) -> None:
-        """Enter the long overlay, capped by the Governor to 1x..2x.
-
-        One side at a time: a long may only open when no short is live and no
-        short signal is currently dispatchable. Shorts always win the tie.
-        """
-        if self.long_short_conflict("long"):
-            return
-        if getattr(self, "_short_signal_live", False):
-            ENGINE.dash_logger.info(
-                "⏸️ [LONG HELD] A short signal is live; short has priority.")
-            return
-        lcap = float(self.phase_caps()["long_max"])
-        verdict = self.governor.evaluate("long", self._strategy_timeframe(strat_key),
-                                         sr_level or self._current_sr_level(strat_key),
-                                         max_leverage=lcap)
-        if verdict.leverage <= 0.0 and verdict.level > 0:
-            ENGINE.dash_logger.info(
-                f"🧭 [GOVERNOR] long cell {verdict.cell} blocked (WR {verdict.wr:.1f}%)")
-            return
-        gate = self.entry_direction_gate("long", price)
-        if not gate.get("allowed"):
-            return
-        cap = min(lcap, 2.0, max(1.0, float(verdict.leverage or 1.0)),
-                  max(1.0, float(gate.get("leverage") or 1.0)))
-        if not hasattr(self, "_gov_mult"):
-            self._gov_mult = 1.0
-        self._gov_mult = float(verdict.size_mult)
-        self._strat_entry_meta[strat_key] = {
-            "tf": self._strategy_timeframe(strat_key), "sr": sr_level}
-        ENGINE.dash_logger.info(
-            f"🧭 [GOVERNOR] long {strat_key} cell {verdict.cell} "
-            f"L{verdict.level} cap {cap:.0f}x")
-        try:
-            # _manage_long_bull honours LONG_BULL_MAX_LEVERAGE when sizing.
-            original_max = getattr(self, "LONG_BULL_MAX_LEVERAGE", 2.0)
-            self.LONG_BULL_MAX_LEVERAGE = cap
-            try:
-                # Outside a bull regime a long is a strict 1x recovery probe;
-                # in a bull regime it may size to 2x under the Governor cap.
-                self._manage_long_bull(
-                    price, True,
-                    recovery=not bool(getattr(self, "bull_regime", False)))
-            finally:
-                self.LONG_BULL_MAX_LEVERAGE = original_max
-        finally:
-            self._gov_mult = 1.0
-
+    # ------------------------------------------------------------------
+    # EXIT AGENT — SL/TP/BE/trailing, close_slot, manage_slot_exits
+    # ------------------------------------------------------------------
     async def manage_slot_exits(self, price: float):
         """Run the base exit loop but suppress the legacy early-exit cut."""
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
@@ -695,9 +611,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         bull        -> long 1..2x, short 1x
         """
         state = int(getattr(self, "market_state", 0) or 0)
-        bull = bool(getattr(self, "bull_regime", False))
-        if bull:
-            return {"phase": "BULL", "short_max": 1.0, "long_max": 2.0}
         if state == 2:
             return {"phase": "CONSOLIDATION", "short_max": 5.0, "long_max": 2.0}
         return {"phase": "BEAR", "short_max": 5.0, "long_max": 1.0}
@@ -707,7 +620,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     def stage_notional_factor(self, slot, stage_num: int) -> float:
         base = super().stage_notional_factor(slot, stage_num)
-        return base * float(getattr(self, "_gov_mult", 1.0) or 1.0)
+        return base
 
     def select_conviction_slot(self, strat_key: str, price: float,
                                strict: bool = False,
@@ -716,8 +629,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         parked = []
         try:
             for slot in self.slots.values():
-                if (not self.is_long_slot(slot)
-                        and not getattr(slot, "occupied", False)
+                if (not getattr(slot, "occupied", False)
                         and not slot.reserved_for
                         and not self._slot_is_enabled(slot)):
                     slot.reserved_for = "__SWITCH_OFF__"
@@ -757,6 +669,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return
         except Exception as exc:
             ENGINE.logger.debug(f"tp room check failed: {exc}")
+        # Bid/ask spread check: block entries across a wide or inverted book.
+        try:
+            if not self._spread_ok(current_price, direction):
+                return
+        except Exception as exc:
+            ENGINE.logger.debug(f"spread check failed: {exc}")
         # Governor cap can only shrink the slot ceiling, never raise it.
         cap = float(slot_cap)
         if verdict.leverage > 0:
@@ -843,7 +761,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "slot": int(slot_no),
                 "enabled": self._slot_is_enabled(slot),
                 "occupied": bool(getattr(slot, "occupied", False)),
-                "long": bool(self.is_long_slot(slot)),
+                "long": False,
                 "tier": int(getattr(slot, "tier", 0)),
                 "max_lev": float(getattr(slot, "max_lev", 0.0)),
                 "conviction": str(getattr(slot, "conviction", "")),
@@ -1074,7 +992,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "strict": strict,
             "relaxed": relaxed,
             "macro_pass": self.macro_pass,
-            "bull_regime": self.bull_regime,
+            "bull_regime": False,
             "builtin_triggers": set(builtin_triggers),
             "feature_cache": cache,
             "tf_sr": dict(self._slot_sr),
@@ -1121,24 +1039,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             ctx["profile_proximity"] = float(profile.proximity_pct)
             signal = plugin.evaluate(df_1m, df_5m, df_15m, ctx)
             profile.proximity_pct = float(signal.proximity_pct)
-
-    def _plugin_triggers(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
-                         df_15m: pd.DataFrame, triggers: list[str],
-                         current_price: float, lookback_high: float,
-                         strict: bool, relaxed: bool) -> list[str]:
-        out = [key for key in triggers if self.strategy_pool.get(key) is not None
-               and self.strategy_pool[key].enabled]
-        builtin_triggers = set(triggers)
-        for key, plugin in self._enabled_plugins():
-            profile = self.strategy_pool[key]
-            ctx = self._plugin_context(df_1m, current_price, lookback_high, strict, relaxed,
-                                       builtin_triggers)
-            ctx["profile_proximity"] = float(profile.proximity_pct)
-            signal = plugin.evaluate(df_1m, df_5m, df_15m, ctx)
-            profile.proximity_pct = float(signal.proximity_pct)
-            if signal.trigger and not profile.in_position and key not in out:
-                out.append(key)
-        return out
 
     def _mark_triggered(self, keys: list[str]) -> None:
         """Record the strategies that emitted a fresh, dispatchable trigger."""
@@ -1760,7 +1660,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cyan, blue, gray = C.C_CYAN, C.C_BLUE, C.C_GRAY
 
         occupied_slots = [s for s in self.slots.values()
-                          if s.occupied and not self.is_long_slot(s)]
+                          if s.occupied]
         total_risk_in_play = sum(
             s.budget_pct * ((1.0 if s.scale_stage == 1 else s.max_lev) / self.base_leverage)
             for s in occupied_slots)
@@ -1814,8 +1714,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             realized_pct = 0.0
 
         short_contracts = round(sum(s.size for s in occupied_slots), 2)
-        long_contracts = float(self.long_bull_size) if self.long_bull_active else 0.0
-        total_contracts = short_contracts + long_contracts
+        total_contracts = short_contracts
         total_entry_notional = self.current_portfolio_entry_notional()
         total_notional = self.current_portfolio_notional(self.current_price)
         total_margin = self.current_portfolio_margin()
@@ -1823,9 +1722,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         notional_util = total_notional / max_notional * 100.0 if max_notional > 0 else 0.0
         short_upnl = sum((s.entry_price - self.current_price) * s.size
                          for s in occupied_slots)
-        long_upnl = ((self.current_price - self.long_bull_entry) * self.long_bull_size
-                     if self.long_bull_active else 0.0)
-        upnl = short_upnl + long_upnl
+        upnl = short_upnl
         upnl_pct = upnl / (total_entry_notional + 1e-9) * 100.0
         upnl_col = green if upnl >= 0 else red
         notional_col = (green if notional_util < 80.0 else
@@ -1893,21 +1790,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot_lines = []
         for slot_no in sorted(self.slots):
             s = self.slots[slot_no]
-            if self.is_long_slot(s):
-                if self.long_bull_active and self.long_bull_slot_no == s.slot_no:
-                    long_pnl = ((self.current_price / self.long_bull_entry - 1.0) * 100.0
-                                if self.long_bull_entry > 0 else 0.0)
-                    long_col = green if long_pnl >= 0 else red
-                    slot_lines.append(
-                        f"{C.C_MAGENTA}SLOT-{s.slot_no:02d} LONG 1x{reset} | "
-                        f"LONG_BULL {long_col}{long_pnl:+.2f}%{reset} | "
-                        f"sz {self.long_bull_size:.2f} | SL ${self.long_bull_sl:.2f} | "
-                        f"TP ${self.long_bull_tp:.2f}")
-                else:
-                    slot_lines.append(
-                        f"{gray}SLOT-{s.slot_no:02d} LONG 1x {reset}| {gray}STANDBY LIQUID{reset} | "
-                        f"reserved | budget {s.budget_pct*100:.1f}% @1x")
-                continue
+            continue
             badge = f"SLOT-{s.slot_no:02d} {s.conviction} {s.max_lev:.0f}x"
             if s.occupied and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]
@@ -2006,7 +1889,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "slots": "▤", "strategies": "◉", "events": "◷",
         }
         execution_body = [
-            f"LONG {'ACTIVE' if self.long_bull_active else 'STANDBY'} | "
+            f"LONG SHORT SHARED | "
             f"OPEN {len(occupied_slots)} | WAITING {len(self.waiting_queue)}",
             f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
         ]
