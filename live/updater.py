@@ -419,10 +419,11 @@ def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
                 swapped = []
         # Mark this updater version as applied even when only updater.py
         # changed. Without this, start.py would retry the same patch forever.
-        (target / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
-        manifest_path = target / "live" / "MANIFEST.sha256"
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(manifest_text(), encoding="utf-8")
+        if downloaded:
+            (target / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
+            manifest_path = target / "live" / "MANIFEST.sha256"
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(manifest_text(), encoding="utf-8")
         dependencies = ensure_modules()
         result.update(updated=bool(downloaded), files=swapped,
                       dependencies=dependencies, rules=rules)

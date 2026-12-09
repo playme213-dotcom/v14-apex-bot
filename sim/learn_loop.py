@@ -257,6 +257,7 @@ def main() -> None:
         if TRADE_CSV.exists() and len(rows):
             cyc_start_ts = max(_f(r.get("exit_ts"), 0.0) for r in rows)
         result = run_once(i, bars, start)
+        summary = result["summary"] or {}
         # Ingest everything new the engine appended (both live and shadow).
         have = {(x["trade_id"], x["mode"]) for x in rows}
         # Replays re-emit the same closed trades (same bar -> same signature).
@@ -284,7 +285,6 @@ def main() -> None:
         save(rows)
         gov = rebuild_governor(rows)
         agg = aggregate(rows)
-        summary = result["summary"]
         report = {
             "cycles_done": i, "cycles_target": args.cycles,
             "window": args.window, "start": start, "bars": bars,
