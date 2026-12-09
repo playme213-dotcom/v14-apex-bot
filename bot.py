@@ -274,6 +274,21 @@ async def run(args) -> dict:
             engine.volume_profile_vah_1h = float(cache_vp_vah[i])
         if cache_vp_poc_prev is not None:
             engine.volume_profile_poc_prev_1h = float(cache_vp_poc_prev[i])
+        # Project the cached, causal per-timeframe S/R label onto the engine so
+        # the Governor learns real (side, TF, level) cells in replay too.
+        sr_cache = cache.get("sr") or {}
+        if sr_cache:
+            slot_sr = {}
+            for tf, table in sr_cache.items():
+                label = table.get("label")
+                if label is None:
+                    continue
+                slot_sr[tf] = {
+                    "sr_level": str(label[i]),
+                    "sr_resistances": (float(table["r1"][i]),) if "r1" in table else (),
+                    "sr_supports": (float(table["s1"][i]),) if "s1" in table else (),
+                }
+            engine._slot_sr = slot_sr
         engine.account_equity = max(1.0, exch.equity())
         used_margin = sum(
             s.size * s.entry_price / engine.base_leverage
@@ -319,6 +334,11 @@ async def run(args) -> dict:
         if rsi_mode == "block":
             short_regime_ok = False
         elif oversold_probe_only:
+            short_regime_ok = True
+        vote_only_entries = bool(getattr(engine, "VOTE_ONLY_ENTRIES", False))
+        if vote_only_entries and rsi_mode != "block":
+            # v14.10 beta: the directional vote/gate is the only hard direction
+            # rule; the harness macro flag must not zero out every entry.
             short_regime_ok = True
         if not short_regime_ok:
             blocked_counts["macro"] += 1

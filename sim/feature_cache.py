@@ -523,6 +523,7 @@ def build_feature_cache(df: pd.DataFrame) -> dict:
     out = _macro_state(df, market=market)
 
     out["open"], out["high"], out["low"], out["close"], out["volume"] = o, h, l, c, v
+    out["_market"] = market
     # ---- causal 1H volume-profile proxy (POC / VAH) ----
     # Match the engine's helper: 60-bar typical-price VWAP is the POC centroid,
     # VAH = POC + 1.04 * volume-weighted std. At the close of bar ``i`` that
@@ -696,8 +697,145 @@ def build_feature_cache(df: pd.DataFrame) -> dict:
         "WAVELET_OSC": out["sig_wavelet"], "TREND_KST": out["sig_kst"],
         "PROP_VWAS": out["sig_vwas"], "APEX_CONF": out["sig_apex_conf"],
     }
+    # ---- v14.10 per-timeframe support/resistance (causal, vectorized) ----
+    # For every completed timeframe candle we expose the rolling extreme of the
+    # preceding window. R1/S1 are the nearest extrema above/below price; R2/S2
+    # come from a longer window so the ladder still has a second rung. All
+    # values use candles completed at or before the decision bar.
+    sr_arrays = {}
+    try:
+        win_short = int(__import__("os").getenv("SR_WIN_SHORT", "20"))
+        win_long = int(__import__("os").getenv("SR_WIN_LONG", "80"))
+        for tf in ("5m", "15m", "1h", "4h", "1d"):
+            frame = market.frames.get(tf)
+            if frame is None:
+                continue
+            highs = pd.Series(frame.highs)
+            lows = pd.Series(frame.lows)
+            r1f = highs.rolling(win_short).max().shift(1)
+            r2f = highs.rolling(win_long).max().shift(1)
+            s1f = lows.rolling(win_short).min().shift(1)
+            s2f = lows.rolling(win_long).min().shift(1)
+            pos = np.maximum(market.completed_positions(tf), 0)
+            r1 = r1f.to_numpy(float)[pos]
+            r2 = r2f.to_numpy(float)[pos]
+            s1 = s1f.to_numpy(float)[pos]
+            s2 = s2f.to_numpy(float)[pos]
+            price = c
+            # R1/S1: nearest extreme on each side of price.
+            above = np.where(np.isfinite(r1) & (r1 > price), r1, np.inf)
+            below = np.where(np.isfinite(s1) & (s1 < price), s1, -np.inf)
+            near_r = np.where(np.isfinite(above), above, r2)
+            near_s = np.where(np.isfinite(below), below, s2)
+            band = 0.0035
+            dist_r = np.abs(near_r - price) / np.maximum(price, 1e-9)
+            dist_s = np.abs(price - near_s) / np.maximum(price, 1e-9)
+            label = np.where((dist_r <= band) & (dist_r <= dist_s), "R1",
+                             np.where(dist_s <= band, "S1", ""))
+            sr_arrays[tf] = {"label": label, "r1": near_r, "r2": r2,
+                             "s1": near_s, "s2": s2}
+    except Exception:
+        sr_arrays = {}
+    out["sr"] = sr_arrays
+
     out["ts"] = ts
+    # ---- v14.10 beta S/R trigger/proximity tables (causal) ----
+    _beta_sr_vectors(out)
     return out
+
+
+
+def _sr_quality(label: str) -> float:
+    return {"R2": 1.35, "S2": 1.2, "R1": 0.9, "S1": 1.0,
+            "R3": 0.8, "S3": 0.8}.get(str(label), 1.0)
+
+
+def _tf_completed_arrays(market, tf: str) -> dict:
+    """Project completed TF candles onto every 1m decision index.
+
+    Returns open/high/low/close of the last *completed* candle at each 1m bar,
+    plus EMA/RSI/ATR computed on the TF series (never on 1m bars). This is the
+    same frame the live engine sees after dropping its forming candle.
+    """
+    frame = market.frames.get(tf)
+    if frame is None:
+        return {}
+    pos = np.maximum(market.completed_positions(tf), 0)
+    o = frame.opens[pos]
+    h = frame.highs[pos]
+    l = frame.lows[pos]
+    c = frame.closes[pos]
+    s_close = pd.Series(frame.closes)
+    cand = pd.DataFrame({"open": frame.opens, "high": frame.highs,
+                         "low": frame.lows, "close": frame.closes})
+    e20 = s_close.ewm(span=20, adjust=False).mean().to_numpy(float)[pos]
+    e50 = s_close.ewm(span=50, adjust=False).mean().to_numpy(float)[pos]
+    delta = s_close.diff()
+    gain = delta.where(delta > 0, 0.0).rolling(14).mean()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(14).mean()
+    rsi_tf = (100.0 - 100.0 / (1.0 + gain / (loss + 1e-9))).to_numpy(float)[pos]
+    tr = pd.concat([cand["high"] - cand["low"],
+                    (cand["high"] - cand["close"].shift(1)).abs(),
+                    (cand["low"] - cand["close"].shift(1)).abs()], axis=1).max(axis=1)
+    atr_tf = tr.rolling(14).mean().to_numpy(float)[pos]
+    return {"open": o, "high": h, "low": l, "close": c,
+            "e20": e20, "e50": e50, "rsi": rsi_tf, "atr": atr_tf}
+
+
+def _beta_sr_vectors(out: dict) -> None:
+    """Populate trigger/prox for the v14.10 SR_* strategies from the cache.
+
+    Every trigger is computed on the strategy's own timeframe using completed
+    candles only. The previous version reused the 1m bar's shape for 1h/4h/1d,
+    which made slow S/R strategies trade 1m noise in replay.
+    """
+    market = out.get("_market")
+    if market is None:
+        return
+    sr = out.get("sr") or {}
+    n = len(out["close"])
+    trig = out.setdefault("triggers", {})
+    prox = out.setdefault("prox", {})
+    for tf in ("1h", "4h", "1d", "15m", "5m"):
+        a = _tf_completed_arrays(market, tf)
+        if not a:
+            continue
+        o, h, l, c = a["open"], a["high"], a["low"], a["close"]
+        body = np.abs(c - o)
+        upper = h - np.maximum(o, c)
+        lower = np.minimum(o, c) - l
+        rng = h - l + 1e-9
+        label = (sr.get(tf) or {}).get("label")
+        q = (np.array([_sr_quality(x) for x in label], dtype=float)
+             if label is not None else np.ones(n))
+        e20, e50, rsi_tf = a["e20"], a["e50"], a["rsi"]
+        if tf == "15m":
+            rej = (upper >= body * 1.05) & (c <= o)
+            eng = (c < o) & (body / rng > 0.55)
+            trig["SR_REJECT_15M"] = rej | eng
+            prox["SR_REJECT_15M"] = np.clip((upper + lower) / rng * 100.0, -100, 120)
+        elif tf == "5m":
+            prev_c = np.r_[np.nan, c[:-1]]
+            bear = (c < o) & (c < prev_c) & (body / rng > 0.45)
+            trig["SR_BREAK_5M"] = bear & (lower <= body * 0.9)
+            prox["SR_BREAK_5M"] = np.clip((prev_c - c) / rng * 100.0 + 40.0, -100, 120)
+        elif tf == "1h":
+            rej = (upper >= body * 1.2) & (c <= o) & (c <= e20 * 1.01)
+            trig["SR_FADE_1H"] = rej
+            prox["SR_FADE_1H"] = np.clip(
+                (upper / rng) * 100.0 + np.nan_to_num(60.0 - rsi_tf) * 0.5, -100, 120)
+            defend = (lower >= body * 1.05) & (c >= o) & (c >= e20 * 0.985)
+            trig["SR_BOUNCE_LONG_1H"] = defend
+            prox["SR_BOUNCE_LONG_1H"] = np.clip(
+                (lower / rng) * 100.0 + np.nan_to_num(rsi_tf - 40.0) * 0.6, -100, 120)
+        elif tf == "4h":
+            trig["SR_SWING_4H"] = (upper >= body * 1.1) & (c < o) & (e20 <= e50 * 1.02)
+            prox["SR_SWING_4H"] = np.clip(
+                (upper / rng) * 100.0 + np.nan_to_num(55.0 - rsi_tf) * 0.6, -100, 120)
+        elif tf == "1d":
+            trig["SR_LEVEL_1D"] = (upper >= body * 1.0) & (c <= o) & (c <= e20 * 1.03)
+            prox["SR_LEVEL_1D"] = np.clip(
+                (upper / rng) * 100.0 + np.nan_to_num(55.0 - rsi_tf) * 0.4, -100, 120)
 
 
 def _numeric_arrays(cache: dict) -> dict:
@@ -712,6 +850,11 @@ def _numeric_arrays(cache: dict) -> dict:
         out[f"prox__{k}"] = np.asarray(v, dtype=float)
     for k, v in cache["triggers"].items():
         out[f"trig__{k}"] = np.asarray(v, dtype=np.int8)
+    for tf, table in (cache.get("sr") or {}).items():
+        for field_name, arr in table.items():
+            a = np.asarray(arr)
+            if a.dtype.kind in "biufUO":
+                out[f"sr__{tf}__{field_name}"] = a
     return out
 
 
@@ -729,12 +872,22 @@ def load_cache(path: str, keys=None) -> dict:
     z = np.load(path, allow_pickle=False)
     if keys is None:
         out = {k: z[k] for k in z.files if "__" not in k}
+        out["sr"] = {}
+        for k in z.files:
+            if k.startswith("sr__"):
+                _, tf, field_name = k.split("__", 2)
+                out["sr"].setdefault(tf, {})[field_name] = z[k]
         out["prox"] = {k.split("__", 1)[1]: z[k] for k in z.files if k.startswith("prox__")}
         out["triggers"] = {k.split("__", 1)[1]: z[k].astype(bool) for k in z.files if k.startswith("trig__")}
         return out
 
     wanted = set(keys)
     out = {}
+    out["sr"] = {}
+    for k in z.files:
+        if k.startswith("sr__"):
+            _, tf, field_name = k.split("__", 2)
+            out["sr"].setdefault(tf, {})[field_name] = z[k]
     prox = {}
     triggers = {}
     for k in z.files:

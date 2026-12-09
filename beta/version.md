@@ -1,0 +1,954 @@
+## v14.9.105 - 2026-12-07
+
+- Fix the "font is too big" board on narrow consoles: compact tables no longer
+  exceed their panels (Strategy Desk was 74 cols in a 42-col pane, slots 60 in
+  43, chart 48 in 41), so rows stop wrapping and the layout stops looking
+  oversized.
+- Cell view below 120 columns now gives the Strategy Desk the full width and
+  hides the secondary details pane; the desk shows KEY/TF/WR/DD/FREQ/R/PROX/
+  STATE without horizontal scrolling.
+- Chart bars are clipped to the live panel width and height instead of
+  overflowing; the header collapses to one line on narrow panels.
+- Replace double-width color emoji in the narrow Cell view with single-cell
+  glyphs (the wide Consolidated view keeps them).
+
+## v14.9.102 - 2026-12-07
+
+- Expose supertrend_4h in the snapshot and add an ST dot to the gate strip
+  (blue=bullish, red=bearish, white=warmup) so the live Supertrend regime is
+  visible and verifiable.
+- Live .env aligned to the engine's real var names (SUPERTREND_FILTER_ENABLED,
+  SUPERTREND_LONG_FILTER, SUPERTREND_PERIOD=30, SUPERTREND_MULTIPLIER=4.0).
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.101 - 2026-12-07
+
+- Ported the Supertrend regime filter into the LIVE engine (was backtest-only):
+  computes a 12H Supertrend (period 30, mult 4) from completed candles and
+  gates shorts to bearish / longs to bullish. This makes the live bot match
+  the profitable backtest instead of silently skipping the filter.
+- Vote is now an AUXILIARY signal only (size/conviction/preempt/exit-tighten
+  helpers added, VOTE_SIZE_ENABLED default off) — never a hard gate.
+- Fixed TP1 small-position exit: when a position is too small to split into
+  valid Gate.io 0.1-SOL orders, take the full position at TP1 to lock profit
+  instead of attempting a rejected dust order (your "secure small TP" rule).
+- Offline 1yr SOL: best reproducible +92.7% (71% WR, 12.95% DD) with
+  supertrend 12h/p30/m4 + long budget 2.0 + trail 1.0/0.5 + BE 0.8.
+  Historical +220% not reproducible (short WR dropped 85%->71% across ~40
+  engine commits since Dec 2; that is the structural gap to >200%).
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.100 - 2026-12-06
+
+- Reverted the plugin engine's trading logic to the proven profitable build
+  (v14.9.91): hard macro/VWAP/funnel filters, no vote hard-gate in entry.
+  The directional vote remains DISPLAY-ONLY (regime, L/N/S score, boosts).
+- Offline 1-year SOL replay results:
+    baseline (v14.9.91)           : +64.84% PnL, 71.94% WR, 12.61% DD, 802 tr/yr
+    + BLOCK_RELAXED_ENTRIES=true  : +75.27% PnL, 75.28% WR,  9.06% DD, 547 tr/yr
+    full tight preset             : +77.70% PnL, 78.23% WR,  6.32% DD, 128 tr/yr
+  The vote-gated variants tested NEGATIVE (-17%/-2.6%), so the vote is kept
+  out of the trade path.
+- Live .env should set BLOCK_RELAXED_ENTRIES=true for the strict 4/4 funnel.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.99 - 2026-12-06
+
+- Entry timing is never delayed by regime hysteresis: direction_gate() now
+  uses the RAW (instant) vote to allow/deny trades. The committed (smoothed)
+  state is display-only, so the dashboard stays calm while entries still fire
+  on the first valid tick.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.98 - 2026-12-06
+
+- Regime hysteresis: a new directional state must lead continuously for
+  DIRECTIONAL_CONFIRM_SECS (default 20s) before the committed state flips,
+  so the vote no longer flickers between SHORT/NEUTRAL on every 0.5s tick.
+  The raw state is still reported as raw_state for the dashboard.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.97 - 2026-12-06
+
+- Fix: macro_pass no longer hard-returns before strategy signal collection
+  under vote-only. Previously a filtered macro (price above VWAP) aborted
+  the whole dispatch loop, so no strategy could trigger even when the vote
+  allowed the short side. Now only the directional vote can stop the side;
+  macro stays a vote + sizing factor.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.96 - 2026-12-06
+
+- The REGIME strip dot now shows the vote score inline (e.g. SHORT L26/N31/S43)
+  so the L/N/S percentages are always visible, not only in the gates panel.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.95 - 2026-12-06
+
+- Only the directional vote blocks direction. Converted remaining soft
+  blockers to size scales under vote-only: losing-streak pause, margin-reject
+  backoff, stop-cluster, signal-exhaustion (already), F&G/liq/depth/TP-room/
+  entry-gate. vote_scale floored at 0.25 so size never hits zero.
+- Remaining hard blocks are genuine capital/structural safety only: disabled
+  strategy, long/short conflict, daily loss limit, per-strategy cooldown,
+  free-margin floor, min qty/notional, portfolio notional cap.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.94 - 2026-12-06
+
+- The directional vote is the ONLY hard rule for direction. Filters
+  (F&G, liquidation, depth, TP-room, entry gate, signal-exhaustion) only
+  scale size under vote-only; they never block direction. Remaining blocks
+  are operational safety only: disabled strategy, losing-streak pause,
+  margin-reject backoff, daily loss limit, per-strategy cooldown,
+  stop-cluster, free margin, min qty/notional.
+- direction_gate() is the single execute toggle for long/short.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.93 - 2026-12-06
+
+- Vote tally is now a normalized 3-bucket share: SHORT / NEUTRAL / LONG(+probe)
+  always sum to 100%. The largest share wins; a lead under 1.5% rests
+  (NEUTRAL). Neutral (empty) votes now carry real weight in the neutral bucket.
+- Dashboard DIRECTIONAL line shows L/N/S percentages.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.92 - 2026-12-06
+
+- Vote scoring uses fine 4-decimal per-filter weights (LIQ highest 3.1711),
+  chosen so no combination of filters collides. Tie margin lowered to 0.001.
+  Across all 6561 vote partitions only the empty vote is neutral (~0.015%),
+  and <=3/6561 even with the order-book strength boost at its extremes.
+- Direction vote is now the execute gate: direction_gate() is the single
+  toggle that allows/blocks each side before a strategy runs.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.91 - 2026-12-06
+
+- Dashboard status uses a strict 3-color palette only: blue = healthy/allowed,
+  white = neutral/standby, red = blocked/adverse. Removed green and amber.
+- Vote weights are now distinct non-round values per filter (LIQ 3.13 highest),
+  with a continuous imbalance-strength tie-breaker. Exact ties across all 6560
+  vote partitions dropped to ~0.17%.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.90 - 2026-12-06
+
+- 3-way regime: NEUTRAL now blocks/rests both sides; SHORT allows shorts;
+  PRIORITY LONG allows longs and shorts only as a 4/4-funnel 1x probe.
+- Order-book votes (SOL depth + BTC) are high-value: their weight scales up
+  with imbalance strength (up to +50% at 60% imbalance). A heavily one-sided
+  book counts for more than a marginal bias.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.89 - 2026-12-06
+
+- Directional regime is a direct weighted comparison: the side with more
+  weighted votes wins (short>long -> SHORT; long>short -> PRIORITY LONG).
+  Only a near-tie is NEUTRAL (DIRECTIONAL_TIE_MARGIN=0.01).
+- Per-filter weights, liquidity highest: LIQ 3.0 (x1.5 danger -> 4.5),
+  DEPTH/BTC 1.2, FNG/BULL/MACRO/RSI/GATE 1.0. Liquidity alone outweighs any
+  two ordinary filters.
+- PRIORITY LONG shorts are 1x probe AND require a 4/4 funnel; otherwise the
+  short is skipped.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.88 - 2026-12-06
+
+- Filters/gates no longer hard-block; they only vote. FNG, liquidation, depth,
+  TP-room, and the entry gate scale size and feed the directional regime
+  instead of returning. DIRECTIONAL_VOTE_ONLY=1 controls this.
+- Add symmetric short_priority_boost(): filters reading against longs add
+  short conviction + size (mirror of the long boost). SHORT↑ dot + SHORT BOOST
+  line on the dashboard.
+- Genuine risk controls (disabled strategy, daily loss, margin, min qty,
+  cooldowns) still block.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.87 - 2026-12-06
+
+- Directional regime now uses weighted votes instead of a plain count.
+  Liquidation carries the most weight (2.5, x1.5 when it reads long-flush
+  danger for shorts), depth/BTC 1.5, trend/momentum filters 1.0. Liquidity
+  can now override several weaker opposing votes.
+- Dashboard DIRECTIONAL line shows the weighted net and L/S weight totals.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.86 - 2026-12-06
+
+- Single 3-way directional regime aggregated from every filter/gate:
+  SHORT ALLOWED / NEUTRAL / PRIORITY LONG (shorts 1x probe). Each filter
+  casts a long/short/neutral vote and the net majority decides the state.
+- Longs blocked only in SHORT regime; shorts never hard-blocked, forced to
+  1x probe in LONG regime. Liquidation is now one vote, not a standalone gate.
+- Dashboard: REGIME dot + DIRECTIONAL line with vote breakdown.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.85 - 2026-12-06
+
+- Fix intermittent "engine link lost": the dashboard_snapshot IPC handler
+  awaited a live Gate.io call (refresh_conditional_order_count) before
+  replying, so a slow exchange response stalled the board past its socket
+  timeout. The snapshot path now serves the cached count only.
+- Board client retries once on a transient blip and uses a 4s timeout.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.84 - 2026-12-06
+
+- Long-priority boost: every filter/gate reading against shorts (liquidation
+  favors longs, SOL/BTC bid bias, fear regime, bull/macro pass, oversold RSI,
+  short entry-gate block) now adds conviction points to longs and scales long
+  size up (capped +25%). Shown as a LONG↑ dot and a LONG BOOST line.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.83 - 2026-12-06
+
+- Liquidation priority refinement: long > short liquidations -> shorts are
+  allowed at normal size (longs held out of the flush). long < short ->
+  longs are the priority side and shorts enter only as a 1x probe, never
+  hard-blocked. A genuine long-liquidation cascade still blocks longs.
+- Dashboard shows "LONG PRIORITY / SHORT PROBE" when shorts are probe-only.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.82 - 2026-12-06
+
+- Liquidation flow now favors the aligned side: when long liquidations
+  outweigh short liquidations (>= 55%), shorts are allowed past the
+  liquidation gate and longs are blocked into the flush. Symmetric for a
+  short-squeeze favoring longs. Every other filter (F&G, depth, TP room)
+  still applies. Enable with LIQ_ENABLED=1.
+- Dashboard shows the favored side (SHORTS ALLOW / LONGS ALLOW / BALANCED).
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.81 - 2026-12-06
+
+- Add a gate/filter status strip directly under the title bar. Each filter
+  gets a colored dot: green = open/healthy, red = blocking/caution, white =
+  neutral or warming up. Covers MACRO, ENTRY, FUNNEL, RSI, FNG, LIQ, DEPTH,
+  TPROOM, and BTC lead.
+- Regenerate updater manifest; bump VERSION/ENGINE_VERSION.
+
+## v14.9.80 - 2026-12-06
+
+- Board now reflows to the terminal size. The tmux window was stuck in
+  `window-size manual` from scripted resizes, so attaching from a different
+  terminal never resized the board. Board resets the window to `latest` on
+  mount and re-renders on every resize event.
+- Add `window-size latest` + `aggressive-resize` to .tmux.conf.
+- Regenerate updater manifest hashes; bump VERSION/ENGINE_VERSION.
+
+## v14.9.79 - 2026-12-06
+
+- Slot ledger and Strategy Desk now expand into the full terminal width.
+  The book-depth column is pinned to its 60-col content width instead of
+  sharing the row 50/50, so the left panels reclaim the leftover space.
+- Regenerate updater manifest hashes; bump VERSION/ENGINE_VERSION.
+
+## v14.9.78 - 2026-12-06
+
+- Book depth ladders show 24 lines each (12 asks + 12 bids) instead of 12,
+  with a slimmer 30-column panel so the taller ladder fits the right column.
+- Bump ENGINE_VERSION and VERSION to v14.9.78.
+
+## v14.9.73 - 2026-12-06
+
+- Raise liquidation-vacuum hollow-level threshold from 1000 to 10000 contracts:
+  levels under 10k contracts are considered empty and easily consumed by whales.
+- Commit version string alignment across all release touch points.
+
+## v14.9.72 - 2026-12-06
+
+- Wire book-profile bias into entry sizing. When book imbalance strongly
+  favors the opposite direction, scale entry size down (floor 25% of tier
+  allocation) instead of blocking outright — TP room and entry guard handle
+  hard blocks.
+- Fix book depth panel ordering: all levels sorted by price descending for
+  a clean ladder instead of asks-then-bids.
+
+## v14.9.71 - 2026-12-06
+
+- Fix book profile bias color style ('neutral' was not a valid Textual color)
+  causing dashboard render error when no book bias present.
+## v14.9.69 - 2026-12-06
+
+- Merge book-profile fields into the DEPTH panel line so bias/wall/momentum
+  stay visible at a glance without scrolling the Gates panel.
+- Book profile shows: bid/ask imbalance %, bias side + strength, nearest wall
+  side/distance, book momentum %, and breakout flag.
+
+## v14.9.68 - 2026-12-06
+
+- Add full book-profile conviction color on top of the depth guard:
+  imbalance bias (bid/ask notional skew), wall distance to the target in
+  pct of mid, book momentum (wall growth per refresh), and breakout timing
+  (wall thinning into momentum). Shown in the Gates panel as BOOK PROFILE.
+- Configurable via DEPTH_BOOK_PROFILE_ENABLED, DEPTH_IMBALANCE_BIAS_THRESHOLD,
+  DEPTH_WALL_DISTANCE_PCT, DEPTH_MOMENTUM_THRESHOLD_PCT,
+  DEPTH_BREAKOUT_WINDOW_SECS.
+
+## v14.9.67 - 2026-12-06
+
+- Finalize the right-side BOOK DEPTH panel: one vertical panel spanning the
+  Slot Ledger and Strategy Desk rows. Whole-number price on the left,
+  proportional volume bar on the right, with the size printed inside the bar.
+- Show eight ask levels above the touch and eight bid levels below it, from
+  the same Gate `interval=1` book used by the depth guard.
+- Panel content is a Static child so the ladder updates reliably; width 34
+  columns and height 29 lines to cover both rows.
+
+
+## v14.9.66 - 2026-12-06
+
+- Add a right-side BOOK DEPTH panel beside the Slot Ledger and Strategy Desk.
+  Whole-number price levels on the left, proportional volume bars on the right,
+  with the size printed inside/next to each bar. Eight ask levels above and
+  eight bid levels below the touch.
+- Engine snapshot now carries the top ladder rows (`bid_ladder`/`ask_ladder`)
+  built from the same Gate `interval=1` book used by the depth guard.
+- Ledger/desk table heights remain 9/16 rows; the book panels occupy the
+  remaining width in each row.
+
+
+## v14.9.65 - 2026-12-06
+
+- Hollow-level threshold raised from 100 to 1000 contracts. A whole-number
+  level now counts as empty when it holds fewer than 1000 contracts.
+- Live Gate check at 1000: nearest levels hold thousands of contracts, so the
+  guard remains clear on normal SOL depth.
+- Add boundary regression test: 999 contracts is hollow, 1000 is not.
+
+
+## v14.9.64 - 2026-12-06
+
+- Add liquidity-vacuum guard on whole-number order-book levels. Consecutive
+  hollow levels near the touch (missing order or size under 1000 contracts)
+  are counted: 3+ levels block the entry, 2 levels halve the size. This targets
+  the "whale sweeps an empty book and prints a violent candle" case.
+- Live Gate check: 0 hollow levels on both sides, so normal SOL depth is not
+  over-blocked.
+- Depth panel reports VACUUM when the touch is hollow, alongside the existing
+  THIN/DEPTH OK state.
+- Configurable via `DEPTH_VACUUM_*` env vars.
+
+
+## v14.9.63 - 2026-12-06
+
+- Extend the order-book depth guard with a TP-room model. For each entry the
+  engine finds the nearest wall between entry and the strategy TP, then:
+  blocks when clear room is below 35% of the TP distance, scales the position
+  down between 35% and 70%, and runs full size above 70%.
+- Applies to both the short book and the long overlay, before margin/notional
+  caps. A block never reaches sizing or order placement.
+- Gates panel shows the TP-room thresholds (`BLOCK <35% FULL >70% MIN 25%`).
+- Live book check: 83% room both sides with $1.00 nearest wall, full size.
+- Configurable via `DEPTH_TP_*` env vars.
+
+
+## v14.9.62 - 2026-12-06
+
+- Add whole-number order-book depth guard (Gate `interval=1`): sums visible
+  bid/ask notional inside +/-20% of mid, counts integer price levels, detects
+  a thin side and dominant walls. A long needs bid depth; a short needs ask
+  depth. Fail-open when the book is unavailable. Shown in the Gates panel as
+  BOOK DEPTH.
+- Depth requests are throttled to 10s and run off-thread; dashboard never
+  blocks on the exchange.
+- Add regression tests for thin-side, wall, and snapshot reporting.
+- Liquidation guard retained from v14.9.61 (6h SOL split, short dominance
+  >=90% blocks new shorts; +17.86% vs +16.90% baseline, DD 14.70% vs 14.81%).
+
+
+## v14.9.61 - 2026-12-06
+
+- Add liquidation-flow guard using free 6h SOL liquidation data (XOOMAR:
+  OKX/Gate.io/HTX), with a Gate.io fallback. When short liquidations dominate
+  >=90% of the last 6h, new shorts are blocked because that regime had the
+  worst realized performance (34.6% WR, -$58 on the baseline trade sample).
+- Offline A/B on the same window: baseline +16.90% / 66.82% WR / 14.81% DD
+  vs guarded +17.86% / 67.97% WR / 14.70% DD. Threshold sweep 0.75-0.95 was
+  monotonic toward 0.90, then weaker at 0.95.
+- Add `sim/liquidation_loader.py`, `sim/liquidation_history.csv`, and
+  `--liq-enabled` replay flags. Dashboard Gates panel shows the 6h L/S split.
+- Enable with `LIQ_ENABLED=1` (optionally `LIQ_SHORT_DOMINANCE=0.90`).
+
+
+# Live Package Versions
+
+## v14.9.60 - 2026-12-06
+
+- Master-stop-only mode: the broker holds exactly ONE conditional order (the
+  master book stop). Slots keep the bot's software SL/TP. Per-slot and long
+  exchange stops are disabled (MASTER_STOP_ONLY=true) so orders never stack.
+- Rearm is idempotent and locked; it cancels stray price orders and keeps a
+  single valid master, re-arming only when the stop price changes or the order
+  vanished.
+- Live Gate.io cleanup: cancelled 100 stacked price orders.
+
+
+## v14.9.59 - 2026-12-06
+
+- Fix conditional-order stacking at the root cause: Gate.io stopLossPrice orders
+  live in the price-orders book and are invisible to ccxt cancel_order, so each
+  rearm added another. Now list/cancel/count via the native price-orders API.
+- Add a 15s order-hygiene sweep that cancels stale price orders not tracked by
+  the bot and re-arms a single fresh master stop.
+- Broker panel now shows CONDITIONAL ORDERS count (green/yellow/red by risk)
+  versus the number of stops the bot is tracking.
+- Add FNG trend direction: greed rising throttles shorts, greed falling amplifies;
+  fear falling amplifies, fear rising throttles.
+
+
+## v14.9.58 - 2026-12-06
+
+- Separate Slot Ledger and Strategy Desk into their own rows (9-line ledger, 16-line desk)
+- Execution, 1H Candles, and Broker panels balanced side by side at equal width
+- Conditional order dedup: only ONE stop-loss order exists at a time on Gate.io
+- FNG max multiplier now configurable via --fng-max-mult CLI arg
+
+
+## v14.9.57 - 2026-12-05
+
+- Fix conditional order stacking: only ONE stop-loss order exists at a time on Gate.io. All existing conditional orders are cancelled before placing a new one. Order IDs are tracked per slot and cleared on cancel.
+- Fix layout: Execution and 1H Candle panels now balanced side by side at equal width (1fr each).
+- Add --fng-max-mult CLI arg to offline tester.
+
+
+## v14.9.56 - 2026-12-05
+
+- Show Fear & Greed Index in the Cell overview subtitle (next to last event)
+  so it's visible in read-only Cell view, not just Consolidated Gates panel.
+
+## v14.9.55 - 2026-12-05
+
+- Add Fear & Greed Index to the dashboard snapshot and TUI Gates panel.
+  Best-effort fetch from Alternative.me; never blocks or breaks the board
+  on failure. Color-coded by regime (green = fear/buy zone, red = greed/caution).
+
+## v14.9.54 - 2026-12-05
+
+- Align Capital UPNL with Broker UPNL: both now use fee-adjusted entry/exit
+  notional so the values match across the dashboard.
+
+## v14.9.53 - 2026-12-05
+
+- Simplify 1H chart colors: strictly bright green (up) or bright red (down),
+  no intermediate shades or gray. Bar height scaled purely by price range.
+
+## v14.9.52 - 2026-12-05
+
+- Clarify fee calculation: entry and exit notional values are now explicit
+  (entry notional × maker fee, exit notional × taker fee) for UPNL.
+
+## v14.9.51 - 2026-12-05
+
+- Refine 1H chart palette: normal candles render bright red/green, long candles
+  darken, short candles lighten — range and volume still drive intensity.
+
+## v14.9.50 - 2026-12-05
+
+- Soften the 1H chart color palette: muted, desaturated shades instead of hard
+  neon contrast while keeping volume/range intensity encoding.
+- Broker close shortcut now requires three presses within 3 seconds (was two)
+  to prevent accidental flattening of all slots and broker positions.
+
+## v14.9.49 - 2026-12-05
+
+- Improve the 1H candle chart: wider two-column bars, 7 rows tall, with color
+  shade now encoding combined bar range + volume intensity so high-volume /
+  high-range candles stand out.
+- Apply Gate.io taker/maker fees to UPNL: maker 0.02% on entry, taker 0.05%
+  on exit, shown in both the terminal dashboard and Textual broker summary.
+
+## v14.9.48 - 2026-12-05
+
+- Add a real Broker panel to Consolidated, sourced from the engine snapshot:
+  open long/short counts, contracts, notional, margin, free margin, UPNL, and
+  open slot numbers.
+- Make Cell a compact read-only mirror of Consolidated: system overview,
+  Broker summary, 1H chart, eight-slot ledger, Strategy Desk, and detail tabs.
+- Keep the Slot Ledger at 9 lines and the Strategy Desk at 16 lines on short
+  terminals, with the outer board scrolling so lower panels remain reachable.
+- Repaint Broker and tables immediately when switching between Cell and
+  Consolidated instead of waiting for the next engine tick.
+
+## v14.9.47 - 2026-12-05
+
+- Restart the Textual dashboard automatically after the updater installs a
+  newer release. The board re-execs `v14_board.py` on its existing one-second
+  tick while preserving the socket, refresh interval, and Cell/Consolidated
+  view, so an attached tmux client stays attached.
+
+## v14.9.46 - 2026-12-05
+
+- Make Cell a read-only summary of the consolidated dashboard: overview,
+  1H mini-chart, eight-slot ledger, Strategy Desk, and detail tabs. Trading
+  actions remain in Consolidated only.
+- Compute RPNL from the first account read to the latest total balance, and
+  normalize RPNL% by the starting deployed margin. Both Textual and ANSI
+  dashboards show the same basis.
+- Keep the consolidated desk and footer reachable on short terminals while
+  preserving 9-line Slot Ledger and 16-line Strategy Desk tables when space
+  allows.
+
+## v14.9.45 - 2026-12-05
+
+- Make the consolidated Slot Ledger exactly 9 lines (column labels + 8 slots)
+  and the Strategy Desk exactly 16 lines (column labels + 15 strategies).
+- Auto-flatten simulated dry-run positions when switching to LIVE, while still
+  refusing LIVE-to-DRY switches that would leave real exposure open.
+
+## v14.9.44 - 2026-12-05
+
+- Put all controls on one top line above the title, remove the bottom control
+  row, and add a Broker tab to the Cell dashboard.
+- Balance the Execution and 1H Candle panels at a 1:1 width ratio.
+- Make the Strategy Desk 16 lines total (column labels + 15 strategies) and
+  the Slot Ledger 9 lines total (column labels + 8 slots).
+- Refresh Strategy Desk cells in place instead of clearing the table every
+  second, eliminating flicker while preserving scroll position.
+- Treat the engine's `-100` proximity sentinel as "no reading": display it as
+  a dash and sort those rows last in both directions.
+- Double-click any slot row from SLOT-01 through SLOT-08 to close that slot.
+
+## v14.9.43 - 2026-12-05
+
+- Group all bottom controls into one contiguous line by removing the expanding
+  spacer between the view/mode toggle and CLEAR.
+
+## v14.9.42 - 2026-12-05
+
+- Remove the bottom-menu Quit control and keep the Strategy Desk, details
+  tabs, and remaining controls visible at short terminal heights.
+- Add visible vertical/horizontal scrollbars to the Slot Ledger and Strategy
+  Desk tables.
+- Double-click an occupied slot row to close that slot. Double-click the
+  Execution panel to close every slot and flatten all broker positions.
+
+## v14.9.41 - 2026-12-05
+
+- Show 15 Strategy Desk data rows on full-size terminals while shrinking the
+  desk responsively on short terminals so the SLOTS/GATES/EVENTS tabs and
+  bottom controls stay reachable.
+- Keep all eight slot-ledger rows, including the long slot, visible without
+  scrolling.
+
+## v14.9.40 - 2026-12-05
+
+- Render the consolidated 1H chart as wide multi-row candle bars, giving the
+  panel eight interior rows and more horizontal space.
+- Give the compact Strategy Desk a true 15-row viewport and size the compact
+  slot ledger so all eight slots, including the long slot, remain visible.
+
+## v14.9.39 - 2026-12-05
+
+- Distinguish a fresh strategy trigger from a mere approach. `TRIGGERED` now
+  expires after 120 seconds, only proximity of 50% or more shows `ARMED`, and
+  lower positive proximity shows `NEAR`.
+- Cap the Strategy Desk to 15 visible rows while keeping every strategy
+  scrollable, and reserve the SLOTS/GATES/EVENTS tabs above the bottom controls.
+
+## v14.9.38 - 2026-12-05
+
+- Report the 24 visible 1H candles in the chart header instead of the full
+  cached history count, matching the bars actually drawn.
+
+## v14.9.37 - 2026-12-05
+
+- Make every Strategy Desk header sort by its displayed value in both
+  directions. Tier and note columns now sort correctly, timeframes sort by
+  duration, and unknown FREQ values stay last instead of masquerading as zero.
+- Read missing strategy frequency from the catalog in the dashboard snapshot,
+  so a strategy with benchmark WR/DD no longer shows `FREQ n/a` unnecessarily.
+- Preserve Strategy Desk and Slot Ledger scroll position and cursor across the
+  one-second live refresh; the tables no longer jump back to the top.
+- Add status emoji to the Execution panel, alternating 50%-opacity row bands,
+  remove the footer quit entry, and confirm CLEAR statistics before resetting.
+
+## v14.9.36 - 2026-12-05
+
+- Add the staged long-recovery rules: relaxed-bull 1x probe after extreme
+  oversold, a 2x confirmation tranche only after RSI clears 30 with the full
+  bull filter, and one 1x normal-dip reclaim entry.
+- Require an upward 1m turn safeguard on every long signal so an oversold
+  descending bar cannot be bought solely because it is green.
+- Preserve the operator's LIVE/DRY mode and saved Gate credentials across
+  release restarts in both the root and live launchers.
+- Fix Strategy Desk numeric sorting for DD, FREQ, LIVE, and LIVE PNL, make ON
+  cells toggle on the first click, and scale the 1H chart intensity by range.
+
+## v14.9.35 - 2026-12-05
+
+- Fix Strategy Desk header clicks toggling sort twice in Textual 8.2.8. The
+  custom table subclass re-dispatched the base click handler, so one click
+  produced two `HeaderSelected` events. Numeric headers now start descending;
+  clicking the same header reverses direction on every click.
+- Render the dedicated 1H candle panel in the consolidated view. The chart
+  was only appended to the market summary before.
+- Let the consolidated slot ledger scroll instead of capping it at nine rows,
+  so the long slot is reachable when the terminal is short.
+- Add clickable `CLEAR` and `QUIT` controls. Quit is pinned to the far-right
+  edge, and Clear uses the engine's existing double-press confirmation.
+- Measure Realized PnL% against the starting deployed margin (configured slot
+  budgets), not total account equity. Show the margin baseline alongside START
+  in both Textual and ANSI dashboards.
+- Capture the return baseline in DRY mode as well, and rebase both baselines
+  when stats are cleared.
+
+## v14.9.34 - 2026-12-04
+
+- Run `slot_engine.py` with the cell Textual Board by default. Press `A` in the
+  Board to return to the ANSI dashboard, or `T` in ANSI to reopen the Board;
+  `--ansi`, `--textual`, and `V14_ANSI_CONSOLE=1` select the starting mode.
+- Keep trading in the engine process while the Board owns the terminal, so
+  switching views never restarts slots, cooldowns, or the exchange feed.
+- Add a same-strategy re-entry cooldown after every slot close (default 15m,
+  `STRATEGY_REENTRY_COOLDOWN_SECS`). The exit reason and remaining cooldown are
+  persisted and exposed to the Board.
+- Return `needs_credentials` when LIVE is requested without a Gate API key and
+  secret, allowing the Board to reopen its credential dialog instead of only
+  showing an error notification.
+- Add `[M]` LIVE and `[D]` DRY shortcuts to the ANSI engine. LIVE asks for the
+  API key and uses hidden input for the secret when no saved credentials exist.
+- Keep the flat-position guard, Gate credential verification, `.env`
+  persistence, and the existing Textual Board mode controls.
+
+## v14.9.33 - 2026-12-04
+
+- Make the Textual Board the default dashboard. `start_bot.py` launches a
+  detached headless supervisor and opens the Board; `V14_ANSI_CONSOLE=1`
+  selects the ANSI fallback.
+- Keep the persistent engine in tmux session `v14engine` and the attachable
+  Board in `v14bot`, so closing or reconnecting the Board cannot stop trading.
+- Add `V14_HEADLESS` engine rendering suppression for Board-owned terminals.
+- Record fresh strategy triggers in the slot engine and show `TRIGGERED` in
+  the Strategy Desk instead of treating every enabled strategy as merely armed.
+
+## v14.9.32 - 2026-12-04
+
+- Add a persistent Board control strip with clickable `CELL`, `CONSOLIDATED`,
+  `LIVE`, and `DRY` segments; the active view and run mode stay highlighted.
+- Keep the existing `G`/`C`/`V` view keys and `L`/`D` run-mode keys.
+
+## v14.9.31 - 2026-12-04
+
+- Make the cell layout the Board's default dashboard; switch directly with `G`
+  (consolidated) or `C` (cell), while `V` cycles.
+- Add `L` Live and `D` Dry Run shortcuts that keep the guarded credential and
+  open-position checks. Lowercase `l` still closes the long slot.
+
+## v14.9.30 - 2026-12-04
+
+- Remove per-cell padding from the compact slot ledger, tightening its reserved
+  width from 74 to 60 columns while keeping every field aligned and all eight
+  slots visible at 80x24.
+
+## v14.9.29 - 2026-12-04
+
+- Rebalance compact heights so the Strategy Desk shows five rows while all
+  eight slots and the tab strip remain visible at 80x24.
+
+## v14.9.28 - 2026-12-04
+
+- Preserve VWAP and ATR in the compact overview instead of truncating them.
+- Shorten the compact footer and keep only actionable keys, so the full 80x24
+  Board stays legible without losing decision data.
+
+## v14.9.27 - 2026-12-04
+
+- Fetch release payloads through the GitHub Contents API before falling back to
+  raw URLs. This prevents a stale edge cache from rejecting a valid release
+  with `hash mismatch for VERSION` right after a push.
+
+## v14.9.26 - 2026-12-04
+
+- Remove the compact-mode header and reduce the overview to two lines per cell,
+  so the Board fits the full 80x24 console with all eight slots visible.
+- Keep Gates and Events scrollable in the expanded lower tab strip; clicking a
+  strategy header sorts it and clicking `ON`/`OFF` or pressing `T` toggles it.
+
+## v14.9.25 - 2026-12-04
+
+- Add single-click strategy enabling from the `ON`/`OFF` cell and `T` to toggle
+  the selected Strategy Desk row, with immediate pending feedback.
+- Add click-to-sort Strategy Desk headers; a second click reverses the order.
+- Reclaim rows for the lower tabs: all eight slots fit at 80x24, while Gates
+  and Events scroll in a taller detail pane.
+
+## v14.9.24 - 2026-12-04
+
+- Fit the consolidated Board into an 80x24 Vultr console: SYSTEM OVERVIEW is a
+  compact four-line summary, STRATEGY DESK owns the most height, and Slots,
+  Gates, and Events remain available in the lower tab strip.
+- Pad every table cell to its declared width so headers and values stay in
+  aligned columns; add compact slot and strategy column sets with no overflow.
+- Add a guarded `M` Live/Dry switch on the Board. It collects Gate credentials,
+  verifies them, refuses to switch while any position is open, and persists the
+  chosen mode for supervisor restarts.
+
+## v14.9.23 - 2026-12-04
+
+- Read the updater through GitHub's Contents API before falling back to
+  `raw.githubusercontent.com`, avoiding stale edge-cache reads after a push.
+
+## v14.9.22 - 2026-12-04
+
+- Consolidate Market, Capital, Execution, and the candle strip into one compact
+  SYSTEM OVERVIEW panel with aligned label/value columns.
+- Make STRATEGY DESK the primary always-visible panel; move Slots, Gates, and
+  Events into a shorter tab strip below so strategies get the remaining height.
+- Align table headers and cells by type: text left, numeric right, status
+  center, with explicit column widths to prevent drift and collisions.
+
+## v14.9.21 - 2026-12-04
+
+- Compile staged Python into a separate temporary directory so release checks
+  cannot create `__pycache__` files inside staging.
+- Reject runtime artifacts and `.pyc`/`.pyo` files in `hot_swap`, so compiled
+  bytecode can never be deployed into the live bundle.
+
+## v14.9.20 - 2026-12-04
+
+- Run watcher-driven updater patches with `--quiet` and send stdout to
+  `/dev/null`; updater JSON results no longer spill into the live tmux console
+  and look like a Python error. Full results remain in `logs/updater.log`.
+
+## v14.9.19 - 2026-12-04
+
+- Size the Textual SLOT table by its eight-row content, with a bounded maximum,
+  so the table renders all slots instead of consuming the details pane and
+  losing its body.
+
+## v14.9.18 - 2026-12-04
+
+- Give the Textual Board's details section and data tables a usable minimum
+  height, so the SLOT and STRATEGY tabs render all rows instead of collapsing
+  to a single line on short terminals.
+
+## v14.9.17 - 2026-12-04
+
+- Hand a legacy `start_bot.py --daemon-reloaded` supervisor back to the
+  resident `live/start.py` watcher so release checks cannot stay stuck on the
+  old update loop.
+- Repair `rich` alongside Textual and wcwidth in the single bot venv; the Board
+  imports Rich directly and previously failed even after Textual was installed.
+- Keep `connect.sh` environment setup and the Board install checking the full
+  Rich + Textual runtime.
+
+## v14.9.16 - 2026-12-04
+
+- Reduce the short book to 7 fixed slots: one each at 5x/4x/3x and two each at
+  2x/1x, plus the dedicated long slot. Budgets are 30/25/20/15/10 percent.
+- Keep the long overlay separate at 20% notional on 1x and 40% on the 2x flex.
+- Enforce a hard cap of 15 enabled strategies across launch selection, live
+  toggles, bulk enable, and stale startup state.
+- Fix the `[G]` strategy menu so digits `4` and `5` toggle rows 4 and 5; use
+  `5X`/`4X` for the slot-usage sorts. Dashboard state refreshes immediately.
+- Keep the fixed 20-row ANSI dashboard's SLOT LEDGER visible with closed borders;
+  the Textual Board uses tabs so short terminals do not drop sections.
+- Move the Board into the single bot venv and make `updater.py` install missing
+  runtime modules. `connect.sh` and the updater validate the 7+1 slot book and
+  15-strategy cap before accepting a release; the updater checks the staged
+  candidate overlay before swapping any live file.
+- Trim operator shortcuts/tmux bindings to live slots `1-7`, with `L` for the
+  long slot.
+
+This folder is the deployable live package. It contains the launcher, slot
+engine, active strategies, catalog, and pool mirror. Tester-only
+`for_improvement/` and `sim/` remain at the deployment root, outside `live/`.
+
+## v14.9.15 - 2026-12-04
+
+- Treat a missing or non-finite 1H RSI as unavailable instead of classifying
+  it as the 20-30 probe band. Warm-up bars now fall back to the normal macro
+  gate, so an ineligible consensus cannot manufacture a short entry.
+- Include the optional Textual Board, its CSS/client modules, and
+  `requirements-tui.txt` in the release manifest and deploy checks.
+- Add `connect.sh` options to install the Board environment and launch the
+  Board over SSH without touching the trading Python environment.
+
+## v14.9.14 - 2026-12-04
+
+- Add an optional Textual sidecar board with fixed panel geometry, complete
+  gate reasons, all 11 slots, every strategy, and a full scrollable event
+  stream. It talks to the engine through a read-only `dashboard_snapshot` IPC
+  action; the ANSI dashboard remains the fallback.
+- Draw the dashboard candle strip with 🟩/🟥 and budget it by terminal cells,
+  so the two-cell emoji cannot overflow a fixed panel.
+- Preserve ANSI color codes while sanitizing panel text and clip by visible
+  cells; long titles, reasons, and event strings stay inside hard borders.
+- Add a strict RSI recovery long: after 1H RSI touches <=20, a return into
+  20-30 may open a hard-1x long only when shorts are blocked, the funnel has
+  at most one pass, price is above EMA60, ADX passes, and the session is open.
+- Keep the iconized GATES panel and its funnel, state, gate, and reason rows.
+
+## v14.9.13 - 2026-12-04
+
+- Expand the iconized GATES panel with funnel step flags, market state, the
+  entry-gate reason, and the active macro hold reason while retaining SLOTS
+  and MARGIN.
+- Keep the fixed master frame and iconized panel titles; new gate details are
+  clipped and padded inside the existing boxes.
+
+## v14.9.12 - 2026-12-04
+
+- Lock the dashboard's master frame to the viewport. Panel widths, heights,
+  and positions no longer change when prices, balances, strategy names, or
+  event text change length.
+- Clip and pad every title/body cell inside its fixed box, so text adjusts to
+  the panel instead of the panel adjusting to the text.
+- Keep the slot ledger, strategy desk, and event stream in fixed master-grid
+  rows; short terminals still omit whole panels rather than cutting a box.
+
+## v14.9.11 - 2026-12-04
+
+- Reserve the terminal's final column so the right panel border never wraps
+  out of view.
+- Align the information columns inside MARKET, CAPITAL, GATES, and EXECUTION;
+  labels and values now share stable widths across each row.
+- Draw panel borders with bold blue lines and give every panel a one-cell icon.
+- Replace the old wick strip with green/red square bars plus a trend arrow,
+  range, and last-price context.
+
+## v14.9.10 - 2026-12-04
+
+- `connect.sh` option `5` now kills and recreates the `v14bot` tmux session
+  after deploying. It no longer attaches to an old process that still has the
+  previous engine loaded.
+- `live/start.py` compares the remote updater's embedded `FILES` manifest with
+  local hashes every 60 seconds. A matching `VERSION` alone no longer hides a
+  stale or partially copied engine; drift is repaired through the one-shot
+  updater and the bot is restarted.
+- Dashboard is now a panelized TUI: bordered MARKET, CAPITAL, GATES,
+  EXECUTION, SLOT LEDGER, STRATEGY DESK, and EVENT STREAM panels. Complete
+  panels are added only when they fit, so boxes are never cut off and the
+  terminal stays fixed-screen.
+- Version `v14.9.10` confirms the dashboard header comes from the loaded
+  `for_improvement/slot_engine.py` engine, not only the root `VERSION` file.
+
+## v14.9.9 - 2026-12-04
+
+- `live/start.py` is the first and only persistent process. It supervises the
+  bot and checks the network for a new release every 60 seconds.
+- `live/updater.py` is a one-shot patcher. When a release is detected the
+  launcher downloads it to a temporary path, runs it once, deletes it, and
+  restarts the bot. The updater is never kept as a persistent process.
+- The updater downloads only files whose SHA-256 differs from
+  `live/MANIFEST.sha256`, verifies every file before swapping, and replaces
+  live files atomically. Operator selections and runtime state are preserved.
+- The remote manifest always includes the complete deploy set, while
+  `live/updater.py` is excluded from the manifest so it cannot re-download
+  itself forever.
+- `start_bot.py` detects updater-managed mode and leaves release checking to
+  `live/start.py`, avoiding two competing update monitors.
+
+## v14.9.8 - 2026-12-03
+
+- 1H RSI short policy: >30 normal; falling from >30 into 20-30 is a 1x probe
+  when short entry passes and the funnel is at least relaxed; rising from <20
+  into 20-30 needs short entry plus strict 4/4. <=20 always blocks new shorts.
+- The 20-30 direction is latched for the whole band, and scale-in/consensus
+  cannot upgrade it beyond 1x.
+- Bearish 1H volume profile (causal POC/VAH) may override an ADX block as a
+  cautious 1x continuation probe. VWAP and market-state blocks still apply.
+- Probe entries halve the strategy's recommended TP1 in the engine so BE and
+  trailing arm early; TP2 remains the strategy's recommendation.
+- Replay and live share `short_entry_decision()` and the same profile helper;
+  both offline entry points now use the same RSI/volume-probe decision. Removed
+  stale R/TP/BE text from standby slot displays and the live strategy menu.
+- Feature-cache schema now invalidates older POC/VAH arrays, so replay cannot
+  silently mix the previous one-bar-shifted profile with live's alignment.
+- Conviction-first routing makes every slot class reachable: HIGH -> 5x,
+  NORMAL -> 4x, BALANCED -> 2x, RISKY -> 1x, with fallback only downward.
+  20-30 RSI and volume-profile probes lease only physical 1x slots.
+- Dashboard is now a viewport-aware fixed-screen TUI: compact market header,
+  1H micro-chart, one/two-column slot ledger, bounded strategy window, recent
+  events, and shortcuts. Operational messages stay in the log/event pane
+  instead of printing below the frame and forcing terminal scrollback.
+- Catalog refreshed from isolated routed 1Y runs: 25 installed, 17 tested-only;
+  10 installed strategies recorded 5x entries and 11 recorded 4x entries. Rows
+  with zero short entries are signal-side outcomes (no trigger or proximity
+  outside 0-90), not slot-routing failures.
+
+## v14.9.7 - 2026-12-03
+
+- Long overlay pure-runner: no TP1 trim, no hard TP; trailing stop arms early
+  (+0.4R start, 0.75R distance) and rides to the stop. Non-runner legacy path
+  (TP1 trim + TP1-distance trail) retained and now pinned in tests.
+- Long overlay budget = 95% of equity notional at 1x (LONG_BULL_BUDGET_PCT),
+  flexing to 2x only when bull_regime and 1H ADX >= 25. Reports X1/X2 correctly.
+- Conviction cut points lowered/tunable (RISKY<60, BALANCED<63, NORMAL<67,
+  HIGH>=67) so all slot classes (incl. 5x) are reachable; observed max ~90.
+- 1H RSI oversold policy: <=20 extreme oversold pauses shorts; 21-30 probe-only
+  1x; >30 normal.
+- PnL% now measured against the run's starting capital (start_equity baseline),
+  shown on the dashboard and persisted across restarts.
+- Catalog: real isolated 1Y metrics (Ret%, WR, PF, DD, Freq, slot 5x..1x counts,
+  max conviction) for all installed strategies; 17 fully-tested non-installed
+  strategies recorded under tested_strategies for promotion review.
+- Strategy menu: added [P] PnL% and [F] Frequency sorts plus [5]/[4] 5x/4x slot
+  count sorts; rows now show PnL%, 5x and 4x counts.
+- Fixes: TP1 profit double-count on full close, short TP1 lock direction,
+  stale be_r in margin-gate test, data-driven live-bundle and frequency tests.
+
+## v14.9.6 - 2026-12-03
+
+- Single-strategy report rule: PnL%, WR%, Max DD%, 1yr trade frequency, then
+  entry counts per slot class X5/X4/X3/X2/X1/LongX1/LongX2.
+- Offline tester emits this via format_report() and stores slot_usage_by_tier.
+- Engine exposes long_bull_leverage so the reporter can split LongX1/LongX2.
+
+## v14.9.5 - 2026-12-03
+
+- Remove leftover overlapping fields: dead TP1_R_MULT/TP2_R_MULT knobs and
+  CLI flags, unused SLOT_TIME_STOP_MIN defaults, and menu BE display.
+- Drop stale offline-tester backup that referenced removed strategy fields.
+- Prune duplicate pool candidates; repair the unique MFI_EXHAUST candidate
+  (TF + time_stop, no be_r).
+- Re-sync root strategy mirrors to live/.
+
+## v14.9.4 - 2026-12-03
+
+- Time stop is strategy-owned: ``META.time_stop_min`` again flows into the
+  engine profile and is applied to the leased slot. Every plugin declares it.
+- BE, trailing, stop distance and filters remain engine-owned.
+
+## v14.9.3 - 2026-12-03
+
+- Enforce disjoint ownership: strategies own only signal, tp1/tp2 and
+  timeframe(s). Breakeven, trailing, SL, filters, slots, budget, leverage and
+  the long overlay are engine-owned. Removed strategy be_r/trailing/sl_atr/
+  time_stop fields and their plumbing.
+- Honor strategy tp1_r/tp2_r 1:1 (removed TP1_R_MULT/TP2_R_MULT rescale).
+- Fix short post-TP1 profit lock: stop now sits below entry (+0.2R), not above.
+- Every plugin now declares its own META.timeframe; root strategies/pool/
+  strategy_pool mirrors re-synced to live/.
+
+## v14.9.2 - 2026-12-03
+
+- Fix the locked --no-entry-filters preset: only auto-enable the tight
+  macro + VWAP/ADX + funnel gates when none of the three filter flags
+  were explicitly passed on the CLI. Respect explicit True/False so
+  callers can bypass individual gates (fixes
+  test_no_entry_filters_with_macro_disabled_bypasses_macro_gate).
+- Keep the engine version synchronized with VERSION (v14.9.2).
+
+
+## v14.9.1 - 2026-12-02
+
+- Correct the tier budget display unit: 5x slots show `20.0%` instead of
+  `2000%`.
+- Keep 1x tier allocation unchanged at 3% total, 1.5% per short slot.
+- Keep the engine version synchronized with `VERSION`.
+
+## v14.9.0 - 2026-12-02
+
+- Promote the audited 11-strategy pool and five-tier budget allocator.
+- Add long ATR overlay, breakeven, trailing stop, consensus override, and
+  long/short exclusivity gates.
+- Full-year replay `live11_promotion_v1`: +147.77%, 73.40% WR, PF 1.578,
+  29.35% max drawdown.
+- Synchronize every live module and both catalogs during updates.
+
+## v14.8.2 - Earlier release
+
+- Previous production package before the five-tier promotion.

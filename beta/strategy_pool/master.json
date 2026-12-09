@@ -1,0 +1,5 @@
+{
+  "schema": "vultr.strategy_master.v1",
+  "catalog_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategy_pool/catalog.json",
+  "strategy_base_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/"
+}

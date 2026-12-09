@@ -1,0 +1,9 @@
+{
+  "schema": "vultr.strategy_selection.v1",
+  "enabled": [
+    "SR_FADE_1H",
+    "SR_SWING_4H",
+    "SR_LEVEL_1D",
+    "SR_BOUNCE_LONG_1H"
+  ]
+}

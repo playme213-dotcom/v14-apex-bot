@@ -1,0 +1,48 @@
+{
+  "schema": "vultr.governor.priors.v1",
+  "note": "Wildcard-TF priors from docs/learned_data/prebuilt_governor_samples.json; win rates shrunk toward 50% with K=150 and sample counts scaled to 35% so live evidence dominates.",
+  "cells": {
+    "LONG|*|R1": {
+      "n": 286,
+      "wr": 49.483,
+      "avg_r": 0.278,
+      "raw_n": 818,
+      "raw_wr": 49.389
+    },
+    "LONG|*|R2": {
+      "n": 141,
+      "wr": 54.792,
+      "avg_r": 0.3992,
+      "raw_n": 403,
+      "raw_wr": 56.576
+    },
+    "LONG|*|S3": {
+      "n": 2,
+      "wr": 50.955,
+      "avg_r": 0.6377,
+      "raw_n": 7,
+      "raw_wr": 71.429
+    },
+    "SHORT|*|R3": {
+      "n": 3,
+      "wr": 49.057,
+      "avg_r": 0.0677,
+      "raw_n": 9,
+      "raw_wr": 33.333
+    },
+    "SHORT|*|S1": {
+      "n": 294,
+      "wr": 51.414,
+      "avg_r": 0.3205,
+      "raw_n": 840,
+      "raw_wr": 51.667
+    },
+    "SHORT|*|S2": {
+      "n": 137,
+      "wr": 49.538,
+      "avg_r": 0.3058,
+      "raw_n": 391,
+      "raw_wr": 49.361
+    }
+  }
+}

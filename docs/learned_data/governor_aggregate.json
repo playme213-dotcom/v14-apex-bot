@@ -1,0 +1,51 @@
+{
+ "source": "/home/local-ai/v21/v14 strategy/LOCAL_GATE_RUNTIME_OUTPUT/full_runtime_logs.jsonl",
+ "rows": {
+  "governor_decisions": 358,
+  "trade_outcomes": 242,
+  "h1_impulse_origin": 5672,
+  "telemetry_events": 43703
+ },
+ "patterns": [
+  {
+   "pattern": "BB_RANGE_BREAKOUT_SHORT",
+   "governor_entries": 176,
+   "avg_leverage": 0.0,
+   "outcomes_win": 0,
+   "outcomes_loss": 0,
+   "win_rate_pct": null
+  },
+  {
+   "pattern": "BB_TREND_STRUCTURE",
+   "governor_entries": 96,
+   "avg_leverage": 0.0,
+   "outcomes_win": 0,
+   "outcomes_loss": 0,
+   "win_rate_pct": null
+  },
+  {
+   "pattern": "BB_TREND_CONTINUATION_BREAKOUT_SHORT",
+   "governor_entries": 66,
+   "avg_leverage": 0.0,
+   "outcomes_win": 0,
+   "outcomes_loss": 0,
+   "win_rate_pct": null
+  },
+  {
+   "pattern": "BB_RANGE_BREAKOUT_LONG",
+   "governor_entries": 15,
+   "avg_leverage": 0.0,
+   "outcomes_win": 0,
+   "outcomes_loss": 0,
+   "win_rate_pct": null
+  },
+  {
+   "pattern": "BB_TREND_CONTINUATION_BREAKOUT_LONG",
+   "governor_entries": 5,
+   "avg_leverage": 0.0,
+   "outcomes_win": 0,
+   "outcomes_loss": 0,
+   "win_rate_pct": null
+  }
+ ]
+}

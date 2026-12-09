@@ -1,0 +1,263 @@
+{
+  "schema": "vultr.pool_eligibility_audit.v1",
+  "criteria": {
+    "period": "1 year",
+    "trades_min": 20,
+    "return_pct_min_exclusive": 0,
+    "win_rate_pct_min": 60.0,
+    "profit_factor_min": 1.3,
+    "max_drawdown_pct_max": 15.0
+  },
+  "results": {
+    "OBI_ROUND_25": {
+      "run_id": "pool_audit_v1_OBI_ROUND_25",
+      "period": "1 year",
+      "trades": 59,
+      "entry_fills": 40,
+      "return_pct": 2.89,
+      "win_rate_pct": 72.88,
+      "profit_factor": 1.289,
+      "max_drawdown_pct": 7.45
+    },
+    "CYCLE_DPO": {
+      "run_id": "pool_audit_v1_CYCLE_DPO",
+      "period": "1 year",
+      "trades": 83,
+      "entry_fills": 54,
+      "return_pct": 3.47,
+      "win_rate_pct": 71.08,
+      "profit_factor": 1.398,
+      "max_drawdown_pct": 5.63
+    },
+    "ELDER_RAY": {
+      "run_id": "pool_audit_v1_ELDER_RAY",
+      "period": "1 year",
+      "trades": 129,
+      "entry_fills": 88,
+      "return_pct": 13.68,
+      "win_rate_pct": 72.09,
+      "profit_factor": 1.66,
+      "max_drawdown_pct": 9.04
+    },
+    "DONCHIAN_FAIL": {
+      "run_id": "pool_audit_v1_DONCHIAN_FAIL",
+      "period": "1 year",
+      "trades": 58,
+      "entry_fills": 36,
+      "return_pct": 7.08,
+      "win_rate_pct": 77.59,
+      "profit_factor": 1.608,
+      "max_drawdown_pct": 9.47
+    },
+    "TREND_KST": {
+      "run_id": "pool_audit_v1_TREND_KST",
+      "period": "1 year",
+      "trades": 163,
+      "entry_fills": 108,
+      "return_pct": 23.15,
+      "win_rate_pct": 74.23,
+      "profit_factor": 2.023,
+      "max_drawdown_pct": 7.12
+    },
+    "FT_SNIPER": {
+      "run_id": "pool_audit_v1_FT_SNIPER",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "FRACTAL_WAV": {
+      "run_id": "pool_audit_v1_FRACTAL_WAV",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "OBI_ROUND_1": {
+      "run_id": "pool_audit_v1_OBI_ROUND_1",
+      "period": "1 year",
+      "trades": 114,
+      "entry_fills": 73,
+      "return_pct": 18.15,
+      "win_rate_pct": 77.19,
+      "profit_factor": 1.783,
+      "max_drawdown_pct": 5.42
+    },
+    "CMO_VOLBAND": {
+      "run_id": "pool_audit_v1_CMO_VOLBAND",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "CMO_SNIPER": {
+      "run_id": "pool_audit_v1_CMO_SNIPER",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "VOL_SPIKE_FADE": {
+      "run_id": "pool_audit_v1_VOL_SPIKE_FADE",
+      "period": "1 year",
+      "trades": 51,
+      "entry_fills": 32,
+      "return_pct": 7.88,
+      "win_rate_pct": 76.47,
+      "profit_factor": 1.685,
+      "max_drawdown_pct": 6.7
+    },
+    "TAKER_DELTA_BURST": {
+      "run_id": "pool_audit_v1_TAKER_DELTA_BURST",
+      "period": "1 year",
+      "trades": 143,
+      "entry_fills": 88,
+      "return_pct": 7.12,
+      "win_rate_pct": 79.02,
+      "profit_factor": 1.547,
+      "max_drawdown_pct": 5.42
+    },
+    "FT_STOCH": {
+      "run_id": "pool_audit_v1_FT_STOCH",
+      "period": "1 year",
+      "trades": 6,
+      "entry_fills": 4,
+      "return_pct": -0.96,
+      "win_rate_pct": 66.67,
+      "profit_factor": 0.691,
+      "max_drawdown_pct": 2.19
+    },
+    "APEX_CONF": {
+      "run_id": "pool_audit_v1_APEX_CONF",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "MOM_PPO": {
+      "run_id": "pool_audit_v1_MOM_PPO",
+      "period": "1 year",
+      "trades": 167,
+      "entry_fills": 107,
+      "return_pct": 20.38,
+      "win_rate_pct": 76.05,
+      "profit_factor": 1.611,
+      "max_drawdown_pct": 10.05
+    },
+    "HYBRID_WAV_RIBBON": {
+      "run_id": "pool_audit_v1_HYBRID_WAV_RIBBON",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "WAVELET_OSC": {
+      "run_id": "pool_audit_v1_WAVELET_OSC",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "GLOBAL_CVD": {
+      "run_id": "pool_audit_v1_GLOBAL_CVD",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    },
+    "MFI_STOCH": {
+      "run_id": "pool_audit_v1_MFI_STOCH",
+      "period": "1 year",
+      "trades": 2,
+      "entry_fills": 2,
+      "return_pct": -3.74,
+      "win_rate_pct": 0.0,
+      "profit_factor": 0.0,
+      "max_drawdown_pct": 3.76
+    },
+    "HYBRID_CMO_RIBBON": {
+      "run_id": "pool_audit_v1_HYBRID_CMO_RIBBON",
+      "period": "1 year",
+      "trades": 1,
+      "entry_fills": 1,
+      "return_pct": -1.82,
+      "win_rate_pct": 0.0,
+      "profit_factor": 0.0,
+      "max_drawdown_pct": 2.22
+    },
+    "BB_UPPER_REJECT": {
+      "run_id": "pool_audit_v1_BB_UPPER_REJECT",
+      "period": "1 year",
+      "trades": 35,
+      "entry_fills": 23,
+      "return_pct": -0.68,
+      "win_rate_pct": 71.43,
+      "profit_factor": 1.091,
+      "max_drawdown_pct": 7.69
+    },
+    "CARTER_SQZ": {
+      "run_id": "pool_audit_v1_CARTER_SQZ",
+      "period": "1 year",
+      "trades": 105,
+      "entry_fills": 66,
+      "return_pct": 12.75,
+      "win_rate_pct": 75.24,
+      "profit_factor": 1.731,
+      "max_drawdown_pct": 8.12
+    },
+    "CVD_ACCEL_SNIPER": {
+      "run_id": "pool_audit_v1_CVD_ACCEL_SNIPER",
+      "period": "1 year",
+      "trades": 142,
+      "entry_fills": 86,
+      "return_pct": 10.96,
+      "win_rate_pct": 80.28,
+      "profit_factor": 1.964,
+      "max_drawdown_pct": 4.55
+    },
+    "PROP_VWAS": {
+      "run_id": "pool_audit_v1_PROP_VWAS",
+      "period": "1 year",
+      "trades": 150,
+      "entry_fills": 97,
+      "return_pct": 26.66,
+      "win_rate_pct": 76.67,
+      "profit_factor": 2.614,
+      "max_drawdown_pct": 4.07
+    },
+    "HILBERT_CREST": {
+      "run_id": "pool_audit_v1_HILBERT_CREST",
+      "period": "1 year",
+      "trades": 0,
+      "entry_fills": 0,
+      "return_pct": 0.0,
+      "win_rate_pct": 0.0,
+      "profit_factor": null,
+      "max_drawdown_pct": 0.0
+    }
+  }
+}

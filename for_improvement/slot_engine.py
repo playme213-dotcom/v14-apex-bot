@@ -408,6 +408,17 @@ SHORT_VOLUME_PROFILE_VAH_STD = max(0.0, float(os.getenv("SHORT_VOLUME_PROFILE_VA
 SHORT_VOLUME_PROFILE_OVERRIDE = os.getenv(
     "SHORT_VOLUME_PROFILE_OVERRIDE", "true").lower() == "true"
 
+# Long entries need real upside displacement from the 24H VWAP.
+LONG_MIN_VWAP_DIST_PCT = max(0.0, float(os.getenv("LONG_MIN_VWAP_DIST_PCT", "1.0")))
+LONG_ADX_MIN = float(os.getenv("LONG_ADX_MIN", "22.0"))
+LONG_ADX_MAX = float(os.getenv("LONG_ADX_MAX", "40.0"))
+LONG_ALLOWED_STATES = {
+    int(x) for x in os.getenv("LONG_ALLOWED_STATES", "").split(",") if x.strip()
+}
+# 1H volume-profile gate for longs (mirrors the short override).
+LONG_VOLUME_PROFILE_OVERRIDE = os.getenv(
+    "LONG_VOLUME_PROFILE_OVERRIDE", "true").lower() == "true"
+
 
 def short_volume_profile_from_bars(bars: pd.DataFrame,
                                    lookback: Optional[int] = None) -> Optional[Dict[str, float]]:
@@ -2100,6 +2111,62 @@ class V14MultiSlotPortfolioEngine:
     def short_quality_filter_ok(self) -> bool:
         """ADX band and optional market-state gate for short entries."""
         return self.short_adx_filter_ok() and self.short_state_filter_ok()
+
+    def long_vwap_filter_ok(self, price: float) -> bool:
+        """Require longs to be sufficiently above the 24H VWAP."""
+        if LONG_MIN_VWAP_DIST_PCT <= 0 or self.rolling_vwap_24h <= 0:
+            return True
+        return float(price) >= self.rolling_vwap_24h * (1.0 + LONG_MIN_VWAP_DIST_PCT / 100.0)
+
+    def long_adx_filter_ok(self) -> bool:
+        return LONG_ADX_MIN <= float(self.macro_adx_1h) <= LONG_ADX_MAX
+
+    def long_state_filter_ok(self) -> bool:
+        return not LONG_ALLOWED_STATES or int(self.market_state) in LONG_ALLOWED_STATES
+
+    def long_volume_profile_ok(self, price: float) -> bool:
+        """True when the completed 1H profile supports bullish continuation."""
+        poc = float(getattr(self, "volume_profile_poc_1h", 0.0) or 0.0)
+        vah = float(getattr(self, "volume_profile_vah_1h", 0.0) or 0.0)
+        poc_prev = float(getattr(self, "volume_profile_poc_prev_1h", 0.0) or 0.0)
+        if poc <= 0 or vah <= 0:
+            return False
+        inside_value = float(price) >= poc or float(price) >= vah
+        poc_not_falling = poc_prev <= 0 or poc >= poc_prev * 0.9995
+        return bool(inside_value and poc_not_falling)
+
+    def long_entry_decision(self, price: float) -> Dict[str, Any]:
+        """Single shared long-entry decision for live and offline.
+
+        Modes:
+        - ``allow``: the normal VWAP/ADX/state gate passed.
+        - ``volume_probe``: ADX alone blocked, but the 1H volume profile
+          confirms bullish continuation; cautious 1x-only entry.
+        - ``block``: VWAP, state, or no corroborating profile; no entry.
+        """
+        vwap_ok = self.long_vwap_filter_ok(price)
+        adx_ok = self.long_adx_filter_ok()
+        state_ok = self.long_state_filter_ok()
+        if not vwap_ok:
+            return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
+        if not state_ok:
+            return {"mode": "block", "reason": "market state", "volume_profile": False}
+        if adx_ok:
+            return {"mode": "allow", "reason": "ADX", "volume_profile": False}
+        profile_ok = bool(LONG_VOLUME_PROFILE_OVERRIDE
+                          and self.long_volume_profile_ok(price))
+        if profile_ok:
+            return {
+                "mode": "volume_probe",
+                "reason": f"ADX {self.macro_adx_1h:.1f} blocked; 1H profile bullish",
+                "volume_profile": True,
+            }
+        return {"mode": "block", "reason": "ADX", "volume_profile": False}
+
+    def long_entry_filter_ok(self, price: float) -> bool:
+        return self.long_entry_decision(price)["mode"] != "block"
+
+
 
     def short_adx_filter_ok(self) -> bool:
         return SHORT_ADX_MIN <= float(self.macro_adx_1h) <= SHORT_ADX_MAX
@@ -5921,7 +5988,8 @@ class V14MultiSlotPortfolioEngine:
         self.save_statistics()
 
     async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float,
-                                 lookback_high: float, is_strict: bool = False,
+                                 lookback_high: float, direction: str = "short",
+                                 is_strict: bool = False,
                                  consensus_leverage: float = 0.0,
                                  bypass_entry_filter: bool = False,
                                  volume_probe: bool = False):
@@ -5933,7 +6001,7 @@ class V14MultiSlotPortfolioEngine:
         if slot.occupied or strat.in_position:
             return
 
-        if self.long_short_conflict("short"):
+        if self.long_short_conflict(direction):
             if not self.short_may_override_long(
                     is_strict, consensus_leverage,
                     bool(is_strict or getattr(self, "funnel_pass_strict", False))):
@@ -5950,7 +6018,7 @@ class V14MultiSlotPortfolioEngine:
         #   price below VWAP + short liquidity -> shorts 1x..5x
         #   price above VWAP + long liquidity  -> longs 1x..2x
         #   anything else                      -> short 1x probe, 4/4 only
-        _gate = self.entry_direction_gate("short", current_price)
+        _gate = self.entry_direction_gate(direction, current_price)
         if not _gate["allowed"]:
             dash_logger.info(
                 f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
@@ -5961,19 +6029,19 @@ class V14MultiSlotPortfolioEngine:
         # reading is already inside the aggregate vote and the gate above.
         vote_only = DIRECTIONAL_VOTE_ONLY
         vote_scale = 1.0
-        if not self.fng_entry_allowed("short"):
+        if not self.fng_entry_allowed(direction):
             dash_logger.info(
-                f"🗳️ [{strat_key}] F&G {self.fng_value} adverse to short; "
+                f"🗳️ [{strat_key}] F&G {self.fng_value} adverse to {direction}; "
                 f"vote-only (no block).")
-        liq_guard = self.liquidation_entry_guard("short")
+        liq_guard = self.liquidation_entry_guard(direction)
         if not liq_guard["ok"]:
             dash_logger.info(
-                f"🗳️ [{strat_key}] Liquidation adverse to short "
+                f"🗳️ [{strat_key}] Liquidation adverse to {direction} "
                 f"({liq_guard['reason']}); vote-only (no block).")
-        depth_guard = self.depth_entry_guard("short")
+        depth_guard = self.depth_entry_guard(direction)
         if not depth_guard["ok"]:
             dash_logger.info(
-                f"🗳️ [{strat_key}] Depth adverse to short "
+                f"🗳️ [{strat_key}] Depth adverse to {direction} "
                 f"({depth_guard['reason']}); vote-only (no block).")
         if strat.is_paused:
             rem_pause = max(0.0, strat.paused_until - now)
@@ -6011,7 +6079,7 @@ class V14MultiSlotPortfolioEngine:
                 f"{strat.last_exit_reason or 'closed'})")
             return
         if not bypass_entry_filter:
-            decision = self.short_entry_decision(current_price)
+            decision = self.short_entry_decision(current_price) if direction == "short"                 else self.long_entry_decision(current_price)
             if decision["mode"] == "block":
                 dash_logger.info(
                     f"🗳️ [{strat_key}] Entry gate adverse ({decision['reason']}); "
@@ -6039,7 +6107,10 @@ class V14MultiSlotPortfolioEngine:
                           else slot.sl_atr_mult if slot.sl_atr_mult and slot.sl_atr_mult > 0
                           else MAX_SL_ATR_MULT)
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
-        sl_price = round(current_price + safe_sl_dist, 2)
+        if direction == "long":
+            sl_price = round(current_price - safe_sl_dist, 2)
+        else:
+            sl_price = round(current_price + safe_sl_dist, 2)
 
         # 3. Stop Clustering Check (Domino Stop Prevention)
         cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
@@ -6114,24 +6185,31 @@ class V14MultiSlotPortfolioEngine:
         planned_tp1_r = float(strat.tp1_r)
         if stage_num == 1 and PROBE_TP1_HALF:
             planned_tp1_r *= 0.5
-        planned_tp1 = round(current_price - (planned_tp1_r * safe_sl_dist), 2)
-        tp_room = self.depth_tp_room("short", current_price, planned_tp1,
+        if direction == "long":
+            planned_tp1 = round(current_price + (planned_tp1_r * safe_sl_dist), 2)
+        else:
+            planned_tp1 = round(current_price - (planned_tp1_r * safe_sl_dist), 2)
+        tp_room = self.depth_tp_room(direction, current_price, planned_tp1,
                                      notional=0.0)
         if not tp_room["ok"]:
             dash_logger.info(
                 f"🗳️ [{strat_key}] TP ROOM adverse ({tp_room['reason']}); vote-only.")
         tp_room_scale = (float(tp_room.get("scale", 1.0))
-                         * self.depth_vacuum_scale("short")
-                         * self.depth_bias_scale("short")
-                         * self.depth_btc_scale("short")
-                         * self.vote_scale("short")
-                         * self.vote_budget_scale("short"))
-        # Short-priority size boost: scale up when filters read against longs.
-        sp = self.short_priority_boost()
+                         * self.depth_vacuum_scale(direction)
+                         * self.depth_bias_scale(direction)
+                         * self.depth_btc_scale(direction)
+                         * self.vote_scale(direction)
+                         * self.vote_budget_scale(direction))
+        # Direction-priority size boost: scale up when filters read against the
+        # opposite side.
+        if direction == "short":
+            sp = self.short_priority_boost()
+        else:
+            sp = self.long_priority_boost()
         if float(sp.get("size_mult", 1.0)) > 1.0:
             tp_room_scale *= float(sp["size_mult"])
             dash_logger.info(
-                f"⬆️ [SHORT PRIORITY BOOST: {strat_key}] aligned "
+                f"⬆️ [{direction.upper()} PRIORITY BOOST: {strat_key}] aligned "
                 f"{sp.get('aligned')}; sizing x{float(sp['size_mult']):.2f}.")
 
         if slot.conviction_score <= 0:
@@ -6160,7 +6238,7 @@ class V14MultiSlotPortfolioEngine:
             # Apply Fear & Greed conviction/size multiplier to tier pool
             # Short-biased book: greed amplifies shorts / throttles longs; fear does
             # the reverse. Neutral zone returns 1.0 (no change).
-            fng_mult = self._fng_multiplier(self.fng_value or 50, "short")
+            fng_mult = self._fng_multiplier(self.fng_value or 50, direction)
             tier_pool = round(tier_pool * fng_mult, 2)
             target_notional = round(
                 tier_pool * self.stage_notional_factor(slot, stage_num), 2)
@@ -6329,16 +6407,17 @@ class V14MultiSlotPortfolioEngine:
 
         # Flatten the long only after every strategy and risk check has passed.
         # A blocked short must never close a healthy long as a side effect.
-        if self.long_short_conflict("short"):
+        if self.long_short_conflict(direction):
             if not await self._release_long_for_short(
                     current_price, strat_key,
                     "CONSENSUS" if consensus_leverage > 0 else "STRICT"):
                 return
 
         order_id = f"paper-{int(now)}"
+        order_side = "buy" if direction == "long" else "sell"
         if not self.dry_run:
             try:
-                order = await self.exchange.create_order(self.market, "market", "sell", target_qty, params={"reduceOnly": False})
+                order = await self.exchange.create_order(self.market, "market", order_side, target_qty, params={"reduceOnly": False})
                 order_id = order.get("id")
             except Exception as e:
                 err_text = str(e).replace("\n", " ")[:160]
@@ -6363,7 +6442,12 @@ class V14MultiSlotPortfolioEngine:
             # strategy's TP1 distance so BE/trailing arm earlier. TP2 and
             # the strategy's original TP1 remain unchanged in its metadata.
             slot.tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9)
-        slot.tp1_price = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
+        if direction == "long":
+            slot.tp1_price = round(current_price + (slot.tp1_r * safe_sl_dist), 2)
+            slot.tp2_price = round(current_price + (slot.tp2_r * safe_sl_dist), 2)
+        else:
+            slot.tp1_price = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
+            slot.tp2_price = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
         slot.tp2_price = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
         slot.size = target_qty
         slot.entry_time = now
