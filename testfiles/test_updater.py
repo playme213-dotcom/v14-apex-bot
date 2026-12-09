@@ -186,7 +186,9 @@ def test_unchanged_release_converges_without_retrying(tmp_path: Path,
     result = updater.apply_update(tmp_path, "https://example.test/main/",
                                   opener=_opener(files))
     assert not result["updated"] and not result["error"]
-    assert (tmp_path / "VERSION").read_text().strip() == updater.VERSION
+    # Nothing was downloaded, so the release stamp must stay untouched; only a
+    # real hot swap is allowed to advance VERSION/MANIFEST.
+    assert (tmp_path / "VERSION").read_text().strip() == files["VERSION"].decode().strip()
 
 
 def test_hash_mismatch_aborts_before_hot_swap(tmp_path: Path,

@@ -57,7 +57,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'fbaaba00a1b86ba820e7ef8c732c87c92c5415cd78eea3a1558b422064fc6c74',
+    'VERSION': 'eddfe7903b401a80b2d5899f325cc25b6f0e2b1fb0b3e63a5d4b38507617ccb8',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -73,77 +73,37 @@ FILES: dict[str, str] = {
     'live/pool/candidates/donchian_fail.py': '0b33d8b7f9584ad9c5986bc4636c89ff744c9a275a899558da14a492eed82709',
     'live/pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
     'live/pool/candidates/vol_spike_fade.py': '2bf86222147f10f7e7dc293a4d8da08b5e70f3bd534aae6bbac9f4f515069a30',
-    'live/pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
+    'live/pool/catalog.json': 'c3bd116de6701226d876bd9e42878d01637004e1c728d61609f862b253eeec27',
     'live/pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',
-    'live/pool/strategies/apex_conf.py': 'cf8fbf314606be3019f4a18b1f3f2c8fb9992dd0744c7d68561813610ee32ab6',
-    'live/pool/strategies/bb_upper_reject.py': '567834238638011432b1417a6c4831d6990627c5860e96c56c45612dd461fde3',
-    'live/pool/strategies/carter_sqz.py': '6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb',
-    'live/pool/strategies/cmo_sniper.py': '7a23545188f8a3259876457acfcd66f8bd350bd77b9836a8d95a0e0069b2d73e',
-    'live/pool/strategies/cmo_volband.py': '23ae640673c312ee62ea80801a646bdce74e6d31633610d1bde181acba5965cb',
-    'live/pool/strategies/cvd_accel_sniper.py': 'b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a',
-    'live/pool/strategies/cycle_dpo.py': 'bfb64b86d7014e98eca502daa3ac5bc5a210b14b6bab0222db670e80b66ac5f4',
-    'live/pool/strategies/donchian_fail.py': '42f466b9851d8b6a7e7a5dc2b0e332cdb5ec12df264cdcfeb3ca09f4314cc544',
-    'live/pool/strategies/elder_ray.py': '5f45764712bb9420b4285fb3156ed77524e3a8516c871206b7039b6c3a8204d3',
-    'live/pool/strategies/fractal_wav.py': '3a886cf5a4afaadf1d8f1f09ff16af99306450a569530672814f2e0e30e53e44',
-    'live/pool/strategies/ft_sniper.py': '42f46ee1f023900aa91f00e7cbe33eb201276d3508a4b00e38f7ac69fd56016b',
-    'live/pool/strategies/ft_stoch.py': '9ca650d93b955889a9808fef8b0fa55cbc8a5c2570b06cbb7324caa72cdd5501',
-    'live/pool/strategies/global_cvd.py': '78b201da003469ba8498255814deff09ef26efbc227d283939b3a43f1f7c7677',
-    'live/pool/strategies/hilbert_crest.py': '03bd0c0dfea5dc027aeb5777e066e8a31dccde58b858dd844a1c4249b2467b7c',
-    'live/pool/strategies/hybrid_cmo_ribbon.py': 'ed54a7db430a3930575da1772799aa8e4d03a554c24993596f32832a9d086206',
-    'live/pool/strategies/hybrid_wav_ribbon.py': 'f4e51df76a22ff6c243252a9c40e27039017eb7af0e0414feae216f388cd0630',
-    'live/pool/strategies/mfi_stoch.py': '4055bd20dd148b4b8edf18bad03c7128f6b1461eb80676278cdfe552c446e538',
-    'live/pool/strategies/mom_ppo.py': '655be83c0e43f14ce308e00a84f16e1a27a2843dc67d5615c2351ad741009e6b',
-    'live/pool/strategies/obi_round_1.py': '2f09e490906af5d50294ab786d3bf238b4d798b641d684341d452c75ccd322b1',
-    'live/pool/strategies/obi_round_25.py': '580b66e3aba99bf87bde92117a6463184e9518d3debb3102c00d0f8dfe1502fb',
-    'live/pool/strategies/prop_vwas.py': '2870872b8e9834ca3558b7a5a7f31a9face041ac4d60d40523c6d9b3aeaa78b6',
-    'live/pool/strategies/taker_delta_burst.py': '4f11a358e9e9e3487187524361121bf7fe6876edcc57789fffe828d50c92ac91',
-    'live/pool/strategies/trend_kst.py': 'b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1',
-    'live/pool/strategies/vol_spike_fade.py': '4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc',
-    'live/pool/strategies/wavelet_osc.py': 'dae18ab6a2a86022656684e66a185ef566efdb070e1a335529596161f24f75d6',
-    'live/slot_engine.py': '19cc854ba16da852f464a13e2cd3ddc18d1a845b29055f886137f696bdc9e21b',
+    'live/pool/strategies/sr_bounce_long_1h.py': '22b9602820b35186a360e80996bc3b1c1c56fa54a0dd213a56cf065042189c5d',
+    'live/pool/strategies/sr_break_5m.py': 'dac3302f1fa3f8c0393b8cac8b1bb20c6b0066e7f33100945149b227cccfd38e',
+    'live/pool/strategies/sr_fade_1h.py': '39efc5c18e579c7e5984050978dd227295fa4064cf637535bdbff53335edb77f',
+    'live/pool/strategies/sr_level_1d.py': '4dca96751c7a91e39ea9ae407af5bbe0d62bff3ca0c5208ae386b4e71f4167fb',
+    'live/pool/strategies/sr_reject_15m.py': '4b7b780f20ddf6a99de59467f3254d7b12c5fc419788ff2cba8da048ca11b3b2',
+    'live/pool/strategies/sr_swing_4h.py': '73c4b1ff6c57b1f0d4d02fae99d5a77384ed0377539308996d4b2acbda5a0986',
+    'live/slot_engine.py': '72c07e2f3230e7220b3581dfe5665d3296f3ca8e0031e769ac29a2eb16d5925a',
     'live/sr_levels.py': '014e32e3d2b44451b536f519aa917d9b995c9bcd4d8eeb87ac4532c5a18a6459',
     'live/start.py': '511e4f5e00b8afac349a30aa83f605a8b2dc1e93ad7aed1feb069e13742affee',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
     'live/strategies/_TEMPLATE.py': 'c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928',
     'live/strategies/_sr_common.py': 'b11f53f9ce0801b72a413d6c89ccf9ea6ad1c1aef6dd7b5a9d6d731cdddd2e79',
-    'live/strategies/carter_sqz.py': '6540e9699e39a5e6321c658f76a51d361b0ed7148d85b7d13f7962b7423b0ccb',
-    'live/strategies/cmo_sniper.py': '7a23545188f8a3259876457acfcd66f8bd350bd77b9836a8d95a0e0069b2d73e',
-    'live/strategies/cmo_volband.py': '23ae640673c312ee62ea80801a646bdce74e6d31633610d1bde181acba5965cb',
-    'live/strategies/cvd_accel_sniper.py': 'b773d9e1c2d465bf29909cf0374fb965f98394fe0801415b5e660930c9e0a07a',
-    'live/strategies/cycle_dpo.py': 'bfb64b86d7014e98eca502daa3ac5bc5a210b14b6bab0222db670e80b66ac5f4',
-    'live/strategies/donchian_fail.py': '42f466b9851d8b6a7e7a5dc2b0e332cdb5ec12df264cdcfeb3ca09f4314cc544',
-    'live/strategies/elder_ray.py': '5f45764712bb9420b4285fb3156ed77524e3a8516c871206b7039b6c3a8204d3',
-    'live/strategies/ft_sniper.py': '42f46ee1f023900aa91f00e7cbe33eb201276d3508a4b00e38f7ac69fd56016b',
-    'live/strategies/ft_stoch.py': '9ca650d93b955889a9808fef8b0fa55cbc8a5c2570b06cbb7324caa72cdd5501',
-    'live/strategies/hybrid_cmo_ribbon.py': 'ed54a7db430a3930575da1772799aa8e4d03a554c24993596f32832a9d086206',
-    'live/strategies/hybrid_wav_ribbon.py': 'f4e51df76a22ff6c243252a9c40e27039017eb7af0e0414feae216f388cd0630',
-    'live/strategies/mfi_stoch.py': '4055bd20dd148b4b8edf18bad03c7128f6b1461eb80676278cdfe552c446e538',
-    'live/strategies/mom_ppo.py': '655be83c0e43f14ce308e00a84f16e1a27a2843dc67d5615c2351ad741009e6b',
-    'live/strategies/obi_round_1.py': '2f09e490906af5d50294ab786d3bf238b4d798b641d684341d452c75ccd322b1',
-    'live/strategies/obi_round_25.py': '580b66e3aba99bf87bde92117a6463184e9518d3debb3102c00d0f8dfe1502fb',
-    'live/strategies/prop_vwas.py': '2870872b8e9834ca3558b7a5a7f31a9face041ac4d60d40523c6d9b3aeaa78b6',
     'live/strategies/sr_bounce_long_1h.py': '22b9602820b35186a360e80996bc3b1c1c56fa54a0dd213a56cf065042189c5d',
     'live/strategies/sr_break_5m.py': 'dac3302f1fa3f8c0393b8cac8b1bb20c6b0066e7f33100945149b227cccfd38e',
     'live/strategies/sr_fade_1h.py': '39efc5c18e579c7e5984050978dd227295fa4064cf637535bdbff53335edb77f',
     'live/strategies/sr_level_1d.py': '4dca96751c7a91e39ea9ae407af5bbe0d62bff3ca0c5208ae386b4e71f4167fb',
     'live/strategies/sr_reject_15m.py': '4b7b780f20ddf6a99de59467f3254d7b12c5fc419788ff2cba8da048ca11b3b2',
     'live/strategies/sr_swing_4h.py': '73c4b1ff6c57b1f0d4d02fae99d5a77384ed0377539308996d4b2acbda5a0986',
-    'live/strategies/taker_delta_burst.py': '4f11a358e9e9e3487187524361121bf7fe6876edcc57789fffe828d50c92ac91',
-    'live/strategies/trend_kst.py': 'b315657bed86e43735b38b15b6a50af743b3fe4f06d512950747bd01b5cb25a1',
-    'live/strategies/vol_spike_fade.py': '4ef4c50ffe2225de680d78bf94ec1e90225681f87e7e858b297c5bc9317b2efc',
     'live/strategy_api.py': '6c631bb9c24bc8a1890acb1439ed35766abebfef4fb3cd0b823ba783787c30fc',
-    'live/strategy_loader.py': '155ac3e8890229be4523f46c817db044f5d870b22fed6246cf3ba0c147c9d80b',
+    'live/strategy_loader.py': '9e4e822bc028438adfdb4dcc29bdda2988b498580b78313746b352331c78f84f',
     'live/strategy_pool.py': '1b5eb3e4d19269bcb065211a7d0295f4d04f78aeecedde170939faca58bec6ce',
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/governor_priors.json': 'af78f1386f25087dc9ca9ff91b814dafb2f023d2d235384dae0fbbdbb83fd6c3',
-    'live/strategy_pool/governor_state.json': 'cef09b247a7dd44dde056697480344f753dd4d7665f9b2cb61cb854007142d7f',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
-    'live/strategy_pool/selection.json': 'b93220453b35683a467bcc51e4b1816bba552d57bbd13f5e12b7a95efce20270',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     'live/tui/app.py': '3ecbe481cb309f2f715a4d2ac3ddb12e6b1f0d46343dc70d8f89209f91f9e228',
     'live/tui/board.tcss': '6fd5049c1c90f26b9a197e2a71591145dff0bcb00ebd71fefc3cfe97c3a3d844',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '484da5744185d458fdec5c731f6cf328d96da6d60448c5f01f930d247e06b697',
+    'live/version.md': 'b060d1085442c3b489ebf29f1d1c78b6292e0943ee004a467c06082fbf5e30fb',
     'pool/candidates/mfi_exhaust.py': 'd58b8fe394367be3925cb249f25cd8bec310c9a6de016c5e77a0987dee3e77ad',
     'pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',
@@ -185,6 +145,9 @@ FILES: dict[str, str] = {
 PRESERVED_FILES = (
     "strategy_pool/selection.json",
     "live/strategy_pool/selection.json",
+    # Governor learning rewrites this every cycle; never overwrite a newer
+    # learned state with the release copy.
+    "live/strategy_pool/governor_state.json",
 )
 RUNTIME_NAMES = {".env", "bot_statistics.json", "stats.json"}
 RUNTIME_DIRS = {"__pycache__", "cache", "logs", "state"}
@@ -455,10 +418,11 @@ def apply_update(target: Path = ROOT_DIR, base_url: str = REMOTE_BASE,
                 swapped = []
         # Mark this updater version as applied even when only updater.py
         # changed. Without this, start.py would retry the same patch forever.
-        (target / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
-        manifest_path = target / "live" / "MANIFEST.sha256"
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(manifest_text(), encoding="utf-8")
+        if downloaded:
+            (target / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
+            manifest_path = target / "live" / "MANIFEST.sha256"
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(manifest_text(), encoding="utf-8")
         dependencies = ensure_modules()
         result.update(updated=bool(downloaded), files=swapped,
                       dependencies=dependencies, rules=rules)
