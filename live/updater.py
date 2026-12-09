@@ -98,7 +98,6 @@ FILES: dict[str, str] = {
     'live/strategy_pool.py': '1b5eb3e4d19269bcb065211a7d0295f4d04f78aeecedde170939faca58bec6ce',
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/governor_priors.json': 'af78f1386f25087dc9ca9ff91b814dafb2f023d2d235384dae0fbbdbb83fd6c3',
-    'live/strategy_pool/governor_state.json': '4c0ab66e2799aafac96ceebd7dfcf698214f31e3d8aad40ac883e2bc17edd333',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/strategy_pool/selection.json': 'f6df31627de93cdd16c1e9be39b8c405224616e0bcd72ff345231670e096cab4',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
@@ -147,6 +146,9 @@ FILES: dict[str, str] = {
 PRESERVED_FILES = (
     "strategy_pool/selection.json",
     "live/strategy_pool/selection.json",
+    # Governor learning rewrites this every cycle; never overwrite a newer
+    # learned state with the release copy.
+    "live/strategy_pool/governor_state.json",
 )
 RUNTIME_NAMES = {".env", "bot_statistics.json", "stats.json"}
 RUNTIME_DIRS = {"__pycache__", "cache", "logs", "state"}
