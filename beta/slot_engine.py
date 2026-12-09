@@ -151,6 +151,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._init_shared_slots()
         self._init_beta_exits()
         self._init_shadow_book()
+        self._init_telemetry()
         try:
             self._record_data_counts()
         except Exception:
@@ -524,6 +525,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             mfe_r=mfe_r, mae_r=mae_r, pnl_usd=pnl_usd,
             exit_reason=reason or "MANUAL",
             entry_ts=entry_ts, slot_no=getattr(slot, "slot_no", None))
+        try:
+            self._telemetry_close(
+                "live", int(getattr(slot, "slot_no", 0) or 0),
+                exit=round(float(exit_price), 6),
+                exit_reason=str(reason or "MANUAL"),
+                pnl_usd=round(float(pnl_usd), 4),
+                fees_usd=round(float(fees), 4),
+                reward_r=round(float(reward_r), 4),
+                mfe_r=round(float(mfe_r), 4), mae_r=round(float(mae_r), 4))
+        except Exception as exc:
+            ENGINE.logger.debug(f"live telemetry close failed: {exc}")
         verdict = self.governor.record(side, tf, sr_level, reward_r)
         self.governor.record_warning(verdict)
         try:
@@ -706,6 +718,145 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return True
 
     # ------------------------------------------------------------------
+    # TELEMETRY — per-trade indicator trace saved on trigger + close
+    # ------------------------------------------------------------------
+    # Every live/shadow entry snapshots the indicator state at the moment the
+    # signal fires (``_telemetry_open``) and stores it in a per-slot cache.
+    # While the trade is open the exit tick samples the same indicators into
+    # a movement trace once per ``TELEMETRY_SAMPLE_SECS``; on close the full
+    # record (entry snapshot + trace + outcome) is appended to a JSONL file so
+    # the losing-trade pattern analysis has the entry state and the path it
+    # travelled, not just the final R.
+    _TELEMETRY_FIELDS = (
+        "ts", "mode", "strategy", "side", "tf", "sr_level", "slot_no",
+        "phase", "market_state", "price", "vwap_dist_pct", "rsi_1h",
+        "macro_adx_1h", "macro_atr_1h", "atr_ref", "fng", "depth_imbalance",
+        "depth_thin_side", "bid_usd", "ask_usd", "entry", "sl", "sl_dist",
+        "tp1", "tp2", "size", "notional", "leverage", "upnl_r", "mfe_r",
+        "mae_r",
+    )
+
+    def _init_telemetry(self) -> None:
+        self._telem_enabled = os.getenv(
+            "TELEMETRY_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+        self._telem_dir = ROOT / "beta" / "data"
+        self._telem_path = self._telem_dir / "trade_telemetry.jsonl"
+        self._telem_samples: Dict[str, list] = {}
+        self._telem_last_sample: Dict[str, float] = {}
+        self._telem_saved = 0
+        self._telem_sample_secs = float(os.getenv(
+            "TELEMETRY_SAMPLE_SECS", "30"))
+
+    def _telemetry_key(self, purpose: str, ident: Any) -> str:
+        return f"{purpose}:{ident}"
+
+    def _telemetry_indicator_snapshot(self, strat_key: str = "") -> dict:
+        """Freeze the indicator state the signal/exit saw at this instant."""
+        price = float(getattr(self, "current_price", 0.0) or 0.0)
+        vwap = float(getattr(self, "rolling_vwap_24h", 0.0) or 0.0)
+        vwap_dist = ((price / vwap - 1.0) * 100.0) if vwap > 0 else 0.0
+        atr_ref = 0.0
+        try:
+            atr_ref = float(self._tf_atr_ref(strat_key, None)) if strat_key else 0.0
+        except Exception:
+            atr_ref = 0.0
+        if atr_ref <= 0:
+            atr_ref = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
+        return {
+            "phase": str((self.phase_caps() or {}).get("phase", "")),
+            "market_state": int(getattr(self, "market_state", 0) or 0),
+            "price": round(price, 6),
+            "vwap_dist_pct": round(vwap_dist, 4),
+            "rsi_1h": round(float(getattr(self, "rsi_1h", 0.0) or 0.0), 3),
+            "macro_adx_1h": round(
+                float(getattr(self, "macro_adx_1h", 0.0) or 0.0), 3),
+            "macro_atr_1h": round(
+                float(getattr(self, "macro_atr_1h", 0.0) or 0.0), 4),
+            "atr_ref": round(atr_ref, 4),
+            "fng": getattr(self, "fng_value", None),
+            "depth_imbalance": round(
+                float(getattr(self, "depth_imbalance", 0.0) or 0.0), 4),
+            "depth_thin_side": str(getattr(self, "depth_thin_side", "") or ""),
+            "bid_usd": round(float(getattr(self, "depth_bid_usd", 0.0) or 0.0), 2),
+            "ask_usd": round(float(getattr(self, "depth_ask_usd", 0.0) or 0.0), 2),
+        }
+
+    def _telemetry_open(self, purpose: str, ident: Any, **fields) -> None:
+        """Save the entry snapshot when a trade/signal triggers."""
+        if not self._telem_enabled:
+            return
+        key = self._telemetry_key(purpose, ident)
+        strat_key = str(fields.get("strategy") or "")
+        snap = self._telemetry_indicator_snapshot(strat_key)
+        snap.update({"ts": float(ENGINE.time.time()),
+                     "mode": str(fields.get("mode") or self._journal_mode),
+                     **{k: fields[k] for k in fields if k not in snap}})
+        self._telem_samples[key] = [snap]
+        self._telem_last_sample[key] = snap["ts"]
+        ENGINE.dash_logger.info(
+            f"🗒️  [TELEMETRY] {purpose} {ident} {strat_key or '-'} "
+            f"{fields.get('side', '')} captured @ ${snap['price']:.2f}")
+
+    def _telemetry_sample(self, purpose: str, ident: Any,
+                          upnl_r: float = 0.0) -> None:
+        """Append an intermediate indicator point while the trade is open."""
+        if not self._telem_enabled:
+            return
+        key = self._telemetry_key(purpose, ident)
+        trace = self._telem_samples.get(key)
+        if not trace:
+            return
+        now = float(ENGINE.time.time())
+        if now - self._telem_last_sample.get(key, 0.0) < self._telem_sample_secs:
+            return
+        self._telem_last_sample[key] = now
+        first = trace[0]
+        snap = self._telemetry_indicator_snapshot(str(first.get("strategy") or ""))
+        snap.update({"ts": now, "mode": first.get("mode"),
+                     "strategy": first.get("strategy"),
+                     "side": first.get("side"), "tf": first.get("tf"),
+                     "sr_level": first.get("sr_level"),
+                     "slot_no": first.get("slot_no"),
+                     "entry": first.get("entry"), "sl": first.get("sl"),
+                     "sl_dist": first.get("sl_dist"), "upnl_r": round(upnl_r, 4)})
+        trace.append(snap)
+
+    def _telemetry_close(self, purpose: str, ident: Any, **fields) -> None:
+        """Write the entry snapshot + movement trace + outcome to disk."""
+        if not self._telem_enabled:
+            return
+        key = self._telemetry_key(purpose, ident)
+        trace = self._telem_samples.pop(key, None)
+        self._telem_last_sample.pop(key, None)
+        if not trace:
+            return
+        record = dict(trace[0])
+        record.update(fields)
+        record["trace"] = trace[1:]
+        record["samples"] = len(trace)
+        try:
+            if not self._telem_dir.exists():
+                self._telem_dir.mkdir(parents=True, exist_ok=True)
+            with self._telem_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, default=str) + "\n")
+            self._telem_saved += 1
+        except Exception as exc:
+            ENGINE.logger.debug(f"telemetry write failed: {exc}")
+
+    def _telemetry_slot_r(self, slot: Any, price: float) -> float:
+        try:
+            dist = float(getattr(slot, "sl_dist", 0.0) or 0.0)
+            entry = float(getattr(slot, "entry_price", 0.0) or 0.0)
+            if dist <= 0 or entry <= 0:
+                return 0.0
+            if getattr(slot, "is_long", False) or str(
+                    getattr(slot, "direction", "")).lower() == "long":
+                return (price - entry) / dist
+            return (entry - price) / dist
+        except Exception:
+            return 0.0
+
+    # ------------------------------------------------------------------
     # SHADOW BOOK — free-learning simulator (bypasses every rule)
     # ------------------------------------------------------------------
     # Shadow trades never touch a physical slot, never hit the exchange, and
@@ -777,6 +928,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "entry_ts": now, "mfe_r": 0.0, "mae_r": 0.0,
         }
         self._shadow_last_entry[strat_key] = now
+        try:
+            self._telemetry_open(
+                "shadow", int(self._shadow_seq),
+                strategy=strat_key, side=side,
+                tf=self._strategy_timeframe(strat_key),
+                sr_level=sr_level or "-", slot_no=0,
+                entry=price, sl=sl, sl_dist=sl_dist, tp1=tp1, tp2=tp2,
+                size=size, notional=round(size * price, 2),
+                leverage=1.0, mode="shadow")
+        except Exception as exc:
+            ENGINE.logger.debug(f"shadow telemetry open failed: {exc}")
         ENGINE.dash_logger.info(
             f"👻 [SHADOW OPEN] #{self._shadow_seq} {strat_key} {side.upper()} "
             f"@ ${price:.2f} | SL ${sl:.2f} TP1 ${tp1:.2f} | "
@@ -807,6 +969,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 slot_no=None, mode="shadow")
         except Exception as exc:
             ENGINE.logger.debug(f"shadow journal failed: {exc}")
+        try:
+            self._telemetry_close(
+                "shadow", int(pos["id"]), exit=round(float(exit_price), 6),
+                exit_reason=reason, pnl_usd=round(float(pnl), 4),
+                fees_usd=round(float(fees), 4),
+                reward_r=round(float(pnl / max(dist * size, 1e-9)), 4),
+                mfe_r=round(float(pos.get("mfe_r", 0.0)), 4),
+                mae_r=round(float(pos.get("mae_r", 0.0)), 4))
+        except Exception as exc:
+            ENGINE.logger.debug(f"shadow telemetry close failed: {exc}")
         ENGINE.dash_logger.info(
             f"👻 [SHADOW CLOSE] #{pos['id']} {pos['strategy']} "
             f"{pos['side'].upper()} {reason} ${pnl:+.2f} "
@@ -842,6 +1014,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 reason, exit_price = "TP1", pos["tp1"]
             elif (now - pos["entry_ts"]) / 60.0 >= pos.get("time_stop_min", 720.0):
                 reason = "TIME_STOP"
+            try:
+                self._telemetry_sample("shadow", int(sid), favorable)
+            except Exception:
+                pass
             if reason:
                 self._shadow_positions.pop(sid, None)
                 self._close_shadow(pos, exit_price, reason)
@@ -959,6 +1135,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.manage_shadow_exits(price)
         except Exception as exc:
             ENGINE.logger.debug(f"shadow exit tick failed: {exc}")
+        # TELEMETRY: sample the indicator path of every open live slot.
+        for slot in list(self.slots.values()):
+            if not slot.occupied:
+                continue
+            try:
+                self._telemetry_sample(
+                    "live", int(getattr(slot, "slot_no", 0) or 0),
+                    self._telemetry_slot_r(slot, price))
+            except Exception:
+                pass
         return await super().manage_slot_exits(price)
 
     def evaluate_and_route_signals(self, df_1m, df_5m, df_15m):
@@ -1139,6 +1325,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          "sr": meta.get("sr", ""), "size": float(slot.size),
                          "entry": float(slot.entry_price)})
             self._strat_entry_meta[strat_key] = meta
+            # TELEMETRY: snapshot the indicator state the instant the trade
+            # triggered, before any bar moves the engine state.
+            try:
+                self._telemetry_open(
+                    "live", int(slot_no),
+                    strategy=strat_key,
+                    side=str(meta.get("side") or direction or "short"),
+                    tf=str(meta.get("tf") or self._strategy_timeframe(strat_key)),
+                    sr_level=str(meta.get("sr") or ""),
+                    slot_no=int(slot_no),
+                    entry=round(float(slot.entry_price), 6),
+                    sl=round(float(getattr(slot, "sl_price", 0.0) or 0.0), 6),
+                    sl_dist=round(float(getattr(slot, "sl_dist", 0.0) or 0.0), 6),
+                    tp1=round(float(getattr(slot, "tp1_price", 0.0) or 0.0), 6),
+                    tp2=round(float(getattr(slot, "tp2_price", 0.0) or 0.0), 6),
+                    size=round(float(slot.size or 0.0), 4),
+                    notional=round(float(slot.size or 0.0)
+                                   * float(slot.entry_price or 0.0), 2),
+                    leverage=float(getattr(slot, "max_lev", 0.0) or 0.0),
+                    mode=str(getattr(self, "_journal_mode", "live")),
+                )
+            except Exception as exc:
+                ENGINE.logger.debug(f"telemetry open failed: {exc}")
         return result
 
     def dashboard_snapshot(self) -> Dict[str, Any]:
@@ -1175,6 +1384,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "rows": int(getattr(self, "_data_rows", 0)),
                 "live": int(getattr(self, "_data_live", 0)),
                 "shadow": int(getattr(self, "_data_shadow", 0)),
+                "telemetry": int(getattr(self, "_telem_saved", 0)),
+                "telem_open": len(getattr(self, "_telem_samples", {}) or {}),
             }
         except Exception:
             snap["data"] = {}
@@ -2368,7 +2579,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"Total={len(self._shadow_positions)}/{self._shadow_max}",
             f"{cyan}DATA{reset} saved={self._saved_total} "
             f"kept={self._clean_kept} clean={self._clean_dropped} "
-            f"rows={self._data_rows} (L{self._data_live}/S{self._data_shadow})",
+            f"rows={self._data_rows} (L{self._data_live}/S{self._data_shadow}) "
+            f"telem={getattr(self, '_telem_saved', 0)}",
             f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
         ]
         wide = width >= 110

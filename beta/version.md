@@ -1,3 +1,18 @@
+## v14.10.3 - 2026-12-09
+
+- **Trade telemetry is now actually saved.** Previously "telemetry" only
+  existed as a comment; there was no capture code. Every live and shadow
+  entry now snapshots the indicator state at the moment the signal fires
+  (RSI, ADX, ATR, VWAP distance, FNG, order-book imbalance/thin side,
+  bid/ask USD, phase, market state, SL/TP geometry, size, leverage), then
+  samples the same indicators once every `TELEMETRY_SAMPLE_SECS` (default
+  30s) while the trade is open, and on close writes the full record —
+  entry snapshot + movement trace + outcome (R, MFE, MAE, fees) — to
+  ``beta/data/trade_telemetry.jsonl``.
+- Telemetry covers both live slots and the rule-free shadow book.
+- Data Manager line now shows the telemetry count
+  (`... telem=N`) alongside saved/kept/clean/rows.
+
 ## v14.10.2 - 2026-12-09
 
 - Rule-free **shadow book**: up to 50 concurrent background trades that bypass
