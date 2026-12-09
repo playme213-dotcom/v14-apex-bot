@@ -41,3 +41,6 @@ beta/trade_data.csv.bak
 
 # v14.19 is a local backup clone of the repo (own .git)
 v14.19/
+
+# v14.10 live-bundle runtime mirror (generated; canonical is beta/trade_data.csv)
+live/trade_data.csv

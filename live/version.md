@@ -1,3 +1,61 @@
+## v14.10.5 - 2026-12-09
+
+- **Pure hedge mode, no LONG_BULL overlay.** All 8 slots are a shared book;
+  long and short may occupy separate slots but never the same slot. The legacy
+  dedicated long slot and its regime overlay are gone.
+- **Replay/cooldown clock fixed.** The base engine stamped `last_exit_time`
+  with real wall-clock time; the offline replay now patches that module too, so
+  the same-strategy re-entry cooldown compares against replay time instead of
+  leaving every strategy "on cooldown" for a year.
+- **S/R replay precompute.** S/R ladders are resolved once per completed candle
+  and reused across the candles' 1m bars (range-limited to the replay window),
+  and ATR references and the root-CSV signature set are memoised. A one-year
+  replay dropped from ~80 min to ~10 min.
+- **Root trade CSV header fix.** A truncated-but-present `trade_data.csv` no
+  longer swallows the first data row as a header; an empty file is re-headed.
+- **Learning loop rewritten.** `sim/learn_loop.py` now drives the Governor
+  engine, ingests both live and shadow rows from the canonical
+  `beta/trade_data.csv`, noise-cleans them, folds quality rows into a
+  cumulative journal, and rebuilds `strategy_pool/governor_state.json` between
+  cycles so each 1-year pass learns from the previous one.
+
+## v14.10.3 - 2026-12-09
+
+- **Trade telemetry is now actually saved.** Previously "telemetry" only
+  existed as a comment; there was no capture code. Every live and shadow
+  entry now snapshots the indicator state at the moment the signal fires
+  (RSI, ADX, ATR, VWAP distance, FNG, order-book imbalance/thin side,
+  bid/ask USD, phase, market state, SL/TP geometry, size, leverage), then
+  samples the same indicators once every `TELEMETRY_SAMPLE_SECS` (default
+  30s) while the trade is open, and on close writes the full record —
+  entry snapshot + movement trace + outcome (R, MFE, MAE, fees) — to
+  ``beta/data/trade_telemetry.jsonl``.
+- Telemetry covers both live slots and the rule-free shadow book.
+- Data Manager line now shows the telemetry count
+  (`... telem=N`) alongside saved/kept/clean/rows.
+
+## v14.10.2 - 2026-12-09
+
+- Rule-free **shadow book**: up to 50 concurrent background trades that bypass
+  every filter, gate, vote, cooldown and the Governor. Live is the only path
+  the rules protect; shadow simply records what each raw signal did so the
+  data cleaner and Governor can learn from it.
+- **Governor is now a hard live gate**: after the quality cell is resolved it
+  blocks entries whose cell WR falls below `GOVERNOR_HARD_GATE_MIN_WR` once the
+  cell has `GOVERNOR_HARD_GATE_MIN_TRADES` samples. Low-sample cells stay
+  advisory so a fresh book keeps collecting evidence.
+- **Data Manager counters** surfaced on both the Textual board and the ANSI
+  dash: `👻 SHADOW L=/S=/Total` and `🗄️ DATA saved= kept= clean= rows=`.
+  The cleaner now reports kept/dropped and current on-disk row counts.
+- **Spread check** uses the true best bid/ask captured before the integer
+  depth grouping, so it no longer reads a $66/$67 book as a 1.5% spread.
+- Fix `_beta_tp_room_ok` call that passed an extra argument, silently
+  disabling the pre-entry TP-room guard.
+- Root ``beta/trade_data.csv`` is the shared learning feed: deduped on append,
+  merged into the per-run journal for the Governor and clearer.
+- Generated runtime artifacts (``beta/data/``, ``*.bak``, ``v14.19/``) are
+  git-ignored.
+
 ## v14.9.105 - 2026-12-07
 
 - Fix the "font is too big" board on narrow consoles: compact tables no longer

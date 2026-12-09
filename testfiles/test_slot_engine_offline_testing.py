@@ -436,6 +436,11 @@ def test_no_entry_filters_bypasses_failed_macro_gate(
 
 def test_no_entry_filters_with_macro_disabled_bypasses_macro_gate(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Synthetic plugin emits no S/R level; v14.10 live signals require one.
+    # The vote gate is the engine's hard direction gate and is orthogonal to
+    # the entry filters this test exercises, so disable it here.
+    monkeypatch.setenv("BETA_REQUIRE_SR", "false")
+    monkeypatch.setenv("ENTRY_GATE_ENABLED", "false")
     df = _ohlcv()
     csv = tmp_path / "bars.csv"
     df.to_csv(csv, index=False)
@@ -549,7 +554,7 @@ def test_tp1_profit_is_not_double_counted_on_full_close() -> None:
         engine = PluginSlotEngine()
         engine.dry_run = True
         slot = engine.slots[1]
-        strat = engine.strategy_pool["CVD_ACCEL_SNIPER"]
+        strat = engine.strategy_pool["SR_FADE_1H"]
         slot.occupied = True
         slot.active_strat_key = strat.key
         slot.entry_price = 100.0

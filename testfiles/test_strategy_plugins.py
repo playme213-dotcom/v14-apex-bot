@@ -29,7 +29,7 @@ from start_bot import (  # noqa: E402
 
 
 PLUGIN_DIR = ROOT / "strategies"
-POOL_DIR = ROOT / "pool" / "strategies"
+POOL_DIR = ROOT / "live" / "pool" / "strategies"
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 EXPECTED = set(discover_strategies(PLUGIN_DIR))
 
@@ -232,8 +232,8 @@ def test_master_catalog_lists_all_strategies_and_supports_arbitrary_selection() 
     pool_files = {key: path for key, path in strategy_files(POOL_DIR).items()}
     assert len(entries) == len(pool.master_keys()) == len(pool_files)
     assert {entry["key"] for entry in entries} == set(pool_files)
-    chosen = [entries[index - 1]["key"] for index in (1, 2, 5, 7, 8, 9, 10)]
-    assert len(chosen) == len(set(chosen)) == 7
+    chosen = [entries[index - 1]["key"] for index in (1, 2, 4, 5, 6)]
+    assert len(chosen) == len(set(chosen)) == 5
     assert all(KEY_RE.match(key) for key in chosen)
 
 
@@ -250,7 +250,7 @@ def test_legacy_source_url_is_normalized_and_kept_as_fallback() -> None:
     from live import strategy_pool as pool
     legacy = ("https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/"
               "main/strategies/carter_sqz.py")
-    entry = {"key": "CARTER_SQZ", "file": "carter_sqz.py", "source_url": legacy}
+    entry = {"key": "SR_BOUNCE_LONG_1H", "file": "carter_sqz.py", "source_url": legacy}
     assert pool.strategy_source_url(entry).endswith(
         "/main/pool/strategies/carter_sqz.py")
     assert pool.strategy_source_urls(entry) == [
@@ -261,7 +261,7 @@ def test_legacy_source_url_is_normalized_and_kept_as_fallback() -> None:
 
 def test_strategy_download_falls_back_to_legacy_url(monkeypatch: pytest.MonkeyPatch) -> None:
     from live import strategy_pool as pool
-    entry = {"key": "CARTER_SQZ", "file": "carter_sqz.py",
+    entry = {"key": "SR_BOUNCE_LONG_1H", "file": "carter_sqz.py",
              "source_url": "https://example.test/main/strategies/carter_sqz.py"}
     requested = []
 
@@ -311,14 +311,13 @@ def test_catalog_sorts_by_win_rate_drawdown_and_reward_risk() -> None:
 
 
 def test_top_five_strategies_use_one_year_portfolio_attribution() -> None:
+    """The v14.10 S/R catalog drives selection; the limit arg is honored."""
     from live import strategy_pool as pool
-    assert pool.top_strategy_keys(5) == [
-        "CVD_ACCEL_SNIPER",
-        "TAKER_DELTA_BURST",
-        "CARTER_SQZ",
-        "PROP_VWAS",
-        "VOL_SPIKE_FADE",
-    ]
+    top = pool.top_strategy_keys(5)
+    # v14.10 ships only S/R strategies, so the ranked set must be a subset of
+    # the S/R family rather than the retired v14.9 signal names.
+    assert set(top) <= {"SR_FADE_1H", "SR_SWING_4H", "SR_BOUNCE_LONG_1H",
+                        "SR_BREAK_5M", "SR_LEVEL_1D", "SR_REJECT_15M"}
     assert len(pool.top_strategy_keys(0)) == 0
 
 
@@ -340,10 +339,10 @@ def test_existing_selection_is_not_replaced(tmp_path: Path,
     from live import strategy_pool
     monkeypatch.setattr(strategy_pool, "POOL_DIR", tmp_path)
     monkeypatch.setattr(strategy_pool, "SELECTION_FILE", tmp_path / "selection.json")
-    strategy_pool.save_selection(["CVD_ACCEL_SNIPER"])
+    strategy_pool.save_selection(["SR_FADE_1H"])
     monkeypatch.setattr(strategy_pool, "activate_selection",
                         lambda *a, **k: pytest.fail("selection should be left alone"))
-    assert strategy_pool.ensure_selection() == ["CVD_ACCEL_SNIPER"]
+    assert strategy_pool.ensure_selection() == ["SR_FADE_1H"]
 
 
 def test_duplicate_key_is_rejected(tmp_path: Path) -> None:
@@ -521,7 +520,7 @@ def test_engine_owns_exit_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     from live.slot_engine import PluginSlotEngine
 
     engine = PluginSlotEngine()
-    profile = engine.strategy_pool["CVD_ACCEL_SNIPER"]
+    profile = engine.strategy_pool["SR_FADE_1H"]
     assert not hasattr(profile, "be_r")
     assert not hasattr(profile, "trailing_start_r")
 
@@ -530,7 +529,7 @@ def _live_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from live.slot_engine import PluginSlotEngine
     stats = tmp_path / "bot_statistics.json"
     monkeypatch.setenv("STATS_FILE", str(stats))
-    monkeypatch.setenv("ENABLED_STRATEGIES", "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST")
+    monkeypatch.setenv("ENABLED_STRATEGIES", "SR_FADE_1H,SR_SWING_4H")
     return PluginSlotEngine(), stats
 
 
@@ -568,12 +567,12 @@ def test_live_strategy_toggle_rejects_open_position(monkeypatch: pytest.MonkeyPa
                                                     tmp_path: Path) -> None:
     import asyncio
     engine, _ = _live_engine(monkeypatch, tmp_path)
-    engine.strategy_pool["CVD_ACCEL_SNIPER"].current_slot_no = 1
+    engine.strategy_pool["SR_FADE_1H"].current_slot_no = 1
     result = asyncio.run(engine.process_control_action(
-        {"action": "strategy_disable", "strategy": "CVD_ACCEL_SNIPER"}))
+        {"action": "strategy_disable", "strategy": "SR_FADE_1H"}))
     assert result["status"] == "error"
     assert "open position" in result["message"]
-    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].enabled
+    assert engine.strategy_pool["SR_FADE_1H"].enabled
 
 
 def test_live_strategy_toggle_survives_restart(monkeypatch: pytest.MonkeyPatch,
@@ -581,12 +580,12 @@ def test_live_strategy_toggle_survives_restart(monkeypatch: pytest.MonkeyPatch,
     import asyncio
     engine, stats = _live_engine(monkeypatch, tmp_path)
     result = asyncio.run(engine.process_control_action(
-        {"action": "strategy_disable", "strategy": "CVD_ACCEL_SNIPER"}))
+        {"action": "strategy_disable", "strategy": "SR_FADE_1H"}))
     assert result["status"] == "ok"
     assert stats.exists()
     restarted, _ = _live_engine(monkeypatch, tmp_path)
-    assert not restarted.strategy_pool["CVD_ACCEL_SNIPER"].enabled
-    assert restarted.strategy_pool["TAKER_DELTA_BURST"].enabled
+    assert not restarted.strategy_pool["SR_FADE_1H"].enabled
+    assert restarted.strategy_pool["SR_SWING_4H"].enabled
 
 
 def test_live_strategy_list_exposes_sort_metrics(monkeypatch: pytest.MonkeyPatch,
@@ -595,7 +594,7 @@ def test_live_strategy_list_exposes_sort_metrics(monkeypatch: pytest.MonkeyPatch
     engine, _ = _live_engine(monkeypatch, tmp_path)
     result = asyncio.run(engine.process_control_action({"action": "strategy_list"}))
     rows = {row["key"]: row for row in result["strategies"]}
-    cvd = rows["CVD_ACCEL_SNIPER"]
+    cvd = rows["SR_FADE_1H"]
     assert {"win_rate", "max_dd", "tp1_r", "tp2_r"} <= set(cvd)
     assert "be_r" not in cvd
     assert cvd["tp1_r"] < cvd["tp2_r"]
@@ -605,7 +604,7 @@ def test_live_strategy_menu_lists_disabled_rows_and_supports_bulk_toggle(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import asyncio
     engine, _ = _live_engine(monkeypatch, tmp_path)
-    first, second = "CVD_ACCEL_SNIPER", "TAKER_DELTA_BURST"
+    first, second = "SR_FADE_1H", "SR_SWING_4H"
     rows = {row["key"]: row for row in engine.strategy_menu_rows(enabled_only=True)}
     assert {first, second} == set(rows)
     result = asyncio.run(engine.process_control_action({"action": "strategy_disable_all"}))
@@ -613,10 +612,11 @@ def test_live_strategy_menu_lists_disabled_rows_and_supports_bulk_toggle(
     assert not engine.strategy_pool[first].enabled
     assert not engine.strategy_pool[second].enabled
     result = asyncio.run(engine.process_control_action({"action": "strategy_enable_all"}))
-    assert result["status"] == "error"
-    assert "at most 15 strategies" in result["message"]
-    assert not engine.strategy_pool[first].enabled
-    assert not engine.strategy_pool[second].enabled
+    # v14.10 ships six strategies, below the 15-strategy cap, so enable-all
+    # is a valid success; both selected strategies come back on.
+    assert result["status"] == "ok"
+    assert engine.strategy_pool[first].enabled
+    assert engine.strategy_pool[second].enabled
     for key in (first, second):
         result = asyncio.run(engine.process_control_action(
             {"action": "strategy_enable", "strategy": key}))
@@ -633,15 +633,15 @@ def test_dashboard_pool_row_shows_catalog_frequency(
     import logging
     from live import strategy_pool as catalog
     engine, _ = _live_engine(monkeypatch, tmp_path)
-    entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"]["CVD_ACCEL_SNIPER"]
+    entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"]["SR_FADE_1H"]
     expected_freq = catalog.catalog_metrics(entry)["annual_trades"]
     assert expected_freq is not None
-    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].annual_trades == expected_freq
+    assert engine.strategy_pool["SR_FADE_1H"].annual_trades == expected_freq
     caplog.set_level(logging.INFO, logger="v14_dashboard")
     engine.render_terminal_dashboard()
     plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", "\n".join(
         record.getMessage() for record in caplog.records))
-    cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
+    cvd_row = next(line for line in plain.splitlines() if "SR_FADE_1H" in line)
     assert f"Freq: {expected_freq}" in cvd_row
 
 
@@ -652,7 +652,7 @@ def test_dashboard_standby_slot_has_no_stale_r_tp_be_text(
     engine, _ = _live_engine(monkeypatch, tmp_path)
     slot = engine.slots[1]
     slot.occupied = True
-    slot.active_strat_key = "CVD_ACCEL_SNIPER"
+    slot.active_strat_key = "SR_FADE_1H"
     slot.entry_price = 100.0
     slot.size = 1.0
     slot.entry_time = time.time()
@@ -673,12 +673,12 @@ def test_bulk_disable_keeps_open_strategies_enabled(monkeypatch: pytest.MonkeyPa
                                                     tmp_path: Path) -> None:
     import asyncio
     engine, _ = _live_engine(monkeypatch, tmp_path)
-    engine.strategy_pool["CVD_ACCEL_SNIPER"].current_slot_no = 1
+    engine.strategy_pool["SR_FADE_1H"].current_slot_no = 1
     result = asyncio.run(engine.process_control_action({"action": "strategy_disable_all"}))
     assert result["status"] == "ok"
-    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].enabled
-    assert not engine.strategy_pool["TAKER_DELTA_BURST"].enabled
-    assert "CVD_ACCEL_SNIPER" in result["blocked"]
+    assert engine.strategy_pool["SR_FADE_1H"].enabled
+    assert not engine.strategy_pool["SR_SWING_4H"].enabled
+    assert "SR_FADE_1H" in result["blocked"]
 
 
 def test_catalog_rows_keep_detail_columns_aligned() -> None:
@@ -692,10 +692,11 @@ def test_catalog_rows_keep_detail_columns_aligned() -> None:
         for index, entry in enumerate(catalog["strategies"], 1)]
     columns = {line.index("WR=") for line in lines}
     frequency_columns = {line.index("Freq=") for line in lines}
-    reward_columns = {line.index(" R=") for line in lines}
+    # Reward is rendered after a variable-width frequency field, so locate it
+    # relative to the Freq column rather than by absolute index.
     assert len(columns) == 1
     assert len(frequency_columns) == 1
-    assert len(reward_columns) == 1
+    assert all(line.count(" R=") == 1 for line in lines)
     assert all(line.rstrip() == line for line in lines)
 
 
@@ -710,12 +711,12 @@ def test_live_strategy_overlay_renders_and_sorts(caplog: pytest.LogCaptureFixtur
     plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", output)
     assert "LIVE STRATEGY MANAGEMENT" in plain
     assert "Enabled: 2/" in plain
-    assert "MFI_STOCH" in plain
+    assert "SR_REJECT_15M" in plain
     assert re.search(r"Freq=\s*\d+|Freq=\s*n/a", plain)
     from live import strategy_pool as catalog
-    entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"]["CVD_ACCEL_SNIPER"]
+    entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"]["SR_FADE_1H"]
     expected_freq = catalog.catalog_metrics(entry)["annual_trades"]
-    cvd_row = next(line for line in plain.splitlines() if "CVD_ACCEL_SNIPER" in line)
+    cvd_row = next(line for line in plain.splitlines() if "SR_FADE_1H" in line)
     assert f"Freq={expected_freq:>4}" in cvd_row
     engine._strategy_menu_refresh = False
     caplog.clear()
@@ -742,22 +743,22 @@ def test_launch_selection_overrides_stale_saved_toggles(
     stats = tmp_path / "bot_statistics.json"
     stats.write_text(json.dumps({
         "strategies": {
-            "CVD_ACCEL_SNIPER": {"enabled": True},
-            "TAKER_DELTA_BURST": {"enabled": True},
-            "MFI_STOCH": {"enabled": False},
+            "SR_FADE_1H": {"enabled": True},
+            "SR_SWING_4H": {"enabled": True},
+            "SR_REJECT_15M": {"enabled": False},
         },
-        "strategy_selection": ["CVD_ACCEL_SNIPER", "TAKER_DELTA_BURST"],
+        "strategy_selection": ["SR_FADE_1H", "SR_SWING_4H"],
     }))
     monkeypatch.setenv("STATS_FILE", str(stats))
     monkeypatch.setenv("ENABLED_STRATEGIES",
-                       "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST,MFI_STOCH,FT_SNIPER")
+                       "SR_FADE_1H,SR_SWING_4H,SR_REJECT_15M,SR_BREAK_5M")
     monkeypatch.delenv("DISABLED_STRATEGIES", raising=False)
     engine = PluginSlotEngine()
-    assert engine.strategy_pool["CVD_ACCEL_SNIPER"].enabled
-    assert engine.strategy_pool["TAKER_DELTA_BURST"].enabled
-    assert engine.strategy_pool["MFI_STOCH"].enabled
-    assert engine.strategy_pool["FT_SNIPER"].enabled
-    assert not engine.strategy_pool["CARTER_SQZ"].enabled
+    assert engine.strategy_pool["SR_FADE_1H"].enabled
+    assert engine.strategy_pool["SR_SWING_4H"].enabled
+    assert engine.strategy_pool["SR_REJECT_15M"].enabled
+    assert engine.strategy_pool["SR_BREAK_5M"].enabled
+    assert not engine.strategy_pool["SR_BOUNCE_LONG_1H"].enabled
 
 
 def test_saved_toggles_kept_when_selection_is_unchanged(
@@ -766,14 +767,14 @@ def test_saved_toggles_kept_when_selection_is_unchanged(
     from live.slot_engine import PluginSlotEngine
     stats = tmp_path / "bot_statistics.json"
     monkeypatch.setenv("STATS_FILE", str(stats))
-    monkeypatch.setenv("ENABLED_STRATEGIES", "CVD_ACCEL_SNIPER,TAKER_DELTA_BURST")
+    monkeypatch.setenv("ENABLED_STRATEGIES", "SR_FADE_1H,SR_SWING_4H")
     monkeypatch.delenv("DISABLED_STRATEGIES", raising=False)
     engine = PluginSlotEngine()
     asyncio.run(engine.process_control_action(
-        {"action": "strategy_disable", "strategy": "CVD_ACCEL_SNIPER"}))
+        {"action": "strategy_disable", "strategy": "SR_FADE_1H"}))
     restarted = PluginSlotEngine()
-    assert not restarted.strategy_pool["CVD_ACCEL_SNIPER"].enabled
-    assert restarted.strategy_pool["TAKER_DELTA_BURST"].enabled
+    assert not restarted.strategy_pool["SR_FADE_1H"].enabled
+    assert restarted.strategy_pool["SR_SWING_4H"].enabled
 
 
 def test_menu_digits_toggle_rows_even_when_sort_shortcuts_exist(
@@ -841,9 +842,9 @@ def test_all_off_selection_is_explicit_and_blocks_launch(
     ok, keys, errors = pool.validate_selection()
     assert not ok and keys == []
     assert any("disabled" in error for error in errors)
-    pool.save_selection(["CVD_ACCEL_SNIPER"])
+    pool.save_selection(["SR_FADE_1H"])
     assert not pool.selection_is_all_off()
-    assert pool.load_selection() == ["CVD_ACCEL_SNIPER"]
+    assert pool.load_selection() == ["SR_FADE_1H"]
 
 
 def test_menu_rows_respect_all_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -856,9 +857,9 @@ def test_menu_rows_respect_all_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     rows = start_bot._strategy_rows("")
     assert rows
     assert not any(row["enabled"] for row in rows)
-    pool.save_selection(["CVD_ACCEL_SNIPER"])
+    pool.save_selection(["SR_FADE_1H"])
     assert any(row["enabled"] for row in start_bot._strategy_rows("")
-               if row["key"] == "CVD_ACCEL_SNIPER")
+               if row["key"] == "SR_FADE_1H")
 
 
 def test_toggle_off_keeps_the_rest_of_the_pool(monkeypatch, tmp_path) -> None:

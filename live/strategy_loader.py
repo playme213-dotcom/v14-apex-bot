@@ -41,6 +41,14 @@ def _coerce_meta(module: ModuleType, path: Path) -> StrategyMeta:
         raise ValueError(f"{path.name}: missing META")
     if isinstance(raw, StrategyMeta):
         meta = raw
+    elif hasattr(raw, "__dataclass_fields__"):
+        # A dataclass from another copy of strategy_api (e.g. beta/ vs live/)
+        # is duck-typed instead of dict()-ed; ``dict()`` is not iterable.
+        meta = StrategyMeta(**{
+            name: getattr(raw, name)
+            for name in StrategyMeta.__dataclass_fields__
+            if hasattr(raw, name)
+        })
     else:
         meta = StrategyMeta(**dict(raw))
     if not KEY_RE.match(meta.key):

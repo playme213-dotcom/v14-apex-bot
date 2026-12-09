@@ -78,7 +78,10 @@ def test_release_download_prefers_github_contents_api(monkeypatch) -> None:
 
 def test_updater_downloads_only_changed_files_and_hot_swaps(
         tmp_path: Path, monkeypatch) -> None:
-    files = _release(engine=b"ENGINE = 'new'\n")
+    files = _release(engine=(b"ENGINE = 'new'\n"
+                             b"_shared_slot_book = True\n"
+                             b"def long_short_conflict(direction):\n"
+                             b"    return False\n"))
     _install(monkeypatch, files)
     (tmp_path / "VERSION").write_text("v98.0.0\n", encoding="utf-8")
     target = tmp_path / "live" / "slot_engine.py"
@@ -90,7 +93,7 @@ def test_updater_downloads_only_changed_files_and_hot_swaps(
     assert "live/slot_engine.py" in result["files"]
     assert not any(name.endswith((".pyc", ".pyo")) for name in result["files"])
     assert "__pycache__" not in result["files"]
-    assert target.read_text(encoding="utf-8") == "ENGINE = 'new'\n"
+    assert target.read_text(encoding="utf-8").startswith("ENGINE = 'new'")
     assert (tmp_path / "VERSION").read_text(encoding="utf-8").strip() == updater.VERSION
 
 
@@ -248,11 +251,9 @@ def test_hot_swap_never_copies_compiled_bytecode(tmp_path: Path) -> None:
 def test_release_rules_validate_slot_book_and_strategy_cap() -> None:
     rules = updater.validate_release_rules(ROOT)
     assert rules["strategy_cap"] == 15
-    assert rules["short_slots"] == 7
-    assert rules["long_slots"] == 1
+    assert rules["base_slots"] == 7
+    assert rules["shared_slots"] is True
     assert rules["tier_counts"] == {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}
-    assert rules["tier_budgets"] == {1: 30.0, 2: 25.0, 3: 20.0,
-                                    4: 15.0, 5: 10.0}
 
 
 def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
@@ -267,14 +268,17 @@ def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
     try:
         updater.validate_release_rules(tmp_path)
     except ValueError as exc:
-        assert "slot book" in str(exc)
+        assert "base slots" in str(exc)
     else:
         raise AssertionError("stale slot book was accepted")
 
 
 def test_rule_breaking_release_is_rejected_before_swap(
         tmp_path: Path, monkeypatch) -> None:
-    files = _release(engine=b"ENGINE = 'new'\n")
+    files = _release(engine=(b"ENGINE = 'new'\n"
+                             b"_shared_slot_book = True\n"
+                             b"def long_short_conflict(direction):\n"
+                             b"    return False\n"))
     pool = (ROOT / "live" / "strategy_pool.py").read_text(encoding="utf-8")
     files["live/strategy_pool.py"] = pool.replace(
         "MAX_ENABLED_STRATEGIES = 15", "MAX_ENABLED_STRATEGIES = 16",

@@ -1310,9 +1310,12 @@ class Board(App):
             self._query_text("status-compact", text)
             return
         shadow = data.get("shadow") or {}
-        shadow_line = (f"👻 [#738794]SHADOW[/] L={int(shadow.get('long') or 0)} "
-                       f"S={int(shadow.get('short') or 0)} "
-                       f"Total={int(shadow.get('active') or 0)}/{int(shadow.get('max') or 0)}")
+        sh_active = int(shadow.get("active") or 0)
+        sh_long = int(shadow.get("long") or 0)
+        sh_short = int(shadow.get("short") or 0)
+        sh_max = int(shadow.get("max") or 0)
+        shadow_line = (f"👻 [#738794]SHADOW[/] L={sh_long} S={sh_short} "
+                       f"Total={sh_active}/{sh_max}")
         dm = data.get("data") or {}
         data_line = (
             f"🗄️ [#738794]DATA[/] saved={int(dm.get('saved') or 0)} "

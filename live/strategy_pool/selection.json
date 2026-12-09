@@ -1,16 +1,11 @@
 {
   "schema": "vultr.strategy_selection.v1",
   "enabled": [
-    "CARTER_SQZ",
-    "CVD_ACCEL_SNIPER",
-    "PROP_VWAS",
-    "TAKER_DELTA_BURST",
-    "TREND_KST",
-    "MOM_PPO",
-    "OBI_ROUND_1",
-    "ELDER_RAY",
-    "VOL_SPIKE_FADE",
-    "DONCHIAN_FAIL",
-    "CYCLE_DPO"
+    "SR_FADE_1H",
+    "SR_SWING_4H",
+    "SR_BOUNCE_LONG_1H",
+    "SR_BREAK_5M",
+    "SR_LEVEL_1D",
+    "SR_REJECT_15M"
   ]
 }

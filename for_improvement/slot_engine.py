@@ -772,6 +772,7 @@ class PhysicalSlot:
     conviction_score: float = 0.0   # score at entry, used for same-tier preemption
     mfe: float = 0.0                # max favorable excursion since entry (direction-normalized %)
     mae: float = 0.0                # max adverse excursion since entry (direction-normalized %)
+    direction: str = "short"        # hedge mode: this lease's side (long/short)
 
     def __post_init__(self):
         self.tier_label = f"{self.conviction} ({self.max_lev:.0f}x)"
@@ -788,6 +789,7 @@ class PhysicalSlot:
         self.sl_dist = 0.0
         self.tp1_price = 0.0
         self.tp2_price = 0.0
+        self.direction = "short"
         # Exit geometry belongs to the active lease. Leaving the old
         # strategy's multiples behind makes a freed slot look as though it
         # still has recommended R/TP/BE values.
@@ -3627,11 +3629,12 @@ class V14MultiSlotPortfolioEngine:
                 pass  # Order may already be filled/cancelled
             slot.stop_order_id = None
 
+        _stop_side = "sell" if str(getattr(slot, "direction", "short")).lower() == "long" else "buy"
         try:
             order = await self.exchange.create_order(
                 self.market,
                 "market",
-                "buy",
+                _stop_side,
                 target_qty,
                 params={"stopLossPrice": target_sl, "reduceOnly": True}
             )
@@ -3937,6 +3940,13 @@ class V14MultiSlotPortfolioEngine:
                           and s.active_strat_key != "LONG_BULL"]
         if not occupied_slots:
             return
+        # Hedge mode: each slot carries its own direction. ``sign`` is +1 for a
+        # long (profit when price rises) and -1 for a short, so every distance
+        # formula below collapses to one expression for both sides.
+        def _sign(slot) -> float:
+            return 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
+        def _fav(slot, price) -> float:
+            return (price - slot.entry_price) * _sign(slot)
 
         # 1. Check Master Stop Loss Ceiling
         cur_time = time.time()
@@ -3963,12 +3973,10 @@ class V14MultiSlotPortfolioEngine:
             if elapsed_secs < 30.0:
                 continue
 
-            # Track max favorable excursion (direction-normalized %):
-            # shorts profit as price falls; MFE rises when price drops below entry.
-            s.mfe = max(s.mfe, (s.entry_price - tick_price) / max(s.entry_price, 1e-9) * 100.0)
-            # Track max adverse excursion (direction-normalized %):
-            # shorts lose when price rises above entry.
-            s.mae = max(s.mae, (tick_price - s.entry_price) / max(s.entry_price, 1e-9) * 100.0)
+            # Track max favorable / adverse excursion (direction-normalized %).
+            _mv = _fav(s, tick_price) / max(s.entry_price, 1e-9) * 100.0
+            s.mfe = max(s.mfe, _mv)
+            s.mae = max(s.mae, -_mv)
 
             # TELEMETRY EARLY EXIT (short): if price rises more than
             # SHORT_EARLY_EXIT_ADV_PCT above entry within the first
@@ -3976,7 +3984,7 @@ class V14MultiSlotPortfolioEngine:
             # can bleed into a larger loss. Only fires on adverse move.
             if (elapsed_mins <= SHORT_EARLY_EXIT_MINS
                     and s.entry_price > 0
-                    and tick_price >= s.entry_price * (1.0 + SHORT_EARLY_EXIT_ADV_PCT / 100.0)):
+                    and _fav(s, tick_price) <= -s.entry_price * SHORT_EARLY_EXIT_ADV_PCT / 100.0):
                 dash_logger.info(
                     f"🩸 [SHORT EARLY EXIT] price ${tick_price:.2f} rose "
                     f"{SHORT_EARLY_EXIT_ADV_PCT}% above entry ${s.entry_price:.2f} "
@@ -3990,7 +3998,7 @@ class V14MultiSlotPortfolioEngine:
             # The trail starts at TRAIL_DISTANCE_START_R (1R) and tightens
             # linearly toward TRAIL_DISTANCE_END_R (0.5R) as profit grows to
             # TRAIL_TIGHTEN_AT_R.
-            favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
+            favorable_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
             be_trigger_r = s.be_r
             if BE_AUTO_ARM_R > 0:
                 be_trigger_r = (min(be_trigger_r, BE_AUTO_ARM_R)
@@ -3998,11 +4006,15 @@ class V14MultiSlotPortfolioEngine:
             # Arm BE and trail at be_trigger_r + BE_ARM_OFFSET_R (+0.1R default)
             arm_trigger = be_trigger_r + BE_ARM_OFFSET_R
             armed = s.be_active
-            if not armed and tick_price <= (s.entry_price - (arm_trigger * s.sl_dist)):
+            if not armed and _fav(s, tick_price) >= arm_trigger * s.sl_dist:
                 auto_armed = (BE_AUTO_ARM_R > 0
                               and be_trigger_r <= BE_AUTO_ARM_R + 1e-9)
                 lock_r = BE_AUTO_LOCK_R if auto_armed else BE_LOCK_R
-                s.sl_price = min(s.sl_price, round(s.entry_price - lock_r * s.sl_dist, 2))
+                _lock_px = round(s.entry_price + _sign(s) * lock_r * s.sl_dist, 2)
+                if _sign(s) > 0:
+                    s.sl_price = max(s.sl_price, _lock_px)
+                else:
+                    s.sl_price = min(s.sl_price, _lock_px)
                 s.be_active = True
                 armed = True
                 dash_logger.info(
@@ -4024,8 +4036,9 @@ class V14MultiSlotPortfolioEngine:
                 frac = min(1.0, max(0.0, (favorable_r - trail_start_r) / span))
                 dist_r = (TRAIL_DISTANCE_START_R
                           + (TRAIL_DISTANCE_END_R - TRAIL_DISTANCE_START_R) * frac)
-                trail_price = round(tick_price + dist_r * s.sl_dist, 2)
-                if trail_price < s.sl_price:
+                trail_price = round(tick_price - _sign(s) * dist_r * s.sl_dist, 2)
+                _better = (trail_price > s.sl_price) if _sign(s) > 0 else (trail_price < s.sl_price)
+                if _better:
                     s.sl_price = trail_price
                     dash_logger.info(
                         f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] TRAILING STOP "
@@ -4035,36 +4048,40 @@ class V14MultiSlotPortfolioEngine:
             # Vote-exit protection: if the book has flipped against an open
             # short, tighten the trail so the trade exits faster into a hostile
             # regime. Never force-closes; just tightens the stop distance.
-            if VOTE_EXIT_TIGHTEN and self.vote_alignment("short") == "opposed":
+            if VOTE_EXIT_TIGHTEN and self.vote_alignment(s.direction) == "opposed":
                 tight_dist = round(max(0.05, VOTE_EXIT_TIGHTEN_FACTOR) * s.sl_dist, 2)
-                favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
+                favorable_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
                 if favorable_r > 0.2:
-                    tighten_price = round(tick_price + tight_dist, 2)
-                    if tighten_price < s.sl_price:
+                    tighten_price = round(tick_price - _sign(s) * tight_dist, 2)
+                    _better = (tighten_price > s.sl_price) if _sign(s) > 0 else (tighten_price < s.sl_price)
+                    if _better:
                         s.sl_price = tighten_price
             # Universal post-TP1 trailing: once TP1 is hit the runner trails by
             # exactly the TP1 distance (entry -> TP1), for every strategy.
             if s.tp1_hit and s.tp1_price > 0:
                 tp1_dist = abs(s.entry_price - s.tp1_price)
                 trail_start = max(POST_TP1_TRAIL_START_R * s.sl_dist, tp1_dist)
-                favorable_r = (s.entry_price - tick_price) / max(s.sl_dist, 1e-9)
+                favorable_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
                 if favorable_r * s.sl_dist >= trail_start:
-                    trail_price = round(tick_price + tp1_dist, 2)
-                    if trail_price < s.sl_price:
+                    trail_price = round(tick_price - _sign(s) * tp1_dist, 2)
+                    _better = (trail_price > s.sl_price) if _sign(s) > 0 else (trail_price < s.sl_price)
+                    if _better:
                         s.sl_price = trail_price
                         dash_logger.info(
                             f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] POST-TP1 TRAIL "
                             f"dist ${tp1_dist:.2f} ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
 
             # Individual Stop Loss
-            if tick_price >= s.sl_price:
-                dash_logger.info(f"🛑 [SLOT-{s.slot_no:02d} | {strat.key}] STOP LOSS HIT: Price ${tick_price:.2f} >= SL ${s.sl_price:.2f}. Liquidating share of {s.size:.2f} SOL.")
+            _sl_hit = (tick_price <= s.sl_price) if _sign(s) > 0 else (tick_price >= s.sl_price)
+            if _sl_hit:
+                dash_logger.info(f"🛑 [SLOT-{s.slot_no:02d} | {strat.key}] STOP LOSS HIT: Price ${tick_price:.2f} vs SL ${s.sl_price:.2f}. Liquidating share of {s.size:.2f} SOL.")
                 await self.close_slot(s, reason="SL")
                 need_master_rearm = True
                 continue
 
             # TP1 Partial Scale Out (50% trim with Gate.io 0.1 SOL minimum rule)
-            if not s.tp1_hit and tick_price <= s.tp1_price:
+            _tp1_hit = (tick_price >= s.tp1_price) if _sign(s) > 0 else (tick_price <= s.tp1_price)
+            if not s.tp1_hit and _tp1_hit:
                 scale_qty = round(s.size * 0.50, 1)
                 rem_size = round(s.size - scale_qty, 1)
                 # Gate.io futures requires order amount >= 0.1 SOL and 0.1 SOL increments.
@@ -4080,7 +4097,7 @@ class V14MultiSlotPortfolioEngine:
                     need_master_rearm = True
                     continue
 
-                partial_realized_usd = (s.entry_price - tick_price) * scale_qty
+                partial_realized_usd = (tick_price - s.entry_price) * _sign(s) * scale_qty
                 self.total_realized_pnl += partial_realized_usd
                 current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
                 if self.daily_pnl_date != current_utc_date:
@@ -4093,7 +4110,8 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                 if not self.dry_run:
                     try:
-                        await self.exchange.create_order(self.market, "market", "buy", scale_qty, params={"reduceOnly": True})
+                        _close_side = "sell" if _sign(s) > 0 else "buy"
+                        await self.exchange.create_order(self.market, "market", _close_side, scale_qty, params={"reduceOnly": True})
                     except Exception as e:
                         logger.error(f"[{strat.key}] TP1 order error: {e}")
                 s.size = rem_size
@@ -4101,19 +4119,19 @@ class V14MultiSlotPortfolioEngine:
                 s.be_active = True
                 # Universal: lock +TP1_LOCK_R (0.2R) of profit after TP1.
                 # Shorts profit as price falls, so the locked stop sits BELOW entry.
-                s.sl_price = round(s.entry_price - TP1_LOCK_R * s.sl_dist, 2)
+                s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
                 await self.arm_slot_exchange_stop(s)
                 need_master_rearm = True
 
             # TP2 Full Target Runner
-            elif tick_price <= s.tp2_price:
+            elif ((tick_price >= s.tp2_price) if _sign(s) > 0 else (tick_price <= s.tp2_price)):
                 dash_logger.info(f"🏆 [SLOT-{s.slot_no:02d} | {strat.key}] TP2 RUNNER HIT! Full target reached at ${tick_price:.2f} <= ${s.tp2_price:.2f}. Liquidating remaining share.")
                 await self.close_slot(s, reason="TP2")
                 need_master_rearm = True
                 continue
 
             # Stagnation time stop (slot-owned conviction profile)
-            elif not s.tp1_hit and ((elapsed_mins >= EARLY_TIME_STOP_MINUTES and tick_price >= s.entry_price + (0.30 * s.sl_dist)) or elapsed_mins >= s.time_stop_min):
+            elif not s.tp1_hit and ((elapsed_mins >= EARLY_TIME_STOP_MINUTES and _fav(s, tick_price) <= -0.30 * s.sl_dist) or elapsed_mins >= s.time_stop_min):
                 dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] STAGNATION TIME STOP: {elapsed_mins:.0f} mins elapsed without TP1. Closing trade.")
                 await self.close_slot(s, reason="TIME_STOP")
                 need_master_rearm = True
@@ -4144,6 +4162,7 @@ class V14MultiSlotPortfolioEngine:
             slot.reset()
             return
 
+        _slot_dir_long = (str(getattr(slot, "direction", "short")).lower() == "long")
         peer_slots = [s for s in self.slots.values()
                       if s.occupied and not self.is_long_slot(s)
                       and s.slot_no != slot.slot_no]
@@ -4155,8 +4174,9 @@ class V14MultiSlotPortfolioEngine:
                 live_positions = await self.exchange.fetch_positions([self.market])
                 for p in live_positions:
                     # A long must never supply the quantity for a short exit.
+                    _want_side = "long" if _slot_dir_long else "short"
                     if (p.get("symbol") == self.market
-                            and str(p.get("side", "")).lower() == "short"):
+                            and str(p.get("side", "")).lower() == _want_side):
                         live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
                         if live_contracts > 0:
                             exec_qty = round(live_contracts, 1)
@@ -4166,8 +4186,10 @@ class V14MultiSlotPortfolioEngine:
 
         # TP1 was already booked to total/daily PnL when the partial filled, so
         # only the runner's PnL is new. ``realized_usd`` is the whole-trade
-        # figure used for win/loss classification.
-        runner_pnl = (slot.entry_price - self.current_price) * exec_qty
+        # figure used for win/loss classification. Hedge mode: a long profits
+        # when price rises, a short when it falls.
+        _sign = 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
+        runner_pnl = (self.current_price - slot.entry_price) * _sign * exec_qty
         realized_usd = runner_pnl + slot.tp1_realized_usd
         self.total_realized_pnl += runner_pnl
         self.total_closed_trades += 1
@@ -4209,7 +4231,8 @@ class V14MultiSlotPortfolioEngine:
 
         if not self.dry_run:
             try:
-                await self.exchange.create_order(self.market, "market", "buy", exec_qty, params={"reduceOnly": True})
+                _close_side = "sell" if _sign > 0 else "buy"
+                await self.exchange.create_order(self.market, "market", _close_side, exec_qty, params={"reduceOnly": True})
             except Exception as e:
                 logger.error(f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}")
 
@@ -6426,6 +6449,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Occupy physical slot
         slot.occupied = True
+        slot.direction = "long" if direction == "long" else "short"
         self._entry_counts[strat_key] = self._entry_counts.get(strat_key, 0) + 1
         slot.active_strat_key = strat_key
         if consensus_leverage > 0:
@@ -6448,7 +6472,6 @@ class V14MultiSlotPortfolioEngine:
         else:
             slot.tp1_price = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
             slot.tp2_price = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
-        slot.tp2_price = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
         slot.size = target_qty
         slot.entry_time = now
         slot.tp1_hit = False

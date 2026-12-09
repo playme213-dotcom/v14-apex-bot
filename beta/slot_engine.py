@@ -184,6 +184,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_rows = 0              # current row count in trade_data.csv
         self._data_shadow = 0            # current shadow rows on disk
         self._data_live = 0              # current live rows on disk
+        self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -228,6 +229,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return True, "no evidence yet (probe)"
         if n < min_trades:
             return True, f"low sample n={n}<{min_trades} (advisory only)"
+        # An untagged S/R cell ("SHORT|1h|-") means the signal fired away from
+        # any level. That is missing context, not evidence of a weak setup, so
+        # the Governor may only scale it -- it never vetoes on an empty tag.
+        # Tagged level cells (R1/S2/...) keep the full veto.
+        cell = str(getattr(verdict, "cell", "") or "")
+        if cell.endswith("|-") or cell.endswith("|"):
+            return True, (f"untagged S/R cell (no level): leverage only "
+                          f"WR {wr:.1f}% (n={n})")
         if lev <= 0.0:
             return (False,
                     f"cell {getattr(verdict, 'cell', '?')} vetoed: "
@@ -237,6 +246,46 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"cell {getattr(verdict, 'cell', '?')} quality failed: "
                     f"WR {wr:.1f}% < {min_wr:.0f}% at n={n}")
         return True, f"quality pass WR {wr:.1f}% (n={n})"
+
+    def entry_direction_gate(self, direction: str,
+                             price: Optional[float] = None) -> Dict[str, Any]:
+        """Vote gate: the S/R trigger owns entry, the vote sizes/limits it.
+
+        The base gate blocks a short outright when the aggregate vote reads
+        long, which leaves S/R short setups unable to trade in a bullish
+        tape. The S/R strategies arm on their own completed-candle rejection
+        or defence, so a single vote is a *sizing* input, not a veto:
+
+        * long  -> needs the vote to not favour short; leverage from the vote
+        * short -> the vote favours short: full 1x..5x
+        * short -> the vote favours long (shielded long): 1x probe only
+        """
+        gate = super().entry_direction_gate(direction, price)
+        if gate.get("allowed"):
+            return gate
+        if direction != "short":
+            return gate
+        px = float(price if price is not None
+                   else getattr(self, "current_price", 0.0) or 0.0)
+        max_lev = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
+        regime = self.directional_regime()
+        state = str(regime.get("state", "neutral"))
+        net = float(regime.get("net", 0.0) or 0.0)
+        if self.vwap_side(px) != "below":
+            return gate
+        if state == "long":
+            return {"allowed": True, "mode": "probe",
+                    "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
+                    "reason": (f"short 1x probe vs long vote {net:+.2f} "
+                               f"(S/R trigger armed)"),
+                    "vwap_side": "below", "vote_state": state, "net": net,
+                    "max_lev": max_lev}
+        return {"allowed": True, "mode": "probe",
+                "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
+                "reason": (f"short 1x probe (vote {state} {net:+.2f}, "
+                           f"S/R trigger armed)"),
+                "vwap_side": "below", "vote_state": state, "net": net,
+                "max_lev": max_lev}
 
     def _snapshot_entry_meta(self, strat_key: str,
                              side: Optional[str] = None) -> None:
@@ -340,23 +389,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     ]
 
     def _root_csv_seen(self, path: Path) -> set[tuple]:
-        """Return the (mode, strategy, entry_ts, slot_no) signatures on disk."""
+        """Return the (mode, strategy, entry_ts, slot_no) signatures on disk.
+
+        Parsed once and cached in memory. Re-scanning the whole CSV on every
+        append is O(rows^2) and dominated a one-year replay; the cache is
+        updated incrementally by ``_append_root_trade_csv``.
+        """
+        if self._root_csv_sig_cache is not None:
+            return self._root_csv_sig_cache
         seen: set[tuple] = set()
-        if not path.exists():
-            return seen
-        try:
-            import csv as _csv
-            with path.open("r", newline="", encoding="utf-8") as fh:
-                for row in _csv.DictReader(fh):
-                    try:
-                        seen.add((str(row.get("mode") or ""),
-                                  str(row.get("strategy") or ""),
-                                  int(float(row.get("entry_ts") or 0)),
-                                  str(row.get("slot_no") or "")))
-                    except (TypeError, ValueError):
-                        continue
-        except Exception:
-            return seen
+        if path.exists():
+            try:
+                import csv as _csv
+                with path.open("r", newline="", encoding="utf-8") as fh:
+                    for row in _csv.DictReader(fh):
+                        try:
+                            seen.add((str(row.get("mode") or ""),
+                                      str(row.get("strategy") or ""),
+                                      int(float(row.get("entry_ts") or 0)),
+                                      str(row.get("slot_no") or "")))
+                        except (TypeError, ValueError):
+                            continue
+            except Exception:
+                seen = set()
+        self._root_csv_sig_cache = seen
         return seen
 
     def _append_root_trade_csv(self, record: TradeRecord,
@@ -365,9 +421,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         root_csv = Path(__file__).resolve().parent / "trade_data.csv"
         sig = (str(record.mode), str(record.strategy),
                int(float(record.entry_ts)), str(slot_no or ""))
-        if sig in self._root_csv_seen(root_csv):
+        seen = self._root_csv_seen(root_csv)
+        if sig in seen:
             return
-        new_file = not root_csv.exists()
+        new_file = (not root_csv.exists()) or root_csv.stat().st_size == 0
         with root_csv.open("a", newline="", encoding="utf-8") as fh:
             w = _csv.writer(fh)
             if new_file:
@@ -382,6 +439,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 record.pnl_usd, record.exit_reason, record.hold_min,
                 slot_no or "",
             ])
+        seen.add(sig)
         self._saved_total += 1
         self._data_rows += 1
         if str(record.mode) == "shadow":
@@ -576,15 +634,34 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         df = frames.get(tf)
         ref = 0.0
         if df is not None and len(df) >= 16:
-            d = df.iloc[:-1] if len(df) > 1 else df
-            tr = pd.concat([
-                d["high"] - d["low"],
-                (d["high"] - d["close"].shift(1)).abs(),
-                (d["low"] - d["close"].shift(1)).abs(),
-            ], axis=1).max(axis=1)
-            atr = tr.rolling(14).mean()
-            if len(atr) and pd.notna(atr.iloc[-1]):
-                ref = float(atr.iloc[-1])
+            # Recomputing ATR over the whole cumulative frame on every bar is
+            # O(n^2) across a one-year replay. The frame only grows when a new
+            # candle completes, so memoise the ATR-14 by (tf, length).
+            cache = getattr(self, "_atr_ref_cache", None)
+            if cache is None:
+                cache = {}
+                self._atr_ref_cache = cache
+            key = (tf, len(df))
+            cached = cache.get(key)
+            if cached is not None:
+                ref = cached
+            else:
+                d = df.iloc[:-1] if len(df) > 1 else df
+                # Only the tail matters for the last ATR value; cap the window
+                # so the cost is constant regardless of history length.
+                tail = d.iloc[-64:] if len(d) > 64 else d
+                prev_close = tail["close"].shift(1)
+                tr = pd.concat([
+                    tail["high"] - tail["low"],
+                    (tail["high"] - prev_close).abs(),
+                    (tail["low"] - prev_close).abs(),
+                ], axis=1).max(axis=1)
+                # Simple mean of the last 14 true ranges, matching the previous
+                # rolling(14).mean() value at the final index.
+                tr_tail = tr.tail(14)
+                if len(tr_tail):
+                    ref = float(tr_tail.mean())
+                cache[key] = ref
         if ref <= 0:
             ref = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
         # Never use a smaller reference than the slot's own class; this keeps
@@ -793,6 +870,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      **{k: fields[k] for k in fields if k not in snap}})
         self._telem_samples[key] = [snap]
         self._telem_last_sample[key] = snap["ts"]
+        # Persist the entry snapshot immediately. A crash/restart while the
+        # trade is still open would otherwise lose the trigger state; the
+        # close record later carries the movement trace and outcome.
+        try:
+            self._telemetry_write({**snap, "event": "open"})
+        except Exception as exc:
+            ENGINE.logger.debug(f"telemetry open write failed: {exc}")
         ENGINE.dash_logger.info(
             f"🗒️  [TELEMETRY] {purpose} {ident} {strat_key or '-'} "
             f"{fields.get('side', '')} captured @ ${snap['price']:.2f}")
@@ -821,6 +905,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      "sl_dist": first.get("sl_dist"), "upnl_r": round(upnl_r, 4)})
         trace.append(snap)
 
+    def _telemetry_write(self, record: dict) -> None:
+        """Append one JSONL record to the telemetry file.
+
+        The file is rotated once it grows past ``TELEMETRY_MAX_MB`` (default
+        256MB) so a long live/shadow session can never fill the disk. The
+        previous file is kept as ``.1`` for one-generation history.
+        """
+        if not self._telem_dir.exists():
+            self._telem_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            limit = float(os.getenv("TELEMETRY_MAX_MB", "256")) * 1024 * 1024
+            if (limit > 0 and self._telem_path.exists()
+                    and self._telem_path.stat().st_size > limit):
+                backup = self._telem_path.with_suffix(".jsonl.1")
+                try:
+                    if backup.exists():
+                        backup.unlink()
+                    self._telem_path.replace(backup)
+                except OSError:
+                    self._telem_path.write_text("", encoding="utf-8")
+        except OSError:
+            pass
+        with self._telem_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+
     def _telemetry_close(self, purpose: str, ident: Any, **fields) -> None:
         """Write the entry snapshot + movement trace + outcome to disk."""
         if not self._telem_enabled:
@@ -834,11 +943,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         record.update(fields)
         record["trace"] = trace[1:]
         record["samples"] = len(trace)
+        record["event"] = "close"
         try:
-            if not self._telem_dir.exists():
-                self._telem_dir.mkdir(parents=True, exist_ok=True)
-            with self._telem_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, default=str) + "\n")
+            self._telemetry_write(record)
             self._telem_saved += 1
         except Exception as exc:
             ENGINE.logger.debug(f"telemetry write failed: {exc}")
@@ -1052,8 +1159,33 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 and tick_price >= slot.entry_price * (1.0 + adv / 100.0))
 
     def _init_shared_slots(self) -> None:
-        """Every slot is a shared book slot: long or short may occupy it."""
+        """Every slot is a shared book slot: long or short may occupy it.
+
+        Pure hedge mode: the legacy dedicated LONG_ONLY slot is dissolved and
+        its budget/leverage folded into the shared book, so all 8 slots can
+        host either direction. The base engine is cleared of any long overlay.
+        """
         self._shared_slot_book = True
+        self.long_bull_active = False
+        for slot in self.slots.values():
+            if getattr(slot, "reserved_for", None) == "LONG_ONLY":
+                slot.reserved_for = None
+
+    # ---- Hedge-mode overrides: no cross-side exclusivity -------------------
+    def long_short_conflict(self, direction: str) -> bool:
+        """Pure hedge mode: a long and a short may coexist in separate slots."""
+        return False
+
+    def has_open_short(self) -> bool:
+        return any(s.occupied for s in self.slots.values())
+
+    def has_open_long(self) -> bool:
+        return any(str(getattr(s, "direction", "")).lower() == "long"
+                   for s in self.slots.values() if s.occupied)
+
+    @staticmethod
+    def is_long_slot(slot) -> bool:
+        return False
 
     def short_slots(self):
         return list(self.slots.values())
@@ -1242,9 +1374,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if slot.reserved_for == "__SWITCH_OFF__":
                     slot.reserved_for = None
 
+    def _resolve_side(self, strat_key: str, direction: str) -> str:
+        """Resolve the real trade side for this entry.
+
+        The base dispatch calls ``allocate_and_enter`` without a direction, so
+        it silently defaults to ``"short"``. Every S/R strategy can fire long,
+        so trusting that default would enter a long setup as a short. The side
+        captured when the signal fired (``_strat_entry_meta``) always wins; the
+        passed ``direction`` is only a fallback for callers that set it.
+        """
+        meta_side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "")
+        side = meta_side or str(direction or "short")
+        return "long" if side.lower() == "long" else "short"
+
     async def allocate_and_enter(self, slot_no, strat_key, current_price,
                                  lookback_high, direction="short", **kwargs):
         slot = self.slots[slot_no]
+        direction = self._resolve_side(strat_key, direction)
         if not self._slot_is_enabled(slot):
             ENGINE.dash_logger.info(
                 f"⚙️  [{strat_key}] Entry skipped: SLOT-{slot_no:02d} is switched OFF.")
@@ -1522,6 +1668,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         base_pool = dict(self.strategy_pool)
         for profile in base_pool.values():
             profile.enabled = False
+        # Pure v14.10: only the S/R plugins that actually live in strategies/
+        # survive. The base engine's built-in v14.9 profiles stay constructed
+        # (legacy dispatch still indexes them), but they are removed from the
+        # exposed pool so the menu/dashboard show only the v14.10 set.
+        for key in list(base_pool):
+            if key not in self.plugin_strategies:
+                del base_pool[key]
         for key, plugin in self.plugin_strategies.items():
             base_pool[key] = _profile_from_plugin(plugin.META, profile_cls)
             entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
@@ -2473,19 +2626,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot_lines = []
         for slot_no in sorted(self.slots):
             s = self.slots[slot_no]
-            continue
             badge = f"SLOT-{s.slot_no:02d} {s.conviction} {s.max_lev:.0f}x"
             if s.occupied and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]
-                pnl_pct = ((s.entry_price - self.current_price) / s.entry_price * 100.0
+                sign = 1.0 if str(getattr(s, "direction", "short")).lower() == "long" else -1.0
+                pnl_pct = ((self.current_price - s.entry_price) * sign / s.entry_price * 100.0
                            if s.entry_price > 0 else 0.0)
-                pnl_usd = (s.entry_price - self.current_price) * s.size
-                r_mult = ((s.entry_price - self.current_price) / (s.sl_dist + 1e-9))
+                pnl_usd = (self.current_price - s.entry_price) * sign * s.size
+                r_mult = ((self.current_price - s.entry_price) * sign / (s.sl_dist + 1e-9))
                 pnl_col = green if pnl_usd >= 0 else red
                 stage = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev:.0f}x FULL"
                 tp1 = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
+                side_tag = "LONG" if sign > 0 else "SHORT"
                 slot_lines.append(
-                    f"{C.C_MAGENTA}{badge}{reset} | {strat.key} {stage} | "
+                    f"{C.C_MAGENTA}{badge}{reset} | {side_tag} {strat.key} {stage} | "
                     f"sz {s.size:.2f} | {pnl_col}{pnl_pct:+.2f}% (${pnl_usd:+.2f} {r_mult:+.2f}R){reset} | "
                     f"SL ${s.sl_price:.2f} | T1 {tp1} | T2 ${s.tp2_price:.2f} | "
                     f"{(now-s.entry_time)/60.0:.0f}m")

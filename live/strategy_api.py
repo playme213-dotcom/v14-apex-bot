@@ -45,6 +45,11 @@ class Signal:
     trigger: bool
     proximity_pct: float
     side: str = "short"
+    # Optional metadata used by the v14.10 Governor. ``sr_level`` names the
+    # support/resistance cell (R2, S1, ...) the setup fired into; ``desirability``
+    # scales conviction (0.0 drops the signal, 1.0 is neutral, >1 favours it).
+    sr_level: str = ""
+    desirability: float = 1.0
 
 
 class Strategy(Protocol):

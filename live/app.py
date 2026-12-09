@@ -1,0 +1,1760 @@
+"""V14 Textual board: a read-only, fail-open sidecar for the live engine."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from rich.text import Text
+from rich.markup import escape
+from textual import events
+from textual.app import App, ComposeResult
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.coordinate import Coordinate
+from textual.screen import ModalScreen
+from textual.widgets import (Button, DataTable, Header, Input, Static,
+                             TabbedContent, TabPane)
+
+from .client import DEFAULT_SOCKET, mode_request, request, snapshot
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _version_parts(value: Any) -> tuple[int, ...]:
+    """Parse dotted release labels while ignoring non-numeric decoration."""
+    return tuple(int(part) for part in re.findall(r"\d+", str(value)))
+
+
+def _is_newer_version(installed: Any, running: Any) -> bool:
+    """Return True only for a valid release newer than the running board."""
+    current = _version_parts(running)
+    candidate = _version_parts(installed)
+    if not current or not candidate:
+        return False
+    width = max(len(current), len(candidate))
+    current += (0,) * (width - len(current))
+    candidate += (0,) * (width - len(candidate))
+    return candidate > current
+
+
+def _money(value: Any, signed: bool = False, digits: int = 2) -> str:
+    try:
+        number = float(value)
+    except Exception:
+        number = 0.0
+    return f"${number:+,.{digits}f}" if signed else f"${number:,.{digits}f}"
+
+
+def _pct(value: Any, signed: bool = True, digits: int = 2) -> str:
+    try:
+        number = float(value)
+    except Exception:
+        number = 0.0
+    return f"{number:+.{digits}f}%" if signed else f"{number:.{digits}f}%"
+
+
+def _plain(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _markup(value: Any) -> str:
+    """Escape untrusted strategy/gate text before inserting it into markup."""
+    return escape(_plain(value))
+
+
+def _kv(label: str, value: str) -> str:
+    """Render a fixed-width label so values line up across summary panels."""
+    return f"[#738794]{label:<7}[/] {value}"
+
+
+def _align(label: str, width: int, align: str) -> str:
+    """Pad table headers to the same alignment as their cells."""
+    width = max(1, int(width))
+    if align == "right":
+        return label.rjust(width)
+    if align == "center":
+        return label.center(width)
+    return label.ljust(width)
+
+
+def _cell(value: Any, width: int, align: str) -> str:
+    """Pad a table cell exactly like its header so columns stay aligned."""
+    width = max(1, int(width))
+    text = _plain(value)
+    if len(text) > width:
+        text = text[:max(0, width - 1)] + "…" if width > 1 else text[:width]
+    return _align(text, width, align)
+
+
+# 8 rising shades of green; candle range/volume drives both height and shade.
+CHART_BLOCKS = "▁▂▃▄▅▆▇█"
+# Normal candles render bright; long (tall) candles darken, short candles lighten.
+# Index 0 = lightest (short candle), index 3-4 = brightest (normal), index 7 = darkest (long candle).
+# Only two chart colors: bright green for up, bright red for down.
+CHART_GREEN = "#3ddc97"
+CHART_RED = "#ff6b6b"
+
+
+def _chart_markup(rows: list[list[Any]]) -> str:
+    """Render up to one day of 1H candles with range-scaled height.
+
+    Color is strictly bright green (up) or bright red (down). Block height is
+    scaled purely by each candle's price range relative to the largest range in
+    the latest 24 candles (24 hours = one day).
+    """
+    visible = rows[-24:]
+    ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
+    largest = max(ranges, default=0.0)
+    cells = []
+    for row, candle_range in zip(visible, ranges):
+        level = min(len(CHART_BLOCKS) - 1, max(0, int(round(candle_range / largest * 7)))) if largest > 0 else 0
+        color = CHART_GREEN if _number(row[3]) >= _number(row[0]) else CHART_RED
+        cells.append(f"[{color}]{CHART_BLOCKS[level]}[/]")
+    return "".join(cells)
+
+
+def _chart_plot(rows: list[list[Any]], height: int = 7) -> list[str]:
+    """Render 24 1H candles as tall vertical bars for the chart panel.
+
+    Bars occupy two columns each for a wider, denser chart. Color is strictly
+    bright green (up) or bright red (down). Bar height is scaled purely by
+    each candle's price range relative to the largest range in the latest
+    24 candles.
+    """
+    visible = rows[-24:]
+    if not visible:
+        return []
+    ranges = [max(0.0, _number(row[1]) - _number(row[2])) for row in visible]
+    largest = max(ranges, default=0.0)
+    levels = []
+    for candle_range in ranges:
+        level = min(len(CHART_BLOCKS) - 1,
+                    max(0, int(round(candle_range / largest * 7)))) if largest > 0 else 0
+        levels.append(level)
+    bars = []
+    for row, level in zip(visible, levels):
+        color = CHART_GREEN if _number(row[3]) >= _number(row[0]) else CHART_RED
+        # At least one cell so even a quiet candle is visible.
+        bar_height = max(1, int(round((level + 1) / 8.0 * height)))
+        bars.append((color, bar_height))
+    lines = []
+    for line_index in range(height - 1, -1, -1):
+        line = []
+        for color, bar_height in bars:
+            line.append(f"[{color}]██[/]" if line_index < bar_height else "  ")
+        lines.append("".join(line).rstrip())
+    return lines
+
+
+def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 6) -> list[str]:
+    """Render the whole-number book ladder with price left and volume bars."""
+    depth = data.get("depth") or {}
+    if market == "BTC":
+        asks = [(row[0], row[1]) for row in depth.get("btc_ask_ladder", [])][:rows]
+        bids = [(row[0], row[1]) for row in depth.get("btc_bid_ladder", [])][:rows]
+    else:
+        asks = list(depth.get("ask_ladder") or [])[:rows]
+        bids = list(depth.get("bid_ladder") or [])[:rows]
+    levels = [(price, size, "ask") for price, size in asks]
+    levels += [(price, size, "bid") for price, size in bids]
+    levels.sort(key=lambda x: x[0], reverse=True)
+    if not levels:
+        return ["[#738794]waiting for book…[/]"]
+    largest = max((float(size) for _, size, _ in levels), default=0.0)
+    bar_width = 10
+    lines = []
+    for price, size, side in levels:
+        size = float(size)
+        filled = (max(1, int(round(size / largest * bar_width)))
+                  if largest > 0 else 0)
+        color = "#ef6b6b" if side == "ask" else "#54d18c"
+        bar = "█" * filled + "·" * max(0, bar_width - filled)
+        label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
+        lines.append(f"[#8fd7ff]{price:>7.0f}[/] [{color}]{bar}[/] {label}")
+    return lines
+
+
+SLOT_COLUMNS = (
+    ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
+    ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
+    ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
+    ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
+    ("STAGE", 9, "center"), ("BE", 4, "center"), ("T1", 4, "center"),
+)
+
+COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
+
+STRATEGY_COLUMNS = (
+    ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
+    ("TF", 4, "center"), ("NAME", 25, "left"), ("WR", 7, "right"),
+    ("DD", 7, "right"), ("FREQ", 6, "right"), ("R", 10, "center"),
+    ("PROX", 10, "right"), ("STATE", 9, "center"), ("WEIGHT", 6, "right"),
+    ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("NOTE", 24, "left"),
+)
+
+# The Vultr console is commonly an 80-column tmux pane. At that width only the
+# decision fields fit without horizontal scrolling; full details remain
+# available through the wider layout and the Events tab.
+COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
+MAX_STRATEGY_DESK_ROWS = 15
+STRATEGY_DESK_CHROME = 3  # panel border/title + DataTable header
+COMPACT_STRATEGY_COLUMNS = (
+    ("ON", 3, "center"), ("KEY", 18, "left"), ("TF", 4, "center"),
+    ("WR", 7, "right"), ("R", 10, "center"), ("PROX", 9, "right"),
+    ("STATE", 9, "center"),
+)
+COMPACT_SLOT_COLUMNS = (
+    ("SLOT", 7, "left"), ("STATE", 6, "center"), ("STRATEGY", 16, "left"),
+    ("SIZE", 4, "right"), ("ENTRY", 8, "right"), ("PNL", 13, "right"),
+    ("R", 6, "right"),
+)
+
+# Numeric strategy columns read best highest-first; text columns read A-Z.
+STRATEGY_SORT_DESC_FIRST = {"WR", "DD", "FREQ", "R", "PROX", "WEIGHT", "LIVE", "LIVE PNL"}
+
+
+def _number(value: Any, default: float = 0.0) -> float:
+    """Coerce snapshot values for numeric sorting without crashing the board."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number == number else default
+
+
+def _proximity_value(row: dict[str, Any]) -> float | None:
+    """Return a real proximity reading; None means the strategy has none."""
+    value = row.get("proximity_pct")
+    if value is None or value == "":
+        return None
+    number = _number(value, float("nan"))
+    # The engine uses -100.0 as its "not calibrated" sentinel.
+    if number != number or number <= -100.0:
+        return None
+    return number
+
+
+def _timeframe_minutes(value: Any) -> float:
+    """Convert a timeframe label like ``15m``/``1h`` into minutes for sorting."""
+    text = _plain(value).lower()
+    unit = text[-1:] if text else ""
+    try:
+        amount = float(text[:-1])
+    except ValueError:
+        return 1e9
+    factor = {"m": 1.0, "h": 60.0, "d": 1440.0}.get(unit)
+    return 1e9 if factor is None else amount * factor
+
+
+def _strategy_note(row: dict[str, Any]) -> str:
+    return _plain(row.get("margin_reject")) or (
+        "reduced" if row.get("reduced") else "")
+
+
+def _strategy_state(row: dict[str, Any]) -> str:
+    """Return the Strategy Desk state without making every approach look armed."""
+    proximity = _proximity_value(row)
+    if proximity is None:
+        proximity = -100.0
+    triggered_at = float(row.get("triggered_at") or 0.0)
+    if row.get("in_position"):
+        return "OPEN"
+    if row.get("paused"):
+        return "PAUSED"
+    if row.get("enabled"):
+        age = time.time() - triggered_at
+        if triggered_at > 0 and 0 <= age <= STRATEGY_TRIGGER_TTL_SECS:
+            return "TRIGGERED"
+        if proximity >= 50.0:
+            return "ARMED"
+        if proximity >= 0:
+            return "NEAR"
+        return "IDLE"
+    return "OFF"
+
+
+def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
+    """Build display values shared by initial rows and in-place updates."""
+    proximity = _proximity_value(row)
+    freq = row.get("annual_trades")
+    return {
+        "ON": "ON" if row.get("enabled") else "OFF",
+        "KEY": _plain(row.get("key")),
+        "TIER": f"T{row.get('tier', '?')}",
+        "TF": _plain(row.get("timeframe")),
+        "NAME": _plain(row.get("name")),
+        "WR": f"{float(row.get('win_rate') or 0):.1f}%",
+        "DD": f"{float(row.get('max_dd') or 0):.1f}%",
+        "FREQ": "n/a" if freq is None else str(freq),
+        "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
+        "PROX": "—" if proximity is None else f"{proximity:+.1f}%",
+        "STATE": _strategy_state(row),
+        "WEIGHT": str(row.get("weight", "")),
+        "LIVE": str(row.get("live_closed_trades", 0)),
+        "LIVE PNL": _money(row.get("live_realized_pnl"), True),
+        "NOTE": _strategy_note(row),
+    }
+
+
+STRATEGY_TRIGGER_TTL_SECS = max(
+    0.0, float(os.getenv("STRATEGY_TRIGGER_TTL_SECS", "120")))
+STRATEGY_STATE_ORDER = {
+    "OPEN": 0, "PAUSED": 1, "TRIGGERED": 2, "ARMED": 3, "NEAR": 4,
+    "IDLE": 5, "OFF": 6,
+}
+
+
+def _capture_table_view(table: DataTable) -> dict[str, Any] | None:
+    """Remember scroll/cursor before a snapshot rerender clears the table."""
+    try:
+        row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+    except Exception:
+        row_key = None
+    try:
+        return {
+            "row_key": row_key,
+            "row": int(table.cursor_coordinate.row),
+            "column": int(table.cursor_coordinate.column),
+            "x": float(table.scroll_x),
+            "y": float(table.scroll_y),
+        }
+    except Exception:
+        return None
+
+
+def _restore_table_view(table: DataTable, view: dict[str, Any] | None) -> None:
+    """Restore a table view after new rows have been laid out."""
+    if not view:
+        return
+
+    def restore() -> None:
+        try:
+            row = int(view["row"])
+            row_key = view.get("row_key")
+            if row_key is not None and row_key in table.rows:
+                row = table.get_row_index(row_key)
+            row = min(max(0, row), max(0, table.row_count - 1))
+            column = min(max(0, int(view["column"])),
+                         max(0, len(table.columns) - 1))
+            table.move_cursor(row=row, column=column, scroll=False)
+            # Never fight an operator who is actively scrolling. Snapshots
+            # refresh once per second, so only restore an idle table.
+            grabbed = (getattr(table, "is_vertical_scrollbar_grabbed", False)
+                       or getattr(table, "is_horizontal_scrollbar_grabbed", False))
+            if not grabbed and not table.is_scrolling:
+                table.scroll_to(x=view["x"], y=view["y"], animate=False,
+                                force=True)
+        except Exception:
+            pass
+
+    table.call_after_refresh(restore)
+
+
+class SlotTable(DataTable):
+    """Slot ledger table; the consolidated view supports double-click close."""
+
+    def on_click(self, event: events.Click) -> None:
+        if self.app._resolved_layout() == "compact":
+            self.app._read_only_notice()
+            return
+        if event.button != 1 or event.chain < 2:
+            return
+        meta = event.style.meta
+        row_index = meta.get("row")
+        if (row_index is None or row_index < 0
+                or meta.get("out_of_bounds", False)):
+            return
+        try:
+            cell_key = self.coordinate_to_cell_key(
+                Coordinate(row_index, max(0, event.style.meta.get("column", 0))))
+            row_key = str(getattr(cell_key.row_key, "value", ""))
+        except Exception:
+            row_key = ""
+        if not row_key:
+            # Textual can report the border row for the last visible row.
+            # Fall back to the rendered cursor row so SLOT-08 remains clickable.
+            try:
+                cell_key = self.coordinate_to_cell_key(self.cursor_coordinate)
+                row_key = str(getattr(cell_key.row_key, "value", ""))
+            except Exception:
+                return
+        elif row_index >= self.row_count:
+            # A click on the bottom border can report the row just past the
+            # table (notably SLOT-08). Treat it as the final visible row.
+            row_index = max(0, self.row_count - 1)
+            try:
+                cell_key = self.coordinate_to_cell_key(Coordinate(row_index, 0))
+                row_key = str(getattr(cell_key.row_key, "value", ""))
+            except Exception:
+                return
+        self.cursor_coordinate = Coordinate(row_index, 0)
+        self.app._close_slot_row(row_key)
+        event.stop()
+
+
+class StrategyTable(DataTable):
+    """Strategy table; only the consolidated view supports ON/OFF toggling.
+
+    Textual only emits ``CellSelected`` when the clicked cell is already the
+    active cursor cell. With a row cursor the ON column never emits it, so the
+    board looked unresponsive until a second click. Resolve the click target
+    directly and let the app toggle the strategy on every ON-cell press.
+    """
+
+    def on_click(self, event: events.Click) -> None:
+        """Toggle ON cells before DataTable's internal click handler runs."""
+        if self.app._resolved_layout() == "compact":
+            self.app._read_only_notice()
+            return
+        meta = event.style.meta
+        row_index = meta.get("row")
+        column_index = meta.get("column")
+        if (event.button == 1 and row_index is not None and row_index >= 0
+                and column_index is not None
+                and column_index >= 0
+                and not meta.get("out_of_bounds", False)):
+            try:
+                cell_key = self.coordinate_to_cell_key(
+                    Coordinate(row_index, column_index))
+                column_key = str(getattr(cell_key.column_key, "value", ""))
+                row_key = str(getattr(cell_key.row_key, "value", ""))
+            except Exception:
+                column_key = row_key = ""
+            if column_key == "ON" and row_key:
+                self.cursor_coordinate = Coordinate(row_index, column_index)
+                self.app.run_worker(
+                    self.app._toggle_strategy(row_key), exclusive=True)
+                event.stop()
+
+
+class ModeScreen(ModalScreen[dict[str, str] | None]):
+    """Confirm a Live/Dry switch and collect credentials when needed."""
+
+    CSS = """
+    ModeScreen { align: center middle; background: #0b0f14 70%; }
+    #mode-dialog {
+        width: 68; height: auto; max-height: 16;
+        padding: 1 2; border: thick #2b6f92; background: #0e151c;
+    }
+    #mode-title { color: #8fd7ff; text-style: bold; }
+    #mode-copy { color: #d6e2ea; height: auto; }
+    #mode-dialog Input { margin: 1 0 0 0; }
+    #mode-buttons { height: 3; margin-top: 1; }
+    #mode-buttons Button { margin-right: 1; min-width: 10; }
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, current_mode: str, target: str = "") -> None:
+        super().__init__()
+        self.current_mode = current_mode
+        self.target = target
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="mode-dialog"):
+            yield Static("RUN MODE", id="mode-title")
+            prompt = (f"Confirm switch to {self.target.upper()}. "
+                      if self.target else "")
+            yield Static(
+                f"Current: {self.current_mode}. {prompt}Switching is refused "
+                "while a position is open. LIVE requires valid Gate credentials.",
+                id="mode-copy", markup=False)
+            yield Input(placeholder="Gate API key (blank = use saved .env)",
+                        id="api-key")
+            yield Input(placeholder="Gate API secret (blank = use saved .env)",
+                        id="api-secret", password=True)
+            with Horizontal(id="mode-buttons"):
+                yield Button("LIVE", id="live", variant="error")
+                yield Button("DRY RUN", id="dry")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.dismiss(None)
+            return
+        if event.button.id == "live":
+            key = self.query_one("#api-key", Input).value.strip()
+            secret = self.query_one("#api-secret", Input).value.strip()
+            if not key and not secret:
+                # An empty pair is allowed only when the supervisor already
+                # holds credentials; the engine gives the definitive answer.
+                pass
+        self.dismiss({
+            "mode": "live" if event.button.id == "live" else "dry",
+            "api_key": self.query_one("#api-key", Input).value.strip(),
+            "api_secret": self.query_one("#api-secret", Input).value.strip(),
+        })
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ClearStatsScreen(ModalScreen[bool]):
+    """Require one explicit confirmation before erasing cumulative stats."""
+
+    CSS = """
+    ClearStatsScreen { align: center middle; background: #0b0f14 70%; }
+    #clear-dialog {
+        width: 58; height: auto; max-height: 12;
+        padding: 1 2; border: thick #a88235; background: #0e151c;
+    }
+    #clear-title { color: #e2b34b; text-style: bold; }
+    #clear-copy { color: #d6e2ea; height: auto; }
+    #clear-buttons { height: 3; margin-top: 1; }
+    #clear-buttons Static {
+        width: 14; height: 3; margin-right: 1; padding: 0 1;
+        content-align: center middle; text-style: bold;
+    }
+    #confirm-clear { color: #0b0f14; background: #e2b34b; }
+    #cancel-clear { color: #d6e2ea; background: #1d3a4d; }
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel"), ("n", "cancel", "No")]
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="clear-dialog"):
+            yield Static("CLEAR STATISTICS", id="clear-title")
+            yield Static(
+                "This resets realized PnL, win rate, daily PnL, and every "
+                "strategy's live statistics. Open positions are not changed. "
+                "A timestamped backup of the stats file is kept.",
+                id="clear-copy", markup=False)
+            yield Static(
+                "Tip: use CLEAR while flat so the new measurement window "
+                "starts from a clean baseline.", markup=False)
+            with Horizontal(id="clear-buttons"):
+                yield Static(" CLEAR STATS ", id="confirm-clear")
+                yield Static(" CANCEL ", id="cancel-clear")
+
+    def on_click(self, event: events.Click) -> None:
+        widget_id = str(getattr(event.widget, "id", ""))
+        if widget_id not in ("confirm-clear", "cancel-clear"):
+            return
+        event.stop()
+        self.dismiss(widget_id == "confirm-clear")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
+class Panel(VerticalScroll):
+    def __init__(self, title: str, *, id: str, classes: str = "") -> None:
+        super().__init__(id=id, classes=f"panel {classes}".strip())
+        self.border_title = title
+
+
+class ExecutionPanel(Panel):
+    """Execution summary; double-click flattens all slots and broker positions."""
+
+    def on_click(self, event: events.Click) -> None:
+        if event.button == 1 and event.chain >= 2:
+            if self.app._resolved_layout() == "compact":
+                self.app._read_only_notice()
+                event.stop()
+                return
+            self.app.run_worker(
+                self.app._close_action("close_broker", force=True),
+                exclusive=True)
+            event.stop()
+
+
+class ControlBar(Static):
+    """Render persistent view and run-mode controls without button press classes."""
+
+    def __init__(self) -> None:
+        super().__init__("", id="view-toggle")
+        self.layout_label = "CELL"
+        self.mode_label = "DRY"
+
+    def render(self) -> Text:
+        cell = f"[bold #ffffff on #1d3a4d] CELL [/]" if self.layout_label == "CELL" else " CELL "
+        grid = (f"[bold #ffffff on #1d3a4d] CONSOLIDATED [/]"
+                if self.layout_label == "CONSOLIDATED" else " CONSOLIDATED ")
+        live = f"[bold #ffffff on #1d3a4d] LIVE [/]" if self.mode_label == "LIVE" else " LIVE "
+        dry = f"[bold #ffffff on #1d3a4d] DRY [/]" if self.mode_label == "DRY" else " DRY "
+        return Text.from_markup(f"{cell} {grid} {live} {dry}")
+
+    def on_click(self, event: events.Click) -> None:
+        x = event.x
+        if 0 <= x < 7:
+            self.app.action_show_cell()
+        elif 7 <= x < 22:
+            self.app.action_show_grid()
+        elif 22 <= x < 29:
+            self.app.action_set_live()
+        elif 29 <= x <= 33:
+            self.app.action_set_dry()
+        event.stop()
+
+
+class ClearStatsButton(Static):
+    """Clickable stats reset; the engine's double-tap guard confirms it."""
+
+    def __init__(self) -> None:
+        super().__init__(" CLEAR ", id="clear-toggle")
+
+    def on_click(self, event: events.Click) -> None:
+        self.app.action_clear_stats()
+        event.stop()
+
+
+class Board(App):
+    TITLE = "V14 APEX"
+    SUB_TITLE = "Trading Board"
+    CSS_PATH = "board.tcss"
+    BINDINGS = [
+        ("q", "quit", "Quit"),
+        ("r", "refresh", "Refresh"),
+        ("g", "show_grid", "Consolidated"),
+        ("c", "show_cell", "Cell"),
+        ("v", "toggle_layout", "View"),
+        ("a", "switch_ansi", "ANSI"),
+        ("L", "set_live", "Live"),
+        ("D", "set_dry", "Dry"),
+        ("m", "run_mode", "Live/Dry"),
+        ("t", "toggle_strategy", "Toggle strategy"),
+        ("x", "close_broker", "Close all"),
+        ("1", "close_slot(1)", "Slot 1"),
+        ("2", "close_slot(2)", "Slot 2"),
+        ("3", "close_slot(3)", "Slot 3"),
+        ("4", "close_slot(4)", "Slot 4"),
+        ("5", "close_slot(5)", "Slot 5"),
+        ("6", "close_slot(6)", "Slot 6"),
+        ("7", "close_slot(7)", "Slot 7"),
+        ("l", "close_long", "Long slot"),
+    ]
+
+    def __init__(self, sock_path: str = DEFAULT_SOCKET, interval: float = 1.0) -> None:
+        super().__init__()
+        self.sock_path = sock_path
+        self.interval = max(0.25, float(interval))
+        self._running_version = self._installed_version()
+        self._restart_pending = False
+        self.last_snapshot: dict[str, Any] = {}
+        self.last_error = "connecting to engine"
+        self.compact = False
+        self.layout_mode = "compact"
+        self.narrow = False
+        self.strategy_sort = "default"
+        self.strategy_sort_reverse = False
+        self.ansi_switch_enabled = bool(os.getenv("V14_BOARD_PARENT"))
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="control-row"):
+            yield ControlBar()
+            yield ClearStatsButton()
+        yield Header(show_clock=True)
+        with VerticalScroll(id="board"):
+            with Vertical(id="grid-view"):
+                with Horizontal(id="top"):
+                    yield Panel("◈ MARKET", id="market", classes="market")
+                    yield Panel("◆ CAPITAL", id="capital", classes="capital")
+                    yield Panel("⚑ GATES", id="gates", classes="gates")
+                with Horizontal(id="mid"):
+                    yield ExecutionPanel("▶ EXECUTION", id="status", classes="execution")
+                    yield Panel("◷ 1H CANDLES", id="chart", classes="chart")
+                    yield Panel("▶ BROKER", id="broker")
+                with Horizontal(id="book-row"):
+                    with Vertical(id="book-left"):
+                        with Horizontal(id="ledger"):
+                            yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                        with Horizontal(id="strategies-row"):
+                            yield Panel("◉ STRATEGY DESK", id="strategies")
+                    with Horizontal(id="book-right"):
+                        with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
+                            yield Static("", id="book-depth-text")
+                        with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
+                            yield Static("", id="book-depth-btc-text")
+                with Panel("◷ EVENT STREAM", id="events"):
+                    pass
+            with Vertical(id="compact-view"):
+                with Panel("◈ SYSTEM OVERVIEW", id="overview"):
+                    with Horizontal(id="overview-cols"):
+                        yield Static("", id="overview-market-text", classes="summary-cell")
+                        yield Static("", id="overview-capital-text", classes="summary-cell")
+                        yield Static("", id="overview-status-text", classes="summary-cell")
+                with Panel("▶ BROKER SUMMARY", id="overview-broker"):
+                    yield Static("", id="overview-broker-text", classes="summary-row")
+                with Horizontal(id="cell-mid"):
+                    yield Panel("◷ 1H CANDLES", id="chart-compact")
+                    yield Panel("▤ SLOT SUMMARY", id="slots-compact")
+                with Horizontal(id="cell-lower"):
+                    with Panel("◉ STRATEGY DESK", id="strategies-compact"):
+                        pass
+                    with Panel("▶ READ-ONLY DETAILS", id="details"):
+                        with TabbedContent(id="detail-tabs", initial="tab-broker"):
+                            with TabPane("⚑ GATES", id="tab-gates"):
+                                yield Panel("⚑ GATE DETAILS", id="gates-compact")
+                            with TabPane("▶ BROKER", id="tab-broker"):
+                                yield Panel("▶ BROKER", id="broker-compact")
+                            with TabPane("▶ EXECUTION", id="tab-execution"):
+                                yield Panel("▶ EXECUTION / GATES", id="status-compact",
+                                            classes="execution")
+                            with TabPane("▤ SLOTS", id="tab-slots"):
+                                yield Panel("▤ SLOT LEDGER", id="slots-detail")
+                            with TabPane("◷ EVENTS", id="tab-events"):
+                                yield Panel("◷ EVENT STREAM", id="events-compact")
+        yield Static("", id="footerbar")
+        yield Static("", id="shortcut-footer")
+
+    def on_mount(self) -> None:
+        self._build_tables()
+        self._sync_layout()
+        self.set_interval(self.interval, self.refresh_snapshot)
+        self.refresh_snapshot()
+
+    def on_resize(self, event) -> None:
+        self._sync_layout()
+
+    def _sync_layout(self) -> None:
+        self.narrow = self.size.width <= 90
+        compact = self._resolved_layout() == "compact"
+        compact_chrome = compact or self.narrow
+        try:
+            self.screen.set_class(compact_chrome, "compact")
+            self.screen.set_class(self.size.height <= 34, "short")
+        except Exception:
+            pass
+        headers = self.query(Header)
+        if headers:
+            headers.first().display = not compact_chrome
+        self.compact = compact
+        self._size_strategy_desk()
+        self._apply_layout_mode()
+
+    def _size_strategy_desk(self) -> None:
+        """Give the compact Strategy Desk a 15-row view and a scrollable tail."""
+        try:
+            panel = self.query_one("#strategies-compact", Panel)
+        except Exception:
+            return
+        if self._resolved_layout() != "compact":
+            panel.styles.height = "1fr"
+            panel.styles.max_height = None
+            return
+        # Keep 15 data rows when the terminal has room. Otherwise let the
+        # desk flex into the remaining space; its table scrolls internally,
+        # so the details tabs and bottom controls always stay visible.
+        height = STRATEGY_DESK_CHROME + MAX_STRATEGY_DESK_ROWS
+        panel.styles.height = height
+        panel.styles.min_height = height
+        panel.styles.max_height = height
+
+    def _build_tables(self) -> None:
+        for panel_id in ("market", "capital", "gates", "status", "chart", "events",
+                         "chart-compact", "broker", "broker-compact"):
+            self.query_one(f"#{panel_id}", Panel).mount(
+                Static("", id=f"{panel_id}-text"))
+        for panel_id in ("gates-compact", "status-compact", "events-compact"):
+            self.query_one(f"#{panel_id}", Panel).mount(
+                Static("", id=f"{panel_id}-text"))
+        slots = self.query_one("#slots", Panel)
+        table = SlotTable(id="slot-table", zebra_stripes=True, show_cursor=True,
+                          cell_padding=0)
+        for label, width, align in SLOT_COLUMNS:
+            table.add_column(_align(label, width, align), key=label, width=width)
+        slots.mount(table)
+
+        strategies = self.query_one("#strategies", Panel)
+        strategy_table = StrategyTable(id="strategy-table", zebra_stripes=True,
+                                       show_cursor=True)
+        for label, width, align in STRATEGY_COLUMNS:
+            strategy_table.add_column(_align(label, width, align), key=label,
+                                      width=width)
+        strategies.mount(strategy_table)
+        slots_compact = self.query_one("#slots-compact", Panel)
+        slots_compact_table = SlotTable(id="slot-table-compact", zebra_stripes=True,
+                                        show_cursor=True, cell_padding=0)
+        for label, width, align in COMPACT_SLOT_COLUMNS:
+            slots_compact_table.add_column(_align(label, width, align), key=label,
+                                           width=width)
+        slots_compact.mount(slots_compact_table)
+        slots_detail = self.query_one("#slots-detail", Panel)
+        slots_detail_table = SlotTable(id="slot-table-detail", zebra_stripes=True,
+                                       show_cursor=True, cell_padding=0)
+        for label, width, align in COMPACT_SLOT_COLUMNS:
+            slots_detail_table.add_column(_align(label, width, align), key=label,
+                                          width=width)
+        slots_detail.mount(slots_detail_table)
+        strategies_compact = self.query_one("#strategies-compact", Panel)
+        strategy_compact_table = StrategyTable(id="strategy-table-compact",
+                                               zebra_stripes=True, show_cursor=True)
+        for label, width, align in COMPACT_STRATEGY_COLUMNS:
+            strategy_compact_table.add_column(_align(label, width, align), key=label,
+                                              width=width)
+        strategies_compact.mount(strategy_compact_table)
+        self.set_interval(1.0, self._update_clock)
+
+    def _update_clock(self) -> None:
+        self._restart_after_update()
+        data = self.last_snapshot
+        if not data:
+            return
+        self._render_footer(data)
+
+    @staticmethod
+    def _installed_version() -> str:
+        try:
+            return (PROJECT_ROOT / "VERSION").read_text(
+                encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _restart_after_update(self) -> None:
+        """Re-exec the Board once the updater installs a newer release.
+
+        The updater hot-swaps files while this process keeps running the old
+        Python modules. Replacing the process in place loads the new Board code
+        without disturbing an attached tmux client or the trading engine.
+        """
+        if self._restart_pending:
+            return
+        installed = self._installed_version()
+        if not _is_newer_version(installed, self._running_version):
+            return
+        board = PROJECT_ROOT / "v14_board.py"
+        if not board.is_file():
+            return
+        self._restart_pending = True
+        args = [
+            sys.executable,
+            str(board),
+            "--socket", self.sock_path,
+            "--interval", str(self.interval),
+            "--layout", self._resolved_layout(),
+        ]
+        try:
+            os.execv(sys.executable, args)
+        except OSError as exc:
+            self._restart_pending = False
+            self.notify(f"Board update ready; restart failed: {exc}",
+                        severity="error")
+
+    def _active_strategy_table(self) -> DataTable | None:
+        widget_id = ("#strategy-table-compact" if self._resolved_layout() == "compact"
+                     else "#strategy-table")
+        try:
+            return self.query_one(widget_id, DataTable)
+        except Exception:
+            return None
+
+    def action_toggle_layout(self) -> None:
+        self._set_layout("grid" if self._resolved_layout() == "compact" else "compact")
+
+    def action_show_grid(self) -> None:
+        self._set_layout("grid")
+
+    def action_show_cell(self) -> None:
+        self._set_layout("compact")
+
+    def _set_layout(self, layout: str) -> None:
+        self.layout_mode = "grid" if layout == "grid" else "compact"
+        self._sync_layout()
+        if self.last_snapshot:
+            # The previous view was zero-sized while hidden. Repaint only on
+            # an explicit view change so the newly visible Broker/tables fill
+            # immediately instead of waiting for the next engine snapshot.
+            self.call_after_refresh(self._repaint)
+        label = "CONSOLIDATED" if self.layout_mode == "grid" else "CELL"
+        self.notify(f"View: {label}", severity="information")
+
+    def _repaint(self) -> None:
+        """Repaint the current snapshot in the newly active view."""
+        if self.last_snapshot:
+            self._render(self.last_snapshot)
+
+    def _resolved_layout(self) -> str:
+        return "grid" if self.layout_mode == "grid" else "compact"
+
+    def _read_only_notice(self) -> None:
+        self.notify("Cell view is read-only; press G for Consolidated trading controls",
+                    severity="information")
+
+    def action_switch_ansi(self) -> None:
+        """Ask the parent engine to return to its ANSI dashboard."""
+        if not self.ansi_switch_enabled:
+            self.notify("Set V14_ANSI_CONSOLE=1 to use ANSI from a standalone Board",
+                        severity="information")
+            return
+        self.exit(result="ansi", return_code=42)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        pass
+
+    def _apply_layout_mode(self) -> None:
+        layout = self._resolved_layout()
+        try:
+            self.screen.set_class(layout == "compact", "view-compact")
+            self.screen.set_class(layout == "grid", "view-grid")
+        except Exception:
+            pass
+        self._apply_control_state(data=self.last_snapshot or None)
+
+    def _apply_control_state(self, data: dict[str, Any] | None = None) -> None:
+        layout = self._resolved_layout()
+        try:
+            bar = self.query_one("#view-toggle", ControlBar)
+            bar.layout_label = "CELL" if layout == "compact" else "CONSOLIDATED"
+            bar.mode_label = ("DRY" if data is None or data.get("dry_run")
+                              else "LIVE")
+            bar.refresh()
+        except Exception:
+            pass
+
+    def _query_text(self, widget_id: str, value: Any) -> None:
+        targets = [widget_id]
+        if widget_id in ("market", "capital", "status"):
+            targets.append(f"overview-{widget_id}")
+        if widget_id in ("gates", "events"):
+            targets.append(f"{widget_id}-compact")
+        if widget_id == "chart":
+            targets.append("chart-compact")
+        if widget_id == "broker":
+            targets.append("broker-compact")
+        for target in targets:
+            try:
+                widget = self.query_one(f"#{target}-text", Static)
+            except Exception:
+                try:
+                    widget = self.query_one(f"#{target}", Static)
+                except Exception:
+                    continue
+            widget.update(value)
+
+    def refresh_snapshot(self) -> None:
+        data = snapshot(self.sock_path)
+        if data.get("status") != "ok":
+            self.last_error = str(data.get("message", "engine unavailable"))
+            self._render_offline()
+            return
+        self.last_snapshot = data
+        self.last_error = ""
+        try:
+            self._render(data)
+        except Exception as exc:
+            self.last_error = f"render error: {exc}"
+            self._render_offline()
+
+    def _render_offline(self) -> None:
+        age = ""
+        if self.last_snapshot:
+            age = (f"\n\nLast successful snapshot: "
+                   f"{datetime.fromtimestamp(self.last_snapshot.get('timestamp', 0), timezone.utc):%Y-%m-%d %H:%M:%S} UTC")
+        self._query_text("market", Text.from_markup(
+            f"[bold #ef6b6b]ENGINE LINK LOST[/]\n{self.last_error}{age}"))
+        self._query_text("footerbar", Text.from_markup(
+            f"[#ef6b6b]OFFLINE[/]  {self.last_error}   "
+            "[#738794]R retry · [/]"))
+        self.sub_title = "LINK LOST"
+
+    def _render(self, data: dict[str, Any]) -> None:
+        self.last_snapshot = data
+        self.sub_title = f"{data.get('market', '?')} | {data.get('engine_version', '?')}"
+        self._render_market(data)
+        self._render_chart(data)
+        self._render_capital(data)
+        self._render_status(data)
+        self._render_broker(data)
+        self._render_gates(data)
+        self._render_slots(data)
+        self._render_book_depth(data)
+        self._render_strategies(data)
+        self._render_events(data)
+        if self.compact:
+            self._render_compact_events(data)
+        self._render_footer(data)
+
+    def _render_market(self, data: dict[str, Any]) -> None:
+        price = float(data.get("price") or 0.0)
+        vwap = float(data.get("vwap") or 0.0)
+        vwap_diff = ((price / vwap - 1.0) * 100.0) if vwap > 0 else 0.0
+        price_col = "#8fd7ff"
+        vwap_col = "#54d18c" if vwap_diff >= 0 else "#ef6b6b"
+        rsi = float(data.get("rsi_1h") or 0)
+        rsi_col = "#ef6b6b" if rsi <= 20 or rsi > 70 else "#e2b34b" if rsi <= 30 else "#54d18c"
+        if self.compact:
+            chart = data.get("chart") or []
+            valid = [row for row in chart if len(row) >= 4]
+            last = float(valid[-1][3]) if valid else price
+            spark = _chart_markup(valid[-5:])
+            lines = [
+                f"[bold {price_col}]{_money(price, digits=0)}[/] "
+                f"[#738794]VW[/] {_money(vwap, digits=0)} "
+                f"[{vwap_col}]{_pct(vwap_diff, digits=1)}[/]",
+                f"[#738794]RSI[/] [{rsi_col}]{rsi:.0f}[/] "
+                f"[#738794]ADX[/] {float(data.get('adx_1h') or 0):.0f} "
+                f"[#738794]ATR[/] {float(data.get('atr_1h') or 0):.1f}",
+                spark,
+            ]
+            self._query_text("market", Text.from_markup("\n".join(lines)))
+            return
+        lines = [
+            f"[bold {price_col}]{_money(price)}[/]   [#738794]VWAP[/] {_money(vwap)} "
+            f"[{vwap_col}]{_pct(vwap_diff)}[/]",
+            _kv("RSI", f"[{rsi_col}]{rsi:.1f}[/]") + "  " +
+            _kv("ATR", _money(data.get('atr_1h'))) + "  " +
+            _kv("ADX", f"{float(data.get('adx_1h') or 0):.1f}"),
+            _kv("STATE", f"M{data.get('market_state', 0)}") + "  " +
+            _kv("LATCH", "YES" if data.get('rsi_extreme_seen') else "no") + "  " +
+            _kv("MODE", "DRY" if data.get('dry_run') else "LIVE"),
+            _kv("RSI", f"[#8fd7ff]{_markup(data.get('rsi_mode')) or 'normal'}[/] "
+                       f"{_markup(data.get('rsi_reason')) or 'no override'}"),
+            _kv("BUILD", _markup(data.get('build_date')) or "—"),
+        ]
+        lines.extend(self._chart_lines(data))
+        self._query_text("market", Text.from_markup("\n".join(lines)))
+
+    def _fear_greed_line(self, data: dict[str, Any]) -> str:
+        """Render Fear & Greed Index with a color matching the regime."""
+        fg = data.get("fear_greed") or {}
+        value = fg.get("value")
+        classification = str(fg.get("value_classification") or "unknown")
+        if value is None:
+            return "[#738794]—[/]  [#738794]" + classification + "[/]"
+        value = int(value)
+        if value >= 75:
+            color = "#ef6b6b"   # extreme greed = red (caution)
+            emoji = "🔴"
+        elif value >= 55:
+            color = "#e2b34b"   # greed = yellow
+            emoji = "🟡"
+        elif value >= 25:
+            color = "#54d18c"   # fear = green (buying opportunity)
+            emoji = "🟢"
+        else:
+            color = "#ff6b6b"   # extreme fear = red
+            emoji = "🔴"
+        return f"[{color}]{emoji} {value} {classification}[/]"
+
+    def _liquidation_line(self, data: dict[str, Any]) -> str:
+        """Render the 6h long/short liquidation split and guard state."""
+        liq = data.get("liquidation") or {}
+        if not liq.get("enabled"):
+            return "[#738794]off[/]"
+        total = float(liq.get("total_24h") or 0.0)
+        if total <= 0:
+            return "[#738794]warming up[/]"
+        long_share = float(liq.get("long_dominance") or 0.5) * 100.0
+        short_share = 100.0 - long_share
+        short_guard = liq.get("short_guard") or {}
+        if short_guard.get("ok", True):
+            state, color = "SHORTS OK", "#54d18c"
+        else:
+            state, color = "SHORTS BLOCKED", "#ef6b6b"
+        return (f"[#ef6b6b]L {long_share:.0f}%[/] "
+                f"[#54d18c]S {short_share:.0f}%[/] "
+                f"[{color}]{state}[/]")
+
+    def _depth_line(self, data: dict[str, Any]) -> str:
+        """Render whole-number order-book depth inside the +/-20% band."""
+        depth = data.get("depth") or {}
+        if not depth.get("enabled"):
+            return "[#738794]off[/]"
+        if float(depth.get("updated") or 0) <= 0:
+            return "[#738794]warming up[/]"
+        bid = float(depth.get("bid_usd") or 0.0)
+        ask = float(depth.get("ask_usd") or 0.0)
+        imbalance = float(depth.get("imbalance") or 0.0) * 100.0
+        thin = str(depth.get("thin_side") or "")
+        vacuum = str(depth.get("vacuum_side") or "")
+        if vacuum:
+            state, color = f"VACUUM {vacuum.upper()}", "#ef6b6b"
+        elif thin:
+            state, color = f"THIN {thin.upper()}", "#ef6b6b"
+        else:
+            state, color = "DEPTH OK", "#54d18c"
+        col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+        profile = depth.get("book_profile") or {}
+        bias = str(profile.get("bias_side") or "")
+        strength = float(profile.get("bias_strength") or 0.0) * 100.0
+        mom = float(profile.get("book_momentum") or 0.0) * 100.0
+        wd = float(profile.get("wall_distance_pct") or 0.0) * 100.0
+        ws = str(profile.get("wall_side") or "")
+        bo = bool(profile.get("breakout"))
+        bo_side = str(profile.get("breakout_side") or "")
+        bias_txt = f"[{col}]{bias.upper()} {strength:.0f}%[/]" if bias else ""
+        mom_txt = f"mom {mom:+.0f}%"
+        wall_txt = f"wall {ws} {wd:.0f}%" if ws else ""
+        bo_txt = f"BO {bo_side.upper()}!" if bo else ""
+        extras = " ".join(x for x in [bias_txt, wall_txt, mom_txt, bo_txt] if x)
+        return (f"[#54d18c]B ${bid/1e6:.1f}M[/] "
+                f"[#ef6b6b]A ${ask/1e6:.1f}M[/] "
+                f"[{col}]{imbalance:+.0f}%[/] "
+                f"[{color}]{state}[/] "
+                f"{extras}")
+
+    def _tp_room_line(self, data: dict[str, Any]) -> str:
+        """Show whether the visible book has room for the nearest target."""
+        depth = data.get("depth") or {}
+        room = depth.get("tp_room") or {}
+        if not room.get("enabled"):
+            return "[#738794]off[/]"
+        return (f"[#738794]BLOCK <{float(room.get('min_clear_pct', 0))*100:.0f}%[/] "
+                f"[#738794]FULL >{float(room.get('full_clear_pct', 0))*100:.0f}%[/] "
+                f"[#738794]MIN {float(room.get('min_scale', 0))*100:.0f}%[/]")
+
+    def _book_profile_line(self, data: dict[str, Any]) -> str:
+        """Show book-profile conviction color: bias, wall distance,
+        momentum, and breakout timing."""
+        depth = data.get("depth") or {}
+        profile = depth.get("book_profile") or {}
+        if not profile.get("ok"):
+            return "[#738794]book profile off[/]"
+        bias = str(profile.get("bias_side") or "")
+        strength = float(profile.get("bias_strength") or 0.0) * 100.0
+        imbalance = float(profile.get("imbalance") or 0.0) * 100.0
+        wall_dist = float(profile.get("wall_distance_pct") or 0.0) * 100.0
+        wall_side = str(profile.get("wall_side") or "")
+        momentum = float(profile.get("book_momentum") or 0.0) * 100.0
+        breakout = str(profile.get("breakout_side") or "")
+        breakout_active = bool(profile.get("breakout"))
+        col = "#54d18c" if imbalance >= 0 else "#ef6b6b"
+        bias_text = f"[{col}]{bias.upper()} {strength:.0f}%[/]" if bias else ""
+        bt_text = f"{breakout.upper()}!" if breakout_active else ""
+        return (f"[{col}]{imbalance:+.0f}%[/] "
+                f"[{bias_text}] "
+                f"wall {wall_side} {wall_dist:.0f}% "
+                f"mom {momentum:+.0f}% "
+                f"{bt_text}")
+
+    def _render_capital(self, data: dict[str, Any]) -> None:
+        totals = data.get("totals") or {}
+        equity = float(data.get("equity") or 0.0)
+        realized = float(totals.get("realized") or 0.0)
+        daily = float(totals.get("daily") or 0.0)
+        upnl = float(totals.get("upnl") or 0.0)
+        closed = int(totals.get("closed_trades") or 0)
+        wins = int(totals.get("win_trades") or 0)
+        wr = wins / closed * 100.0 if closed else 0.0
+        start = float(data.get("start_equity") or 0.0)
+        start_margin = float(data.get("start_margin") or 0.0)
+        rpnl = (equity - start if data.get("start_equity_set") and start > 0
+                else float(data.get("rpnl", realized)))
+        rpnl_pct = float(data.get("rpnl_pct") or 0.0)
+        if "rpnl_pct" not in data:
+            if data.get("start_margin_set") and start_margin > 0:
+                rpnl_pct = rpnl / start_margin * 100.0
+            elif data.get("start_equity_set") and start > 0:
+                rpnl_pct = rpnl / start * 100.0
+        notional = float(totals.get("notional") or 0.0)
+        max_notional = float(totals.get("max_notional") or 0.0)
+        util = float(totals.get("notional_util_pct") or 0.0)
+        def col(value: float) -> str:
+            return "#54d18c" if value >= 0 else "#ef6b6b"
+        if self.compact:
+            lines = [
+                f"[bold #8fd7ff]{_money(equity)}[/] "
+                f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
+                f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
+                f"[#738794]({_pct(rpnl_pct)})[/] "
+                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
+                f"[#738794]W[/] {wr:.0f}%",
+            ]
+            self._query_text("capital", Text.from_markup("\n".join(lines)))
+            return
+        lines = [
+            f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
+            _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
+            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
+            _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
+            _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
+            _kv("START", _money(start)),
+            _kv("MARGIN", _money(start_margin)) if start_margin else "",
+            _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
+            _kv("USED", _money(totals.get('margin'))),
+        ]
+        self._query_text("capital", Text.from_markup("\n".join(lines)))
+
+    def _render_status(self, data: dict[str, Any]) -> None:
+        funnel = data.get("funnel") or {}
+        score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
+        steps = " ".join(
+            f"{label}{'✓' if funnel.get(key) else '·'}"
+            for label, key in (("C", "candle"), ("S", "sweep"), ("V", "volume"), ("15m", "m15"))
+        )
+        macro_ok = bool(data.get("macro_pass"))
+        gate_ok = bool(data.get("entry_gate_ok"))
+        macro = "#54d18c" if macro_ok else "#e2b34b"
+        gate = "#54d18c" if gate_ok else "#ef6b6b"
+        waiting = list(data.get("waiting") or [])
+        wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
+        long_data = data.get("long") or {}
+        if self.compact:
+            mode = "DRY" if data.get("dry_run") else "LIVE"
+            lines = [
+                f"[#738794]MACRO[/] [{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILT'}[/] "
+                f"[#738794]ENTRY[/] [{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]",
+                f"[#738794]FUNNEL[/] 🧭 {score}/4 "
+                + " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
+                           for label, key in (("C", "candle"), ("S", "sweep"),
+                                              ("V", "volume"), ("15m", "m15"))),
+            ]
+            text = Text.from_markup("\n".join(lines))
+            self._query_text("status", text)
+            self._query_text("status-compact", text)
+            return
+        lines = [
+            _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +
+            _kv("ENTRY", f"[{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]"),
+            _kv("FUNNEL", f"🧭 {score}/4 {steps}"),
+            _kv("GATE", f"[#ef6b6b]{'🚧 ' + _markup(data.get('entry_gate_reason')) if data.get('entry_gate_reason') else '✅ all filters pass'}[/]"),
+            _kv("LONG", "🟢 ACTIVE" if data.get('long_active') else "⚪ STANDBY") + "  " +
+            _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
+            _kv("WAIT", f"⏳ {len(waiting)}  {wait_text}"),
+            _kv("LPNL", f"💰 {_money(long_data.get('upnl'), True)}"),
+            _kv("KEYS", "⌨ G consolidated · C cell · L live · D dry"),
+        ]
+        self._query_text("status", Text.from_markup("\n".join(lines)))
+
+    def _render_broker(self, data: dict[str, Any]) -> None:
+        """Render the exchange-facing broker summary shared by both views."""
+        broker = data.get("broker") or {}
+        totals = data.get("totals") or {}
+        mode = _plain(broker.get("mode")) or ("DRY" if data.get("dry_run") else "LIVE")
+        market = _plain(broker.get("market")) or _plain(data.get("market")) or "—"
+        long_open = int(broker.get("long_open") or 0)
+        short_open = int(broker.get("short_open") or 0)
+        contracts = float(broker.get("contracts") or 0.0)
+        notional = float(broker.get("notional") or totals.get("notional") or 0.0)
+        margin = float(broker.get("margin") or totals.get("margin") or 0.0)
+        free = float(data.get("free_margin") or 0.0)
+        upnl = float(broker.get("upnl") if broker.get("upnl") is not None
+                     else totals.get("upnl") or 0.0)
+        slots = ", ".join(f"{slot:02d}" for slot in (broker.get("slots") or []) if slot)
+        color = "#54d18c" if upnl >= 0 else "#ef6b6b"
+        mode_color = "#e2b34b" if mode == "DRY" else "#ef6b6b"
+        cond_orders = int(broker.get("conditional_orders") or 0)
+        tracked = int(broker.get("tracked_stops") or 0)
+        # Risk colour: green if at/below the tracked stops (healthy), yellow if
+        # slightly over, red if heavily stacked (the 100-order incident).
+        if cond_orders <= max(tracked, 1) + 1:
+            cond_color = "#54d18c"
+        elif cond_orders <= 10:
+            cond_color = "#e2b34b"
+        else:
+            cond_color = "#ef6b6b"
+        cond_text = (f"[{cond_color}]{cond_orders}[/]"
+                     f"[#738794]/tracked {tracked}[/]")
+        if self.compact:
+            lines = [
+                f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/] "
+                f"[#738794]LONG[/] {long_open} [#738794]SHORT[/] {short_open} "
+                f"[#738794]QTY[/] {contracts:.2f}",
+                f"[#738794]NOTIONAL[/] {_money(notional, digits=0)} "
+                f"[#738794]MARGIN[/] {_money(margin, digits=0)} "
+                f"[#738794]FREE[/] {_money(free, digits=0)}",
+                f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/] "
+                f"[#738794]SLOTS[/] {_markup(slots) or 'none'}",
+                f"[#738794]COND ORDERS[/] {cond_text}",
+                "[#738794]double-click execution to flatten · X broker[/]",
+            ]
+            self._query_text("broker-compact", Text.from_markup("\n".join(lines)))
+            try:
+                self.query_one("#overview-broker-text", Static).update(
+                    Text.from_markup("  ".join(lines[:3])))
+            except Exception:
+                pass
+            return
+        lines = [
+            f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/]  "
+            f"[#738794]LONG[/] {long_open}  [#738794]SHORT[/] {short_open}  "
+            f"[#738794]CONTRACTS[/] {contracts:.2f}",
+            f"[#738794]NOTIONAL[/] {_money(notional)}  "
+            f"[#738794]MARGIN[/] {_money(margin)}  "
+            f"[#738794]FREE[/] {_money(free)}",
+            f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/]  "
+            f"[#738794]LONG[/] {_money(broker.get('long_upnl'), True)}  "
+            f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}",
+            f"[#738794]CONDITIONAL ORDERS[/] {cond_text}",
+            f"[#738794]OPEN SLOTS[/] {_markup(slots) or 'none'}  "
+            "[#738794]double-click EXECUTION to flatten all[/]",
+        ]
+        self._query_text("broker", Text.from_markup("\n".join(lines)))
+
+    def _chart_lines(self, data: dict[str, Any]) -> list[str]:
+        candles = data.get("chart") or []
+        rows = [row for row in candles if len(row) >= 4]
+        if not rows:
+            return [_kv("CHART", "waiting for 1H candles")]
+        highs = [float(row[1]) for row in rows]
+        lows = [float(row[2]) for row in rows]
+        closes = [float(row[3]) for row in rows]
+        high, low, last = max(highs), min(lows), closes[-1]
+        change = (last / closes[0] - 1.0) * 100.0 if closes[0] else 0.0
+        change_col = "#54d18c" if change >= 0 else "#ef6b6b"
+        return [
+            _kv("CHART", f"{min(24, len(rows))} × 1H  H {_money(high)}  L {_money(low)}  "
+                         f"last [bold #8fd7ff]{_money(last)}[/] [{change_col}]{_pct(change)}[/]"),
+            _kv("RANGE", _money(high - low)),
+        ]
+
+    def _render_chart(self, data: dict[str, Any]) -> None:
+        """Fill the dedicated 1H panel in the consolidated view."""
+        candles = [row for row in (data.get("chart") or []) if len(row) >= 4]
+        lines = self._chart_lines(data) + _chart_plot(candles)
+        self._query_text("chart", Text.from_markup("\n".join(lines)))
+
+    def _render_gates(self, data: dict[str, Any]) -> None:
+        funnel = data.get("funnel") or {}
+        score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
+        steps = " ".join(
+            f"{label}{'✓' if funnel.get(key) else '·'}"
+            for label, key in (("C", "candle"), ("S", "sweep"), ("V", "volume"), ("15m", "m15"))
+        )
+        macro = "#54d18c" if data.get("macro_pass") else "#e2b34b"
+        gate = "#54d18c" if data.get("entry_gate_ok") else "#ef6b6b"
+        lines = [
+            f"[#738794]LIQ[/] {self._liquidation_line(data)}",
+            f"[#738794]DEPTH[/] {self._depth_line(data)}",
+            f"[#738794]TP ROOM[/] {self._tp_room_line(data)}",
+            f"[#738794]BOOK PROFILE[/] {self._book_profile_line(data)},"
+            f"[#738794]MACRO[/] [{macro}]{'OPEN' if data.get('macro_pass') else 'FILTERED'}[/]  "
+            f"[#738794]ENTRY[/] [{gate}]{'PASS' if data.get('entry_gate_ok') else 'BLOCK'}[/]",
+            f"[#738794]FUNNEL[/] {score}/4 {steps}",
+            f"[#738794]GATE[/] [#ef6b6b]{_markup(data.get('entry_gate_reason')) or 'all filters pass'}[/]",
+            f"[#738794]F&G[/] {self._fear_greed_line(data)}",
+        ]
+        reasons = list(data.get("macro_reasons") or [])
+        if reasons:
+            lines.append("[#738794]BLOCK[/] " + " · ".join(
+                _markup(reason) for reason in reasons[:2]))
+        safeguards = list(data.get("safeguard_reasons") or [])
+        if safeguards:
+            lines.append("[#738794]SAFE[/] " + " · ".join(
+                _markup(reason) for reason in safeguards[:2]))
+        invalidation = list(data.get("invalidation_reasons") or [])
+        if invalidation:
+            lines.append("[#738794]INVALID[/] " + " · ".join(
+                _markup(reason) for reason in invalidation[:2]))
+        self._query_text("gates", Text.from_markup("\n".join(lines)))
+
+    def _render_slots(self, data: dict[str, Any]) -> None:
+        tables = []
+        for widget_id in ("#slot-table", "#slot-table-compact",
+                          "#slot-table-detail"):
+            try:
+                tables.append(self.query_one(widget_id, DataTable))
+            except Exception:
+                continue
+        views = {table.id: _capture_table_view(table) for table in tables}
+        for table in tables:
+            table.clear()
+        price = float(data.get("price") or 0.0)
+        for slot in data.get("slots") or []:
+            occupied = bool(slot.get("occupied"))
+            long_slot = bool(slot.get("long"))
+            if occupied:
+                state = "OPEN"
+                strategy = _plain(slot.get("strategy"))
+                pnl = float(slot.get("pnl_pct") or 0.0)
+                r_mult = float(slot.get("r_mult") or 0.0)
+                pnl_text = f"{_pct(pnl)} {_money(slot.get('pnl_usd'), True)}"
+                if long_slot:
+                    pnl_text = f"{_pct(pnl)} {_money(slot.get('pnl_usd'), True)}"
+                r_text = f"{r_mult:+.2f}R" if not long_slot else "—"
+                entry = _money(slot.get("entry"))
+                sl = _money(slot.get("sl"))
+                tp1 = "HIT" if slot.get("tp1_hit") else _money(slot.get("tp1"))
+                tp2 = _money(slot.get("tp") if long_slot else slot.get("tp2"))
+                age = f"{float(slot.get('age_min') or 0):.0f}m"
+                be = "YES" if slot.get("be_active") else "no"
+            else:
+                state = "LIQUID"
+                strategy = "LONG" if long_slot else "—"
+                pnl_text = r_text = age = "—"
+                entry = sl = tp1 = tp2 = "—"
+                be = "—"
+            class_name = "LONG 1x" if long_slot else f"{slot.get('conviction', '')} {float(slot.get('max_lev') or 0):.0f}x"
+            stage = ("LONG" if long_slot else
+                     ("1x PROBE" if int(slot.get("stage") or 0) == 1 else "FULL" if occupied else "—"))
+            slots_values = {
+                "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
+                "CLASS": class_name, "STATE": state, "STRATEGY": strategy,
+                "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
+                "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
+                "TP2": tp2, "AGE": age, "STAGE": stage, "BE": be,
+                "T1": "YES" if slot.get("tp1_hit") else "no",
+            }
+            for table in tables:
+                slots_columns = (SLOT_COLUMNS if table.id == "slot-table"
+                                 else COMPACT_SLOT_COLUMNS)
+                table.add_row(*(_cell(slots_values[key], width, align)
+                                for key, width, align in slots_columns),
+                              key=str(int(slot.get("slot_no") or 0)))
+                try:
+                    row_key = table.last_row_key
+                    if occupied:
+                        state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
+                        table.update_cell(row_key, "STATE", Text(
+                            _cell(state, state_width, "center"), style="bold #e2b34b"))
+                        pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
+                        pnl_style = "#54d18c" if float(slot.get("pnl_pct") or 0.0) >= 0 else "#ef6b6b"
+                        table.update_cell(row_key, "PNL", Text(
+                            _cell(pnl_text, pnl_width, "right"), style=pnl_style))
+                except Exception:
+                    pass
+        for table in tables:
+            _restore_table_view(table, views.get(table.id))
+
+    def _render_book_depth(self, data: dict[str, Any]) -> None:
+        """Fill the right-side book ladder beside ledger and desk."""
+        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL")))
+        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC")))
+        self._query_text("book-depth", sol_text)
+        self._query_text("book-depth-btc", btc_text)
+
+    def _render_strategies(self, data: dict[str, Any]) -> None:
+        tables = []
+        for widget_id in ("#strategy-table", "#strategy-table-compact"):
+            try:
+                tables.append(self.query_one(widget_id, DataTable))
+            except Exception:
+                continue
+        views = {table.id: _capture_table_view(table) for table in tables}
+        strategies = list(data.get("strategies") or [])
+        sort_key = self.strategy_sort
+        if sort_key == "default":
+            strategies.sort(key=lambda row: (not bool(row.get("enabled")),
+                                             _plain(row.get("key"))))
+        else:
+            def sort_value(row: dict[str, Any]) -> tuple[Any, str]:
+                value: Any
+                if sort_key == "STATE":
+                    value = STRATEGY_STATE_ORDER.get(_strategy_state(row), 9)
+                elif sort_key == "PROX":
+                    prox = _proximity_value(row)
+                    value = (0, prox) if prox is not None else (1, 0.0)
+                elif sort_key == "WR":
+                    value = _number(row.get("win_rate"))
+                elif sort_key == "DD":
+                    value = _number(row.get("max_dd"))
+                elif sort_key == "FREQ":
+                    value = _number(row.get("annual_trades"), 0.0)
+                elif sort_key == "TF":
+                    value = (_timeframe_minutes(row.get("timeframe")),
+                             _plain(row.get("timeframe")))
+                elif sort_key == "R":
+                    value = (_number(row.get("tp1_r")),
+                             _number(row.get("tp2_r")))
+                elif sort_key == "WEIGHT":
+                    value = _number(row.get("weight"))
+                elif sort_key == "LIVE":
+                    value = _number(row.get("live_closed_trades"))
+                elif sort_key == "LIVE PNL":
+                    value = _number(row.get("live_realized_pnl"))
+                elif sort_key == "ON":
+                    value = not bool(row.get("enabled"))
+                elif sort_key == "TIER":
+                    value = _number(row.get("tier"), 99.0)
+                elif sort_key == "NAME":
+                    value = _plain(row.get("name")).casefold()
+                elif sort_key == "NOTE":
+                    value = _strategy_note(row).casefold()
+                elif sort_key == "KEY":
+                    value = _plain(row.get("key")).casefold()
+                else:
+                    value = _plain(row.get(sort_key.lower(), "")).casefold()
+                return (value, _plain(row.get("key")))
+            if sort_key in ("FREQ", "PROX"):
+                known = [row for row in strategies
+                         if (row.get("annual_trades") is not None
+                             if sort_key == "FREQ" else _proximity_value(row) is not None)]
+                unknown = [row for row in strategies
+                           if (row.get("annual_trades") is None
+                               if sort_key == "FREQ" else _proximity_value(row) is None)]
+                known.sort(key=sort_value, reverse=self.strategy_sort_reverse)
+                unknown.sort(key=lambda row: _plain(row.get("key")))
+                strategies = known + unknown
+            else:
+                strategies.sort(key=sort_value,
+                                reverse=self.strategy_sort_reverse)
+        ordered_keys = [_plain(row.get("key")) for row in strategies]
+        for table in tables:
+            existing = [str(getattr(key, "value", key)) for key in table.rows]
+            columns = (COMPACT_STRATEGY_COLUMNS
+                       if table.id == "strategy-table-compact" else STRATEGY_COLUMNS)
+            if existing != ordered_keys:
+                table.clear()
+                for row in strategies:
+                    values = _strategy_values(row)
+                    table.add_row(*(_cell(values[column], width, align)
+                                    for column, width, align in columns),
+                                  key=_plain(row.get("key")))
+            for row in strategies:
+                key = _plain(row.get("key"))
+                if key not in table.rows:
+                    continue
+                values = _strategy_values(row)
+                for column, width, align in columns:
+                    cell = _cell(values[column], width, align)
+                    try:
+                        if table.get_cell(key, column) == cell:
+                            continue
+                    except Exception:
+                        pass
+                    table.update_cell(key, column, cell)
+        for table in tables:
+            _restore_table_view(table, views.get(table.id))
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        """Click a Strategy Desk header to sort; click again to reverse."""
+        if event.data_table.id not in ("strategy-table", "strategy-table-compact"):
+            return
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
+        key = str(getattr(event.column_key, "value", ""))
+        if not key:
+            return
+        if key == self.strategy_sort:
+            self.strategy_sort_reverse = not self.strategy_sort_reverse
+        else:
+            self.strategy_sort = key
+            self.strategy_sort_reverse = key in STRATEGY_SORT_DESC_FIRST
+        if self.last_snapshot:
+            self._render_strategies(self.last_snapshot)
+        self.notify(f"Sort: {key} {'descending' if self.strategy_sort_reverse else 'ascending'}",
+                    severity="information")
+
+    def _strategy_row(self, key: str) -> dict[str, Any]:
+        for row in self.last_snapshot.get("strategies") or []:
+            if _plain(row.get("key")) == key:
+                return row
+        return {}
+
+    async def _toggle_strategy(self, key: str) -> None:
+        row = self._strategy_row(key)
+        if not row:
+            return
+        target = not bool(row.get("enabled"))
+        layout = self._resolved_layout()
+        table_specs = ([("#strategy-table", STRATEGY_COLUMNS)]
+                       if layout == "grid" else
+                       [("#strategy-table-compact", COMPACT_STRATEGY_COLUMNS)])
+        for widget_id, columns in table_specs:
+            try:
+                table = self.query_one(widget_id, DataTable)
+                on_width = dict((name, width) for name, width, _ in columns)["ON"]
+                table.update_cell(key, "ON", Text(
+                    _cell("...", on_width, "center"), style="bold #e2b34b"))
+            except Exception:
+                pass
+        response = await asyncio.to_thread(
+            request, "strategy_enable" if target else "strategy_disable",
+            sock_path=self.sock_path, strategy=key)
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") != "ok"
+                    else "information")
+        self.refresh_snapshot()
+
+    def _render_events(self, data: dict[str, Any]) -> None:
+        events = list(data.get("events") or [])
+        text = "\n".join(events[-80:]) if events else "no events yet"
+        self._query_text("events", Text.from_ansi(text))
+
+    def _render_compact_events(self, data: dict[str, Any]) -> None:
+        try:
+            status = self.query_one("#overview-status-text", Static)
+        except Exception:
+            return
+        fg = data.get("fear_greed") or {}
+        value = fg.get("value")
+        classification = str(fg.get("value_classification") or "unknown")
+        if value is None:
+            fg_text = f"F&G — {classification}"
+        else:
+            fg_text = f"F&G {int(value)} {classification}"
+        events = list(data.get("events") or [])
+        last_event = _plain(events[-1])[:30] if events else ""
+        subtitle = f"{fg_text}  |  {last_event}".strip(" |")[:60]
+        try:
+            status.border_subtitle = subtitle
+        except Exception:
+            pass
+
+    def _render_footer(self, data: dict[str, Any]) -> None:
+        stamp = datetime.fromtimestamp(float(data.get("timestamp") or 0), timezone.utc)
+        if self.compact:
+            self._query_text("footerbar", Text.from_markup(
+                f"[#738794]{stamp:%H:%M} UTC[/] [#54d18c]●[/] "
+                f"{_markup(data.get('engine_version'))} "
+                f"{'DRY' if data.get('dry_run') else 'LIVE'} "
+                f"[#738794]G grid  C cell  A ansi  L live  D dry  [/]"))
+            return
+        self._query_text("footerbar", Text.from_markup(
+            f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#54d18c]● live[/]  "
+            f"[bold]{_markup(data.get('engine_version'))}[/]  "
+            f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
+            "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  [/]"))
+
+    def action_refresh(self) -> None:
+        self.refresh_snapshot()
+
+    def action_toggle_strategy(self) -> None:
+        """Toggle the selected Strategy Desk row from the keyboard."""
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
+        table = self._active_strategy_table()
+        if table is None:
+            return
+        if table.row_count == 0:
+            return
+        coordinate = table.cursor_coordinate
+        try:
+            cell = table.coordinate_to_cell_key(coordinate)
+            key = str(getattr(cell.row_key, "value", ""))
+        except Exception:
+            return
+        if key:
+            self.run_worker(self._toggle_strategy(key), exclusive=True)
+
+    def action_run_mode(self) -> None:
+        if not self.last_snapshot:
+            self.notify("Engine snapshot unavailable; cannot switch mode",
+                        severity="warning")
+            return
+        current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
+        self.push_screen(ModeScreen(current), self._mode_selected)
+
+    def action_set_live(self) -> None:
+        self._open_mode("live")
+
+    def action_set_dry(self) -> None:
+        self._open_mode("dry")
+
+    def _open_mode(self, target: str) -> None:
+        if not self.last_snapshot:
+            self.notify("Engine snapshot unavailable; cannot switch mode",
+                        severity="warning")
+            return
+        if bool(self.last_snapshot.get("dry_run")) == (target == "dry"):
+            self.notify(f"Already in {'DRY RUN' if target == 'dry' else 'LIVE'} mode",
+                        severity="information")
+            return
+        current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
+        self.push_screen(ModeScreen(current, target), self._mode_selected)
+
+    def _mode_selected(self, result: dict[str, str] | None) -> None:
+        if result:
+            self.run_worker(self._apply_mode(result), exclusive=True)
+
+    async def _apply_mode(self, result: dict[str, str]) -> None:
+        target = result.get("mode", "dry")
+        response = await asyncio.to_thread(
+            mode_request, target, self.sock_path,
+            result.get("api_key", ""), result.get("api_secret", ""))
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") != "ok"
+                    else "information")
+        if response.get("status") == "needs_credentials":
+            current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
+            self.push_screen(ModeScreen(current, target), self._mode_selected)
+            return
+        self.refresh_snapshot()
+
+    def _send(self, action: str, **payload: Any) -> None:
+        response = request(action, sock_path=self.sock_path, **payload)
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") in
+                    ("error", "pending_confirmation") else "information")
+        self.refresh_snapshot()
+
+    def _close_slot_row(self, row_key: str) -> None:
+        try:
+            slot_no = int(row_key)
+        except (TypeError, ValueError):
+            return
+        slot = next((item for item in (self.last_snapshot.get("slots") or [])
+                     if int(item.get("slot_no") or 0) == slot_no), None)
+        if slot is None:
+            return
+        if not slot.get("occupied") and not slot.get("long"):
+            self.notify(f"Slot {slot_no} is already empty", severity="information")
+            return
+        if slot.get("long"):
+            if not self.last_snapshot.get("long_active"):
+                self.notify("Long slot is already empty", severity="information")
+                return
+        self.run_worker(self._close_action("close_slot", slot=slot_no),
+                        exclusive=True)
+
+    async def _close_action(self, action: str, **payload: Any) -> None:
+        response = await asyncio.to_thread(
+            request, action, sock_path=self.sock_path, **payload)
+        message = str(response.get("message", response.get("status", "")))
+        self.notify(message, severity="warning" if response.get("status") in
+                    ("error", "pending_confirmation") else "information")
+        self.refresh_snapshot()
+
+    def action_close_slot(self, slot: int) -> None:
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
+        self._send("close_slot", slot=slot)
+
+    def action_close_long(self) -> None:
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
+        self._send("close_long")
+
+    def action_close_broker(self) -> None:
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
+        self._send("close_broker")
+
+    def action_clear_stats(self) -> None:
+        """Ask the engine to reset cumulative stats after explicit confirmation."""
+        if self._resolved_layout() == "compact":
+            self._read_only_notice()
+            return
+        self.push_screen(ClearStatsScreen(), self._clear_stats_selected)
+
+    def _clear_stats_selected(self, confirmed: bool | None) -> None:
+        if confirmed:
+            self.run_worker(self._clear_stats(), exclusive=True)
+
+    async def _clear_stats(self) -> None:
+        response = await asyncio.to_thread(
+            request, "clear_stats", sock_path=self.sock_path, force=True)
+        status = response.get("status")
+        message = str(response.get("message", status or "clear stats"))
+        self.notify(message, severity="information" if status == "ok"
+                    else "warning")
+        if status == "ok" and self.last_snapshot:
+            # Show the reset immediately; the 1s snapshot refresh confirms it.
+            totals = dict(self.last_snapshot.get("totals") or {})
+            totals.update(realized=0.0, daily=0.0, closed_trades=0,
+                          win_trades=0)
+            self.last_snapshot["totals"] = totals
+            for row in self.last_snapshot.get("strategies") or []:
+                for key in ("live_closed_trades", "live_win_trades"):
+                    row[key] = 0
+                row["live_realized_pnl"] = 0.0
+            self._render(self.last_snapshot)
+        self.refresh_snapshot()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="V14 Textual trading board")
+    parser.add_argument("--socket", default=DEFAULT_SOCKET)
+    parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--layout", choices=("compact", "grid"), default="compact")
+    args = parser.parse_args(argv)
+    board = Board(sock_path=args.socket, interval=args.interval)
+    board.layout_mode = "grid" if args.layout == "grid" else "compact"
+    result = board.run()
+    return 42 if result == "ansi" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -392,8 +392,6 @@ def _sync_engine_state(engine, exchange) -> None:
         s.size * s.entry_price / engine.base_leverage
         for s in engine.slots.values() if s.occupied
     )
-    if getattr(engine, "long_bull_active", False):
-        used_margin += engine.long_bull_size * engine.long_bull_entry / engine.base_leverage
     engine.free_margin = max(0.0, engine.account_equity - used_margin)
 
 
@@ -1107,6 +1105,536 @@ async def replay(args) -> dict:
     return summary
 
 
+def _build_tf_frames(df: pd.DataFrame) -> dict:
+    """Build completed-candle 5m..1d frames once, then slice per bar."""
+    from sim.gold_features import completed_buckets
+    frames = {}
+    ts = df["timestamp"].to_numpy(np.int64)
+    o = df["open"].to_numpy(float)
+    h = df["high"].to_numpy(float)
+    l = df["low"].to_numpy(float)
+    c = df["close"].to_numpy(float)
+    v = df["volume"].to_numpy(float)
+    step = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+    for tf, secs in step.items():
+        bucket = ts // secs
+        starts = np.searchsorted(bucket, np.unique(bucket), side="left")
+        ends = np.r_[starts[1:], len(ts)]
+        rows = []
+        for a, b in zip(starts, ends):
+            rows.append((int(ts[a]), o[a], h[a:b].max(), l[a:b].min(),
+                         c[b - 1], v[a:b].sum()))
+        frame = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low",
+                                            "close", "volume"])
+        frames[tf] = frame
+    return frames
+
+
+def _precompute_sr(frames: dict, closes: np.ndarray, ts: np.ndarray,
+                   lo: int = 0, hi: int | None = None) -> dict:
+    """Vectorised S/R ladder for every bar, cached per completed TF candle.
+
+    ``build_sr_map`` rescans the pivot window in Python on every call, which
+    costs minutes over a one-year replay. Pivots are found with rolling
+    max/min (same rule as ``beta.sr_levels._pivots``), then each candle's
+    ladder is resolved once and reused for every 1m bar inside that candle.
+    """
+    lookback = int(os.getenv("SR_PIVOT_LOOKBACK", "3"))
+    window = int(os.getenv("SR_WINDOW", "180"))
+    max_levels = int(os.getenv("SR_MAX_LEVELS", "3"))
+    merge_pct = float(os.getenv("SR_MERGE_PCT", "0.0015"))
+    band = float(os.getenv("SR_TAG_BAND_PCT", "0.0035"))
+    out: dict[str, dict] = {}
+    total = len(ts)
+    lo = max(0, int(lo))
+    hi = total - 1 if hi is None else min(int(hi), total - 1)
+    span = range(lo, hi + 1)
+
+    def _ladder(idx: int, highs, lows, is_piv_h, is_piv_l, price: float):
+        lo = max(0, idx + 1 - window)
+        h = highs[lo:idx + 1]
+        l = lows[lo:idx + 1]
+        piv_h = np.r_[h[is_piv_h[lo:idx + 1]], h.max()][::-1]
+        piv_l = np.r_[l[is_piv_l[lo:idx + 1]], l.min()][::-1]
+        resist: list[float] = []
+        for v in piv_h:
+            if v <= price:
+                continue
+            if any(abs(v - q) <= merge_pct * price for q in resist):
+                continue
+            resist.append(float(v))
+        support: list[float] = []
+        for v in piv_l:
+            if v >= price:
+                continue
+            if any(abs(v - q) <= merge_pct * price for q in support):
+                continue
+            support.append(float(v))
+        resist.sort()
+        support.sort(reverse=True)
+        resist = resist[:max_levels]
+        support = support[:max_levels]
+        best_label, best_dist = "", band
+        for prefix, ladder in (("R", resist), ("S", support)):
+            for rank, level in enumerate(ladder, 1):
+                dist = abs(price - level) / max(price, 1e-9)
+                allowed = band * (1.0 + 0.5 * (rank - 1))
+                if dist <= allowed and dist <= best_dist:
+                    best_label, best_dist = f"{prefix}{rank}", dist
+        return best_label, tuple(resist), tuple(support)
+
+    for tf, frame in frames.items():
+        highs = frame["high"].to_numpy(float)
+        lows = frame["low"].to_numpy(float)
+        stamps = frame["timestamp"].to_numpy(np.int64)
+        n = len(highs)
+        if n < 2 * lookback + 2:
+            out[tf] = {"label": [""] * len(ts), "resist": [()] * len(ts),
+                       "support": [()] * len(ts)}
+            continue
+        k = 2 * lookback + 1
+        roll_h = pd.Series(highs).rolling(k, center=True).max().to_numpy(float)
+        roll_l = pd.Series(lows).rolling(k, center=True).min().to_numpy(float)
+        is_piv_h = np.zeros(n, dtype=bool)
+        is_piv_l = np.zeros(n, dtype=bool)
+        is_piv_h[lookback:n - lookback] = (
+            highs[lookback:n - lookback] >= roll_h[lookback:n - lookback] - 1e-9)
+        is_piv_l[lookback:n - lookback] = (
+            lows[lookback:n - lookback] <= roll_l[lookback:n - lookback] + 1e-9)
+
+        end_of = np.searchsorted(stamps, ts[lo:hi + 1], side="right") - 1
+        # Full-length output so callers can index by the global bar number;
+        # only the replayed range is actually resolved.
+        labels: list[str] = [""] * total
+        res_lists: list[tuple] = [()] * total
+        sup_lists: list[tuple] = [()] * total
+        candle_cache: dict[int, tuple] = {}
+        for j, idx in enumerate(end_of):
+            idx = int(idx)
+            if idx < 0:
+                continue
+            hit = candle_cache.get(idx)
+            if hit is None:
+                hit = _ladder(idx, highs, lows, is_piv_h, is_piv_l,
+                              float(closes[lo + j]))
+                candle_cache[idx] = hit
+            label, resist, support = hit
+            gi = lo + j
+            labels[gi] = label
+            res_lists[gi] = resist
+            sup_lists[gi] = support
+        out[tf] = {"label": labels, "resist": res_lists, "support": sup_lists}
+    return out
+
+_SR_TF = {
+    "SR_FADE_1H": "1h", "SR_BOUNCE_LONG_1H": "1h", "SR_SWING_4H": "4h",
+    "SR_LEVEL_1D": "1d", "SR_REJECT_15M": "15m", "SR_BREAK_5M": "5m",
+}
+
+
+def _sr_side_level(key: str, sr_pre: dict, i: int) -> tuple[str, str]:
+    """Resolve the S/R trade side + level for bar ``i`` from the precompute.
+
+    Long setups are defence/bounce at support (or a break above resistance);
+    short setups are rejection/break at resistance. The label comes from the
+    timeframe ladder so the Governor sees the same cell live and in replay.
+    """
+    tf = _SR_TF.get(key, "1h")
+    table = sr_pre.get(tf) or {}
+    labels = table.get("label") or []
+    res = table.get("resist") or []
+    sup = table.get("support") or []
+    if not labels or i >= len(labels):
+        return "short", ""
+    label = str(labels[i] or "")
+    resist = list(res[i]) if i < len(res) else []
+    support = list(sup[i]) if i < len(sup) else []
+    return ("long" if label.startswith("S") else "short"), label
+
+
+def _slice_frames(frames: dict, upto_ts: int, cache: dict | None = None) -> dict:
+    """Return each TF frame truncated to candles completed at ``upto_ts``.
+
+    ``frame.iloc[:end]`` copies the cumulative frame, which is O(n^2) if called
+    on every 1m bar. Frames only grow when a candle completes, so slices are
+    memoised per ``(tf, end)`` and reused within a candle.
+    """
+    out = {}
+    for tf, frame in frames.items():
+        end = int(np.searchsorted(frame["timestamp"].to_numpy(np.int64),
+                                  upto_ts, side="right"))
+        if end <= 0:
+            out[tf] = None
+            continue
+        if cache is not None:
+            key = (tf, end)
+            hit = cache.get(key)
+            if hit is None:
+                hit = frame.iloc[:end]
+                cache[key] = hit
+            out[tf] = hit
+        else:
+            out[tf] = frame.iloc[:end]
+    return out
+
+
+async def replay_governor(args) -> dict:
+    """Replay the v14.10 beta Governor engine with the CSV in place of the feed.
+
+    Both books are recorded on every run:
+      * live   -- the Governor/filters/gates/votes decide, physical slots fill
+      * shadow -- rule-free, up to 50 concurrent, raw strategy evidence
+
+    The engine is *not* subclassed here: ``beta/slot_engine.py`` already owns
+    the shared hedge book, the Governor gate, spread/TP-room checks and the
+    shadow book. We only replace the market feed (``evaluate_and_route_signals``)
+    with a replay dispatcher that calls the same entry/exit methods.
+    """
+    csv_path = (ROOT / args.csv).resolve() if not Path(args.csv).is_absolute() else Path(args.csv)
+    strategy_dir = (ROOT / args.strategy_dir).resolve() if not Path(args.strategy_dir).is_absolute() else Path(args.strategy_dir)
+    cache_path = (ROOT / args.cache).resolve() if not Path(args.cache).is_absolute() else Path(args.cache)
+    df = load_csv(csv_path)
+    start = max(80, int(args.start_index))
+    stop = len(df) - 1 if args.end_index is None else min(int(args.end_index), len(df) - 1)
+    if args.max_bars:
+        stop = min(stop, start + int(args.max_bars) - 1)
+    if stop <= start:
+        raise SystemExit("replay range is empty; check --start-index/--end-index/--max-bars")
+
+    for directory in (OUT_DIR, LOG_DIR, STATE_DIR):
+        directory.mkdir(parents=True, exist_ok=True)
+    run_id = args.run_id or f"gov_{int(time.time())}"
+    stats_file = STATE_DIR / f"offline_stats_{run_id}.json"
+    events_file = OUT_DIR / f"offline_events_{run_id}.jsonl"
+    summary_file = OUT_DIR / f"offline_summary_{run_id}.json"
+    for path in (stats_file, events_file):
+        if path.exists():
+            path.unlink()
+
+    cache = ensure_cache(csv_path, cache_path, args.build_cache, df)
+    market = SynchronizedMarket(df)
+    clock = ReplayClock(float(market.ts[start]), speed=args.speed)
+
+    os.environ["STATS_FILE"] = str(stats_file)
+    os.environ["LOG_DIR"] = str(LOG_DIR)
+    os.environ["DRY_RUN"] = "false"
+    os.environ.setdefault("SLOT_LAYOUT", "conviction")
+    os.environ.setdefault("SHADOW_BOOK_ENABLED", "true")
+    # A one-year replay would otherwise write one telemetry sample per open
+    # trade every 30s of replay time (hundreds of MB). Keep the entry/close
+    # snapshots the learning loop needs and suppress the per-bar trace unless
+    # the caller explicitly asked for it.
+    os.environ.setdefault("TELEMETRY_SAMPLE_SECS", "86400")
+    # Rebuilding the Governor from a growing multi-year CSV mid-replay is
+    # O(rows^2) and stalls a one-year pass. The learn_loop rebuilds the state
+    # between cycles, so keep the in-run cleaner out of the hot path.
+    os.environ.setdefault("LEARNING_CLEAN_INTERVAL_SECS", "999999999")
+    spec = importlib.util.spec_from_file_location(
+        "v14_gov_engine", ROOT / "beta" / "slot_engine.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load beta/slot_engine.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    patch_module_clock(module, clock)
+    # The base engine module (for_improvement/slot_engine.py) stamps
+    # ``last_exit_time`` with real ``time.time()``. Patch it too so the
+    # same-strategy re-entry cooldown compares against replay time, not
+    # wall-clock (otherwise every strategy stays "on cooldown" for a year).
+    base_mod = sys.modules.get("v14_slot_engine_base")
+    if base_mod is not None:
+        patch_module_clock(base_mod, clock)
+    module.ENGINE.dash_logger.setLevel(__import__("logging").CRITICAL)
+
+    exchange = SimulatedExchange(df, clock, fee=args.fee, start_equity=args.equity,
+                                 event_log=events_file, market=market,
+                                 slippage_bps=args.slippage_bps,
+                                 maker_fee=args.maker_fee)
+    exchange.auto_trigger_fills = False
+
+    engine = module.PluginSlotEngine(str(strategy_dir))
+    engine.exchange = exchange
+    engine.stats_file = str(stats_file)
+    engine.dry_run = False
+    engine.account_equity = float(args.equity)
+    engine.free_margin = float(args.equity)
+    engine.start_equity = float(args.equity)
+    engine.start_equity_set = True
+    engine.sock_path = str(STATE_DIR / f"{run_id}.sock")
+    engine.cmd_server = None
+    engine.save_statistics = lambda: None
+    engine.render_terminal_dashboard = lambda: None
+    engine.reconcile_active_order_status = lambda: asyncio.sleep(0)
+    engine.cached_df_1d = None
+    engine.cached_df_4h = None
+    engine.cached_df_1h = None
+    engine.cached_df_5m_24h = None
+    engine.last_htf_update_time = float("inf")
+    engine.sl_atr_source = os.getenv("SL_ATR_SOURCE", "1h")
+    if os.getenv("SL_ATR_MULT_OVERRIDE"):
+        engine.sl_atr_mult_override = _env_float("SL_ATR_MULT_OVERRIDE", 0.0)
+        engine.sl_atr_exact = True
+
+    original_close_slot = engine.close_slot
+
+    async def close_slot_logged(slot, reason="MANUAL"):
+        old = (exchange.pending_exit_reason, exchange.pending_exit_strategy,
+               exchange.pending_exit_entry_time)
+        exchange.pending_exit_reason = reason
+        exchange.pending_exit_strategy = slot.active_strat_key
+        exchange.pending_exit_entry_time = slot.entry_time if slot.occupied else None
+        try:
+            return await original_close_slot(slot, reason=reason)
+        finally:
+            (exchange.pending_exit_reason, exchange.pending_exit_strategy,
+             exchange.pending_exit_entry_time) = old
+
+    engine.close_slot = close_slot_logged
+
+    # ``vector_cache`` skips keys already present in the shared cache, so read
+    # the precomputed vectors straight from the cache instead.
+    cached_trig = cache.get("triggers") or {}
+    cached_prox = cache.get("prox") or {}
+    trig = {k: np.asarray(v, dtype=bool) for k, v in cached_trig.items()}
+    prox = {k: np.asarray(v, dtype=float) for k, v in cached_prox.items()}
+    cache_close = cache["close"]
+    cache_vwap = cache["vwap24"]
+    cache_atr = cache["atr"]
+    cache_macro = cache["macro_pass"]
+    cache_bull = cache.get("bull_regime")
+    cache_state = cache.get("market_state_code")
+    lookback = cache["lookback_high"]
+    funnel_strict = cache["funnel_strict"]
+    funnel_relaxed = cache["funnel_relaxed"]
+    cache_ts = cache["ts"]
+    fng_map = load_fear_greed_map(getattr(args, "fng_csv", "sim/fear_greed_history.csv"))
+    liq_enabled = bool(getattr(args, "liq_enabled", False))
+    liq_map = (load_liquidation_map(getattr(args, "liq_csv", "sim/liquidation_history.csv"))
+               if liq_enabled else {})
+    if liq_enabled and not liq_map:
+        raise SystemExit("liquidation guard enabled but no hourly data loaded")
+
+    frames = _build_tf_frames(df)
+    sr_pre = _precompute_sr(frames, cache_close, cache_ts, lo=start, hi=stop)
+    curve = []
+    slice_cache: dict = {}
+    peak_equity = float(args.equity)
+    max_dd = 0.0
+    dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
+    blocked_counts = {"macro": 0, "governor": 0, "spread": 0, "tp_room": 0,
+                      "cooldown": 0, "no_slot": 0, "vwap": 0, "prox": 0}
+    entries_seen = 0
+    t0 = time.time()
+
+    short_keys = [k for k, p in engine.strategy_pool.items() if p.enabled]
+    shadow_keys = list(short_keys)
+
+    for i in range(start, stop + 1):
+        engine._replay_bar_index = i
+        exchange.set_bar(i, phase="open")
+        bar = df.iloc[i]
+        for px in (bar["open"], bar["high"], bar["low"]):
+            engine.current_price = float(px)
+            exchange.set_tick(float(px))
+            await engine.manage_slot_exits(float(px))
+
+        exchange.set_bar(i, phase="close")
+        close_px = float(cache_close[i])
+        engine.current_price = close_px
+        exchange.set_tick(close_px)
+        _sync_engine_state(engine, exchange)
+        if cache_bull is not None:
+            engine.bull_regime = bool(cache_bull[i])
+        if cache_state is not None:
+            engine.market_state = int(cache_state[i])
+        engine.macro_atr_1h = float(cache_atr[i])
+        engine.rolling_vwap_24h = float(cache_vwap[i])
+        if "rsi" in cache:
+            engine.rsi_1h = float(cache["rsi"][i])
+        if liq_map:
+            totals = rolling_liquidation_totals(float(cache_ts[i]), liq_map)
+            if totals is not None:
+                engine.update_liquidation_flow(totals[0], totals[1],
+                                               ts=float(cache_ts[i]), source="xoomar")
+        fng_value, fng_cls = fng_for_ts(float(cache_ts[i]), fng_map)
+        engine.update_fng(fng_value, fng_cls, float(cache_ts[i]))
+        engine.macro_pass = bool(cache_macro[i])
+
+        sliced = _slice_frames(frames, int(cache_ts[i]), slice_cache)
+        engine.cached_df_5m_24h = sliced["5m"]
+        engine._live_df_15m = sliced["15m"]
+        engine.cached_df_1h = sliced["1h"]
+        engine.cached_df_4h = sliced["4h"]
+        engine.cached_df_1d = sliced["1d"]
+        # S/R ladders come from the vectorised precompute; rebuilding them
+        # per bar with ``build_sr_map`` costs minutes over a one-year replay.
+        slot_sr = {}
+        for tf in ("5m", "15m", "1h", "4h", "1d"):
+            tbl = sr_pre.get(tf) or {}
+            labels = tbl.get("label")
+            resists = tbl.get("resist")
+            supports = tbl.get("support")
+            slot_sr[tf] = {
+                "sr_level": labels[i] if labels else "",
+                "sr_resistances": resists[i] if resists else (),
+                "sr_supports": supports[i] if supports else (),
+            }
+        engine._slot_sr = slot_sr
+        engine._live_df_15m = sliced["15m"]
+
+        now = clock.time()
+        strict = bool(funnel_strict[i])
+        relaxed = bool(funnel_relaxed[i])
+        prox_now = {k: float(a[i]) for k, a in prox.items()}
+
+        # SHADOW: rule-free book opens from every raw signal. Side/level come
+        # from the strategy's own S/R evaluation, but the trigger/proximity are
+        # the precomputed vectors so a 1-year replay stays fast.
+        if os.getenv("SHADOW_BOOK_ENABLED", "true").lower() in ("1", "true", "yes", "on"):
+            for key in shadow_keys:
+                arr = trig.get(key)
+                if arr is None or not bool(arr[i]):
+                    continue
+                pval = prox_now.get(key, -100.0)
+                if not np.isfinite(pval) or pval <= 0.0:
+                    continue
+                side, level = _sr_side_level(key, sr_pre, i)
+                profile = engine.strategy_pool[key]
+                try:
+                    engine._try_open_shadow(key, side, level,
+                                            float(profile.tp1_r),
+                                            float(profile.tp2_r), close_px)
+                except Exception:
+                    pass
+
+        start_fills = len(exchange.fills)
+        for key in short_keys:
+            arr = trig.get(key)
+            if arr is None or not bool(arr[i]):
+                continue
+            profile = engine.strategy_pool[key]
+            if profile.in_position:
+                continue
+            p = prox_now.get(key, -100.0)
+            if not np.isfinite(p):
+                blocked_counts["prox"] += 1
+                continue
+            if now - profile.last_exit_time < 900.0:
+                blocked_counts["cooldown"] += 1
+                continue
+            # Side + S/R cell come from the live S/R ladder for this bar, the
+            # same resolution the shadow book uses, so a bull setup is never
+            # dispatched as a short.
+            side, sr = _sr_side_level(key, sr_pre, i)
+            profile.proximity_pct = p
+            engine._strat_entry_meta[key] = {
+                "tf": engine._strategy_timeframe(key),
+                "sr": sr or "", "side": side}
+            target = engine.select_conviction_slot(key, close_px, strict, relaxed)
+            if target is None:
+                blocked_counts["no_slot"] += 1
+                continue
+            exchange.pending_entry_strategy = key
+            exchange.pending_entry_time = now
+            try:
+                await engine.allocate_and_enter(
+                    target.slot_no, key, close_px, float(lookback[i]),
+                    is_strict=strict)
+            finally:
+                exchange.pending_entry_strategy = None
+                exchange.pending_entry_time = None
+            if len(exchange.fills) > start_fills:
+                dispatch_counts[key] = dispatch_counts.get(key, 0) + 1
+                entries_seen += 1
+
+        engine.current_price = close_px
+        exchange.set_tick(close_px)
+        await engine.manage_slot_exits(close_px)
+
+        equity_now = exchange.equity()
+        peak_equity = max(peak_equity, equity_now)
+        if peak_equity > 0:
+            max_dd = max(max_dd, (peak_equity - equity_now) / peak_equity * 100.0)
+        if i % 1440 == 0:
+            curve.append([str(df["datetime"].iloc[i]), round(equity_now, 2)])
+        if not args.quiet and (i - start) % 20000 == 0 and i > start:
+            rate = (i - start + 1) / max(time.time() - t0, 1e-9)
+            print(f"  gov replay {i}/{stop}  eq=${equity_now:,.2f}  "
+                  f"open={len(exchange.positions)}  {rate:,.0f} bars/s", flush=True)
+
+    final_px = float(df["close"].iloc[stop])
+    engine.current_price = final_px
+    exchange.set_tick(final_px)
+    for slot in list(engine.slots.values()):
+        if slot.occupied:
+            await engine.close_slot(slot, reason="REPLAY_END")
+    for pos in list(engine._shadow_positions.values()):
+        engine._close_shadow(pos, final_px, "REPLAY_END")
+    engine._shadow_positions.clear()
+    exchange.close_all_positions(final_px, reason="REPLAY_END")
+
+    fills = pd.DataFrame(exchange.fills)
+    exits = fills[fills["kind"] == "exit"].copy() if not fills.empty else pd.DataFrame()
+    closed = int(len(exits)) if not exits.empty else int(engine.total_closed_trades)
+    wins = int((exits["pnl"] > 0).sum()) if not exits.empty else int(engine.total_win_trades)
+    gross = float(exits["pnl"].sum()) if not exits.empty else 0.0
+    losses = abs(float(exits[exits["pnl"] <= 0]["pnl"].sum())) if not exits.empty else 0.0
+
+    root_csv = Path(module.__file__).resolve().parent / "trade_data.csv"
+    shadow_rows = live_rows = 0
+    if root_csv.exists():
+        import csv as _csv
+        with root_csv.open(encoding="utf-8") as fh:
+            for row in _csv.DictReader(fh):
+                if str(row.get("exit_ts") or "").strip() == "":
+                    continue
+                if str(row.get("mode")) == "shadow":
+                    shadow_rows += 1
+                else:
+                    live_rows += 1
+
+    summary = {
+        "runner": "slot_engine_offline_testing.py",
+        "engine": str(ROOT / "beta" / "slot_engine.py"),
+        "mode": "governor",
+        "strategy_dir": str(strategy_dir),
+        "strategies": sorted(engine.plugin_strategies),
+        "enabled_strategies": sorted(
+            key for key, profile in engine.strategy_pool.items() if profile.enabled),
+        "csv": str(csv_path),
+        "run_id": run_id,
+        "bars_replayed": int(stop - start + 1),
+        "start": str(df["datetime"].iloc[start]),
+        "end": str(df["datetime"].iloc[stop]),
+        "start_equity": args.equity,
+        "end_equity": round(exchange.equity(), 2),
+        "return_pct": round((exchange.equity() / args.equity - 1.0) * 100.0, 2),
+        "closed_trades": closed,
+        "annual_trade_freq": round(
+            closed * (525600.0 / max(int(stop - start + 1), 1)), 2),
+        "wins": wins,
+        "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 2),
+        "gross_pnl": round(gross, 4),
+        "profit_factor": round(float(exits[exits["pnl"] > 0]["pnl"].sum() / losses), 3)
+        if losses else None,
+        "max_drawdown_pct": round(max_dd, 2),
+        "entry_fills": entries_seen,
+        "entries_by_strategy": dispatch_counts,
+        "blocked_checks": blocked_counts,
+        "shadow_book": {"closed": int(engine._shadow_closed),
+                        "wins": int(engine._shadow_wins)},
+        "trade_data_csv": str(root_csv),
+        "recorded": {"live_rows": live_rows, "shadow_rows": shadow_rows},
+        "fees_paid": round(float(exchange.fees_paid), 2),
+        "event_log": str(events_file),
+        "portfolio_curve": curve,
+        "elapsed_secs": round(time.time() - t0, 2),
+    }
+    summary_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    summary["summary_file"] = str(summary_file)
+    return summary
+
+
 def _conviction_stats(log) -> dict:
     if not log:
         return {"n": 0}
@@ -1242,6 +1770,8 @@ def main() -> None:
     ap.add_argument("--long-time-stop-min", type=float, default=720.0)
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--engine", choices=("base", "governor"), default="governor",
+                    help="governor = v14.10 beta engine (live + shadow recording)")
     args = ap.parse_args()
     if args.strategy_timeframe:
         os.environ["STRATEGY_TIMEFRAME_OVERRIDE"] = args.strategy_timeframe
@@ -1281,7 +1811,8 @@ def main() -> None:
     args.long_session_start = int(args.long_session_start)
     args.long_session_end = int(args.long_session_end)
     args.long_min_adx = float(args.long_min_adx)
-    summary = asyncio.run(replay(args))
+    runner = replay_governor if args.engine == "governor" else replay
+    summary = asyncio.run(runner(args))
     if not args.quiet:
         print(json.dumps({k: v for k, v in summary.items() if k != "portfolio_curve"}, indent=2))
     print(format_report(summary), flush=True)

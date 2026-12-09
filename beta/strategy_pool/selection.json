@@ -3,6 +3,9 @@
   "enabled": [
     "SR_FADE_1H",
     "SR_SWING_4H",
-    "SR_BOUNCE_LONG_1H"
+    "SR_BOUNCE_LONG_1H",
+    "SR_BREAK_5M",
+    "SR_LEVEL_1D",
+    "SR_REJECT_15M"
   ]
 }
