@@ -359,17 +359,21 @@ def validate_cache(cache: Mapping, df: pd.DataFrame, csv_path: Path) -> None:
     if missing:
         raise SystemExit(
             f"feature cache is missing {', '.join(missing)}; rebuild with --build-cache")
-    malformed = []
-    for name, value in cache.items():
+    def _scan(name: str, value) -> None:
+        # Nested tables (e.g. ``sr`` -> {'5m': {'label': [...], 'r1': [...]}})
+        # recurse until we reach arrays; a dict's own length is the number of
+        # fields, not bars, so it must never be compared against ``expected``.
         if isinstance(value, dict):
-            malformed.extend(
-                f"{name}.{key} ({len(array)} bars)"
-                for key, array in value.items() if len(array) != expected
-            )
-        else:
-            arr = np.asarray(value)
-            if arr.ndim > 0 and len(arr) != expected:
-                malformed.append(f"{name} ({len(arr)} bars)")
+            for key, sub in value.items():
+                _scan(f"{name}.{key}", sub)
+            return
+        arr = np.asarray(value)
+        if arr.ndim > 0 and arr.shape[0] != expected:
+            malformed.append(f"{name} ({arr.shape[0]} bars)")
+
+    malformed: list[str] = []
+    for name, value in cache.items():
+        _scan(name, value)
     if malformed:
         raise SystemExit(
             f"feature cache does not match {csv_path.name} ({expected:,} bars): "
