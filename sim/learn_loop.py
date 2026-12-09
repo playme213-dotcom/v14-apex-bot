@@ -295,7 +295,22 @@ def main() -> None:
                 dropped[why] += 1
             else:
                 kept.append(r)
-        rows.extend(kept)
+        # A full-window replay is deterministic: the same candle re-emits the
+        # same trade. Fold duplicates by their natural signature so the journal
+        # stays bounded across 30 cycles instead of growing by ~66k rows a
+        # cycle. The newest cycle's row wins (its governor state is the most
+        # informed), which is what we want for cumulative learning.
+        merged: dict[tuple, dict] = {
+            (r["mode"], r["strategy"], r["side"], r["tf"],
+             r["sr_level"], int(_f(r["entry_ts"], 0.0)),
+             str(r["trade_id"]).split("-")[-1]): r
+            for r in rows
+        }
+        for r in kept:
+            merged[(r["mode"], r["strategy"], r["side"], r["tf"],
+                    r["sr_level"], int(_f(r["entry_ts"], 0.0)),
+                    str(r["trade_id"]).split("-")[-1])] = r
+        rows = list(merged.values())
         save(rows)
         gov = rebuild_governor(rows)
         agg = aggregate(rows)
