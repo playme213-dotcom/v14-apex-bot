@@ -230,6 +230,29 @@ def run_once(index: int, bars: int, start: int) -> dict:
             "secs": round(time.time() - started, 1), "summary": summary}
 
 
+def purge_replay_rows() -> None:
+    """Drop earlier loop replay rows from the root CSV before a new cycle.
+
+    A deterministic replay re-emits tens of thousands of shadow rows every
+    cycle; keeping them all would bloat the file to hundreds of MB. The
+    journal already retains the cleaned rows, so the CSV only needs to hold
+    the current cycle's output.
+    """
+    if not TRADE_CSV.exists():
+        return
+    import csv as _csv
+    with TRADE_CSV.open(newline="", encoding="utf-8") as fh:
+        reader = _csv.DictReader(fh)
+        fields = list(reader.fieldnames or [])
+        kept = [r for r in reader
+                if not str(r.get("run_id") or "").startswith("loop")]
+    with TRADE_CSV.open("w", newline="", encoding="utf-8") as fh:
+        w = _csv.DictWriter(fh, fieldnames=fields)
+        w.writeheader()
+        for r in kept:
+            w.writerow({k: r.get(k, "") for k in fields})
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cycles", type=int, default=30)
@@ -242,25 +265,8 @@ def main() -> None:
     args = ap.parse_args()
 
     STATE.mkdir(parents=True, exist_ok=True)
-    # A robust replay re-emits the same trades every cycle. Scope is keyed on
-    # the replay's own run_id, so drop rows from earlier loop runs from the
-    # root CSV (the journal already keeps them) to stop the file ballooning
-    # while leaving hand-recorded rows untouched.
-    if TRADE_CSV.exists():
-        import csv as _csv
-        with TRADE_CSV.open(newline="", encoding="utf-8") as fh:
-            reader = _csv.DictReader(fh)
-            fields = list(reader.fieldnames or [])
-            kept = [r for r in reader
-                    if not str(r.get("run_id") or "").startswith("loop")]
-        if kept and fields:
-            with TRADE_CSV.open("w", newline="", encoding="utf-8") as fh:
-                w = _csv.DictWriter(fh, fieldnames=fields)
-                w.writeheader()
-                for r in kept:
-                    w.writerow({k: r.get(k, "") for k in fields})
     rows = load_existing()
-    seen = {(r["run_id"], r["trade_id"]) for r in rows}
+    seen = {(str(r.get("run_id") or ""), r["trade_id"]) for r in rows}
     print(f"existing journal rows={len(rows)}")
 
     total_bars = 524081
@@ -270,25 +276,16 @@ def main() -> None:
         else:
             bars = args.bars
             start = args.start + ((i - 1) * args.stride) % max(total_bars - bars, 1)
-        cyc_start_ts = 0.0
-        if TRADE_CSV.exists() and len(rows):
-            cyc_start_ts = max(_f(r.get("exit_ts"), 0.0) for r in rows)
+        purge_replay_rows()
         result = run_once(i, bars, start)
         summary = result["summary"] or {}
-        # Ingest everything new the engine appended (both live and shadow).
-        have = {(x["trade_id"], x["mode"]) for x in rows}
-        # Replays re-emit the same closed trades (same bar -> same signature).
-        # Only ingest rows whose exit timestamp falls inside this run's candle
-        # window; otherwise a full-window cycle contributes nothing new.
-        run_start = 0.0
-        run_end = 9e18
-        if summary.get("start"):
-            run_start = _ts(summary["start"])
-        if summary.get("end"):
-            run_end = _ts(summary["end"])
+        # Ingest exactly the rows this cycle recorded. Deterministic replays
+        # re-emit the same trade_ids every cycle, so a global trade_id dedup
+        # would swallow cycle 2+ and the Governor would never accumulate
+        # evidence. Scope strictly to this run's run_id instead.
+        cycle_run = result["run_id"]
         new = [r for r in read_root_csv()
-               if (r["trade_id"], r["mode"]) not in have
-               and run_start <= _f(r.get("exit_ts"), 0.0) <= run_end]
+               if str(r.get("run_id") or "") == cycle_run]
         for r in new:
             r["run_id"] = result["run_id"]
         kept, dropped = [], defaultdict(int)
