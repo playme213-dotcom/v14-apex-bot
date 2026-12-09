@@ -1301,15 +1301,34 @@ class Board(App):
                 " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
                          for label, key in (("C", "candle"), ("S", "sweep"),
                                             ("V", "volume"), ("15m", "m15"))),
+                (lambda sh: f"[#738794]SHADOW[/] L={int(sh.get('long') or 0)} "
+                 f"S={int(sh.get('short') or 0)} Total={int(sh.get('active') or 0)}"
+                 f"/{int(sh.get('max') or 0)}")(data.get("shadow") or {}),
             ]
             text = Text.from_markup("\n".join(lines))
             self._query_text("status", text)
             self._query_text("status-compact", text)
             return
+        shadow = data.get("shadow") or {}
+        sh_active = int(shadow.get("active") or 0)
+        sh_long = int(shadow.get("long") or 0)
+        sh_short = int(shadow.get("short") or 0)
+        sh_max = int(shadow.get("max") or 0)
+        shadow_line = (f"👻 [#738794]SHADOW[/] L={sh_long} S={sh_short} "
+                       f"Total={sh_active}/{sh_max}")
+        dm = data.get("data") or {}
+        data_line = (
+            f"🗄️ [#738794]DATA[/] saved={int(dm.get('saved') or 0)} "
+            f"kept={int(dm.get('clean_kept') or 0)} "
+            f"clean={int(dm.get('clean_dropped') or 0)} "
+            f"rows={int(dm.get('rows') or 0)} "
+            f"(L{int(dm.get('live') or 0)}/S{int(dm.get('shadow') or 0)})")
         lines = [
             _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +
             _kv("ENTRY", f"[{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]"),
             _kv("FUNNEL", f"🧭 {score}/4 {steps}"),
+            shadow_line,
+            data_line,
             _kv("GATE", f"[#ef6b6b]{'🚧 ' + _markup(data.get('entry_gate_reason')) if data.get('entry_gate_reason') else '✅ all filters pass'}[/]"),
             _kv("LONG", "🟢 ACTIVE" if data.get('long_active') else "⚪ STANDBY") + "  " +
             _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
@@ -1937,10 +1956,15 @@ class Board(App):
     def _render_footer(self, data: dict[str, Any]) -> None:
         stamp = datetime.fromtimestamp(float(data.get("timestamp") or 0), timezone.utc)
         if self.compact:
+            sh = data.get("shadow") or {}
+            sh_txt = (f" 👻 L{int(sh.get('long') or 0)} "
+                      f"S{int(sh.get('short') or 0)} "
+                      f"T{int(sh.get('active') or 0)}")
             self._query_text("footerbar", Text.from_markup(
                 f"[#738794]{stamp:%H:%M} UTC[/] [#5aa9ff]●[/] "
                 f"{_markup(data.get('engine_version'))} "
-                f"{'DRY' if data.get('dry_run') else 'LIVE'} "
+                f"{'DRY' if data.get('dry_run') else 'LIVE'}"
+                f"[#738794]{sh_txt}[/] "
                 f"[#738794]G grid  C cell  A ansi  L live  D dry  [/]"))
             return
         self._query_text("footerbar", Text.from_markup(

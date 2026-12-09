@@ -1,3 +1,25 @@
+## v14.10.2 - 2026-12-09
+
+- Rule-free **shadow book**: up to 50 concurrent background trades that bypass
+  every filter, gate, vote, cooldown and the Governor. Live is the only path
+  the rules protect; shadow simply records what each raw signal did so the
+  data cleaner and Governor can learn from it.
+- **Governor is now a hard live gate**: after the quality cell is resolved it
+  blocks entries whose cell WR falls below `GOVERNOR_HARD_GATE_MIN_WR` once the
+  cell has `GOVERNOR_HARD_GATE_MIN_TRADES` samples. Low-sample cells stay
+  advisory so a fresh book keeps collecting evidence.
+- **Data Manager counters** surfaced on both the Textual board and the ANSI
+  dash: `👻 SHADOW L=/S=/Total` and `🗄️ DATA saved= kept= clean= rows=`.
+  The cleaner now reports kept/dropped and current on-disk row counts.
+- **Spread check** uses the true best bid/ask captured before the integer
+  depth grouping, so it no longer reads a $66/$67 book as a 1.5% spread.
+- Fix `_beta_tp_room_ok` call that passed an extra argument, silently
+  disabling the pre-entry TP-room guard.
+- Root ``beta/trade_data.csv`` is the shared learning feed: deduped on append,
+  merged into the per-run journal for the Governor and clearer.
+- Generated runtime artifacts (``beta/data/``, ``*.bak``, ``v14.19/``) are
+  git-ignored.
+
 ## v14.9.105 - 2026-12-07
 
 - Fix the "font is too big" board on narrow consoles: compact tables no longer

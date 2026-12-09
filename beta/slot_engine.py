@@ -150,6 +150,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._init_slot_switches()
         self._init_shared_slots()
         self._init_beta_exits()
+        self._init_shadow_book()
+        try:
+            self._record_data_counts()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Governor (v14.10 beta): per-cell evidence, leverage ladder, auditor
@@ -169,6 +174,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._learning_last_clean = 0.0
         self._learning_interval = float(os.getenv(
             "LEARNING_CLEAN_INTERVAL_SECS", "900"))
+        # Data-manager audit counters surfaced on the board.
+        self._saved_total = 0            # rows this run appended to trade_data.csv
+        self._clean_kept = 0             # quality rows the cleaner kept
+        self._clean_dropped = 0          # noise rows the cleaner removed
+        self._clean_total = 0            # rows the cleaner examined
+        self._clean_at = 0.0             # unix time of last clean
+        self._data_rows = 0              # current row count in trade_data.csv
+        self._data_shadow = 0            # current shadow rows on disk
+        self._data_live = 0              # current live rows on disk
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -189,23 +203,66 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         level = self._current_sr_level(strat_key)
         return self.governor.evaluate(side, tf, level, max_leverage=cap_lev)
 
-    def _snapshot_entry_meta(self, strat_key: str) -> None:
-        """Freeze the strategy's TF + S/R cell at signal time."""
+    def _governor_gate(self, verdict: Any) -> tuple[bool, str]:
+        """Governor as a hard entry-quality gate for LIVE entries.
+
+        The Governor filters the raw strategy signal that was fed to it and
+        only lets a *quality* signal through. Until a cell has enough samples
+        (``GOVERNOR_HARD_GATE_MIN_TRADES``), it cannot veto -- the live book
+        still needs data -- and simply scales leverage/size. Once the cell has
+        evidence, the gate blocks cells whose win rate is below the floor.
+        """
+        if os.getenv("GOVERNOR_HARD_GATE", "true").lower() not in (
+                "1", "true", "yes", "on"):
+            return True, ""
+        try:
+            n = int(getattr(verdict, "trades", 0) or 0)
+            wr = float(getattr(verdict, "wr", 0.0) or 0.0)
+            lev = float(getattr(verdict, "leverage", 0.0) or 0.0)
+        except Exception:
+            return True, ""
+        min_trades = int(float(os.getenv("GOVERNOR_HARD_GATE_MIN_TRADES", "20")))
+        min_wr = float(os.getenv("GOVERNOR_HARD_GATE_MIN_WR", "52.0"))
+        if n <= 0:
+            return True, "no evidence yet (probe)"
+        if n < min_trades:
+            return True, f"low sample n={n}<{min_trades} (advisory only)"
+        if lev <= 0.0:
+            return (False,
+                    f"cell {getattr(verdict, 'cell', '?')} vetoed: "
+                    f"no leverage allocated at n={n}")
+        if wr < min_wr:
+            return (False,
+                    f"cell {getattr(verdict, 'cell', '?')} quality failed: "
+                    f"WR {wr:.1f}% < {min_wr:.0f}% at n={n}")
+        return True, f"quality pass WR {wr:.1f}% (n={n})"
+
+    def _snapshot_entry_meta(self, strat_key: str,
+                             side: Optional[str] = None) -> None:
+        """Freeze the strategy's TF + S/R cell at signal time.
+
+        Preserve the ``side`` captured from the raw signal so the Governor
+        records the correct (side, TF, S/R) cell when the trade closes.
+        """
+        prior = self._strat_entry_meta.get(strat_key) or {}
         self._strat_entry_meta[strat_key] = {
             "tf": self._strategy_timeframe(strat_key),
-            "sr": self._current_sr_level(strat_key),
+            "sr": self._current_sr_level(strat_key) or prior.get("sr", ""),
+            "side": str(side or prior.get("side") or "short").lower(),
         }
 
     # ------------------------------------------------------------------
     # DATA MANAGER — trade CSV persistence (root + journal), governor
     #                state load/save, data-cleaner hook
     # ------------------------------------------------------------------
-    def _journal_obj(self) -> TradeJournal:
+    def _journal_obj(self, mode: Optional[str] = None) -> TradeJournal:
         """Journal placed beside the run's stats file (isolated per replay)."""
-        path = journal_path_for(getattr(self, "stats_file", None),
-                                self._journal_mode)
-        if self._journal_path is None or str(path) != self._journal_path:
+        mode = str(mode or self._journal_mode)
+        path = journal_path_for(getattr(self, "stats_file", None), mode)
+        if (self._journal_path is None or str(path) != self._journal_path
+                or getattr(self, "_journal_mode_cached", None) != mode):
             self._journal_path = str(path)
+            self._journal_mode_cached = mode
             self._journal = TradeJournal(path)
         return self._journal
 
@@ -215,8 +272,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        fees_usd: float, mfe_r: float, mae_r: float,
                        pnl_usd: float, exit_reason: str,
                        entry_ts: float, exit_ts: Optional[float] = None,
-                       slot_no: Optional[int] = None) -> Optional[float]:
-        """Append one closed trade (live or shadow) to the learning journal."""
+                       slot_no: Optional[int] = None,
+                       mode: Optional[str] = None) -> Optional[float]:
+        """Append one closed trade (live or shadow) to the learning journal.
+
+        ``mode`` defaults to the engine's run mode, but the shadow book always
+        passes ``mode="shadow"`` so shadow rows stay tagged even inside a live
+        session. The Governor only consumes ``live`` rows; the shadow book is
+        raw strategy evidence gathered with every filter/gate bypassed.
+        """
+        mode = str(mode or self._journal_mode)
         if entry <= 0 or exit_price <= 0 or size <= 0 or sl_dist <= 0:
             return None
         exit_ts = float(exit_ts or ENGINE.time.time())
@@ -227,8 +292,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         quality = trade_quality(gross_r, net_r, fees_usd, mfe_r, pnl_usd)
         phase = str(self.phase_caps().get("phase", ""))
         record = TradeRecord(
-            trade_id=f"{self._journal_mode}-{strategy}-{int(entry_ts)}-{slot_no or 0}",
-            mode=self._journal_mode,
+            trade_id=f"{mode}-{strategy}-{int(entry_ts)}-{slot_no or 0}",
+            mode=mode,
             strategy=strategy,
             side=side,
             timeframe=tf,
@@ -252,29 +317,132 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             hold_min=round(max(0.0, (exit_ts - entry_ts) / 60.0), 3),
         )
         try:
-            self._journal_obj().append(record)
+            self._journal_obj(mode).append(record)
         except Exception as exc:
             ENGINE.logger.debug(f"journal append failed: {exc}")
-        # Root trade-data CSV for governor / data-cleaner visibility (v14.10 root).
+        # Trade-data CSV saved beside slot_engine.py (beta/); governor and
+        # data-cleaner read from here as the fetching location. A replay that
+        # restarts re-journals the same closed trade, so dedup on the
+        # trade_id signature before appending: the root CSV must stay clean
+        # enough for the Governor to learn from without a full rebuild.
         try:
-            root_csv = ROOT / "trade_data.csv"
-            new_file = not root_csv.exists()
-            import csv as _csv
-            with root_csv.open("a", newline="", encoding="utf-8") as fh:
-                w = _csv.writer(fh)
-                if new_file:
-                    w.writerow(["timestamp","mode","strategy","side","timeframe","sr_level","phase",
-                                "entry_ts","exit_ts","entry_price","exit_price","size","notional",
-                                "sl_dist","gross_r","reward_r","fees_usd","mfe_r","mae_r","quality",
-                                "pnl_usd","exit_reason","hold_min","slot_no"])
-                w.writerow([exit_ts, self._journal_mode, strategy, side, tf, sr_level, phase,
-                            entry_ts, exit_ts, record.entry_price, record.exit_price, record.size,
-                            record.notional, record.sl_dist, record.gross_r, record.reward_r,
-                            record.fees_usd, record.mfe_r, record.mae_r, record.quality,
-                            record.pnl_usd, record.exit_reason, record.hold_min, slot_no or ""])
+            self._append_root_trade_csv(record, slot_no)
         except Exception as exc:
             ENGINE.logger.debug(f"root trade_data.csv append failed: {exc}")
         return net_r
+
+    _ROOT_CSV_HEADER = [
+        "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
+        "phase", "entry_ts", "exit_ts", "entry_price", "exit_price", "size",
+        "notional", "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r",
+        "mae_r", "quality", "pnl_usd", "exit_reason", "hold_min", "slot_no",
+    ]
+
+    def _root_csv_seen(self, path: Path) -> set[tuple]:
+        """Return the (mode, strategy, entry_ts, slot_no) signatures on disk."""
+        seen: set[tuple] = set()
+        if not path.exists():
+            return seen
+        try:
+            import csv as _csv
+            with path.open("r", newline="", encoding="utf-8") as fh:
+                for row in _csv.DictReader(fh):
+                    try:
+                        seen.add((str(row.get("mode") or ""),
+                                  str(row.get("strategy") or ""),
+                                  int(float(row.get("entry_ts") or 0)),
+                                  str(row.get("slot_no") or "")))
+                    except (TypeError, ValueError):
+                        continue
+        except Exception:
+            return seen
+        return seen
+
+    def _append_root_trade_csv(self, record: TradeRecord,
+                               slot_no: Optional[int]) -> None:
+        import csv as _csv
+        root_csv = Path(__file__).resolve().parent / "trade_data.csv"
+        sig = (str(record.mode), str(record.strategy),
+               int(float(record.entry_ts)), str(slot_no or ""))
+        if sig in self._root_csv_seen(root_csv):
+            return
+        new_file = not root_csv.exists()
+        with root_csv.open("a", newline="", encoding="utf-8") as fh:
+            w = _csv.writer(fh)
+            if new_file:
+                w.writerow(self._ROOT_CSV_HEADER)
+            w.writerow([
+                record.exit_ts, record.mode, record.strategy, record.side,
+                record.timeframe, record.sr_level, record.phase,
+                record.entry_ts, record.exit_ts, record.entry_price,
+                record.exit_price, record.size, record.notional,
+                record.sl_dist, record.gross_r, record.reward_r,
+                record.fees_usd, record.mfe_r, record.mae_r, record.quality,
+                record.pnl_usd, record.exit_reason, record.hold_min,
+                slot_no or "",
+            ])
+        self._saved_total += 1
+        self._data_rows += 1
+        if str(record.mode) == "shadow":
+            self._data_shadow += 1
+        else:
+            self._data_live += 1
+
+    def _merged_journal(self) -> TradeJournal:
+        """Journal that folds the root trade_data.csv into a single feed.
+
+        The data cleaner and Governor must read the same root CSV that live
+        and shadow trades append to, beside ``slot_engine.py``. We copy those
+        rows into a per-run journal so the existing cleaner/rebuild logic
+        (which only knows one journal) can run unchanged.
+        """
+        journal = self._journal_obj()
+        root_csv = Path(__file__).resolve().parent / "trade_data.csv"
+        if not root_csv.exists():
+            return journal
+        try:
+            import csv as _csv
+            existing = journal.rows()
+            seen = {str(r.get("trade_id") or "") for r in existing}
+            import time as _t
+            with root_csv.open("r", newline="", encoding="utf-8") as fh:
+                reader = _csv.DictReader(fh)
+                for row in reader:
+                    mode = str(row.get("mode") or "live")
+                    tid = (f"{mode}-{row.get('strategy','')}-"
+                           f"{int(float(row.get('entry_ts') or 0))}-"
+                           f"{row.get('slot_no') or 0}")
+                    if tid in seen:
+                        continue
+                    seen.add(tid)
+                    journal.append(TradeRecord(
+                        trade_id=tid,
+                        mode=mode,
+                        strategy=str(row.get("strategy") or ""),
+                        side=str(row.get("side") or ""),
+                        timeframe=str(row.get("timeframe") or ""),
+                        sr_level=str(row.get("sr_level") or ""),
+                        phase=str(row.get("phase") or ""),
+                        entry_ts=float(row.get("entry_ts") or 0.0),
+                        exit_ts=float(row.get("exit_ts") or 0.0),
+                        entry_price=float(row.get("entry_price") or 0.0),
+                        exit_price=float(row.get("exit_price") or 0.0),
+                        size=float(row.get("size") or 0.0),
+                        notional=float(row.get("notional") or 0.0),
+                        sl_dist=float(row.get("sl_dist") or 0.0),
+                        gross_r=float(row.get("gross_r") or 0.0),
+                        reward_r=float(row.get("reward_r") or 0.0),
+                        fees_usd=float(row.get("fees_usd") or 0.0),
+                        mfe_r=float(row.get("mfe_r") or 0.0),
+                        mae_r=float(row.get("mae_r") or 0.0),
+                        quality=float(row.get("quality") or 0.0),
+                        pnl_usd=float(row.get("pnl_usd") or 0.0),
+                        exit_reason=str(row.get("exit_reason") or ""),
+                        hold_min=float(row.get("hold_min") or 0.0),
+                    ))
+        except Exception as exc:
+            ENGINE.logger.debug(f"root csv merge failed: {exc}")
+        return journal
 
     def _maybe_clean_learning(self) -> None:
         """Periodically drop noisy rows so the next boot learns only quality."""
@@ -282,17 +450,45 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if now - self._learning_last_clean < self._learning_interval:
             return
         self._learning_last_clean = now
-        journal = self._journal_obj()
+        journal = self._merged_journal()
         try:
             result = rebuild_governor(journal)
             if result.get("cells"):
                 self.governor.load(self.governor_file)
+            cleaned = result.get("cleaned", {}) or {}
+            self._clean_kept = int(cleaned.get("kept", 0))
+            self._clean_total = int(cleaned.get("total", 0))
+            dropped = cleaned.get("dropped", {}) or {}
+            self._clean_dropped = sum(int(v) for v in dropped.values()) if isinstance(
+                dropped, dict) else int(dropped or 0)
+            self._clean_at = now
             ENGINE.dash_logger.info(
-                f"🧹 [LEARNING] kept {result['cleaned']['kept']}/"
-                f"{result['cleaned']['total']} quality trades; "
-                f"dropped {result['cleaned']['dropped']}")
+                f"🧹 [LEARNING] kept {self._clean_kept}/"
+                f"{self._clean_total} quality trades; "
+                f"dropped {self._clean_dropped}")
         except Exception as exc:
             ENGINE.logger.debug(f"journal clean failed: {exc}")
+        self._record_data_counts()
+
+    def _record_data_counts(self) -> None:
+        """Refresh on-disk trade-data counts for the board."""
+        import csv as _csv
+        root_csv = Path(__file__).resolve().parent / "trade_data.csv"
+        total = live = shadow = 0
+        if root_csv.exists():
+            try:
+                with root_csv.open("r", newline="", encoding="utf-8") as fh:
+                    for row in _csv.DictReader(fh):
+                        total += 1
+                        if str(row.get("mode")) == "shadow":
+                            shadow += 1
+                        else:
+                            live += 1
+            except Exception:
+                pass
+        self._data_rows = total
+        self._data_live = live
+        self._data_shadow = shadow
 
     def _governor_record(self, slot: Any, exit_price: float,
                          reason: str = "MANUAL") -> None:
@@ -445,25 +641,49 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         tp1 = round(price - tp1_r * sl_dist, 2)
         return not self._beta_levels_between(tp1, price, supports)
 
+    def update_order_book_depth(self, bids, asks, mid: float = 0.0) -> None:
+        """Capture the true touch before the base groups to whole numbers.
+
+        The base ``update_order_book_depth`` collapses the book to integer
+        price levels for the depth display. That is far too coarse to measure
+        a real spread ($66 vs $67 reads as 1.5%), so snapshot the raw best
+        bid/ask here first, then let the base run unchanged.
+        """
+        try:
+            best_bid = max(float(r[0]) for r in (bids or []) if float(r[0]) > 0)
+            best_ask = min(float(r[0]) for r in (asks or []) if float(r[0]) > 0)
+            if best_bid > 0 and best_ask > 0 and best_ask >= best_bid:
+                self._book_best_bid = best_bid
+                self._book_best_ask = best_ask
+                self._book_touch_ts = float(ENGINE.time.time())
+        except (TypeError, ValueError, IndexError):
+            pass
+        return super().update_order_book_depth(bids, asks, mid)
+
     def _spread_ok(self, price: float, side: str) -> bool:
         """Bid/ask spread check before entry.
 
         Require mark between best bid and best ask and the spread within a
         configurable ceiling so entries don't cross a wide, toxic book.
-        Longs enter at bid, shorts at ask.
+        Longs enter at bid, shorts at ask. Uses the true touch captured in
+        ``update_order_book_depth``; falls back to the integer ladders only
+        when no real touch is available.
         """
         if os.getenv("BETA_SPREAD_CHECK", "true").lower() not in (
                 "1", "true", "yes", "on"):
             return True
-        bid_ladder = getattr(self, "depth_bid_ladder", None) or []
-        ask_ladder = getattr(self, "depth_ask_ladder", None) or []
-        if not bid_ladder or not ask_ladder:
-            return True
-        try:
-            best_bid = float(bid_ladder[0][0])
-            best_ask = float(ask_ladder[0][0])
-        except (IndexError, ValueError, TypeError):
-            return True
+        best_bid = float(getattr(self, "_book_best_bid", 0.0) or 0.0)
+        best_ask = float(getattr(self, "_book_best_ask", 0.0) or 0.0)
+        if best_bid <= 0 or best_ask <= 0:
+            bid_ladder = getattr(self, "depth_bid_ladder", None) or []
+            ask_ladder = getattr(self, "depth_ask_ladder", None) or []
+            if not bid_ladder or not ask_ladder:
+                return True
+            try:
+                best_bid = float(bid_ladder[0][0])
+                best_ask = float(ask_ladder[0][0])
+            except (IndexError, ValueError, TypeError):
+                return True
         if best_bid <= 0 or best_ask <= 0 or best_ask <= best_bid:
             return True
         mid = (best_bid + best_ask) / 2.0
@@ -471,16 +691,160 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         max_spread = float(os.getenv("BETA_MAX_SPREAD_PCT", "0.005"))
         if spread_pct > max_spread:
             ENGINE.dash_logger.info(
-                f"🛑 [SPREAD BLOCK] spread {spread_pct*100:.2f}% > "
-                f"{max_spread*100:.2f}% (bid {best_bid}, ask {best_ask})")
+                f"🛑 [SPREAD BLOCK] spread {spread_pct*100:.3f}% > "
+                f"{max_spread*100:.3f}% (bid {best_bid}, ask {best_ask})")
             return False
-        # Mark between bid and ask (sanity).
-        if not (best_bid <= price <= best_ask):
+        # Enter at the correct side of the book: long at bid, short at ask.
+        if side == "short" and price > best_ask * 1.001:
             ENGINE.dash_logger.info(
-                f"🛑 [SPREAD BLOCK] price {price} outside bid/ask "
-                f"[{best_bid}, {best_ask}]")
+                f"🛑 [SPREAD BLOCK] short price {price} above ask {best_ask}")
+            return False
+        if side == "long" and price < best_bid * 0.999:
+            ENGINE.dash_logger.info(
+                f"🛑 [SPREAD BLOCK] long price {price} below bid {best_bid}")
             return False
         return True
+
+    # ------------------------------------------------------------------
+    # SHADOW BOOK — free-learning simulator (bypasses every rule)
+    # ------------------------------------------------------------------
+    # Shadow trades never touch a physical slot, never hit the exchange, and
+    # never obey the Governor, votes, VWAP gate, spread or TP-room checks.
+    # They simply record what each strategy's raw signal did so the data
+    # cleaner and Governor can learn from it. Up to SHADOW_MAX_POSITIONS
+    # (default 50) can run simultaneously in the background.
+    def _init_shadow_book(self) -> None:
+        self._shadow_positions: Dict[int, dict] = {}
+        self._shadow_seq = 0
+        self._shadow_last_entry: Dict[str, float] = {}
+        self._shadow_closed = 0
+        self._shadow_wins = 0
+        self._shadow_max = max(1, int(float(os.getenv(
+            "SHADOW_MAX_POSITIONS", "50"))))
+        self._shadow_notional_pct = float(os.getenv(
+            "SHADOW_NOTIONAL_PCT", "0.02"))
+        self._shadow_reentry_secs = float(os.getenv(
+            "SHADOW_REENTRY_SECS", "300"))
+
+    def _shadow_counts(self) -> tuple[int, int]:
+        longs = sum(1 for pos in self._shadow_positions.values()
+                    if pos["side"] == "long")
+        return longs, len(self._shadow_positions) - longs
+
+    def _shadow_atr(self, strat_key: str) -> float:
+        try:
+            atr_ref = self._tf_atr_ref(strat_key, None)
+        except Exception:
+            atr_ref = 0.0
+        if atr_ref <= 0:
+            atr_ref = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
+        return atr_ref
+
+    def _try_open_shadow(self, strat_key: str, side: str, sr_level: str,
+                         tp1_r: float, tp2_r: float, price: float) -> None:
+        """Open a rule-free shadow trade from a raw strategy signal."""
+        if os.getenv("SHADOW_BOOK_ENABLED", "true").lower() not in (
+                "1", "true", "yes", "on"):
+            return
+        if price <= 0:
+            return
+        if len(self._shadow_positions) >= self._shadow_max:
+            return
+        now = float(ENGINE.time.time())
+        if now - self._shadow_last_entry.get(strat_key, 0.0) < self._shadow_reentry_secs:
+            return
+        atr_ref = self._shadow_atr(strat_key)
+        sl_dist = max(0.60, round(1.2 * atr_ref, 2))
+        notional = max(0.1 * price,
+                       float(getattr(self, "account_equity", 0.0) or 0.0)
+                       * self._shadow_notional_pct)
+        size = max(0.1, round(notional / (price + 1e-9), 1))
+        if side == "long":
+            sl = round(price - sl_dist, 2)
+            tp1 = round(price + tp1_r * sl_dist, 2)
+            tp2 = round(price + tp2_r * sl_dist, 2)
+        else:
+            sl = round(price + sl_dist, 2)
+            tp1 = round(price - tp1_r * sl_dist, 2)
+            tp2 = round(price - tp2_r * sl_dist, 2)
+        self._shadow_seq += 1
+        self._shadow_positions[self._shadow_seq] = {
+            "id": self._shadow_seq, "strategy": strat_key, "side": side,
+            "sr_level": sr_level or "-", "tf": self._strategy_timeframe(strat_key),
+            "entry": price, "size": size, "sl_dist": sl_dist,
+            "sl": sl, "tp1": tp1, "tp2": tp2,
+            "tp1_r": float(tp1_r), "tp2_r": float(tp2_r),
+            "entry_ts": now, "mfe_r": 0.0, "mae_r": 0.0,
+        }
+        self._shadow_last_entry[strat_key] = now
+        ENGINE.dash_logger.info(
+            f"👻 [SHADOW OPEN] #{self._shadow_seq} {strat_key} {side.upper()} "
+            f"@ ${price:.2f} | SL ${sl:.2f} TP1 ${tp1:.2f} | "
+            f"L/S/T {self._shadow_counts()[0]}/{self._shadow_counts()[1]}/"
+            f"{len(self._shadow_positions)}")
+
+    def _close_shadow(self, pos: dict, exit_price: float, reason: str) -> None:
+        entry = float(pos["entry"])
+        size = float(pos["size"])
+        dist = float(pos["sl_dist"])
+        if pos["side"] == "long":
+            gross = (exit_price - entry) * size
+        else:
+            gross = (entry - exit_price) * size
+        fees = (entry * size * float(ENGINE.MAKER_FEE_PCT)
+                + exit_price * size * float(ENGINE.TAKER_FEE_PCT))
+        pnl = gross - fees
+        self._shadow_closed += 1
+        if pnl > 0:
+            self._shadow_wins += 1
+        try:
+            self._journal_trade(
+                strategy=pos["strategy"], side=pos["side"], tf=pos["tf"],
+                sr_level=pos["sr_level"], entry=entry, exit_price=exit_price,
+                size=size, sl_dist=dist, gross_usd=gross, fees_usd=fees,
+                mfe_r=pos["mfe_r"], mae_r=pos["mae_r"], pnl_usd=pnl,
+                exit_reason=reason, entry_ts=pos["entry_ts"],
+                slot_no=None, mode="shadow")
+        except Exception as exc:
+            ENGINE.logger.debug(f"shadow journal failed: {exc}")
+        ENGINE.dash_logger.info(
+            f"👻 [SHADOW CLOSE] #{pos['id']} {pos['strategy']} "
+            f"{pos['side'].upper()} {reason} ${pnl:+.2f} "
+            f"({pnl / max(dist * size, 1e-9):+.2f}R) | active "
+            f"{len(self._shadow_positions) - 1}")
+
+    def manage_shadow_exits(self, price: float) -> None:
+        """Tick the rule-free shadow book; no Governor, no slot, no exchange."""
+        if not self._shadow_positions or price <= 0:
+            return
+        now = float(ENGINE.time.time())
+        for sid in list(self._shadow_positions):
+            pos = self._shadow_positions.get(sid)
+            if pos is None:
+                continue
+            entry = float(pos["entry"])
+            dist = float(pos["sl_dist"])
+            long = pos["side"] == "long"
+            favorable = ((price - entry) if long else (entry - price)) / max(dist, 1e-9)
+            decisive = ((price - entry) if long else (entry - price)) / max(entry, 1e-9) * 100.0
+            pos["mfe_r"] = max(pos["mfe_r"], favorable)
+            pos["mae_r"] = max(pos["mae_r"], -decisive / max(dist / entry * 100.0, 1e-9))
+            hit_sl = price <= pos["sl"] if long else price >= pos["sl"]
+            hit_tp1 = price >= pos["tp1"] if long else price <= pos["tp1"]
+            hit_tp2 = price >= pos["tp2"] if long else price <= pos["tp2"]
+            reason = ""
+            exit_price = price
+            if hit_sl:
+                reason, exit_price = "SL", pos["sl"]
+            elif hit_tp2:
+                reason, exit_price = "TP2", pos["tp2"]
+            elif hit_tp1:
+                reason, exit_price = "TP1", pos["tp1"]
+            elif (now - pos["entry_ts"]) / 60.0 >= pos.get("time_stop_min", 720.0):
+                reason = "TIME_STOP"
+            if reason:
+                self._shadow_positions.pop(sid, None)
+                self._close_shadow(pos, exit_price, reason)
 
     def _init_beta_exits(self) -> None:
         """Beta exit policy.
@@ -585,8 +949,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # EXIT AGENT — SL/TP/BE/trailing, close_slot, manage_slot_exits
     # ------------------------------------------------------------------
     async def manage_slot_exits(self, price: float):
-        """Run the base exit loop but suppress the legacy early-exit cut."""
+        """Run the base exit loop but suppress the legacy early-exit cut.
+
+        The rule-free shadow book is ticked here too: it is independent of the
+        physical slots, so it needs its own exit pass on every price tick.
+        """
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
+        try:
+            self.manage_shadow_exits(price)
+        except Exception as exc:
+            ENGINE.logger.debug(f"shadow exit tick failed: {exc}")
         return await super().manage_slot_exits(price)
 
     def evaluate_and_route_signals(self, df_1m, df_5m, df_15m):
@@ -598,7 +970,51 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._maybe_clean_learning()
         except Exception as exc:
             ENGINE.logger.debug(f"sr refresh failed: {exc}")
+        try:
+            self._feed_shadow_book(df_1m, df_5m, df_15m)
+        except Exception as exc:
+            ENGINE.logger.debug(f"shadow feed failed: {exc}")
         return super().evaluate_and_route_signals(df_1m, df_5m, df_15m)
+
+    def _feed_shadow_book(self, df_1m, df_5m, df_15m) -> None:
+        """Open rule-free shadow trades from every enabled strategy signal.
+
+        This runs independently of the live dispatch: filters, gates, votes,
+        cooldowns, slot occupancy and the Governor are all irrelevant. Every
+        fresh raw signal becomes a shadow position until the 50-position cap.
+        """
+        if os.getenv("SHADOW_BOOK_ENABLED", "true").lower() not in (
+                "1", "true", "yes", "on"):
+            return
+        price = float(self.current_price or 0.0)
+        if price <= 0:
+            return
+        lookback_high = best = 0.0
+        df = getattr(self, "cached_df_1h", None)
+        if df is not None and len(df):
+            try:
+                best = float(df["high"].tail(24).max())
+            except Exception:
+                best = 0.0
+        lookback_high = best or price
+        strict = bool(getattr(self, "funnel_pass_strict", False))
+        relaxed = bool(getattr(self, "funnel_pass_relaxed", False))
+        for key, plugin in list(self._enabled_plugins()):
+            profile = self.strategy_pool[key]
+            try:
+                signal = self._strategy_signal(
+                    plugin, key, df_1m, df_5m, df_15m, price,
+                    lookback_high, strict, relaxed, set())
+            except Exception as exc:
+                ENGINE.logger.debug(f"shadow signal {key} failed: {exc}")
+                continue
+            if not signal.trigger or signal.desirability <= 0.0:
+                continue
+            side = str(getattr(signal, "side", "short") or "short").lower()
+            sr_level = str(getattr(signal, "sr_level", "") or "")
+            self._try_open_shadow(
+                key, side, sr_level, float(profile.tp1_r),
+                float(profile.tp2_r), price)
 
     # ------------------------------------------------------------------
     # Phase caps (bull / consolidation / bear)
@@ -647,37 +1063,54 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             ENGINE.dash_logger.info(
                 f"⚙️  [{strat_key}] Entry skipped: SLOT-{slot_no:02d} is switched OFF.")
             return
-        caps = self.phase_caps()
-        side_cap = caps["short_max"] if direction == "short" else caps["long_max"]
-        slot_cap = min(float(slot.max_lev), float(side_cap))
-        verdict = self._governor_verdict(direction, strat_key, slot_cap)
-        self._snapshot_entry_meta(strat_key)
+        # SHADOW MODE: no filters, no gates, no governor veto -- every signal
+        # enters so we record raw strategy performance for governor learning.
+        # Live mode keeps all filters/gates.
+        shadow_bypass = bool(getattr(self, "_journal_mode", "") == "shadow")
+        if shadow_bypass:
+            verdict = type("V", (), {"cell": "SHADOW", "level": 0, "leverage": float(slot.max_lev),
+                                     "size_mult": 1.0, "warnings": (), "cap": None})()
+        else:
+            caps = self.phase_caps()
+            side_cap = caps["short_max"] if direction == "short" else caps["long_max"]
+            slot_cap = min(float(slot.max_lev), float(side_cap))
+            verdict = self._governor_verdict(direction, strat_key, slot_cap)
+        if not shadow_bypass:
+            gate_ok, gate_reason = self._governor_gate(verdict)
+            if not gate_ok:
+                ENGINE.dash_logger.info(
+                    f"🧭 [GOVERNOR GATE] [{strat_key}] Entry blocked: {gate_reason}")
+                return
+            if gate_reason:
+                ENGINE.dash_logger.info(
+                    f"🧭 [GOVERNOR GATE] [{strat_key}] {gate_reason}")
+        self._snapshot_entry_meta(strat_key, direction)
         self._governor_last[strat_key] = verdict
         if verdict.warnings:
             for warning in verdict.warnings:
                 ENGINE.dash_logger.info(f"🧭 [GOVERNOR AUDIT] {warning} (info only)")
-        # Pre-entry TP room check: ATR-based SL on the strategy's TF, then
-        # verify TP1 is reachable before any S/R level in the trade direction
-        # can interfere. Blocks entries that have no clean path to at least TP1.
-        try:
-            if not self._beta_tp_room_ok(strat_key, slot, current_price,
-                                         verdict.cap if hasattr(verdict,'cap') else cap,
-                                         side=direction):
-                ENGINE.dash_logger.info(
-                    f"🛑 [{strat_key}] Entry Blocked: no clean TP1 room "
-                    f"(S/R between entry and TP1).")
-                return
-        except Exception as exc:
-            ENGINE.logger.debug(f"tp room check failed: {exc}")
-        # Bid/ask spread check: block entries across a wide or inverted book.
-        try:
-            if not self._spread_ok(current_price, direction):
-                return
-        except Exception as exc:
-            ENGINE.logger.debug(f"spread check failed: {exc}")
+        if not shadow_bypass:
+            # Pre-entry TP room check: ATR-based SL on the strategy's TF, then
+            # verify TP1 is reachable before any S/R level in the trade direction
+            # can interfere. Blocks entries that have no clean path to at least TP1.
+            try:
+                if not self._beta_tp_room_ok(strat_key, slot, current_price,
+                                             side=direction):
+                    ENGINE.dash_logger.info(
+                        f"🛑 [{strat_key}] Entry Blocked: no clean TP1 room "
+                        f"(S/R between entry and TP1).")
+                    return
+            except Exception as exc:
+                ENGINE.logger.debug(f"tp room check failed: {exc}")
+            # Bid/ask spread check: block entries across a wide or inverted book.
+            try:
+                if not self._spread_ok(current_price, direction):
+                    return
+            except Exception as exc:
+                ENGINE.logger.debug(f"spread check failed: {exc}")
         # Governor cap can only shrink the slot ceiling, never raise it.
-        cap = float(slot_cap)
-        if verdict.leverage > 0:
+        cap = float(slot_cap) if not shadow_bypass else float(slot.max_lev)
+        if verdict.leverage > 0 and not shadow_bypass:
             cap = max(1.0, min(cap, float(verdict.leverage)))
         original = slot.max_lev
         self._gov_mult = float(verdict.size_mult)
@@ -694,7 +1127,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 f"L{verdict.level} cap {cap:.0f}x size x{verdict.size_mult:.2f}")
             result = await super().allocate_and_enter(
                 slot_no, strat_key, current_price, lookback_high,
-                direction=direction, **kwargs)
+                direction=direction, bypass_entry_filter=shadow_bypass, **kwargs)
         finally:
             slot.max_lev = original
             self._gov_mult = 1.0
@@ -707,6 +1140,45 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          "entry": float(slot.entry_price)})
             self._strat_entry_meta[strat_key] = meta
         return result
+
+    def dashboard_snapshot(self) -> Dict[str, Any]:
+        """Extend the read-only snapshot with the rule-free shadow book."""
+        snap = super().dashboard_snapshot()
+        try:
+            longs, shorts = self._shadow_counts()
+            snap["shadow"] = {
+                "enabled": os.getenv("SHADOW_BOOK_ENABLED", "true").lower() in (
+                    "1", "true", "yes", "on"),
+                "active": len(self._shadow_positions),
+                "long": int(longs), "short": int(shorts),
+                "max": int(self._shadow_max),
+                "closed": int(self._shadow_closed),
+                "wins": int(self._shadow_wins),
+                "open": [
+                    {"id": p["id"], "strategy": p["strategy"],
+                     "side": p["side"], "entry": p["entry"],
+                     "tf": p["tf"], "sr": p["sr_level"],
+                     "tp1": p["tp1"], "tp2": p["tp2"], "sl": p["sl"]}
+                    for p in list(self._shadow_positions.values())[:50]
+                ],
+            }
+        except Exception:
+            snap["shadow"] = {"enabled": False, "active": 0, "long": 0,
+                              "short": 0, "max": 0}
+        try:
+            snap["data"] = {
+                "saved": int(getattr(self, "_saved_total", 0)),
+                "clean_kept": int(getattr(self, "_clean_kept", 0)),
+                "clean_dropped": int(getattr(self, "_clean_dropped", 0)),
+                "clean_total": int(getattr(self, "_clean_total", 0)),
+                "clean_at": float(getattr(self, "_clean_at", 0.0)),
+                "rows": int(getattr(self, "_data_rows", 0)),
+                "live": int(getattr(self, "_data_live", 0)),
+                "shadow": int(getattr(self, "_data_shadow", 0)),
+            }
+        except Exception:
+            snap["data"] = {}
+        return snap
 
     # ------------------------------------------------------------------
     # Slot on/off switches (retained {slot, strategy on/off} feature)
@@ -1888,9 +2360,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "market": "◈", "capital": "◆", "gates": "⚑", "execution": "▶",
             "slots": "▤", "strategies": "◉", "events": "◷",
         }
+        sh_long, sh_short = self._shadow_counts()
         execution_body = [
             f"LONG SHORT SHARED | "
             f"OPEN {len(occupied_slots)} | WAITING {len(self.waiting_queue)}",
+            f"{C.C_MAGENTA}SHADOW{reset} L={sh_long} S={sh_short} "
+            f"Total={len(self._shadow_positions)}/{self._shadow_max}",
+            f"{cyan}DATA{reset} saved={self._saved_total} "
+            f"kept={self._clean_kept} clean={self._clean_dropped} "
+            f"rows={self._data_rows} (L{self._data_live}/S{self._data_shadow})",
             f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
         ]
         wide = width >= 110
