@@ -386,6 +386,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         "phase", "entry_ts", "exit_ts", "entry_price", "exit_price", "size",
         "notional", "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r",
         "mae_r", "quality", "pnl_usd", "exit_reason", "hold_min", "slot_no",
+        "run_id",
     ]
 
     def _root_csv_seen(self, path: Path) -> set[tuple]:
@@ -404,7 +405,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 with path.open("r", newline="", encoding="utf-8") as fh:
                     for row in _csv.DictReader(fh):
                         try:
-                            seen.add((str(row.get("mode") or ""),
+                            seen.add((str(row.get("run_id") or ""),
+                                      str(row.get("mode") or ""),
                                       str(row.get("strategy") or ""),
                                       int(float(row.get("entry_ts") or 0)),
                                       str(row.get("slot_no") or "")))
@@ -419,7 +421,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                slot_no: Optional[int]) -> None:
         import csv as _csv
         root_csv = Path(__file__).resolve().parent / "trade_data.csv"
-        sig = (str(record.mode), str(record.strategy),
+        run_id = str(os.getenv("V14_RUN_ID", "") or "")
+        sig = (run_id, str(record.mode), str(record.strategy),
                int(float(record.entry_ts)), str(slot_no or ""))
         seen = self._root_csv_seen(root_csv)
         if sig in seen:
@@ -437,7 +440,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 record.sl_dist, record.gross_r, record.reward_r,
                 record.fees_usd, record.mfe_r, record.mae_r, record.quality,
                 record.pnl_usd, record.exit_reason, record.hold_min,
-                slot_no or "",
+                slot_no or "", run_id,
             ])
         seen.add(sig)
         self._saved_total += 1

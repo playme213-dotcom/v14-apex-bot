@@ -1318,6 +1318,10 @@ async def replay_governor(args) -> dict:
     os.environ["STATS_FILE"] = str(stats_file)
     os.environ["LOG_DIR"] = str(LOG_DIR)
     os.environ["DRY_RUN"] = "false"
+    # Scope trade-data dedup to this replay: a fresh cycle must be able to
+    # record its own trades (learning loop) while a single run still avoids
+    # appending the same close twice.
+    os.environ["V14_RUN_ID"] = run_id
     os.environ.setdefault("SLOT_LAYOUT", "conviction")
     os.environ.setdefault("SHADOW_BOOK_ENABLED", "true")
     # A one-year replay would otherwise write one telemetry sample per open

@@ -89,7 +89,7 @@ def read_root_csv(min_ts: float = 0.0) -> list[dict]:
             pnl = _f(r.get("pnl_usd"), 0.0)
             ret_pct = (pnl / notional * 100.0) if notional > 0 else 0.0
             rows.append({
-                "run_id": "",
+                "run_id": str(r.get("run_id") or ""),
                 "mode": str(r.get("mode") or "live"),
                 "trade_id": (f"{r.get('mode','')}-{r.get('strategy','')}-"
                              f"{int(_f(r.get('entry_ts'),0))}-"
@@ -242,6 +242,23 @@ def main() -> None:
     args = ap.parse_args()
 
     STATE.mkdir(parents=True, exist_ok=True)
+    # A robust replay re-emits the same trades every cycle. Scope is keyed on
+    # the replay's own run_id, so drop rows from earlier loop runs from the
+    # root CSV (the journal already keeps them) to stop the file ballooning
+    # while leaving hand-recorded rows untouched.
+    if TRADE_CSV.exists():
+        import csv as _csv
+        with TRADE_CSV.open(newline="", encoding="utf-8") as fh:
+            reader = _csv.DictReader(fh)
+            fields = list(reader.fieldnames or [])
+            kept = [r for r in reader
+                    if not str(r.get("run_id") or "").startswith("loop")]
+        if kept and fields:
+            with TRADE_CSV.open("w", newline="", encoding="utf-8") as fh:
+                w = _csv.DictWriter(fh, fieldnames=fields)
+                w.writeheader()
+                for r in kept:
+                    w.writerow({k: r.get(k, "") for k in fields})
     rows = load_existing()
     seen = {(r["run_id"], r["trade_id"]) for r in rows}
     print(f"existing journal rows={len(rows)}")
