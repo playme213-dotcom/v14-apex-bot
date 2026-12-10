@@ -1,20 +1,12 @@
 {
   "schema": "vultr.strategy_selection.v1",
   "enabled": [
-    "SR_FADE_1H",
-    "SR_SWING_4H",
-    "SR_BOUNCE_LONG_1H",
-    "SR_BREAK_5M",
-    "SR_LEVEL_1D",
-    "SR_REJECT_15M",
-    "SR_PIVOT_15M",
-    "SR_FIB_RETRACE_1H",
-    "SR_ORDERBLOCK_4H",
+    "SR_BOLL_15M",
     "SR_DONCHIAN_1H",
-    "SR_BB_MEANREVERT_15M",
-    "SR_VWAP_DEV_1H",
-    "SR_SWEEP_REVERSE_5M",
-    "SR_ROLE_REVERSAL_4H",
-    "SR_EMA_DYNAMIC_1H"
+    "SR_EMA_1H",
+    "SR_ORDERBLOCK_4H",
+    "SR_PIVOT_15M",
+    "SR_SWING_4H",
+    "SR_VWAP_1H"
   ]
 }
