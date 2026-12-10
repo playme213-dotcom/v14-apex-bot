@@ -188,7 +188,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
         # Cap trade_data.csv size; when full, lowest-quality rows are evicted
         # to make room for newer (potentially higher-quality) evidence.
-        self.MAX_TRADE_DATA_ROWS = int(os.getenv("MAX_TRADE_DATA_ROWS", "200000"))
+        self.MAX_TRADE_DATA_ROWS = int(os.getenv("MAX_TRADE_DATA_ROWS", "10000"))
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
