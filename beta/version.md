@@ -1,3 +1,21 @@
+## v14.10.13 - 2026-12-11
+
+- **Governor parameters popup.** `PARAMS` button (or `p`) opens a Textual modal
+  to edit each tier's minimum win rate and sample count. Saves to
+  `strategy_pool/governor_config.json`; the engine hot-reloads it before every
+  signal evaluation and the modal now fits without clipping the SAVE row.
+- **Live starvation fixed.** The Governor no longer vetoes cells that merely
+  trail the WR floor. Cells with fewer than 25 samples, or a near-floor WR with
+  tolerable average R, trade as a capped 1x probe. Only a deep, losing cell
+  (WR < floor-12 and avgR < -0.5 after 25+ samples) is vetoed.
+- **ATR/RSI/Supertrend evidence.** `trade_data.csv` carries all three plus
+  volume; Governor tiers combine the evidence ladder with indicator filters
+  (L1 evidence-only through L5 ATR+RSI+Supertrend+volume).
+- **Governor state flushed on shutdown.** Batched persistence can no longer
+  lose the last <25 trades when the engine stops.
+- **Diagnostics.** `V14_TRADE_DATA_PATH` and `V14_GOVERNOR_STATE_PATH` isolate
+  test replays; `V14_DASH_LOG_LEVEL` exposes gate/entry decisions.
+
 ## v14.10.5 - 2026-12-09
 
 - **Pure hedge mode, no LONG_BULL overlay.** All 8 slots are a shared book;

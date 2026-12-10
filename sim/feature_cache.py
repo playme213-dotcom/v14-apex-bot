@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover
 MARKET_STATES = ("RANGE", "BULL_TRANSITION", "BEAR_TRANSITION", "BULL_TREND", "BEAR_TREND")
 # Bump this whenever a cached column's alignment or formula changes. Replay
 # entry points reject older files instead of silently mixing cache schemas.
-CACHE_SCHEMA = 2
+CACHE_SCHEMA = 3
 
 
 @dataclass
@@ -750,21 +750,77 @@ def _sr_quality(label: str) -> float:
             "R3": 0.8, "S3": 0.8}.get(str(label), 1.0)
 
 
-def _tf_completed_arrays(market, tf: str) -> dict:
-    """Project completed TF candles onto every 1m decision index.
+def _supertrend_dir(high, low, close, period: int = 10, mult: float = 3.0):
+    """Classic Supertrend direction (+1 bullish, -1 bearish)."""
+    high = np.asarray(high, dtype=float)
+    low = np.asarray(low, dtype=float)
+    close = np.asarray(close, dtype=float)
+    n = len(close)
+    if n == 0:
+        return np.zeros(0)
+    prev_close = np.r_[np.nan, close[:-1]]
+    tr = np.nanmax(np.vstack([high - low,
+                              np.abs(high - prev_close),
+                              np.abs(low - prev_close)]), axis=0)
+    atr = pd.Series(tr).rolling(period).mean().to_numpy(float)
+    hl2 = (high + low) / 2.0
+    upper = hl2 + mult * atr
+    lower = hl2 - mult * atr
+    final_u = upper.copy()
+    final_l = lower.copy()
+    direction = np.ones(n, dtype=np.int8)
+    for i in range(1, n):
+        if not np.isfinite(atr[i]):
+            direction[i] = direction[i - 1]
+            continue
+        if close[i] > final_u[i - 1]:
+            direction[i] = 1
+        elif close[i] < final_l[i - 1]:
+            direction[i] = -1
+        else:
+            direction[i] = direction[i - 1]
+        final_u[i] = upper[i] if (upper[i] < final_u[i - 1] or direction[i - 1] < 0) else final_u[i - 1]
+        final_l[i] = lower[i] if (lower[i] > final_l[i - 1] or direction[i - 1] > 0) else final_l[i - 1]
+    return direction
 
-    Returns open/high/low/close of the last *completed* candle at each 1m bar,
-    plus EMA/RSI/ATR computed on the TF series (never on 1m bars). This is the
-    same frame the live engine sees after dropping its forming candle.
-    """
+
+def _order_block_levels(o, h, l, c):
+    """Nearest bullish-OB support / bearish-OB resistance per TF candle."""
+    m = len(c)
+    sup = np.full(m, np.nan)
+    res = np.full(m, np.nan)
+    if m < 3:
+        return sup, res
+    body = np.abs(c - o)
+    rng = h - l + 1e-9
+    strong = body > 0.6 * rng
+    bull = None
+    bear = None
+    for i in range(2, m):
+        # The strong candle is i-1; the order block is the candle before it.
+        if strong[i - 1] and c[i - 1] > o[i - 1] and c[i - 2] < o[i - 2]:
+            bull = (float(min(o[i - 2], c[i - 2])), float(max(o[i - 2], c[i - 2])))
+        if strong[i - 1] and c[i - 1] < o[i - 1] and c[i - 2] > o[i - 2]:
+            bear = (float(min(o[i - 2], c[i - 2])), float(max(o[i - 2], c[i - 2])))
+        if bull is not None:
+            sup[i] = bull[0]
+        if bear is not None:
+            res[i] = bear[1]
+    return sup, res
+
+
+def _tf_completed_arrays(market, tf: str) -> dict:
+    """Project completed TF candles and their indicators onto every 1m bar."""
     frame = market.frames.get(tf)
     if frame is None:
         return {}
     pos = np.maximum(market.completed_positions(tf), 0)
+    prev_pos = np.maximum(pos - 1, 0)
     o = frame.opens[pos]
     h = frame.highs[pos]
     l = frame.lows[pos]
     c = frame.closes[pos]
+    prev_c = frame.closes[prev_pos]
     s_close = pd.Series(frame.closes)
     cand = pd.DataFrame({"open": frame.opens, "high": frame.highs,
                          "low": frame.lows, "close": frame.closes})
@@ -777,65 +833,186 @@ def _tf_completed_arrays(market, tf: str) -> dict:
     tr = pd.concat([cand["high"] - cand["low"],
                     (cand["high"] - cand["close"].shift(1)).abs(),
                     (cand["low"] - cand["close"].shift(1)).abs()], axis=1).max(axis=1)
-    atr_tf = tr.rolling(14).mean().to_numpy(float)[pos]
-    return {"open": o, "high": h, "low": l, "close": c,
-            "e20": e20, "e50": e50, "rsi": rsi_tf, "atr": atr_tf}
+    atr_series = tr.rolling(14).mean()
+    atr_tf = atr_series.to_numpy(float)[pos]
+    st_tf = _supertrend_dir(frame.highs, frame.lows, frame.closes)[pos]
+    # Indicator-specific S/R ladders (all computed on the TF, then projected).
+    boll_mean = s_close.rolling(20).mean()
+    boll_sd = s_close.rolling(20).std()
+    boll_s = (boll_mean - 2.0 * boll_sd).to_numpy(float)[pos]
+    boll_r = (boll_mean + 2.0 * boll_sd).to_numpy(float)[pos]
+    don_s = pd.Series(frame.lows).rolling(20).min().shift(1).to_numpy(float)[pos]
+    don_r = pd.Series(frame.highs).rolling(20).max().shift(1).to_numpy(float)[pos]
+    ema_s = np.where(e20 > e50, e20, np.nan)
+    ema_r = np.where(e20 <= e50, e20, np.nan)
+    prev_h = pd.Series(frame.highs).shift(1).to_numpy(float)
+    prev_l = pd.Series(frame.lows).shift(1).to_numpy(float)
+    prev_cl = pd.Series(frame.closes).shift(1).to_numpy(float)
+    p = (prev_h + prev_l + prev_cl) / 3.0
+    piv_s = (2.0 * p - prev_h)[pos]
+    piv_r = (2.0 * p - prev_l)[pos]
+    vol = pd.Series(frame.volumes)
+    tp = (pd.Series(frame.highs) + pd.Series(frame.lows) + s_close) / 3.0
+    vwap_full = (tp * vol).cumsum() / vol.cumsum()
+    vwap = vwap_full.to_numpy(float)[pos]
+    vwap_s = vwap - atr_tf
+    vwap_r = vwap + atr_tf
+    swing_s = pd.Series(frame.lows).rolling(20).min().to_numpy(float)[pos]
+    swing_r = pd.Series(frame.highs).rolling(20).max().to_numpy(float)[pos]
+    ob_s, ob_r = _order_block_levels(frame.opens, frame.highs,
+                                     frame.lows, frame.closes)
+    # Exclude the candle being evaluated: a liquidity sweep pierces a *prior*
+    # swing extreme, then closes back inside. Including the current candle made
+    # SWEEP mathematically impossible.
+    swing_lo = (pd.Series(frame.lows).rolling(12).min().shift(1)
+                .to_numpy(float)[pos])
+    swing_hi = (pd.Series(frame.highs).rolling(12).max().shift(1)
+                .to_numpy(float)[pos])
+    return {
+        "open": o, "high": h, "low": l, "close": c, "prev_close": prev_c,
+        "e20": e20, "e50": e50, "rsi": rsi_tf, "atr": atr_tf,
+        "supertrend": st_tf, "volume": frame.volumes[pos],
+        "boll_s": boll_s, "boll_r": boll_r,
+        "don_s": don_s, "don_r": don_r,
+        "ema_s": ema_s, "ema_r": ema_r,
+        "piv_s": piv_s, "piv_r": piv_r,
+        "vwap_s": vwap_s, "vwap_r": vwap_r,
+        "swing_s": swing_s, "swing_r": swing_r,
+        "ob_s": ob_s[pos], "ob_r": ob_r[pos],
+        "swing_lo": swing_lo, "swing_hi": swing_hi,
+        "new_bar": np.r_[True, pos[1:] != pos[:-1]],
+    }
+
+
+_ENTRY_CODES = {"BOUNCE": 1, "BREAKOUT": 2, "RETEST": 3,
+                "FAKEOUT": 4, "SWEEP": 5}
+
+
+def _classify_vectors(a: dict) -> tuple:
+    """Vectorised equivalent of ``_sr_entries.classify`` for one level set."""
+    o, h, l, c = a["open"], a["high"], a["low"], a["close"]
+    prev_c = a["prev_close"]
+    support, resistance, atr_arr = a["support"], a["resistance"], a["atr"]
+    n = len(c)
+    body = np.abs(c - o)
+    rng = h - l + 1e-9
+    upper = h - np.maximum(o, c)
+    lower = np.minimum(o, c) - l
+    safe_atr = np.where(np.isfinite(atr_arr) & (atr_arr > 0), atr_arr, np.nan)
+    ds = np.abs(c - support) / safe_atr
+    dr = np.abs(c - resistance) / safe_atr
+    near = np.fmin(ds, dr)
+    near = np.where(np.isfinite(near), near, 99.0)
+    valid = near <= 1.2
+    sup_ok = np.isfinite(support)
+    res_ok = np.isfinite(resistance)
+    swing_lo = a.get("swing_lo")
+    swing_hi = a.get("swing_hi")
+
+    side = np.zeros(n, dtype=np.int8)
+    etype = np.zeros(n, dtype=np.int8)
+
+    def paint(mask, s, code):
+        if mask is None:
+            return
+        mask = np.asarray(mask, dtype=bool) & valid
+        side[mask] = s
+        etype[mask] = code
+
+    # Lowest priority first; later paints overwrite.
+    # FAKEOUT: pierce the level, then close back on the original side.
+    paint(res_ok & (h > resistance * 1.001) & (c < o) & (near <= 1.0),
+          -1, _ENTRY_CODES["FAKEOUT"])
+    paint(sup_ok & (l < support * 0.999) & (c > o) & (near <= 1.0),
+          1, _ENTRY_CODES["FAKEOUT"])
+    paint(sup_ok & (lower >= body * 1.05) & (c >= o) & (near <= 0.9),
+          1, _ENTRY_CODES["BOUNCE"])
+    paint(res_ok & (upper >= body * 1.05) & (c <= o) & (near <= 0.9),
+          -1, _ENTRY_CODES["BOUNCE"])
+    paint(sup_ok & (l <= support * 1.002) & (c > o) & (near <= 1.0),
+          1, _ENTRY_CODES["RETEST"])
+    paint(res_ok & (h >= resistance * 0.998) & (c < o) & (near <= 1.0),
+          -1, _ENTRY_CODES["RETEST"])
+    paint((c > prev_c) & (body / rng > 0.5) & (near <= 0.8),
+          1, _ENTRY_CODES["BREAKOUT"])
+    paint((c < prev_c) & (body / rng > 0.5) & (near <= 0.8),
+          -1, _ENTRY_CODES["BREAKOUT"])
+    if swing_lo is not None:
+        paint((l < swing_lo * 0.999) & (c > o) & (near <= 1.05),
+              1, _ENTRY_CODES["SWEEP"])
+    if swing_hi is not None:
+        paint((h > swing_hi * 1.001) & (c < o) & (near <= 1.05),
+              -1, _ENTRY_CODES["SWEEP"])
+
+    trig = etype > 0
+    prox = np.where(trig, np.clip(50.0 + (body / rng) * 40.0, -100.0, 120.0),
+                    -100.0)
+    # Only the first 1m bar after a new completed TF candle fires, so a stale
+    # candle does not open the same shadow trade every minute.
+    fresh = a.get("new_bar")
+    if fresh is not None:
+        trig &= fresh
+        prox = np.where(trig, prox, -100.0)
+        side = np.where(trig, side, 0)
+        etype = np.where(trig, etype, 0)
+    return trig, prox, side.astype(np.int8), etype.astype(np.int8)
+
+
+# strategy key -> (timeframe, support field, resistance field)
+_SR_STRATEGY_LEVELS = {
+    "SR_BOLL_5M": ("5m", "boll_s", "boll_r"),
+    "SR_BOLL_15M": ("15m", "boll_s", "boll_r"),
+    "SR_BOLL_1H": ("1h", "boll_s", "boll_r"),
+    "SR_BOLL_4H": ("4h", "boll_s", "boll_r"),
+    "SR_DONCHIAN_5M": ("5m", "don_s", "don_r"),
+    "SR_DONCHIAN_1H": ("1h", "don_s", "don_r"),
+    "SR_EMA_15M": ("15m", "ema_s", "ema_r"),
+    "SR_EMA_1H": ("1h", "ema_s", "ema_r"),
+    "SR_EMA_4H": ("4h", "ema_s", "ema_r"),
+    "SR_PIVOT_15M": ("15m", "piv_s", "piv_r"),
+    "SR_PIVOT_1H": ("1h", "piv_s", "piv_r"),
+    "SR_SWING_4H": ("4h", "swing_s", "swing_r"),
+    "SR_ORDERBLOCK_4H": ("4h", "ob_s", "ob_r"),
+    "SR_VWAP_1H": ("1h", "vwap_s", "vwap_r"),
+    "SR_VWAP_4H": ("4h", "vwap_s", "vwap_r"),
+}
 
 
 def _beta_sr_vectors(out: dict) -> None:
-    """Populate trigger/prox for the v14.10 SR_* strategies from the cache.
+    """Populate trigger/side/entry-type vectors for every SR_* strategy.
 
-    Every trigger is computed on the strategy's own timeframe using completed
-    candles only. The previous version reused the 1m bar's shape for 1h/4h/1d,
-    which made slow S/R strategies trade 1m noise in replay.
+    Each strategy's own support/resistance indicator is evaluated on its locked
+    timeframe using completed candles only. The resulting side is stored so the
+    replay dispatches long and short setups exactly as the live plugin does.
     """
     market = out.get("_market")
     if market is None:
         return
-    sr = out.get("sr") or {}
-    n = len(out["close"])
     trig = out.setdefault("triggers", {})
     prox = out.setdefault("prox", {})
-    for tf in ("1h", "4h", "1d", "15m", "5m"):
-        a = _tf_completed_arrays(market, tf)
+    sides = out.setdefault("sides", {})
+    etypes = out.setdefault("entry_types", {})
+    by_tf = {}
+    for key, (tf, sup_field, res_field) in _SR_STRATEGY_LEVELS.items():
+        a = by_tf.get(tf)
+        if a is None:
+            a = _tf_completed_arrays(market, tf)
+            by_tf[tf] = a
+            if a:
+                out[f"tf_{tf}_atr"] = a["atr"]
+                out[f"tf_{tf}_rsi"] = a["rsi"]
+                out[f"tf_{tf}_st"] = a["supertrend"]
+                out[f"tf_{tf}_vol"] = a["volume"]
         if not a:
             continue
-        o, h, l, c = a["open"], a["high"], a["low"], a["close"]
-        body = np.abs(c - o)
-        upper = h - np.maximum(o, c)
-        lower = np.minimum(o, c) - l
-        rng = h - l + 1e-9
-        label = (sr.get(tf) or {}).get("label")
-        q = (np.array([_sr_quality(x) for x in label], dtype=float)
-             if label is not None else np.ones(n))
-        e20, e50, rsi_tf = a["e20"], a["e50"], a["rsi"]
-        if tf == "15m":
-            rej = (upper >= body * 1.05) & (c <= o)
-            eng = (c < o) & (body / rng > 0.55)
-            trig["SR_REJECT_15M"] = rej | eng
-            prox["SR_REJECT_15M"] = np.clip((upper + lower) / rng * 100.0, -100, 120)
-        elif tf == "5m":
-            prev_c = np.r_[np.nan, c[:-1]]
-            bear = (c < o) & (c < prev_c) & (body / rng > 0.45)
-            trig["SR_BREAK_5M"] = bear & (lower <= body * 0.9)
-            prox["SR_BREAK_5M"] = np.clip((prev_c - c) / rng * 100.0 + 40.0, -100, 120)
-        elif tf == "1h":
-            rej = (upper >= body * 1.2) & (c <= o) & (c <= e20 * 1.01)
-            trig["SR_FADE_1H"] = rej
-            prox["SR_FADE_1H"] = np.clip(
-                (upper / rng) * 100.0 + np.nan_to_num(60.0 - rsi_tf) * 0.5, -100, 120)
-            defend = (lower >= body * 1.05) & (c >= o) & (c >= e20 * 0.985)
-            trig["SR_BOUNCE_LONG_1H"] = defend
-            prox["SR_BOUNCE_LONG_1H"] = np.clip(
-                (lower / rng) * 100.0 + np.nan_to_num(rsi_tf - 40.0) * 0.6, -100, 120)
-        elif tf == "4h":
-            trig["SR_SWING_4H"] = (upper >= body * 1.1) & (c < o) & (e20 <= e50 * 1.02)
-            prox["SR_SWING_4H"] = np.clip(
-                (upper / rng) * 100.0 + np.nan_to_num(55.0 - rsi_tf) * 0.6, -100, 120)
-        elif tf == "1d":
-            trig["SR_LEVEL_1D"] = (upper >= body * 1.0) & (c <= o) & (c <= e20 * 1.03)
-            prox["SR_LEVEL_1D"] = np.clip(
-                (upper / rng) * 100.0 + np.nan_to_num(55.0 - rsi_tf) * 0.4, -100, 120)
+        view = dict(a)
+        view["support"] = a[sup_field]
+        view["resistance"] = a[res_field]
+        t, p, s, e = _classify_vectors(view)
+        trig[key] = t
+        prox[key] = p
+        sides[key] = s
+        etypes[key] = e
 
 
 def _numeric_arrays(cache: dict) -> dict:
@@ -850,6 +1027,10 @@ def _numeric_arrays(cache: dict) -> dict:
         out[f"prox__{k}"] = np.asarray(v, dtype=float)
     for k, v in cache["triggers"].items():
         out[f"trig__{k}"] = np.asarray(v, dtype=np.int8)
+    for k, v in (cache.get("sides") or {}).items():
+        out[f"side__{k}"] = np.asarray(v, dtype=np.int8)
+    for k, v in (cache.get("entry_types") or {}).items():
+        out[f"etype__{k}"] = np.asarray(v, dtype=np.int8)
     for tf, table in (cache.get("sr") or {}).items():
         for field_name, arr in table.items():
             a = np.asarray(arr)
@@ -879,6 +1060,8 @@ def load_cache(path: str, keys=None) -> dict:
                 out["sr"].setdefault(tf, {})[field_name] = z[k]
         out["prox"] = {k.split("__", 1)[1]: z[k] for k in z.files if k.startswith("prox__")}
         out["triggers"] = {k.split("__", 1)[1]: z[k].astype(bool) for k in z.files if k.startswith("trig__")}
+        out["sides"] = {k.split("__", 1)[1]: z[k].astype(np.int8) for k in z.files if k.startswith("side__")}
+        out["entry_types"] = {k.split("__", 1)[1]: z[k].astype(np.int8) for k in z.files if k.startswith("etype__")}
         return out
 
     wanted = set(keys)
@@ -890,6 +1073,8 @@ def load_cache(path: str, keys=None) -> dict:
             out["sr"].setdefault(tf, {})[field_name] = z[k]
     prox = {}
     triggers = {}
+    sides = {}
+    etypes = {}
     for k in z.files:
         if k.startswith("prox__"):
             name = k.split("__", 1)[1]
@@ -899,8 +1084,18 @@ def load_cache(path: str, keys=None) -> dict:
             name = k.split("__", 1)[1]
             if k in wanted or name in wanted:
                 triggers[name] = z[k].astype(bool)
+        elif k.startswith("side__"):
+            name = k.split("__", 1)[1]
+            if k in wanted or name in wanted:
+                sides[name] = z[k].astype(np.int8)
+        elif k.startswith("etype__"):
+            name = k.split("__", 1)[1]
+            if k in wanted or name in wanted:
+                etypes[name] = z[k].astype(np.int8)
         elif k in wanted:
             out[k] = z[k]
     out["prox"] = prox
     out["triggers"] = triggers
+    out["sides"] = sides
+    out["entry_types"] = etypes
     return out

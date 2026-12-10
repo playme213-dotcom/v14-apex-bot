@@ -8,9 +8,11 @@ answers two questions for an already-granted signal:
    the strategy traded into (Bounce/Rejection, Breakout/Breakdown, Retest,
    Fakeout, or Liquidity Sweep). Rare cells and cells that lost are down-weighted;
    repeatable winning cells are up-weighted.
-2. **How much leverage may this cell use?**  Levels L1-L7 follow the legacy
-   ladder, but the ladder is now fed by the cell's win rate instead of
-   hard-coded tiers. L6/L7 can only *raise* the ceiling, never lower it.
+2. **How much leverage may this cell use?**  Levels L1-L5 are fed by the
+   cell's sample count and win rate, then gated by cumulative confirmation
+   filters: L1 is evidence-only, L2 adds normalized ATR room, L3 adds RSI,
+   L4 adds Supertrend direction, and L5 adds relative volume. The final level
+   is the lower of the evidence level and the filter level.
 
 An auditor runs alongside and logs low-sample warnings. Per the v12 research
 branch, the auditor never blocks (``AUDITOR_BLOCKING`` is fixed ``NO``).
@@ -36,20 +38,120 @@ GOVERNOR_SIZE_MAX = float(os.getenv("GOVERNOR_SIZE_MAX", "1.25"))
 AUDITOR_BLOCKING = "NO"  # informational only, matching the v12 branch
 
 # Tolerance (percentage points) applied to the win-rate floor so a cell that
-# just misses a threshold still counts (avoids razor-edge exclusions).
-GOVERNOR_TOL = float(os.getenv("GOVERNOR_TOL", "0.5"))
+# just misses a threshold still counts (avoids razor-edge exclusions). A wider
+# tolerance admits near-miss 48-50% cells that still have positive expectancy.
+GOVERNOR_TOL = float(os.getenv("GOVERNOR_TOL", "1.5"))
 
-# Governor level == leverage. Each level carries increasing (stricter) criteria:
-# a higher win-rate floor AND a lower minimum sample count. A cell earns the
-# highest level whose BOTH requirements are met; that level is its leverage cap.
-# Levels beyond 5 are not offered (cap at 5x).
+# Governor level == leverage. Every level requires the same 5-sample minimum;
+# only the win-rate floor rises with the tier. A cell earns the highest level
+# whose requirements are met; that level is its leverage cap. Levels beyond 5
+# are not offered (cap at 5x).
 LEVEL_REQS: Dict[int, Tuple[int, float]] = {
-    1: (100, 50.0),   # 100 trades,  50%+ WR  -> 1x
-    2: (50,  55.0),   #  50 trades,  55%+ WR  -> 2x
-    3: (25,  60.0),   #  25 trades,  60%+ WR  -> 3x
-    4: (13,  65.0),   #  13 trades,  65%+ WR  -> 4x
-    5: (7,   70.0),   #   7 trades,  70%+ WR  -> 5x
+    1: (5, 50.0),   # 5 trades, 50%+ WR -> 1x (simple bootstrap tier)
+    2: (5, 55.0),   # 5 trades, 55%+ WR -> 2x
+    3: (5, 60.0),   # 5 trades, 60%+ WR -> 3x
+    4: (5, 65.0),   # 5 trades, 65%+ WR -> 4x
+    5: (5, 70.0),   # 5 trades, 70%+ WR -> 5x
 }
+
+
+def default_config() -> dict:
+    """Serializable defaults for the Textual parameters screen."""
+    return {
+        "schema": "vultr.governor.config.v1",
+        "tolerance": float(GOVERNOR_TOL),
+        "levels": {
+            str(level): {"min_trades": int(req[0]), "min_wr": float(req[1])}
+            for level, req in sorted(LEVEL_REQS.items())
+        },
+    }
+
+
+def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
+    """Apply a validated level/WR configuration to the running module.
+
+    Only the five leverage tiers and the tolerance are mutable here. Invalid
+    values are ignored per-field so a partially edited JSON file can never
+    disable the Governor or make every trade pass.
+    """
+    global GOVERNOR_TOL
+    if not isinstance(payload, Mapping):
+        return default_config()
+    try:
+        tolerance = float(payload.get("tolerance", GOVERNOR_TOL))
+        GOVERNOR_TOL = max(0.0, min(10.0, tolerance))
+    except (TypeError, ValueError):
+        pass
+    levels = payload.get("levels")
+    if isinstance(levels, Mapping):
+        for level in range(1, 6):
+            raw = levels.get(str(level), levels.get(level))
+            if not isinstance(raw, Mapping):
+                continue
+            min_trades, min_wr = LEVEL_REQS[level]
+            try:
+                min_trades = max(1, min(100000, int(raw.get("min_trades", min_trades))))
+            except (TypeError, ValueError):
+                pass
+            try:
+                min_wr = max(0.0, min(100.0, float(raw.get("min_wr", min_wr))))
+            except (TypeError, ValueError):
+                pass
+            LEVEL_REQS[level] = (min_trades, min_wr)
+    return default_config()
+
+
+def load_config(path: Optional[str | Path]) -> dict:
+    """Load ``governor_config.json``; missing/corrupt files keep defaults."""
+    if not path:
+        return default_config()
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default_config()
+    return apply_config(payload)
+
+
+def wr_floor_for_level(level: int) -> float:
+    """Configured WR floor for a tier, already reduced by the tolerance."""
+    req = LEVEL_REQS.get(max(1, min(5, int(level))), LEVEL_REQS[1])
+    return max(0.0, float(req[1]) - float(GOVERNOR_TOL))
+
+# Cumulative filters. L1 is the simple evidence filter; every higher level adds
+# one more confirmation until L5 requires the full set. A cell earns the
+# highest level whose evidence AND all filters up to that level pass.
+LEVEL_FILTERS: Dict[int, Tuple[str, ...]] = {
+    1: ("evidence",),
+    2: ("evidence", "atr"),
+    3: ("evidence", "atr", "rsi"),
+    4: ("evidence", "atr", "rsi", "supertrend"),
+    5: ("evidence", "atr", "rsi", "supertrend", "volume"),
+}
+
+# ATR is measured as a fraction of entry price, so the floor scales with the
+# strategy timeframe: a 5m bar does not need the same range as a 4h bar.
+ATR_MIN_BY_TF: Dict[str, float] = {
+    # Calibrated to the observed SOL ATR distribution: roughly the 30th-40th
+    # percentile of each timeframe, so a normal active bar clears the floor
+    # while genuinely dead ranges still stop at L1.
+    "5m": 0.0022, "15m": 0.0040, "1h": 0.0085, "4h": 0.018, "1d": 0.030,
+}
+ATR_MIN_DEFAULT = 0.005
+# A single override (fraction of price) disables the per-timeframe table.
+GOVERNOR_ATR_MIN_PCT = float(os.getenv("GOVERNOR_ATR_MIN_PCT", "0") or 0.0)
+RSI_MIN = float(os.getenv("GOVERNOR_RSI_MIN", "30"))
+RSI_MAX = float(os.getenv("GOVERNOR_RSI_MAX", "70"))
+# Reversal entries (bounce/fakeout/sweep) are confirmed by exhaustion, not by
+# trend agreement. Breakout/retest entries are confirmed by momentum alignment.
+RSI_REVERSAL_LONG_MAX = float(os.getenv("GOVERNOR_RSI_REVERSAL_LONG_MAX", "40"))
+RSI_REVERSAL_SHORT_MIN = float(os.getenv("GOVERNOR_RSI_REVERSAL_SHORT_MIN", "60"))
+# Supertrend is stored as a normalized direction (-1 bearish / +1 bullish), so
+# this floor rejects near-flat readings without depending on price scale.
+GOVERNOR_ST_MIN = float(os.getenv("GOVERNOR_ST_MIN", "0.0"))
+
+# Volume is relative, not absolute: L5 asks for at least this fraction of the
+# cell's typical volume (1.0 = current volume >= historical average).
+GOVERNOR_VOLUME_MIN_RATIO = float(os.getenv("GOVERNOR_VOLUME_MIN_RATIO", "1.0"))
 
 
 def governor_leverage_for_wr(level: int, wr: float,
@@ -133,6 +235,9 @@ class GovernorVerdict:
     avg_vol: float = 0.0
     source: str = "EMPTY"
     warnings: Tuple[str, ...] = ()
+    indicator_score: int = 0
+    indicator_level: int = 0
+    indicator_filters: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -168,7 +273,14 @@ class Governor:
     # ---- lookup -------------------------------------------------------
     @staticmethod
     def cell_key(side: str, timeframe: str, entry_type: str) -> str:
-        return f"{(side or '?').upper()}|{timeframe or '?'}|{(entry_type or '-').upper()}"
+        """Pool learning by signal type, not by strategy or timeframe.
+
+        All strategies that fire the same side and entry type share one cell,
+        so evidence from one strategy teaches every other strategy using that
+        setup. ``timeframe`` is accepted for call compatibility but is not part
+        of the key; it is still used separately for the ATR floor.
+        """
+        return f"{(side or '?').upper()}|{(entry_type or '-').upper()}"
 
     def _bucket(self, key: str) -> Optional[Bucket]:
         return self.buckets.get(key)
@@ -197,33 +309,98 @@ class Governor:
         return 7
 
     @staticmethod
-    def indicator_level(atr: float, rsi: float, supertrend: float,
-                        price: float = 0.0, volume: float = 0.0) -> int:
-        """Indicator-derived tier boost (0..2) blended with sample count.
+    def atr_floor(timeframe: str) -> float:
+        """ATR floor (fraction of price) for a strategy timeframe."""
+        if GOVERNOR_ATR_MIN_PCT > 0:
+            return GOVERNOR_ATR_MIN_PCT
+        return ATR_MIN_BY_TF.get(str(timeframe or "").lower(), ATR_MIN_DEFAULT)
 
-        ATR is normalised against price when available (atr_pct = atr / price);
-        elevated volatility and a confirmed Supertrend trend both warrant a
-        higher conviction tier, while a flat/choppy regime caps it.
-        Volume confirms conviction: thick order flow at entry supports size.
+    @staticmethod
+    def filter_level(atr_pct: float, rsi: float, supertrend: float,
+                     volume: float, side: str, timeframe: str = "",
+                     volume_baseline: float = 0.0,
+                     entry_type: str = "") -> Tuple[int, Tuple[str, ...]]:
+        """Return the highest cumulative filter level the indicators pass.
+
+        ``LEVEL_FILTERS`` is cumulative: L1 is evidence-only, L2 adds ATR room,
+        L3 adds the RSI regime, L4 adds Supertrend agreement, and L5 adds
+        relative volume. ``volume`` is already a normalized ratio (current
+        volume / recent average), so L5 compares it directly with
+        ``GOVERNOR_VOLUME_MIN_RATIO`` instead of a raw base-asset number.
+
+        Unknown indicators stop at L1 so a cell without evidence cannot claim
+        full-filter leverage.
         """
-        level = 0
-        atr_pct = (atr / price) if (atr and price and price > 0) else atr
-        # High volatility environment: more room, higher conviction ceiling.
-        if atr_pct >= 0.02:   # >= 2% ATR
-            level += 1
-        # RSI regime: trending (not overextended flat) supports a tier.
-        if 30.0 <= rsi <= 70.0:
-            level += 1
-        # Supertrend confirmed trend (non-zero) supports direction.
-        if supertrend and supertrend > 0:
-            level += 1
-        # Volume confirmation: meaningful flow raises conviction (cap 1 boost).
-        if volume and volume > 0:
-            level += 1
-        return min(level, 2)
+        values = (atr_pct, rsi, supertrend, volume)
+        if not any(float(v or 0.0) != 0.0 for v in values):
+            return 1, ("evidence",)
+        passed = ["evidence"]
+        if float(atr_pct or 0.0) < Governor.atr_floor(timeframe):
+            return 1, tuple(passed)
+        passed.append("atr")
+        side = (side or "").upper()
+        kind = (entry_type or "").upper()
+        cur_rsi = float(rsi or 0.0)
+        if kind in ("BOUNCE", "FAKEOUT", "SWEEP"):
+            # Reversal setups fire from oversold/overbought extremes; requiring
+            # a neutral RSI here would reject the very signals the strategy
+            # exists to catch.
+            rsi_ok = (cur_rsi <= RSI_REVERSAL_LONG_MAX if side == "LONG"
+                      else cur_rsi >= RSI_REVERSAL_SHORT_MIN)
+        elif kind == "BREAKOUT":
+            rsi_ok = cur_rsi >= 50.0 if side == "LONG" else cur_rsi <= 50.0
+        elif kind == "RETEST":
+            rsi_ok = cur_rsi >= 45.0 if side == "LONG" else cur_rsi <= 55.0
+        else:
+            rsi_ok = RSI_MIN <= cur_rsi <= RSI_MAX
+        if not rsi_ok:
+            return 2, tuple(passed)
+        passed.append("rsi")
+        st = float(supertrend or 0.0)
+        agrees = (abs(st) >= GOVERNOR_ST_MIN and
+                  ((side == "LONG" and st > 0) or
+                   (side == "SHORT" and st < 0)))
+        # Reversal entries deliberately fade the prevailing trend, so trend
+        # agreement is only required for breakout/retest setups.
+        if kind in ("BOUNCE", "FAKEOUT", "SWEEP"):
+            st_ok = True
+        else:
+            st_ok = agrees
+        if not st_ok:
+            return 3, tuple(passed)
+        passed.append("supertrend")
+        if float(volume or 0.0) < GOVERNOR_VOLUME_MIN_RATIO:
+            return 4, tuple(passed)
+        passed.append("volume")
+        return 5, tuple(passed)
+
+    @staticmethod
+    def indicator_level(atr_pct: float, rsi: float, supertrend: float,
+                        volume: float = 0.0, side: str = "",
+                        entry_type: str = "") -> int:
+        """Backward-compatible display level from :meth:`filter_level`."""
+        return Governor.filter_level(atr_pct, rsi, supertrend, volume, side,
+                                     entry_type=entry_type)[0]
 
     def evaluate(self, side: str, timeframe: str, entry_type: str,
-                 max_leverage: float) -> GovernorVerdict:
+                 max_leverage: float,
+                 atr_pct: Optional[float] = None,
+                 rsi: Optional[float] = None,
+                 supertrend: Optional[float] = None,
+                 volume: Optional[float] = None) -> GovernorVerdict:
+        """Grade a cell and return its leverage/size verdict.
+
+        Two independent ladders must both pass:
+
+        * evidence -- sample count + win rate (:data:`LEVEL_REQS`);
+        * filters -- cumulative confirmation (:data:`LEVEL_FILTERS`), where
+          L1 is evidence-only and L5 requires ATR + RSI + Supertrend + relative
+          volume.
+
+        Final leverage is the lower of the two levels, capped by the phase cap.
+        When the caller supplies the current signal's indicators they are used;
+        otherwise the cell's historical averages are the fallback.
+        """
         key = self.cell_key(side, timeframe, entry_type)
         bucket = self._bucket(key)
         warnings = []
@@ -239,29 +416,36 @@ class Governor:
             n, wr = self.priors[key]
             avg_r = avg_atr = avg_rsi = avg_st = 0.0
             source = "PRIOR"
-        sample_level = self.level_for_samples(n)
-        # Indicator-derived tier boost (ATR/RSI/ST). Tier == leverage: the cell
-        # earns the highest level whose BOTH minimum-trades and win-rate floor
-        # are met (checked against n trades). Indicators may bump leverage up by
-        # their tier boost, but only if that higher level's own requirements are
-        # also satisfied -- so indicators never invent size out of thin air.
-        ind_level = self.indicator_level(avg_atr, avg_rsi, avg_st, price=0.0, volume=avg_vol)
+        # Prefer the live signal's indicators; fall back to the cell history.
+        cur_atr = avg_atr if atr_pct is None else float(atr_pct or 0.0)
+        cur_rsi = avg_rsi if rsi is None else float(rsi or 0.0)
+        cur_st = avg_st if supertrend is None else float(supertrend or 0.0)
+        cur_vol = avg_vol if volume is None else float(volume or 0.0)
+        known = any(float(v or 0.0) != 0.0
+                    for v in (cur_atr, cur_rsi, cur_st, cur_vol))
+        filter_lev, passed = self.filter_level(
+            cur_atr, cur_rsi, cur_st, cur_vol, side, timeframe,
+            entry_type=entry_type)
+        ind_score = max(0, len(passed) - 1)
         if n <= 0:
             # No evidence at all: stay at the probe floor, never invent size.
-            return GovernorVerdict(key, 0, 0.0, 0.0, 0, min(GOVERNOR_UNKNOWN_LEV,
-                                                             max_leverage),
-                                   1.0, 0.0, 0.0, 0.0, "EMPTY", ())
-        # Base tier from LEVEL_REQS (level == leverage), checking every level
-        # down from max_leverage against this cell's n trades and win rate.
-        lev = governor_leverage_for_wr(max_leverage, wr, min_trades=n)
-        # Indicator bump: try one level higher if strongly confirmed.
-        if ind_level > 0 and lev < max_leverage:
-            higher = min(int(lev) + ind_level, int(max_leverage))
-            req_trades, req_wr = LEVEL_REQS[higher]
-            if n >= req_trades and wr >= req_wr - GOVERNOR_TOL:
-                lev = float(higher)
-        level = int(lev)
-        lev = min(float(lev), float(max_leverage))
+            return GovernorVerdict(cell=key, trades=0, wr=0.0, avg_r=0.0,
+                                   level=0,
+                                   leverage=min(GOVERNOR_UNKNOWN_LEV,
+                                                max_leverage),
+                                   size_mult=1.0, avg_atr=0.0, avg_rsi=0.0,
+                                   avg_st=0.0, avg_vol=0.0, source="EMPTY",
+                                   warnings=(), indicator_score=ind_score,
+                                   indicator_level=filter_lev,
+                                   indicator_filters=passed)
+        # Evidence level from sample count + win rate.
+        base_lev = int(governor_leverage_for_wr(max_leverage, wr, min_trades=n))
+        level = max(0, min(int(max_leverage), base_lev, filter_lev))
+        lev = float(level)
+        if base_lev and filter_lev < base_lev:
+            warnings.append(
+                f"{key} filters cap L{base_lev}->L{filter_lev} "
+                f"({'/'.join(passed)})")
         req = LEVEL_REQS.get(level, (1, 0.0))[0]
         if n < req:
             warnings.append(f"{key} n={n}<{req} min for L{level}")
@@ -274,19 +458,28 @@ class Governor:
                 size_mult = 1.0 + min(GOVERNOR_SIZE_MAX - 1.0, avg_r * 0.5)
             else:
                 size_mult = max(GOVERNOR_SIZE_MIN, 1.0 + avg_r * 0.25)
+            # Indicator confirmation nudges size within the same clamp; unknown
+            # indicators stay neutral instead of shrinking the position.
+            if known:
+                size_mult *= max(0.80, min(1.20, 1.0 + 0.05 * ind_score))
         size_mult = max(GOVERNOR_SIZE_MIN, min(GOVERNOR_SIZE_MAX, size_mult))
         return GovernorVerdict(key, n, wr, avg_r, level, lev, size_mult,
                                avg_atr, avg_rsi, avg_st, avg_vol, source,
-                               tuple(warnings))
+                               tuple(warnings), ind_score, filter_lev, passed)
 
     # ---- learning -----------------------------------------------------
     def record(self, side: str, timeframe: str, entry_type: str,
                reward_r: float, atr: float = 0.0, rsi: float = 0.0,
-               supertrend: float = 0.0, volume: float = 0.0) -> GovernorVerdict:
+               supertrend: float = 0.0, volume: float = 0.0,
+               price: float = 0.0) -> GovernorVerdict:
         key = self.cell_key(side, timeframe, entry_type)
         bucket = self.buckets.setdefault(key, Bucket())
-        bucket.add(reward_r, atr=atr, rsi=rsi, supertrend=supertrend, volume=volume)
-        return self.evaluate(side, timeframe, entry_type, max_leverage=5.0)
+        atr_pct = (float(atr) / float(price)) if (atr and price and price > 0) else 0.0
+        bucket.add(reward_r, atr=atr_pct, rsi=rsi, supertrend=supertrend,
+                   volume=volume)
+        return self.evaluate(side, timeframe, entry_type, max_leverage=5.0,
+                             atr_pct=atr_pct, rsi=rsi,
+                             supertrend=supertrend, volume=volume)
 
     def record_warning(self, verdict: GovernorVerdict) -> None:
         for warning in verdict.warnings:
@@ -295,7 +488,7 @@ class Governor:
     # ---- persistence --------------------------------------------------
     def to_dict(self) -> dict:
         return {
-            "schema": "vultr.governor.v1",
+            "schema": "vultr.governor.v2",
             "cells": {key: {"n": b.trades, "wins": b.wins,
                             "wr": round(b.wr, 3), "avg_r": round(b.avg_r, 4),
                             "avg_atr": round(b.avg_atr, 4),

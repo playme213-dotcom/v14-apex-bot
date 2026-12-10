@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -217,9 +218,10 @@ COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
     ("TF", 4, "center"), ("NAME", 25, "left"), ("WR", 7, "right"),
-    ("DD", 7, "right"), ("FREQ", 6, "right"), ("R", 10, "center"),
+    ("DD", 7, "right"), ("FREQ", 6, "right"), ("GOV", 8, "center"),
+    ("R", 10, "center"),
     ("PROX", 10, "right"), ("STATE", 9, "center"), ("WEIGHT", 6, "right"),
-    ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("NOTE", 24, "left"),
+    ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("NOTE", 16, "left"),
 )
 
 # The Vultr console is commonly an 80-column tmux pane. At that width only the
@@ -229,9 +231,10 @@ COMPACT_STRATEGY_KEYS = ("ON", "KEY", "TF", "WR", "R", "PROX")
 MAX_STRATEGY_DESK_ROWS = 15
 STRATEGY_DESK_CHROME = 3  # panel border/title + DataTable header
 COMPACT_STRATEGY_COLUMNS = (
-    ("ON", 4, "center"), ("KEY", 20, "left"), ("TF", 4, "center"),
-    ("WR", 7, "right"), ("DD", 7, "right"), ("FREQ", 6, "right"),
-    ("R", 9, "center"), ("PROX", 8, "right"), ("STATE", 10, "center"),
+    ("ON", 4, "center"), ("KEY", 16, "left"), ("TF", 4, "center"),
+    ("WR", 7, "right"), ("DD", 6, "right"), ("FREQ", 6, "right"),
+    ("GOV", 7, "center"),
+    ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 9, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
@@ -239,7 +242,8 @@ COMPACT_SLOT_COLUMNS = (
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
-STRATEGY_SORT_DESC_FIRST = {"WR", "DD", "FREQ", "R", "PROX", "WEIGHT", "LIVE", "LIVE PNL"}
+STRATEGY_SORT_DESC_FIRST = {"WR", "DD", "FREQ", "GOV", "R", "PROX", "WEIGHT",
+                            "LIVE", "LIVE PNL"}
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -280,6 +284,175 @@ def _strategy_note(row: dict[str, Any]) -> str:
         "reduced" if row.get("reduced") else "")
 
 
+def _governor_value(row: dict[str, Any]) -> str:
+    """Pooled signal-type tier, e.g. ``L2/F5`` (leverage / filter level)."""
+    gov = row.get("governor") or {}
+    if not gov or str(gov.get("source") or "") == "EMPTY":
+        return "—"
+    level = int(_number(gov.get("level"), 0))
+    indicator = int(_number(gov.get("indicator_level"), 0))
+    return f"L{level}/F{indicator}"
+
+
+# Pooled Governor cells: every strategy and timeframe feeds one of these ten
+# signal-type buckets (2 sides x 5 S/R entry types). Timeframe only picks the
+# ATR floor / trigger timing and phase is recorded as context, so neither is
+# part of the key. Evidence from one strategy teaches every other strategy.
+GOV_SIDES = ("LONG", "SHORT")
+GOV_ENTRY_TYPES = ("BOUNCE", "BREAKOUT", "RETEST", "FAKEOUT", "SWEEP")
+GOV_CELL_ORDER = tuple(f"{side}|{entry}" for side in GOV_SIDES
+                       for entry in GOV_ENTRY_TYPES)
+
+
+def _gov_cell_map(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Index the pooled ``cells_detail`` rows by their ``SIDE|ENTRY`` key."""
+    gov = data.get("governor") or {}
+    return {str(row.get("cell") or "").upper(): row
+            for row in (gov.get("cells_detail") or [])
+            if row.get("cell")}
+
+
+def _gov_wr_color(wr: float, trades: int) -> str:
+    """Three-color read: blue = healthy cell, white = neutral, red = adverse."""
+    if trades <= 0:
+        return STATUS_WHITE
+    if wr >= 55.0:
+        return STATUS_BLUE
+    if wr >= 50.0:
+        return STATUS_WHITE
+    return STATUS_RED
+
+
+def _phase_context(data: dict[str, Any]) -> tuple[str, str]:
+    """Phase recorded with a trigger right now: BEAR / CONSOLIDATION / BULL.
+
+    The Governor pools cells across phases; the phase is captured per trade as
+    context. The live snapshot exposes the same regime through the ticker and
+    directional vote, so derive the label without inventing engine state.
+    """
+    ticker = data.get("ticker") or {}
+    kind = str(ticker.get("kind") or "").lower()
+    state = str((data.get("directional") or {}).get("state") or "neutral").lower()
+    market_state = int(_number(data.get("market_state"), 0))
+    if kind == "consolidation" or market_state == 2:
+        return "CONSOLIDATION", STATUS_WHITE
+    if state == "long":
+        return "BULL", STATUS_BLUE
+    if state == "short":
+        return "BEAR", STATUS_BLUE
+    return "CONSOLIDATION", STATUS_WHITE
+
+
+def _gov_evidence_level(row: dict[str, Any] | None,
+                        levels: dict[str, Any], tol: float) -> int:
+    """Highest Governor tier the cell's samples + WR satisfy (L1..L5)."""
+    trades = int(_number((row or {}).get("trades"), 0))
+    wr = _number((row or {}).get("wr"))
+    best = 0
+    for lev in range(1, 6):
+        req = levels.get(str(lev)) or {}
+        req_trades = int(_number(req.get("trades"), 0))
+        if req_trades <= 0:
+            continue
+        if trades >= req_trades and wr >= _number(req.get("wr")) - tol:
+            best = lev
+    return best
+
+
+def _gov_side_segment(row: dict[str, Any] | None, levels: dict[str, Any],
+                      tol: float) -> str:
+    """One side of a pooled cell: ``LV n WR R ATR RSI ST VOL``."""
+    row = row or {}
+    trades = int(_number(row.get("trades"), 0))
+    if trades <= 0:
+        return "[#738794] —   —    —     —     —    —   —   —[/]"
+    wr = _number(row.get("wr"))
+    avg_r = _number(row.get("avg_r"))
+    atr = _number(row.get("avg_atr"))
+    rsi = _number(row.get("avg_rsi"))
+    st = _number(row.get("avg_st"))
+    vol = _number(row.get("avg_vol"))
+    level = _gov_evidence_level(row, levels, tol)
+    lv_col = STATUS_BLUE if level >= 3 else STATUS_WHITE if level else STATUS_RED
+    wr_col = _gov_wr_color(wr, trades)
+    r_col = STATUS_BLUE if avg_r >= 0 else STATUS_RED
+    st_col = STATUS_BLUE if st >= 0 else STATUS_RED
+    return (f"[{lv_col}]L{level}[/] {trades:>3} [{wr_col}]{wr:>3.0f}%[/] "
+            f"[{r_col}]{avg_r:+.2f}[/] {atr:.3f} {rsi:>3.0f} "
+            f"[{st_col}]{st:+.0f}[/] {vol:.1f}")
+
+
+def _gov_entry_header() -> str:
+    """Column legend for the compact two-side pooled-cell rows."""
+    seg = "[#738794]L  n  WR     R   ATR RSI ST  V[/]"
+    return f"[#738794]{'ENTRY':<9}[/]{seg} │ {seg}"
+
+
+def _gov_entry_row(entry: str, by_cell: dict[str, dict[str, Any]],
+                   levels: dict[str, Any], tol: float) -> str:
+    """One entry type with LONG on the left and SHORT on the right."""
+    long_row = by_cell.get(f"LONG|{entry}")
+    short_row = by_cell.get(f"SHORT|{entry}")
+    return (f"[#8fd7ff]{entry:<9}[/]"
+            f"{_gov_side_segment(long_row, levels, tol)} │ "
+            f"{_gov_side_segment(short_row, levels, tol)}")
+
+
+def _gov_dashboard_lines(data: dict[str, Any]) -> list[str]:
+    """Compact Governor block for the consolidated Execution panel.
+
+    Narrow-panel friendly: one line per side carrying all five entry types
+    (``n/WR``), then the strongest cell's R plus its ATR/RSI/Supertrend/volume
+    signature. The cell view expands the same ten cells with evidence levels.
+    """
+    gov = data.get("governor") or {}
+    by_cell = _gov_cell_map(data)
+    filled = sum(1 for cell in GOV_CELL_ORDER if by_cell.get(cell))
+    levels = gov.get("levels") or {}
+    l1 = levels.get("1") or {}
+    phase, phase_col = _phase_context(data)
+    detail = list(gov.get("cells_detail") or [])
+    top = detail[0] if detail else None
+    tol = _number(gov.get("tol"), 0.0)
+    lines = [
+        f"🧠 [#738794]GOV[/] "
+        f"[{STATUS_BLUE if filled else STATUS_WHITE}]{filled}/10[/] "
+        f"[{phase_col}]{phase}[/] "
+        f"[#738794]L1[/] {int(_number(l1.get('trades'), 0))}"
+        f"@{_number(l1.get('wr')):.0f}%"
+    ]
+    for side in GOV_SIDES:
+        side_color = STATUS_BLUE if side == "LONG" else STATUS_RED
+        parts = []
+        for entry in GOV_ENTRY_TYPES:
+            row = by_cell.get(f"{side}|{entry}")
+            trades = int(_number((row or {}).get("trades"), 0))
+            wr = _number((row or {}).get("wr"))
+            short = entry[:2]
+            if trades <= 0:
+                parts.append(f"[#738794]{short} —[/]")
+            else:
+                col = _gov_wr_color(wr, trades)
+                parts.append(f"[#738794]{short}[/] [{col}]{trades}/{wr:.0f}%[/]")
+        lines.append(f"[{side_color}]{side[:1]}[/] " + "  ".join(parts))
+    if top:
+        lines.append(
+            f"[#738794]top[/] [#8fd7ff]{_plain(top.get('cell'))}[/] "
+            f"[#738794]L{_gov_evidence_level(top, levels, tol)}[/] "
+            f"n={int(_number(top.get('trades'), 0))} "
+            f"WR={_number(top.get('wr')):.0f}% "
+            f"R={_number(top.get('avg_r')):+.2f}")
+        lines.append(
+            f"[#738794]   ATR[/] {_number(top.get('avg_atr')):.3f} "
+            f"[#738794]RSI[/] {_number(top.get('avg_rsi')):.0f} "
+            f"[#738794]ST[/] {_number(top.get('avg_st')):+.0f} "
+            f"[#738794]V[/] {_number(top.get('avg_vol')):.1f}")
+    else:
+        lines.append(
+            "[#738794]warming up — shadow trades build the pooled cells[/]")
+    return lines
+
+
 def _strategy_state(row: dict[str, Any]) -> str:
     """Return the Strategy Desk state without making every approach look armed."""
     proximity = _proximity_value(row)
@@ -315,6 +488,7 @@ def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
         "WR": f"{float(row.get('win_rate') or 0):.1f}%",
         "DD": f"{float(row.get('max_dd') or 0):.1f}%",
         "FREQ": "n/a" if freq is None else str(freq),
+        "GOV": _governor_value(row),
         "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
         "PROX": "—" if proximity is None else f"{proximity:+.1f}%",
         "STATE": _strategy_state(row),
@@ -433,7 +607,12 @@ class StrategyTable(DataTable):
     def on_click(self, event: events.Click) -> None:
         """Toggle ON cells before DataTable's internal click handler runs."""
         if self.app._resolved_layout() == "compact":
-            self.app._read_only_notice()
+            # Cell view is read-only for trade actions; header clicks still
+            # fall through so display sorting keeps working without a toast.
+            meta = event.style.meta
+            row_index = meta.get("row")
+            if event.button == 1 and row_index is not None and row_index >= 0:
+                self.app._read_only_notice()
             return
         meta = event.style.meta
         row_index = meta.get("row")
@@ -566,6 +745,87 @@ class ClearStatsScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
+    """Edit the Governor's per-level win-rate and sample requirements."""
+
+    CSS = """
+    GovernorSettingsScreen { align: center middle; background: #0b0f14 70%; }
+    #gov-dialog {
+        width: 62; height: auto; max-height: 34;
+        padding: 1 2; border: thick #2b6f92; background: #0e151c;
+    }
+    #gov-title { color: #8fd7ff; text-style: bold; }
+    #gov-copy { color: #d6e2ea; height: auto; }
+    #gov-head { height: 1; color: #738794; }
+    .gov-row { height: 3; }
+    .gov-row Static { width: 9; content-align: left middle; color: #e6edf3; }
+    .gov-row Input { width: 1fr; margin-right: 1; }
+    #gov-buttons { height: 3; margin-top: 1; }
+    #gov-buttons Button { margin-right: 1; min-width: 12; }
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        super().__init__()
+        self.config = config or {}
+
+    def _level_value(self, level: int, field: str, default: float) -> str:
+        levels = self.config.get("levels") or {}
+        payload = levels.get(str(level), levels.get(level, {})) or {}
+        return str(payload.get(field, default))
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="gov-dialog"):
+            yield Static("GOVERNOR PARAMETERS", id="gov-title")
+            yield Static(
+                "Each tier is also its leverage cap. A cell must have at "
+                "least the sample count and win rate shown here.",
+                id="gov-copy", markup=False)
+            yield Static("TIER      MIN WR %      MIN TRADES", id="gov-head")
+            defaults = {1: 50.0, 2: 55.0, 3: 60.0, 4: 65.0, 5: 70.0}
+            for level in range(1, 6):
+                with Horizontal(classes="gov-row"):
+                    yield Static(f"L{level} · {level}x")
+                    yield Input(
+                        value=self._level_value(level, "min_wr", defaults[level]),
+                        id=f"gov-wr-{level}", placeholder="50.0")
+                    yield Input(
+                        value=self._level_value(level, "min_trades", 5),
+                        id=f"gov-trades-{level}", placeholder="5")
+            with Horizontal(id="gov-buttons"):
+                yield Button("SAVE", id="gov-save", variant="primary")
+                yield Button("Cancel", id="gov-cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "gov-cancel":
+            self.dismiss(None)
+            return
+        if event.button.id != "gov-save":
+            return
+        levels: dict[str, dict[str, Any]] = {}
+        try:
+            for level in range(1, 6):
+                wr = float(self.query_one(f"#gov-wr-{level}", Input).value.strip())
+                trades = int(float(
+                    self.query_one(f"#gov-trades-{level}", Input).value.strip()))
+                if not 0.0 <= wr <= 100.0:
+                    raise ValueError(f"L{level} WR must be between 0 and 100")
+                if trades < 1:
+                    raise ValueError(f"L{level} samples must be at least 1")
+                levels[str(level)] = {"min_wr": round(wr, 2),
+                                      "min_trades": trades}
+        except (TypeError, ValueError) as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.dismiss({"schema": "vultr.governor.config.v1",
+                      "tolerance": float(self.config.get("tolerance", 1.5)),
+                      "levels": levels})
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class Panel(VerticalScroll):
     def __init__(self, title: str, *, id: str, classes: str = "") -> None:
         super().__init__(id=id, classes=f"panel {classes}".strip())
@@ -624,6 +884,17 @@ class ClearStatsButton(Static):
 
     def on_click(self, event: events.Click) -> None:
         self.app.action_clear_stats()
+        event.stop()
+
+
+class ParametersButton(Static):
+    """Open the Governor tier/WR editor modal."""
+
+    def __init__(self) -> None:
+        super().__init__(" PARAMS ", id="params-toggle")
+
+    def on_click(self, event: events.Click) -> None:
+        self.app.action_open_parameters()
         event.stop()
 
 
@@ -696,6 +967,7 @@ class Board(App):
         ("D", "set_dry", "Dry"),
         ("m", "run_mode", "Live/Dry"),
         ("t", "toggle_strategy", "Toggle strategy"),
+        ("p", "open_parameters", "Parameters"),
         ("x", "close_broker", "Close all"),
         ("1", "close_slot(1)", "Slot 1"),
         ("2", "close_slot(2)", "Slot 2"),
@@ -726,6 +998,7 @@ class Board(App):
         with Horizontal(id="control-row"):
             yield ControlBar()
             yield ClearStatsButton()
+            yield ParametersButton()
         yield Header(show_clock=True)
         yield GateStrip("", id="gate-strip")
         with VerticalScroll(id="board"):
@@ -759,6 +1032,8 @@ class Board(App):
                         yield Static("", id="overview-status-text", classes="summary-cell")
                 with Panel("▶ BROKER SUMMARY", id="overview-broker"):
                     yield Static("", id="overview-broker-text", classes="summary-row")
+                with Panel("🧠 GOVERNOR — POOLED SIGNAL TYPE", id="governor-compact"):
+                    yield Static("", id="governor-compact-text", classes="summary-row")
                 with Horizontal(id="cell-mid"):
                     yield Panel("◷ 1H CANDLES", id="chart-compact")
                     yield Panel("▤ SLOT SUMMARY", id="slots-compact")
@@ -1067,6 +1342,7 @@ class Board(App):
         self._render_slots(data)
         self._render_book_depth(data)
         self._render_phase(data)
+        self._render_governor(data)
         self._render_gate_strip(data)
         self._render_strategies(data)
         self._render_events(data)
@@ -1326,14 +1602,15 @@ class Board(App):
             f"telem={int(dm.get('telemetry') or 0)}")
         lines = [
             _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +
-            _kv("ENTRY", f"[{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]"),
+            _kv("ENTRY", f"[{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]") + "  " +
             _kv("FUNNEL", f"🧭 {score}/4 {steps}"),
             shadow_line,
             data_line,
+            *_gov_dashboard_lines(data),
             _kv("GATE", f"[#ef6b6b]{'🚧 ' + _markup(data.get('entry_gate_reason')) if data.get('entry_gate_reason') else '✅ all filters pass'}[/]"),
             _kv("LONG", "🟢 ACTIVE" if data.get('long_active') else "⚪ STANDBY") + "  " +
-            _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
-            _kv("WAIT", f"⏳ {len(waiting)}  {wait_text}"),
+            _kv("OPEN", f"📌 {data.get('occupied_count', 0)}") + "  " +
+            _kv("WAIT", f"⏳ {len(waiting)} {wait_text}") + "  " +
             _kv("LPNL", f"💰 {_money(long_data.get('upnl'), True)}"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))
@@ -1589,6 +1866,39 @@ class Board(App):
         self._query_text("phase", Text.from_markup(
             f"[bold {color}]{head.strip()}[/]{body}"))
 
+    def _render_governor(self, data: dict[str, Any]) -> None:
+        """Read-only summary of the pooled signal-type cells.
+
+        Mirrors the consolidated Governor block but expands all ten buckets
+        (LONG/SHORT x BOUNCE/BREAKOUT/RETEST/FAKEOUT/SWEEP) with sample count,
+        WR, average R and the cell's ATR/RSI/Supertrend/volume signature.
+        """
+        try:
+            widget = self.query_one("#governor-compact-text", Static)
+        except Exception:
+            return
+        gov = data.get("governor") or {}
+        by_cell = _gov_cell_map(data)
+        filled = sum(1 for cell in GOV_CELL_ORDER if by_cell.get(cell))
+        levels = gov.get("levels") or {}
+        l1 = levels.get("1") or {}
+        phase, phase_col = _phase_context(data)
+        tol = _number(gov.get("tol"), 0.0)
+        lines = [
+            f"[#738794]POOL[/] side|entry_type · all TF  "
+            f"[#738794]cells[/] [{STATUS_BLUE if filled else STATUS_WHITE}]{filled}/10[/]"
+            f"[#738794]  phase[/] [{phase_col}]{phase}[/]"
+            f"[#738794]  L1[/] {int(_number(l1.get('trades'), 0))}"
+            f"@{_number(l1.get('wr')):.0f}%"
+            f"[#738794]  tol[/] ±{tol:.1f}",
+            _gov_entry_header(),
+        ]
+        for entry in GOV_ENTRY_TYPES:
+            lines.append(_gov_entry_row(entry, by_cell, levels, tol))
+        if not by_cell:
+            lines.append("[#738794]warming up — shadow trades build the pooled cells[/]")
+        widget.update(Text.from_markup("\n".join(lines)))
+
     def _directional_line(self, data: dict[str, Any]) -> str:
         """Show the 3-way directional regime and the votes behind it."""
         regime = data.get("directional") or {}
@@ -1816,6 +2126,10 @@ class Board(App):
                     value = not bool(row.get("enabled"))
                 elif sort_key == "TIER":
                     value = _number(row.get("tier"), 99.0)
+                elif sort_key == "GOV":
+                    gov = row.get("governor") or {}
+                    value = (_number(gov.get("level"), -1),
+                             _number(gov.get("indicator_level"), -1))
                 elif sort_key == "NAME":
                     value = _plain(row.get("name")).casefold()
                 elif sort_key == "NOTE":
@@ -1867,11 +2181,12 @@ class Board(App):
             _restore_table_view(table, views.get(table.id))
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
-        """Click a Strategy Desk header to sort; click again to reverse."""
+        """Click a Strategy Desk header to sort; click again to reverse.
+
+        Sorting is display-only, so the read-only cell view supports it too;
+        only trade actions are blocked there.
+        """
         if event.data_table.id not in ("strategy-table", "strategy-table-compact"):
-            return
-        if self._resolved_layout() == "compact":
-            self._read_only_notice()
             return
         key = str(getattr(event.column_key, "value", ""))
         if not key:
@@ -2098,6 +2413,52 @@ class Board(App):
             self._read_only_notice()
             return
         self.push_screen(ClearStatsScreen(), self._clear_stats_selected)
+
+    def _governor_config_path(self) -> Path:
+        package = Path(__file__).resolve().parents[1]
+        return package / "strategy_pool" / "governor_config.json"
+
+    def _load_governor_config(self) -> dict[str, Any]:
+        path = self._governor_config_path()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                return payload
+        except (OSError, ValueError):
+            pass
+        return {
+            "schema": "vultr.governor.config.v1", "tolerance": 1.5,
+            "levels": {str(level): {"min_wr": wr, "min_trades": 5}
+                       for level, wr in zip(range(1, 6), (50, 55, 60, 65, 70))},
+        }
+
+    def action_open_parameters(self) -> None:
+        self.push_screen(GovernorSettingsScreen(self._load_governor_config()),
+                         self._governor_config_selected)
+
+    def _governor_config_selected(self, config: dict[str, Any] | None) -> None:
+        if config:
+            self.run_worker(self._save_governor_config(config), exclusive=True)
+
+    async def _save_governor_config(self, config: dict[str, Any]) -> None:
+        response = await asyncio.to_thread(
+            request, "governor_config_save", sock_path=self.sock_path,
+            timeout=6.0, config=config)
+        if response.get("status") != "ok":
+            # The board can still persist the operator's choice when the engine
+            # is restarting; the engine reloads this file on its next cycle.
+            try:
+                path = self._governor_config_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(config, indent=2) + "\n",
+                                encoding="utf-8")
+                response = {"status": "ok",
+                            "message": "Thresholds saved; engine will reload them"}
+            except OSError as exc:
+                self.notify(f"Could not save parameters: {exc}", severity="error")
+                return
+        self.notify(str(response.get("message", "Governor thresholds saved")),
+                    severity="information")
 
     def _clear_stats_selected(self, confirmed: bool | None) -> None:
         if confirmed:

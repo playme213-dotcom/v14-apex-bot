@@ -9,9 +9,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from live.strategy_api import Signal, StrategyMeta
-from live.strategies._sr_common import done, atr
-from live.strategies._sr_entries import classify
+from beta.strategy_api import Signal, StrategyMeta
+from beta.strategies._sr_common import done, atr
+from beta.strategies._sr_entries import classify
 
 META = StrategyMeta(
     key="SR_BOLL_15M", name="15m Bollinger Bands S/R",

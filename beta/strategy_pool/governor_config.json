@@ -1,0 +1,11 @@
+{
+  "schema": "vultr.governor.config.v1",
+  "tolerance": 1.5,
+  "levels": {
+    "1": {"min_trades": 5, "min_wr": 50.0},
+    "2": {"min_trades": 5, "min_wr": 55.0},
+    "3": {"min_trades": 5, "min_wr": 60.0},
+    "4": {"min_trades": 5, "min_wr": 65.0},
+    "5": {"min_trades": 5, "min_wr": 70.0}
+  }
+}

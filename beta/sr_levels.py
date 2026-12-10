@@ -42,6 +42,8 @@ class SRMap:
     price: float
     resistances: Tuple[float, ...]   # ascending: R1 nearest above, then R2, R3
     supports: Tuple[float, ...]      # descending: S1 nearest below, then S2, S3
+    bb_upper: Optional[float] = None
+    bb_lower: Optional[float] = None
 
     def level(self, label: str) -> Optional[float]:
         if not label:

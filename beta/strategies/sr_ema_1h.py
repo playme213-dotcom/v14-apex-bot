@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from live.strategy_api import Signal, StrategyMeta
-from live.strategies._sr_common import done, atr, ema
-from live.strategies._sr_entries import classify
+from beta.strategy_api import Signal, StrategyMeta
+from beta.strategies._sr_common import done, atr, ema
+from beta.strategies._sr_entries import classify
 
 META = StrategyMeta(
     key="SR_EMA_1H", name="1h EMA S/R",

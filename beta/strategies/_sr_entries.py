@@ -16,7 +16,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from live.strategy_api import clip_proximity
+from beta.strategy_api import clip_proximity
 
 
 def _wk(d):
@@ -46,6 +46,14 @@ def classify(df: pd.DataFrame, supports, resistances, atr_val: float,
     near = _near(price, all_levels, atr_val, 0.8)
     if near > 1.2:
         return None
+    # Nearest level on each side of price. RETEST/FAKEOUT must react to the
+    # level price is actually testing, not the farthest rung of the ladder.
+    nearest_sup = (max([s for s in supports if s <= price])
+                   if any(s <= price for s in supports) else
+                   (min(supports) if supports else None))
+    nearest_res = (min([r for r in resistances if r >= price])
+                   if any(r >= price for r in resistances) else
+                   (max(resistances) if resistances else None))
 
     candidates = []
 
@@ -62,21 +70,23 @@ def classify(df: pd.DataFrame, supports, resistances, atr_val: float,
         candidates.append(("short", "BREAKOUT", 70.0 + float(body[-1] / rng[-1]) * 30.0))
 
     # ---------- RETEST ----------
-    if supports and (l[-1] <= min(supports) * 1.002) and (c[-1] > o[-1]) and (near <= 1.0):
+    if nearest_sup is not None and (l[-1] <= nearest_sup * 1.002) and (c[-1] > o[-1]) and (near <= 1.0):
         candidates.append(("long", "RETEST", 65.0))
-    if resistances and (h[-1] >= max(resistances) * 0.998) and (c[-1] < o[-1]) and (near <= 1.0):
+    if nearest_res is not None and (h[-1] >= nearest_res * 0.998) and (c[-1] < o[-1]) and (near <= 1.0):
         candidates.append(("short", "RETEST", 65.0))
 
     # ---------- FAKEOUT ----------
-    if supports and (l[-1] < min(supports) * 0.999) and (c[-1] > o[-1]) and (near <= 1.0):
+    if nearest_sup is not None and (l[-1] < nearest_sup * 0.999) and (c[-1] > o[-1]) and (near <= 1.0):
         candidates.append(("long", "FAKEOUT", 55.0))
-    if resistances and (h[-1] > max(resistances) * 1.001) and (c[-1] < o[-1]) and (near <= 1.0):
+    if nearest_res is not None and (h[-1] > nearest_res * 1.001) and (c[-1] < o[-1]) and (near <= 1.0):
         candidates.append(("short", "FAKEOUT", 55.0))
 
     # ---------- SWEEP ----------
-    if len(l) >= swing_lookback:
-        swing_lo = float(l[-swing_lookback:].min())
-        swing_hi = float(h[-swing_lookback:].max())
+    if len(l) > swing_lookback:
+        # Exclude the current candle: a sweep means price pierced a *prior*
+        # swing extreme, not the low/high being formed right now.
+        swing_lo = float(l[-swing_lookback - 1:-1].min())
+        swing_hi = float(h[-swing_lookback - 1:-1].max())
         if (l[-1] < swing_lo * 0.999) and (c[-1] > o[-1]) and (near <= 1.05):
             candidates.append(("long", "SWEEP", 75.0))
         if (h[-1] > swing_hi * 1.001) and (c[-1] < o[-1]) and (near <= 1.05):

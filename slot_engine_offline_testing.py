@@ -455,7 +455,9 @@ async def replay(args) -> dict:
     clock = ReplayClock(float(market.ts[start]), speed=args.speed)
     module = load_base_engine(clock, stats_file)
     import logging
-    module.dash_logger.setLevel(logging.CRITICAL)
+    module.dash_logger.setLevel(getattr(
+        logging, os.getenv("V14_DASH_LOG_LEVEL", "CRITICAL").upper(),
+        logging.CRITICAL))
     Engine = OfflineSlotEngine.build(module.V14MultiSlotPortfolioEngine, strategy_dir,
                                      args.strategy, args.strategy_timeframe)
     exchange = SimulatedExchange(df, clock, fee=args.fee, start_equity=args.equity,
@@ -1202,22 +1204,31 @@ def _precompute_sr(frames: dict, closes: np.ndarray, ts: np.ndarray,
         is_piv_l[lookback:n - lookback] = (
             lows[lookback:n - lookback] <= roll_l[lookback:n - lookback] + 1e-9)
 
-        end_of = np.searchsorted(stamps, ts[lo:hi + 1], side="right") - 1
+        # Exclude the still-forming TF candle. The live engine drops the last
+        # row before building its S/R ladder; using side="right" here included
+        # it and made replay levels differ from live levels.
+        end_of = np.searchsorted(stamps, ts[lo:hi + 1], side="left") - 1
         # Full-length output so callers can index by the global bar number;
         # only the replayed range is actually resolved.
         labels: list[str] = [""] * total
         res_lists: list[tuple] = [()] * total
         sup_lists: list[tuple] = [()] * total
-        candle_cache: dict[int, tuple] = {}
+        candle_cache: dict[tuple[int, int], tuple] = {}
         for j, idx in enumerate(end_of):
             idx = int(idx)
             if idx < 0:
                 continue
-            hit = candle_cache.get(idx)
+            # The ladder depends on price (levels above/below the current
+            # price), so cache per candle *and* a 0.1% price bucket instead of
+            # freezing the first 1m bar's ladder for the whole TF candle.
+            price_now = float(closes[lo + j])
+            bucket = int(round(price_now * 100.0))  # one-cent price bucket
+            cache_key = (idx, bucket)
+            hit = candle_cache.get(cache_key)
             if hit is None:
                 hit = _ladder(idx, highs, lows, is_piv_h, is_piv_l,
-                              float(closes[lo + j]))
-                candle_cache[idx] = hit
+                              price_now)
+                candle_cache[cache_key] = hit
             label, resist, support = hit
             gi = lo + j
             labels[gi] = label
@@ -1226,30 +1237,37 @@ def _precompute_sr(frames: dict, closes: np.ndarray, ts: np.ndarray,
         out[tf] = {"label": labels, "resist": res_lists, "support": sup_lists}
     return out
 
-_SR_TF = {
-    "SR_FADE_1H": "1h", "SR_BOUNCE_LONG_1H": "1h", "SR_SWING_4H": "4h",
-    "SR_LEVEL_1D": "1d", "SR_REJECT_15M": "15m", "SR_BREAK_5M": "5m",
-}
+_ENTRY_NAMES = {1: "BOUNCE", 2: "BREAKOUT", 3: "RETEST",
+                4: "FAKEOUT", 5: "SWEEP"}
 
 
-def _sr_side_level(key: str, sr_pre: dict, i: int) -> tuple[str, str]:
+def _sr_side_level(key: str, sr_pre: dict, i: int, tf: str,
+                   sides: dict | None = None,
+                   etypes: dict | None = None) -> tuple[str, str, str]:
     """Resolve the S/R trade side + level for bar ``i`` from the precompute.
 
-    Long setups are defence/bounce at support (or a break above resistance);
-    short setups are rejection/break at resistance. The label comes from the
-    timeframe ladder so the Governor sees the same cell live and in replay.
+    The side comes from the strategy's own classify() result (stored in the
+    feature cache), so a long breakout at resistance is not mislabelled short.
+    The level label comes from the timeframe ladder so the Governor sees the
+    same cell live and in replay.
     """
-    tf = _SR_TF.get(key, "1h")
     table = sr_pre.get(tf) or {}
     labels = table.get("label") or []
     res = table.get("resist") or []
     sup = table.get("support") or []
     if not labels or i >= len(labels):
-        return "short", ""
+        return "short", "", ""
     label = str(labels[i] or "")
-    resist = list(res[i]) if i < len(res) else []
-    support = list(sup[i]) if i < len(sup) else []
-    return ("long" if label.startswith("S") else "short"), label
+    code = int(sides.get(key, np.zeros(len(labels), dtype=np.int8))[i]) \
+        if sides and key in sides else 0
+    side = "long" if code > 0 else "short"
+    if side == "long" and label.startswith("R"):
+        label = "S" + label[1:]
+    elif side == "short" and label.startswith("S"):
+        label = "R" + label[1:]
+    ecode = int(etypes.get(key, np.zeros(len(labels), dtype=np.int8))[i]) \
+        if etypes and key in etypes else 0
+    return side, label, _ENTRY_NAMES.get(ecode, "")
 
 
 def _slice_frames(frames: dict, upto_ts: int, cache: dict | None = None) -> dict:
@@ -1348,7 +1366,10 @@ async def replay_governor(args) -> dict:
     base_mod = sys.modules.get("v14_slot_engine_base")
     if base_mod is not None:
         patch_module_clock(base_mod, clock)
-    module.ENGINE.dash_logger.setLevel(__import__("logging").CRITICAL)
+    module.ENGINE.dash_logger.setLevel(getattr(
+        __import__("logging"),
+        os.getenv("V14_DASH_LOG_LEVEL", "CRITICAL").upper(),
+        __import__("logging").CRITICAL))
 
     exchange = SimulatedExchange(df, clock, fee=args.fee, start_equity=args.equity,
                                  event_log=events_file, market=market,
@@ -1399,8 +1420,12 @@ async def replay_governor(args) -> dict:
     # the precomputed vectors straight from the cache instead.
     cached_trig = cache.get("triggers") or {}
     cached_prox = cache.get("prox") or {}
+    cached_sides = cache.get("sides") or {}
+    cached_etypes = cache.get("entry_types") or {}
     trig = {k: np.asarray(v, dtype=bool) for k, v in cached_trig.items()}
     prox = {k: np.asarray(v, dtype=float) for k, v in cached_prox.items()}
+    sides = {k: np.asarray(v, dtype=np.int8) for k, v in cached_sides.items()}
+    etypes = {k: np.asarray(v, dtype=np.int8) for k, v in cached_etypes.items()}
     cache_close = cache["close"]
     cache_vwap = cache["vwap24"]
     cache_atr = cache["atr"]
@@ -1420,6 +1445,15 @@ async def replay_governor(args) -> dict:
 
     frames = _build_tf_frames(df)
     sr_pre = _precompute_sr(frames, cache_close, cache_ts, lo=start, hi=stop)
+    zeros = np.zeros(len(df))
+    tf_ind = {}
+    for _tf in ("5m", "15m", "1h", "4h", "1d"):
+        tf_ind[_tf] = {
+            "atr": np.asarray(cache.get(f"tf_{_tf}_atr", zeros), dtype=float),
+            "rsi": np.asarray(cache.get(f"tf_{_tf}_rsi", zeros), dtype=float),
+            "st": np.asarray(cache.get(f"tf_{_tf}_st", zeros), dtype=float),
+            "vol": np.asarray(cache.get(f"tf_{_tf}_vol", zeros), dtype=float),
+        }
     curve = []
     slice_cache: dict = {}
     peak_equity = float(args.equity)
@@ -1502,12 +1536,15 @@ async def replay_governor(args) -> dict:
                 pval = prox_now.get(key, -100.0)
                 if not np.isfinite(pval) or pval <= 0.0:
                     continue
-                side, level = _sr_side_level(key, sr_pre, i)
+                side, level, etype = _sr_side_level(
+                    key, sr_pre, i, engine._strategy_timeframe(key),
+                    sides, etypes)
                 profile = engine.strategy_pool[key]
                 try:
                     engine._try_open_shadow(key, side, level,
                                             float(profile.tp1_r),
-                                            float(profile.tp2_r), close_px)
+                                            float(profile.tp2_r), close_px,
+                                            entry_type=etype)
                 except Exception:
                     pass
 
@@ -1529,11 +1566,20 @@ async def replay_governor(args) -> dict:
             # Side + S/R cell come from the live S/R ladder for this bar, the
             # same resolution the shadow book uses, so a bull setup is never
             # dispatched as a short.
-            side, sr = _sr_side_level(key, sr_pre, i)
+            tf_now = engine._strategy_timeframe(key)
+            side, sr, etype = _sr_side_level(key, sr_pre, i, tf_now,
+                                             sides, etypes)
             profile.proximity_pct = p
             engine._strat_entry_meta[key] = {
-                "tf": engine._strategy_timeframe(key),
-                "sr": sr or "", "side": side}
+                "tf": tf_now, "sr": sr or "", "side": side,
+                "entry_type": etype,
+                "atr": float(tf_ind[tf_now]["atr"][i]),
+                "rsi": float(tf_ind[tf_now]["rsi"][i]),
+                "supertrend": float(tf_ind[tf_now]["st"][i]),
+                "volume": float(tf_ind[tf_now]["vol"][i]),
+                "fng": int(fng_value or 0),
+                "liquidation": str(getattr(engine, "liquidation_bias", "") or ""),
+            }
             target = engine.select_conviction_slot(key, close_px, strict, relaxed)
             if target is None:
                 blocked_counts["no_slot"] += 1

@@ -126,23 +126,25 @@ ok, keys, errors = strategy_pool.validate_selection(selected or None)
 if not ok:
     raise SystemExit("; ".join(errors))
 engine = plugin_engine.PluginSlotEngine()
-shorts = [s for s in engine.slots.values() if not engine.is_long_slot(s)]
-long_slots = [s for s in engine.slots.values() if engine.is_long_slot(s)]
-expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}
+slots = list(engine.slots.values())
+expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 3}
 expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}
 counts = {}
-for slot in shorts:
+for slot in slots:
     counts[slot.tier] = counts.get(slot.tier, 0) + 1
-if len(shorts) != 7 or len(long_slots) != 1 or counts != expected:
+if len(slots) != 8 or counts != expected:
     raise SystemExit(
-        f"slot book mismatch: shorts={len(shorts)} longs={len(long_slots)} "
-        f"tiers={counts} expected={expected}")
+        f"slot book mismatch: slots={len(slots)} tiers={counts} "
+        f"expected={expected}")
+dedicated = [s.slot_no for s in slots if getattr(s, "reserved_for", None)]
+if dedicated:
+    raise SystemExit(f"slots still reserved for one side: {dedicated}")
 budgets = {tier: float(plugin_engine.ENGINE.TIER_TOTAL_BUDGET_PCT[tier])
            for tier in expected_budgets}
 if budgets != expected_budgets:
     raise SystemExit(
         f"tier budget mismatch: budgets={budgets} expected={expected_budgets}")
-print(f"Slot book: {len(shorts)} short + {len(long_slots)} long (tiers {counts})")
+print(f"Slot book: {len(slots)} shared slots (tiers {counts})")
 print(f"Tier budgets: {budgets}")
 print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
 print("Strategy folder and slot checks: PASSED")
@@ -175,6 +177,66 @@ deploy_local_files() {
     ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py '$APP_DIR'/live/start.py '$APP_DIR'/live/start_bot.py 2>/dev/null || true"
     echo "   🔎 Validating deployed strategy pool..."
     ssh -i "$KEY_PATH" "$SERVER" "$REMOTE_PACKAGE_CHECK"
+}
+
+# Clean deploy of the local live/ package: wipe remote application code (the
+# venv, logs, .env and bot statistics survive), then stream a fresh live tree.
+# Use when hot updates have drifted or the remote tree is unknown.
+CLEAN_DEPLOY_PATHS=(
+    "VERSION"
+    ".tmux.conf"
+    "v14_board.py"
+    "requirements-tui.txt"
+    "for_improvement/slot_engine.py"
+    "sim/feature_cache.py"
+    "sim/replay_market.py"
+    "live"
+)
+
+clean_deploy_live() {
+    local stamp backup
+    stamp=$(date +%Y%m%d_%H%M%S)
+    backup="/root/v14-bot-clean-backup-$stamp"
+    echo "=========================================================================="
+    echo "   🧨 LIVE FOLDER CLEAN DEPLOY -> $SERVER:$APP_DIR"
+    echo "=========================================================================="
+    echo "Source : $DIR/live"
+    echo "Backup : $backup"
+    echo "Keeps  : venv/ logs/ .env bot_statistics.json"
+    echo "Wipes  : every other file under $APP_DIR, then uploads the local live tree"
+    echo "--------------------------------------------------------------------------"
+    read -r -p "Type CLEAN to wipe and redeploy $SERVER_IP: " CONFIRM
+    if [ "$CONFIRM" != "CLEAN" ]; then
+        echo "Aborted. Nothing was changed."
+        return 0
+    fi
+    echo "   1/6 backing up runtime state..."
+    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$backup' && cd '$APP_DIR' && \
+        cp -a .env bot_statistics.json '$backup'/ 2>/dev/null || true; \
+        cp -a live/strategy_pool/selection.json '$backup'/selection.json 2>/dev/null || true; \
+        cp -a live/trade_data.csv '$backup'/trade_data.csv 2>/dev/null || true; \
+        echo '      backup ready'"
+    echo "   2/6 stopping engine and board..."
+    ssh -i "$KEY_PATH" "$SERVER" "tmux kill-session -t v14engine 2>/dev/null || true; \
+        tmux kill-session -t v14bot 2>/dev/null || true; sleep 1"
+    echo "   3/6 wiping remote application tree (venv/logs/state preserved)..."
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && find . -mindepth 1 -maxdepth 1 \
+        ! -name venv ! -name logs ! -name .env ! -name bot_statistics.json \
+        -exec rm -rf {} +"
+    echo "   4/6 streaming local live/ package..."
+    tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' --exclude='*.log' \
+        --exclude='.env' --exclude='bot_statistics.json' \
+        -czf - "${CLEAN_DEPLOY_PATHS[@]}" \
+        | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && chmod +x live/start.py live/start_bot.py live/slot_engine.py 2>/dev/null || true"
+    echo "   5/6 validating deployed package..."
+    ssh -i "$KEY_PATH" "$SERVER" "$REMOTE_PACKAGE_CHECK"
+    echo "   6/6 restarting engine and Textual Board..."
+    restart_remote_bot
+    echo ""
+    echo "   ✅ Clean live deploy complete. Version: $(get_remote_version)"
+    echo "   📦 Previous tree backed up at $backup"
+    echo "   ⚠️  Restore credentials from $backup/.env if the server was reimaged."
 }
 
 # Function to compare and auto-fetch latest updates before launching
@@ -220,7 +282,8 @@ echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-syncs & runs with aut
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to Textual Board)"
 echo "   6) Safe Hot-Reload Update: Select Option [8] (Waits for 0 open positions)"
 echo "   7) New PC Login Setup:    Select Option [10] to authorize this PC's key"
-echo "   8) No SSH/Console Only:   Select Option [12] for Vultr console guide"
+echo "   8) No SSH/Console Only:   Select Option [12] for Vultr console guide
+   9) Clean Redeploy:        Select Option [16] (wipe app tree, sync local live/)"
 echo "--------------------------------------------------------------------------"
 echo "   🎯 Active Target Server: $SERVER"
 echo "   🔑 Using SSH key: $KEY_PATH"
@@ -245,8 +308,9 @@ echo "12) 🖥️  Install This PC's Key Through the Vultr Web Console"
 echo "13) 💻 Run Bot Locally on This PC (No Vultr Needed)"
 echo "14) 🎛️  Install/Update Board Libraries (single bot venv)"
 echo "15) 🖥️  Launch Textual Board over SSH"
+echo "16) 🧨 Live Folder Clean Deploy (wipe $APP_DIR, sync local live/)"
 echo "=========================================================================="
-read -p "Select action [1-15, default: 1]: " ACTION
+read -p "Select action [1-16, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -544,6 +608,9 @@ PYCHECK
         echo "Press Q to quit; Ctrl+C also exits safely. Hotkeys: 1-7 short, L long."
         ssh -t -i "$KEY_PATH" "$SERVER" \
             "tmux attach -t v14bot 2>/dev/null || { mkdir -p '$APP_DIR/logs'; tmux new-session -d -s v14bot -c '$APP_DIR' './venv/bin/python v14_board.py'; sleep 1; tmux attach -t v14bot; }"
+        ;;
+    16)
+        clean_deploy_live
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."

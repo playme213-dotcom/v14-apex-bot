@@ -44,3 +44,4 @@ v14.19/
 
 # v14.10 live-bundle runtime mirror (generated; canonical is beta/trade_data.csv)
 live/trade_data.csv
+.venv-tui/

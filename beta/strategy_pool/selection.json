@@ -1,12 +1,20 @@
 {
   "schema": "vultr.strategy_selection.v1",
   "enabled": [
+    "SR_BOLL_5M",
     "SR_BOLL_15M",
+    "SR_BOLL_1H",
+    "SR_BOLL_4H",
+    "SR_DONCHIAN_5M",
     "SR_DONCHIAN_1H",
+    "SR_EMA_15M",
     "SR_EMA_1H",
-    "SR_ORDERBLOCK_4H",
+    "SR_EMA_4H",
     "SR_PIVOT_15M",
+    "SR_PIVOT_1H",
     "SR_SWING_4H",
-    "SR_VWAP_1H"
+    "SR_ORDERBLOCK_4H",
+    "SR_VWAP_1H",
+    "SR_VWAP_4H"
   ]
 }

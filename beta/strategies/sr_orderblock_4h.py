@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from live.strategy_api import Signal, StrategyMeta
-from live.strategies._sr_common import done, atr
-from live.strategies._sr_entries import classify
+from beta.strategy_api import Signal, StrategyMeta
+from beta.strategies._sr_common import done, atr
+from beta.strategies._sr_entries import classify
 
 META = StrategyMeta(
     key="SR_ORDERBLOCK_4H", name="4h Order Block S/R",

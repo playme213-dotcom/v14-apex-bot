@@ -167,7 +167,11 @@ def _noise_reason(row: dict, min_quality: float = MIN_QUALITY) -> Optional[str]:
     gross = abs(_f(row.get("gross_r"), 0.0))
     fees = abs(_f(row.get("fees_usd"), 0.0))
     if gross > 0 and fees > 0:
-        fee_share = fees / (gross * max(_f(row.get("size"), 1.0) * _f(row.get("entry_price"), 1.0), 1e-9))
+        # Compare fees and gross in the same units. ``gross_r`` is already in
+        # risk units, so one risk unit is size * stop distance in dollars.
+        risk_usd = max(_f(row.get("size"), 1.0) * _f(row.get("sl_dist"), 0.0), 1e-9)
+        gross_usd = gross * risk_usd
+        fee_share = fees / (gross_usd + fees + 1e-9)
         if fee_share > MAX_FEE_SHARE:
             return "fee_dominated"
     reason = str(row.get("exit_reason") or "")
@@ -176,23 +180,42 @@ def _noise_reason(row: dict, min_quality: float = MIN_QUALITY) -> Optional[str]:
     return None
 
 
-def clean_journal(journal: TradeJournal,
-                  out_path: Optional[str | Path] = None) -> dict:
-    rows = journal.rows()
-    seen = set()
-    kept: List[dict] = []
+def clean_rows(rows: List[dict], min_quality: float = MIN_QUALITY
+               ) -> tuple[List[dict], Dict[str, int]]:
+    """Return the quality rows and a drop histogram.
+
+    Duplicates are resolved *before* the noise filter and keep the highest
+    quality copy, so a noisy first occurrence can never hide a later good one.
+    """
     dropped: Dict[str, int] = {}
+    best: Dict[str, dict] = {}
+    order: List[str] = []
     for row in rows:
         tid = str(row.get("trade_id") or "")
-        if tid and tid in seen:
-            dropped["duplicate"] = dropped.get("duplicate", 0) + 1
+        if not tid:
+            tid = f"anonymous-{len(order)}"
+        if tid not in best:
+            best[tid] = row
+            order.append(tid)
             continue
-        why = _noise_reason(row)
+        dropped["duplicate"] = dropped.get("duplicate", 0) + 1
+        if _f(row.get("quality"), 0.0) > _f(best[tid].get("quality"), 0.0):
+            best[tid] = row
+    kept: List[dict] = []
+    for tid in order:
+        row = best[tid]
+        why = _noise_reason(row, min_quality=min_quality)
         if why:
             dropped[why] = dropped.get(why, 0) + 1
             continue
-        seen.add(tid)
         kept.append(row)
+    return kept, dropped
+
+
+def clean_journal(journal: TradeJournal,
+                  out_path: Optional[str | Path] = None) -> dict:
+    rows = journal.rows()
+    kept, dropped = clean_rows(rows)
     target = Path(out_path or journal.path.with_name("trade_journal_clean.csv"))
     with target.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=JOURNAL_FIELDS)
@@ -202,29 +225,41 @@ def clean_journal(journal: TradeJournal,
             "path": str(target)}
 
 
-def cell_key(side: str, timeframe: str, sr_level: str) -> str:
-    return f"{(side or '?').upper()}|{timeframe or '?'}|{sr_level or '-'}"
+def cell_key(side: str, timeframe: str, entry_type: str) -> str:
+    """Signal-type key shared by every strategy: ``SIDE|ENTRY_TYPE``.
+
+    Dropping the strategy name *and* the timeframe means SR_BOLL_5M and
+    SR_VWAP_1H both teach the same ``LONG|BREAKOUT`` cell. ``timeframe`` is
+    kept in the signature for compatibility.
+    """
+    return f"{(side or '?').upper()}|{(entry_type or '-').upper()}"
 
 
 def rebuild_governor(journal: TradeJournal,
                      out_path: Optional[str | Path] = None,
                      min_samples: int = MIN_CELL_SAMPLES) -> dict:
     """Fold cleaned evidence into per-cell stats. Live rows weigh double."""
-    cleaned = clean_journal(journal)
-    total_rows = len(journal.rows())
+    rows = journal.rows()
+    total_rows = len(rows)
     dyn_min_q = min_quality_for_count(total_rows)
+    cleaned_rows, dropped = clean_rows(rows, min_quality=dyn_min_q)
     cells: Dict[str, dict] = {}
-    for row in journal.rows():
-        if _noise_reason(row, min_quality=dyn_min_q):
-            continue
+    for row in cleaned_rows:
         weight = 2.0 if str(row.get("mode", "")).lower() == "live" else 1.0
         key = cell_key(row.get("side", ""), row.get("timeframe", ""),
-                       row.get("sr_level", ""))
+                       row.get("entry_type", ""))
         cell = cells.setdefault(key, {"n": 0.0, "wins": 0.0, "reward_r": 0.0,
-                                          "vol_sum": 0.0})
+                                      "atr_sum": 0.0, "rsi_sum": 0.0,
+                                      "st_sum": 0.0, "vol_sum": 0.0})
         r = _f(row.get("reward_r"), 0.0)
+        entry = _f(row.get("entry_price"), 0.0)
+        atr = _f(row.get("atr"), 0.0)
+        atr_pct = (atr / entry) if (atr > 0 and entry > 0) else 0.0
         cell["n"] += weight
         cell["reward_r"] += r * weight
+        cell["atr_sum"] += atr_pct * weight
+        cell["rsi_sum"] += _f(row.get("rsi"), 0.0) * weight
+        cell["st_sum"] += _f(row.get("supertrend"), 0.0) * weight
         cell["vol_sum"] += _f(row.get("volume"), 0.0) * weight
         if r > 0:
             cell["wins"] += weight
@@ -237,25 +272,29 @@ def rebuild_governor(journal: TradeJournal,
             "wins": int(round(cell["wins"])),
             "wr": round(100.0 * cell["wins"] / cell["n"], 3),
             "avg_r": round(cell["reward_r"] / cell["n"], 4),
+            "avg_atr": round(cell["atr_sum"] / cell["n"], 6),
+            "avg_rsi": round(cell["rsi_sum"] / cell["n"], 4),
+            "avg_st": round(cell["st_sum"] / cell["n"], 4),
             "avg_vol": round(cell["vol_sum"] / cell["n"], 4),
             "advisory_only": bool(cell["n"] < min_samples),
         }
     target = Path(out_path or journal.path.with_name("governor_state.json"))
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return {"cells": len(payload["cells"]), "cleaned": cleaned,
+    return {"cells": len(payload["cells"]),
+            "cleaned": {"kept": len(cleaned_rows), "total": total_rows,
+                        "dropped": dropped},
             "path": str(target)}
 
 
 def expected_cell_r(journal: TradeJournal, side: str, timeframe: str,
-                    sr_level: str, fallback: float = 0.0) -> float:
+                    entry_type: str, fallback: float = 0.0) -> float:
     rows = [r for r in journal.rows() if not _noise_reason(r)]
-    for tf in (timeframe, "*"):
-        sel = [r for r in rows
-               if str(r.get("side", "")).lower().startswith(side[:1].lower())
-               and str(r.get("timeframe", "")) == tf
-               and str(r.get("sr_level", "")) == sr_level]
-        if sel:
-            return sum(_f(r.get("reward_r"), 0.0) for r in sel) / len(sel)
+    # Pool every timeframe: the Governor learns the signal type, not the TF.
+    sel = [r for r in rows
+           if str(r.get("side", "")).lower().startswith(side[:1].lower())
+           and str(r.get("entry_type", "")).upper() == entry_type.upper()]
+    if sel:
+        return sum(_f(r.get("reward_r"), 0.0) for r in sel) / len(sel)
     return fallback
 
 

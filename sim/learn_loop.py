@@ -36,22 +36,26 @@ JOURNAL = STATE / "learn_trades.csv"
 REPORT = STATE / "learn_report.json"
 
 FIELDS = ["run_id", "mode", "trade_id", "strategy", "side", "tf",
-          "sr_level", "entry_ts", "exit_ts", "entry", "exit", "size",
+          "sr_level", "atr", "rsi", "supertrend", "volume", "fng",
+          "liquidation", "entry_type", "phase", "entry_ts", "exit_ts",
+          "entry", "exit", "size",
           "notional", "pnl_usd", "fees_usd", "hold_min", "reward_r",
           "mfe_r", "mae_r", "quality", "exit_reason", "ret_pct"]
 
 # Cleaner thresholds (mirror beta/learning.py so the loop and live agree).
-MIN_ABS_R = 0.05        # flatter than this teaches nothing
+MIN_ABS_R = 1.0         # keep only >=1R / <=-1R evidence (matches beta cleaner)
 MAX_ABS_R = 12.0        # beyond this is a data error, not a trade
 MIN_QUALITY = 0.30
 MAX_FEE_SHARE = 0.60
 MIN_MFE_R = 0.15        # never worked in our favour: no signal
+MAX_ROWS = 10000        # hard cap on the cumulative learning journal
 
 CSV_FIELDS = ["timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
-              "phase", "entry_ts", "exit_ts", "entry_price", "exit_price",
-              "size", "notional", "sl_dist", "gross_r", "reward_r",
-              "fees_usd", "mfe_r", "mae_r", "quality", "pnl_usd",
-              "exit_reason", "hold_min", "slot_no"]
+              "atr", "rsi", "supertrend", "volume", "fng", "liquidation",
+              "entry_type", "phase", "entry_ts", "exit_ts", "entry_price",
+              "exit_price", "size", "notional", "sl_dist", "gross_r",
+              "reward_r", "fees_usd", "mfe_r", "mae_r", "quality", "pnl_usd",
+              "exit_reason", "hold_min", "slot_no", "run_id"]
 
 
 def _f(v, default=0.0):
@@ -98,6 +102,14 @@ def read_root_csv(min_ts: float = 0.0) -> list[dict]:
                 "side": str(r.get("side") or ""),
                 "tf": str(r.get("timeframe") or "?"),
                 "sr_level": str(r.get("sr_level") or ""),
+                "atr": round(_f(r.get("atr"), 0.0), 6),
+                "rsi": round(_f(r.get("rsi"), 0.0), 4),
+                "supertrend": round(_f(r.get("supertrend"), 0.0), 4),
+                "volume": round(_f(r.get("volume"), 0.0), 4),
+                "fng": int(_f(r.get("fng"), 0.0)),
+                "liquidation": str(r.get("liquidation") or ""),
+                "entry_type": str(r.get("entry_type") or ""),
+                "phase": str(r.get("phase") or ""),
                 "entry_ts": _f(r.get("entry_ts"), 0.0),
                 "exit_ts": exit_ts,
                 "entry": entry, "exit": exit_px,
@@ -142,12 +154,28 @@ def load_existing() -> list[dict]:
 
 
 def save(rows: list[dict]) -> None:
+    # The journal is the Governor's evidence base, so persist only rows that
+    # survive the same noise/quality cleaner the live book uses.
+    rows = [row for row in rows if noise_reason(row) is None]
+    rows = cap_rows(rows)
     STATE.mkdir(parents=True, exist_ok=True)
     with JOURNAL.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=FIELDS)
         writer.writeheader()
         for row in rows:
             writer.writerow({k: row.get(k, "") for k in FIELDS})
+
+
+def cap_rows(rows: list[dict], cap: int = MAX_ROWS) -> list[dict]:
+    """Keep the best ``cap`` rows: live protected, then quality/reward."""
+    if len(rows) <= cap:
+        return rows
+    def score(row):
+        live = 1_000_000.0 if str(row.get("mode")) == "live" else 0.0
+        return live + _f(row.get("quality"), 0.0) + 0.5 * _f(row.get("reward_r"), 0.0)
+    ranked = sorted(rows, key=score, reverse=True)[:cap]
+    keys = {(str(r.get("run_id")), str(r.get("trade_id"))) for r in ranked}
+    return [r for r in rows if (str(r.get("run_id")), str(r.get("trade_id"))) in keys]
 
 
 def aggregate(rows: list[dict]) -> dict:
@@ -183,11 +211,23 @@ def rebuild_governor(rows: list[dict]) -> dict:
         if noise_reason(row) is not None:
             continue
         weight = 2.0 if str(row.get("mode")) == "live" else 1.0
-        key = f"{str(row['side']).upper()}|{row['tf']}|{row.get('sr_level') or '-'}"
-        cell = cells.setdefault(key, {"n": 0.0, "wins": 0.0, "reward_r": 0.0})
+        # Signal-type pooling: every strategy and timeframe that fires the same
+        # side + entry type contributes to one shared cell.
+        key = (f"{str(row['side']).upper()}|"
+               f"{(row.get('entry_type') or '-').upper()}")
+        cell = cells.setdefault(key, {"n": 0.0, "wins": 0.0, "reward_r": 0.0,
+                                      "atr_sum": 0.0, "rsi_sum": 0.0,
+                                      "st_sum": 0.0, "vol_sum": 0.0})
         r = _f(row.get("reward_r"), 0.0)
+        entry = _f(row.get("entry"), 0.0)
+        atr = _f(row.get("atr"), 0.0)
+        atr_pct = (atr / entry) if (atr > 0 and entry > 0) else 0.0
         cell["n"] += weight
         cell["reward_r"] += r * weight
+        cell["atr_sum"] += atr_pct * weight
+        cell["rsi_sum"] += _f(row.get("rsi"), 0.0) * weight
+        cell["st_sum"] += _f(row.get("supertrend"), 0.0) * weight
+        cell["vol_sum"] += _f(row.get("volume"), 0.0) * weight
         if r > 0:
             cell["wins"] += weight
     payload = {"schema": "vultr.governor.v2", "cells": {}}
@@ -199,14 +239,18 @@ def rebuild_governor(rows: list[dict]) -> dict:
             "wins": int(round(cell["wins"])),
             "wr": round(100.0 * cell["wins"] / cell["n"], 3),
             "avg_r": round(cell["reward_r"] / cell["n"], 4),
-            "advisory_only": bool(cell["n"] < 8),
+            "avg_atr": round(cell["atr_sum"] / cell["n"], 6),
+            "avg_rsi": round(cell["rsi_sum"] / cell["n"], 4),
+            "avg_st": round(cell["st_sum"] / cell["n"], 4),
+            "avg_vol": round(cell["vol_sum"] / cell["n"], 4),
+            "advisory_only": bool(cell["n"] < 5),
         }
     target = ROOT / "beta" / "strategy_pool" / "governor_state.json"
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return {"cells": len(payload["cells"]), "path": str(target)}
 
 
-def run_once(index: int, bars: int, start: int) -> dict:
+def run_once(index: int, bars: int, start: int, build_cache: bool = False) -> dict:
     run_id = f"loop{index:02d}_{int(time.time())}"
     cmd = [sys.executable, "slot_engine_offline_testing.py",
            "--engine", "governor",
@@ -214,7 +258,9 @@ def run_once(index: int, bars: int, start: int) -> dict:
            "--csv", "SOL_USDT_1m_1year.csv",
            "--cache", "sim/cache/sol_1y_v14_features.npz",
            "--max-bars", str(bars), "--start-index", str(start),
-           "--equity", "220", "--run-id", run_id, "--quiet"]
+           "--equity", "220", "--run-id", run_id, "--liq-enabled", "--quiet"]
+    if build_cache:
+        cmd.append("--build-cache")
     started = time.time()
     proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     out = (proc.stdout or "").strip().splitlines()
@@ -230,27 +276,64 @@ def run_once(index: int, bars: int, start: int) -> dict:
             "secs": round(time.time() - started, 1), "summary": summary}
 
 
-def purge_replay_rows() -> None:
-    """Drop earlier loop replay rows from the root CSV before a new cycle.
+ROOT_FIELDS = [
+    "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
+    "atr", "rsi", "supertrend", "volume", "fng", "liquidation",
+    "entry_type", "phase", "entry_ts", "exit_ts", "entry_price",
+    "exit_price", "size", "notional", "sl_dist", "gross_r", "reward_r",
+    "fees_usd", "mfe_r", "mae_r", "quality", "pnl_usd", "exit_reason",
+    "hold_min", "slot_no", "run_id",
+]
 
-    A deterministic replay re-emits tens of thousands of shadow rows every
-    cycle; keeping them all would bloat the file to hundreds of MB. The
-    journal already retains the cleaned rows, so the CSV only needs to hold
-    the current cycle's output.
+
+def _root_signature(row: dict) -> tuple:
+    """Stable identity for a trade across deterministic replay cycles."""
+    return (
+        str(row.get("mode") or ""), str(row.get("strategy") or ""),
+        str(row.get("side") or ""), str(row.get("timeframe") or ""),
+        str(row.get("sr_level") or ""), str(row.get("entry_type") or ""),
+        int(_f(row.get("entry_ts"), 0.0)), int(_f(row.get("exit_ts"), 0.0)),
+        str(row.get("slot_no") or ""), str(row.get("entry_price") or ""),
+        str(row.get("exit_price") or ""),
+    )
+
+
+def _root_score(row: dict) -> float:
+    live = 1_000_000.0 if str(row.get("mode") or "") == "live" else 0.0
+    complete = 0.0 if str(row.get("exit_reason") or "").upper() == "REPLAY_END" else 100_000.0
+    return live + complete + _f(row.get("quality"), 0.0) * 1000.0 + _f(
+        row.get("reward_r"), 0.0)
+
+
+def merge_root_rows(cap: int = MAX_ROWS) -> int:
+    """Deduplicate and cap the canonical root CSV without resetting it.
+
+    Replay cycles re-emit the same trades with new run IDs. We fold those by
+    their natural trade signature, preserve the best copy, then keep at most
+    ``cap`` rows with live/complete/high-quality evidence ranked first.
     """
     if not TRADE_CSV.exists():
-        return
+        return 0
     import csv as _csv
     with TRADE_CSV.open(newline="", encoding="utf-8") as fh:
         reader = _csv.DictReader(fh)
-        fields = list(reader.fieldnames or [])
-        kept = [r for r in reader
-                if not str(r.get("run_id") or "").startswith("loop")]
+        fields = list(reader.fieldnames or ROOT_FIELDS)
+        best: dict[tuple, dict] = {}
+        for row in reader:
+            sig = _root_signature(row)
+            old = best.get(sig)
+            if old is None or _root_score(row) >= _root_score(old):
+                best[sig] = row
+    rows = list(best.values())
+    if len(rows) > cap:
+        keep = set(id(r) for r in sorted(rows, key=_root_score, reverse=True)[:cap])
+        rows = [r for r in rows if id(r) in keep]
     with TRADE_CSV.open("w", newline="", encoding="utf-8") as fh:
-        w = _csv.DictWriter(fh, fieldnames=fields)
-        w.writeheader()
-        for r in kept:
-            w.writerow({k: r.get(k, "") for k in fields})
+        writer = _csv.DictWriter(fh, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: row.get(k, "") for k in fields})
+    return len(rows)
 
 
 def main() -> None:
@@ -262,6 +345,8 @@ def main() -> None:
     ap.add_argument("--window", choices=["chunks", "full"], default="chunks",
                     help="chunks walk the year in --bars windows; full runs a "
                          "whole-year replay every cycle")
+    ap.add_argument("--build-cache", action="store_true",
+                    help="rebuild the feature cache on cycle 1")
     args = ap.parse_args()
 
     STATE.mkdir(parents=True, exist_ok=True)
@@ -276,8 +361,8 @@ def main() -> None:
         else:
             bars = args.bars
             start = args.start + ((i - 1) * args.stride) % max(total_bars - bars, 1)
-        purge_replay_rows()
-        result = run_once(i, bars, start)
+        merge_root_rows()
+        result = run_once(i, bars, start, build_cache=bool(args.build_cache and i == 1))
         summary = result["summary"] or {}
         # Ingest exactly the rows this cycle recorded. Deterministic replays
         # re-emit the same trade_ids every cycle, so a global trade_id dedup
@@ -310,9 +395,10 @@ def main() -> None:
             merged[(r["mode"], r["strategy"], r["side"], r["tf"],
                     r["sr_level"], int(_f(r["entry_ts"], 0.0)),
                     str(r["trade_id"]).split("-")[-1])] = r
-        rows = list(merged.values())
+        rows = cap_rows(list(merged.values()))
         save(rows)
         gov = rebuild_governor(rows)
+        root_rows = merge_root_rows()
         agg = aggregate(rows)
         report = {
             "cycles_done": i, "cycles_target": args.cycles,
@@ -322,7 +408,7 @@ def main() -> None:
                           "profit_factor", "max_drawdown_pct", "recorded")},
             "last_run_trades": len(new), "kept": len(kept),
             "dropped": dict(dropped), "journal_rows": len(rows),
-            "governor_cells": gov["cells"],
+            "governor_cells": gov["cells"], "root_csv_rows": root_rows,
             "by_strategy": agg["by_strategy"], "by_side": agg["by_side"],
             "by_mode": agg["by_mode"],
         }
