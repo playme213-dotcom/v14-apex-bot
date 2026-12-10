@@ -162,9 +162,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # Governor (v14.10 beta): per-cell evidence, leverage ladder, auditor
     # ------------------------------------------------------------------
     def _init_governor(self) -> None:
-        priors = ROOT / "beta" / "strategy_pool" / "governor_priors.json"
+        priors = ROOT / "live" / "strategy_pool" / "governor_priors.json"
         self.governor = Governor.from_priors(priors)
-        self.governor_file = str(ROOT / "beta" / "strategy_pool" / "governor_state.json")
+        self.governor_file = str(ROOT / "live" / "strategy_pool" / "governor_state.json")
         self.governor.load(self.governor_file)
         self._governor_last = {}
         self._slot_sr = {}
@@ -186,6 +186,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_shadow = 0            # current shadow rows on disk
         self._data_live = 0              # current live rows on disk
         self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
+        # Cap trade_data.csv size; when full, lowest-quality rows are evicted
+        # to make room for newer (potentially higher-quality) evidence.
+        self.MAX_TRADE_DATA_ROWS = int(os.getenv("MAX_TRADE_DATA_ROWS", "200000"))
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -343,6 +346,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         rsi_series = rsi(d["close"], 14).to_numpy(float)
         atr_val = float(atr_series[-1]) if len(atr_series) and np.isfinite(atr_series[-1]) else 0.0
         rsi_val = float(rsi_series[-1]) if len(rsi_series) and np.isfinite(rsi_series[-1]) else 0.0
+        # Supertrend (14, 3.0) on the last completed candle.
         h = d["high"].to_numpy(float)
         l = d["low"].to_numpy(float)
         c = d["close"].to_numpy(float)
@@ -357,11 +361,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         fu = np.full(n, np.nan)
         fl = np.full(n, np.nan)
         st = np.full(n, np.nan)
-        direction = np.full(n, 1)
+        direction = np.full(n, 1)  # 1 = up, -1 = down
         for i in range(14, n):
             prev_fu = fu[i - 1] if np.isfinite(fu[i - 1]) else basic_upper[i - 1]
             prev_fl = fl[i - 1] if np.isfinite(fl[i - 1]) else basic_lower[i - 1]
             prev_c = c[i - 1]
+            # Final bands
             if basic_upper[i] < prev_fu or prev_c > prev_fu:
                 fu[i] = basic_upper[i]
             else:
@@ -370,6 +375,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 fl[i] = basic_lower[i]
             else:
                 fl[i] = prev_fl
+            # Direction + ST value
             if i == 14:
                 direction[i] = 1 if c[i] > fu[i] else -1
             else:
@@ -385,8 +391,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         direction[i] = -1
             st[i] = fl[i] if direction[i] == 1 else fu[i]
         st_val = float(st[-1]) if n > 14 and np.isfinite(st[-1]) else 0.0
+        vol_val = float(d["volume"].iloc[-1]) if "volume" in d.columns and len(d) else 0.0
         return {"atr": round(atr_val, 6), "rsi": round(rsi_val, 4),
-                "supertrend": round(st_val, 6)}
+                "supertrend": round(st_val, 6),
+                "volume": round(float(vol_val), 6)}
 
     # ------------------------------------------------------------------
     # DATA MANAGER — trade CSV persistence (root + journal), governor
@@ -412,7 +420,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        slot_no: Optional[int] = None,
                        mode: Optional[str] = None,
                        atr: float = 0.0, rsi: float = 0.0,
-                       supertrend: float = 0.0) -> Optional[float]:
+                       supertrend: float = 0.0,
+                       volume: float = 0.0) -> Optional[float]:
         """Append one closed trade (live or shadow) to the learning journal.
 
         ``mode`` defaults to the engine's run mode, but the shadow book always
@@ -440,6 +449,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             atr=float(atr or 0.0),
             rsi=float(rsi or 0.0),
             supertrend=float(supertrend or 0.0),
+            volume=float(volume or 0.0),
             phase=phase,
             entry_ts=entry_ts,
             exit_ts=exit_ts,
@@ -475,7 +485,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     _ROOT_CSV_HEADER = [
         "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
-        "atr", "rsi", "supertrend", "phase", "entry_ts", "exit_ts",
+        "atr", "rsi", "supertrend", "volume", "phase", "entry_ts", "exit_ts",
         "entry_price", "exit_price", "size", "notional", "sl_dist",
         "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r", "quality",
         "pnl_usd", "exit_reason", "hold_min", "slot_no", "run_id",
@@ -519,6 +529,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         seen = self._root_csv_seen(root_csv)
         if sig in seen:
             return
+        # Enforce row cap: evict lowest-quality rows before appending.
+        self._evict_lowest_quality(root_csv)
         new_file = (not root_csv.exists()) or root_csv.stat().st_size == 0
         with root_csv.open("a", newline="", encoding="utf-8") as fh:
             w = _csv.writer(fh)
@@ -527,7 +539,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             w.writerow([
                 record.exit_ts, record.mode, record.strategy, record.side,
                 record.timeframe, record.sr_level,
-                record.atr, record.rsi, record.supertrend, record.phase,
+                record.atr, record.rsi, record.supertrend, record.volume, record.phase,
                 record.entry_ts, record.exit_ts, record.entry_price,
                 record.exit_price, record.size, record.notional,
                 record.sl_dist, record.gross_r, record.reward_r,
@@ -542,6 +554,63 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._data_shadow += 1
         else:
             self._data_live += 1
+
+
+    def _evict_lowest_quality(self, root_csv: Path) -> None:
+        """If trade_data.csv exceeds MAX_TRADE_DATA_ROWS, drop the lowest-quality
+        rows (smallest |reward_r|, then lowest quality score) to make room.
+
+        The cleaner's quality score already captures MFE progress, fee share and
+        capture; we reuse it here so only genuinely weak evidence is evicted.
+        Live rows are never evicted while shadow rows remain (live evidence is
+        promoted weight 2 by the Governor rebuild).
+        """
+        if not root_csv.exists():
+            return
+        import csv as _csv
+        rows = []
+        try:
+            with root_csv.open("r", newline="", encoding="utf-8") as fh:
+                reader = _csv.DictReader(fh)
+                fields = list(reader.fieldnames or [])
+                for row in reader:
+                    rows.append(row)
+        except Exception:
+            return
+        total = len(rows)
+        if total < self.MAX_TRADE_DATA_ROWS:
+            return
+        # How many rows must go to stay under cap after this append.
+        to_drop = total - self.MAX_TRADE_DATA_ROWS + 1
+        if to_drop <= 0:
+            return
+        # Score each row for eviction priority (lower = evict first).
+        # Live rows are protected unless nothing but live remains.
+        scored = []
+        for row in rows:
+            try:
+                quality = float(row.get("quality") or 0.0)
+                reward_r = abs(float(row.get("reward_r") or 0.0))
+                mode = str(row.get("mode") or "shadow")
+                # (evict_priority, index) — lower evicted first.
+                # Live rows get +1e6 penalty so they are evicted last.
+                live_penalty = 1_000_000.0 if mode == "live" else 0.0
+                evict_priority = quality + reward_r * 0.5 + live_penalty
+                scored.append((evict_priority, len(scored), row))
+            except Exception:
+                scored.append((0.0, len(scored), row))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        drop_indices = {idx for _, idx, _ in scored[:to_drop]}
+        kept = [row for i, row in enumerate(rows) if i not in drop_indices]
+        try:
+            with root_csv.open("w", newline="", encoding="utf-8") as fh:
+                w = _csv.DictWriter(fh, fieldnames=fields)
+                w.writeheader()
+                for row in kept:
+                    w.writerow(row)
+            self._root_csv_sig_cache = None  # force re-parse next append
+        except Exception as exc:
+            ENGINE.logger.debug(f"quality eviction failed: {exc}")
 
     def _merged_journal(self) -> TradeJournal:
         """Journal that folds the root trade_data.csv into a single feed.
@@ -681,7 +750,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             entry_ts=entry_ts, slot_no=getattr(slot, "slot_no", None),
             atr=float(meta.get("atr", 0.0) or 0.0),
             rsi=float(meta.get("rsi", 0.0) or 0.0),
-            supertrend=float(meta.get("supertrend", 0.0) or 0.0))
+            supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+            volume=float(meta.get("volume", 0.0) or 0.0))
         try:
             self._telemetry_close(
                 "live", int(getattr(slot, "slot_no", 0) or 0),
@@ -696,7 +766,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         verdict = self.governor.record(side, tf, sr_level, reward_r,
                                        atr=float(meta.get("atr", 0.0) or 0.0),
                                        rsi=float(meta.get("rsi", 0.0) or 0.0),
-                                       supertrend=float(meta.get("supertrend", 0.0) or 0.0))
+                                       supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+                                       volume=float(meta.get("volume", 0.0) or 0.0))
         self.governor.record_warning(verdict)
         try:
             self.governor.save(self.governor_file)
@@ -918,7 +989,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _init_telemetry(self) -> None:
         self._telem_enabled = os.getenv(
             "TELEMETRY_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-        self._telem_dir = ROOT / "beta" / "data"
+        self._telem_dir = ROOT / "live" / "data"
         self._telem_path = self._telem_dir / "trade_telemetry.jsonl"
         self._telem_samples: Dict[str, list] = {}
         self._telem_last_sample: Dict[str, float] = {}
@@ -1519,6 +1590,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 ENGINE.dash_logger.info(
                     f"🧭 [GOVERNOR GATE] [{strat_key}] {gate_reason}")
         self._snapshot_entry_meta(strat_key, direction)
+        # Capture ATR/RSI/ST at entry so the Governor can tier on them later.
         try:
             self._strat_entry_meta[strat_key].update(
                 self._indicator_snapshot(strat_key, current_price))
@@ -1648,7 +1720,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # Slot on/off switches (retained {slot, strategy on/off} feature)
     # ------------------------------------------------------------------
     def _slot_switch_file(self) -> Path:
-        return ROOT / "beta" / "strategy_pool" / "slots.json"
+        return ROOT / "live" / "strategy_pool" / "slots.json"
 
     def _init_slot_switches(self) -> None:
         disabled = _env_set("DISABLED_SLOTS") or set()
@@ -1712,7 +1784,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         pre-existing stats file can still contain more enabled flags. Keep a
         deterministic first-N set so a restart cannot bypass the limit.
         """
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         enabled = sorted(key for key, profile in self.strategy_pool.items()
                          if getattr(profile, "enabled", False))
         if len(enabled) <= catalog.MAX_ENABLED_STRATEGIES:
@@ -1730,7 +1802,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """The plugin set the launcher asked to run, or None when unconstrained."""
         enabled = _env_set("ENABLED_STRATEGIES")
         if enabled is None:
-            from beta import strategy_pool as catalog
+            from live import strategy_pool as catalog
             if catalog.selection_is_all_off():
                 enabled = set()
             else:
@@ -1767,7 +1839,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             profile.enabled = key in launch_selected
 
     def _install_plugin_pool(self) -> None:
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         profile_cls = type(next(iter(self.strategy_pool.values())))
         # The base engine evaluates all built-in keys before the plugin hook.
         # Keep those profiles registered as disabled placeholders so a selected
@@ -2036,7 +2108,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _catalog_metric(self, key: str, field: str):
         """Return a single catalog metric for a strategy (or None)."""
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
         if not entry:
             return None
@@ -2044,7 +2116,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _annual_trade_count(self, key: str) -> Optional[int]:
         """Return the measured one-year trade frequency, or None when unknown."""
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
         if not entry:
             return None
@@ -2185,7 +2257,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         updates. Without this write, a toggle made from the [G] menu only
         lived in bot_statistics.json and was lost on the next deploy.
         """
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         dash_logger = ENGINE.dash_logger
         try:
             enabled_keys = sorted(key for key, strat in self.strategy_pool.items()
@@ -2211,7 +2283,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         changed = []
         blocked = []
         if enabled:
-            from beta import strategy_pool as catalog
+            from live import strategy_pool as catalog
             already = sum(1 for strat in self.strategy_pool.values()
                           if strat.enabled)
             adding = sum(1 for strat in self.strategy_pool.values()

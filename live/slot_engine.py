@@ -186,6 +186,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_shadow = 0            # current shadow rows on disk
         self._data_live = 0              # current live rows on disk
         self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
+        # Cap trade_data.csv size; when full, lowest-quality rows are evicted
+        # to make room for newer (potentially higher-quality) evidence.
+        self.MAX_TRADE_DATA_ROWS = int(os.getenv("MAX_TRADE_DATA_ROWS", "200000"))
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -388,8 +391,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         direction[i] = -1
             st[i] = fl[i] if direction[i] == 1 else fu[i]
         st_val = float(st[-1]) if n > 14 and np.isfinite(st[-1]) else 0.0
+        vol_val = float(d["volume"].iloc[-1]) if "volume" in d.columns and len(d) else 0.0
         return {"atr": round(atr_val, 6), "rsi": round(rsi_val, 4),
-                "supertrend": round(st_val, 6)}
+                "supertrend": round(st_val, 6),
+                "volume": round(float(vol_val), 6)}
 
     # ------------------------------------------------------------------
     # DATA MANAGER — trade CSV persistence (root + journal), governor
@@ -415,7 +420,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        slot_no: Optional[int] = None,
                        mode: Optional[str] = None,
                        atr: float = 0.0, rsi: float = 0.0,
-                       supertrend: float = 0.0) -> Optional[float]:
+                       supertrend: float = 0.0,
+                       volume: float = 0.0) -> Optional[float]:
         """Append one closed trade (live or shadow) to the learning journal.
 
         ``mode`` defaults to the engine's run mode, but the shadow book always
@@ -443,6 +449,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             atr=float(atr or 0.0),
             rsi=float(rsi or 0.0),
             supertrend=float(supertrend or 0.0),
+            volume=float(volume or 0.0),
             phase=phase,
             entry_ts=entry_ts,
             exit_ts=exit_ts,
@@ -478,7 +485,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     _ROOT_CSV_HEADER = [
         "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
-        "atr", "rsi", "supertrend", "phase", "entry_ts", "exit_ts",
+        "atr", "rsi", "supertrend", "volume", "phase", "entry_ts", "exit_ts",
         "entry_price", "exit_price", "size", "notional", "sl_dist",
         "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r", "quality",
         "pnl_usd", "exit_reason", "hold_min", "slot_no", "run_id",
@@ -522,6 +529,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         seen = self._root_csv_seen(root_csv)
         if sig in seen:
             return
+        # Enforce row cap: evict lowest-quality rows before appending.
+        self._evict_lowest_quality(root_csv)
         new_file = (not root_csv.exists()) or root_csv.stat().st_size == 0
         with root_csv.open("a", newline="", encoding="utf-8") as fh:
             w = _csv.writer(fh)
@@ -530,7 +539,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             w.writerow([
                 record.exit_ts, record.mode, record.strategy, record.side,
                 record.timeframe, record.sr_level,
-                record.atr, record.rsi, record.supertrend, record.phase,
+                record.atr, record.rsi, record.supertrend, record.volume, record.phase,
                 record.entry_ts, record.exit_ts, record.entry_price,
                 record.exit_price, record.size, record.notional,
                 record.sl_dist, record.gross_r, record.reward_r,
@@ -545,6 +554,63 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._data_shadow += 1
         else:
             self._data_live += 1
+
+
+    def _evict_lowest_quality(self, root_csv: Path) -> None:
+        """If trade_data.csv exceeds MAX_TRADE_DATA_ROWS, drop the lowest-quality
+        rows (smallest |reward_r|, then lowest quality score) to make room.
+
+        The cleaner's quality score already captures MFE progress, fee share and
+        capture; we reuse it here so only genuinely weak evidence is evicted.
+        Live rows are never evicted while shadow rows remain (live evidence is
+        promoted weight 2 by the Governor rebuild).
+        """
+        if not root_csv.exists():
+            return
+        import csv as _csv
+        rows = []
+        try:
+            with root_csv.open("r", newline="", encoding="utf-8") as fh:
+                reader = _csv.DictReader(fh)
+                fields = list(reader.fieldnames or [])
+                for row in reader:
+                    rows.append(row)
+        except Exception:
+            return
+        total = len(rows)
+        if total < self.MAX_TRADE_DATA_ROWS:
+            return
+        # How many rows must go to stay under cap after this append.
+        to_drop = total - self.MAX_TRADE_DATA_ROWS + 1
+        if to_drop <= 0:
+            return
+        # Score each row for eviction priority (lower = evict first).
+        # Live rows are protected unless nothing but live remains.
+        scored = []
+        for row in rows:
+            try:
+                quality = float(row.get("quality") or 0.0)
+                reward_r = abs(float(row.get("reward_r") or 0.0))
+                mode = str(row.get("mode") or "shadow")
+                # (evict_priority, index) — lower evicted first.
+                # Live rows get +1e6 penalty so they are evicted last.
+                live_penalty = 1_000_000.0 if mode == "live" else 0.0
+                evict_priority = quality + reward_r * 0.5 + live_penalty
+                scored.append((evict_priority, len(scored), row))
+            except Exception:
+                scored.append((0.0, len(scored), row))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        drop_indices = {idx for _, idx, _ in scored[:to_drop]}
+        kept = [row for i, row in enumerate(rows) if i not in drop_indices]
+        try:
+            with root_csv.open("w", newline="", encoding="utf-8") as fh:
+                w = _csv.DictWriter(fh, fieldnames=fields)
+                w.writeheader()
+                for row in kept:
+                    w.writerow(row)
+            self._root_csv_sig_cache = None  # force re-parse next append
+        except Exception as exc:
+            ENGINE.logger.debug(f"quality eviction failed: {exc}")
 
     def _merged_journal(self) -> TradeJournal:
         """Journal that folds the root trade_data.csv into a single feed.
@@ -684,7 +750,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             entry_ts=entry_ts, slot_no=getattr(slot, "slot_no", None),
             atr=float(meta.get("atr", 0.0) or 0.0),
             rsi=float(meta.get("rsi", 0.0) or 0.0),
-            supertrend=float(meta.get("supertrend", 0.0) or 0.0))
+            supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+            volume=float(meta.get("volume", 0.0) or 0.0))
         try:
             self._telemetry_close(
                 "live", int(getattr(slot, "slot_no", 0) or 0),
@@ -699,7 +766,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         verdict = self.governor.record(side, tf, sr_level, reward_r,
                                        atr=float(meta.get("atr", 0.0) or 0.0),
                                        rsi=float(meta.get("rsi", 0.0) or 0.0),
-                                       supertrend=float(meta.get("supertrend", 0.0) or 0.0))
+                                       supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+                                       volume=float(meta.get("volume", 0.0) or 0.0))
         self.governor.record_warning(verdict)
         try:
             self.governor.save(self.governor_file)

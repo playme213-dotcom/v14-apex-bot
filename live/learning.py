@@ -26,6 +26,7 @@ JOURNAL_FIELDS = [
     "trade_id", "mode", "strategy", "side", "timeframe", "sr_level",
     "atr", "rsi", "supertrend", "phase",
     "entry_ts", "exit_ts", "entry_price", "exit_price", "size", "notional",
+    "volume",
     "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r",
     "quality", "pnl_usd", "exit_reason", "hold_min",
 ]
@@ -66,6 +67,7 @@ class TradeRecord:
     exit_price: float
     size: float
     notional: float
+    volume: float
     sl_dist: float
     gross_r: float
     reward_r: float
@@ -200,10 +202,12 @@ def rebuild_governor(journal: TradeJournal,
         weight = 2.0 if str(row.get("mode", "")).lower() == "live" else 1.0
         key = cell_key(row.get("side", ""), row.get("timeframe", ""),
                        row.get("sr_level", ""))
-        cell = cells.setdefault(key, {"n": 0.0, "wins": 0.0, "reward_r": 0.0})
+        cell = cells.setdefault(key, {"n": 0.0, "wins": 0.0, "reward_r": 0.0,
+                                          "vol_sum": 0.0})
         r = _f(row.get("reward_r"), 0.0)
         cell["n"] += weight
         cell["reward_r"] += r * weight
+        cell["vol_sum"] += _f(row.get("volume"), 0.0) * weight
         if r > 0:
             cell["wins"] += weight
     payload = {"schema": "vultr.governor.v2", "cells": {}}
@@ -215,6 +219,7 @@ def rebuild_governor(journal: TradeJournal,
             "wins": int(round(cell["wins"])),
             "wr": round(100.0 * cell["wins"] / cell["n"], 3),
             "avg_r": round(cell["reward_r"] / cell["n"], 4),
+            "avg_vol": round(cell["vol_sum"] / cell["n"], 4),
             "advisory_only": bool(cell["n"] < min_samples),
         }
     target = Path(out_path or journal.path.with_name("governor_state.json"))

@@ -78,6 +78,7 @@ class Bucket:
     atr_sum: float = 0.0
     rsi_sum: float = 0.0
     st_sum: float = 0.0
+    vol_sum: float = 0.0
 
     @property
     def wr(self) -> float:
@@ -99,13 +100,19 @@ class Bucket:
     def avg_st(self) -> float:
         return self.st_sum / self.trades if self.trades else 0.0
 
+    @property
+    def avg_vol(self) -> float:
+        return self.vol_sum / self.trades if self.trades else 0.0
+
     def add(self, reward_r: float, atr: float = 0.0,
-            rsi: float = 0.0, supertrend: float = 0.0) -> None:
+            rsi: float = 0.0, supertrend: float = 0.0,
+            volume: float = 0.0) -> None:
         self.trades += 1
         self.reward_r += float(reward_r)
         self.atr_sum += float(atr or 0.0)
         self.rsi_sum += float(rsi or 0.0)
         self.st_sum += float(supertrend or 0.0)
+        self.vol_sum += float(volume or 0.0)
         if reward_r > 0:
             self.wins += 1
 
@@ -122,6 +129,7 @@ class GovernorVerdict:
     avg_atr: float = 0.0
     avg_rsi: float = 0.0
     avg_st: float = 0.0
+    avg_vol: float = 0.0
     source: str = "EMPTY"
     warnings: Tuple[str, ...] = ()
 
@@ -189,12 +197,13 @@ class Governor:
 
     @staticmethod
     def indicator_level(atr: float, rsi: float, supertrend: float,
-                        price: float = 0.0) -> int:
+                        price: float = 0.0, volume: float = 0.0) -> int:
         """Indicator-derived tier boost (0..2) blended with sample count.
 
         ATR is normalised against price when available (atr_pct = atr / price);
         elevated volatility and a confirmed Supertrend trend both warrant a
         higher conviction tier, while a flat/choppy regime caps it.
+        Volume confirms conviction: thick order flow at entry supports size.
         """
         level = 0
         atr_pct = (atr / price) if (atr and price and price > 0) else atr
@@ -206,6 +215,9 @@ class Governor:
             level += 1
         # Supertrend confirmed trend (non-zero) supports direction.
         if supertrend and supertrend > 0:
+            level += 1
+        # Volume confirmation: meaningful flow raises conviction (cap 1 boost).
+        if volume and volume > 0:
             level += 1
         return min(level, 2)
 
@@ -220,6 +232,7 @@ class Governor:
         avg_atr = bucket.avg_atr if bucket else 0.0
         avg_rsi = bucket.avg_rsi if bucket else 0.0
         avg_st = bucket.avg_st if bucket else 0.0
+        avg_vol = bucket.avg_vol if bucket else 0.0
         source = "LIVE" if bucket else "EMPTY"
         if not bucket and key in self.priors:
             n, wr = self.priors[key]
@@ -231,7 +244,7 @@ class Governor:
         # are met (checked against n trades). Indicators may bump leverage up by
         # their tier boost, but only if that higher level's own requirements are
         # also satisfied -- so indicators never invent size out of thin air.
-        ind_level = self.indicator_level(avg_atr, avg_rsi, avg_st)
+        ind_level = self.indicator_level(avg_atr, avg_rsi, avg_st, price=0.0, volume=avg_vol)
         if n <= 0:
             # No evidence at all: stay at the probe floor, never invent size.
             return GovernorVerdict(key, 0, 0.0, 0.0, 0, min(GOVERNOR_UNKNOWN_LEV,
@@ -262,16 +275,16 @@ class Governor:
                 size_mult = max(GOVERNOR_SIZE_MIN, 1.0 + avg_r * 0.25)
         size_mult = max(GOVERNOR_SIZE_MIN, min(GOVERNOR_SIZE_MAX, size_mult))
         return GovernorVerdict(key, n, wr, avg_r, level, lev, size_mult,
-                               avg_atr, avg_rsi, avg_st, source,
+                               avg_atr, avg_rsi, avg_st, avg_vol, source,
                                tuple(warnings))
 
     # ---- learning -----------------------------------------------------
     def record(self, side: str, timeframe: str, sr_level: str,
                reward_r: float, atr: float = 0.0, rsi: float = 0.0,
-               supertrend: float = 0.0) -> GovernorVerdict:
+               supertrend: float = 0.0, volume: float = 0.0) -> GovernorVerdict:
         key = self.cell_key(side, timeframe, sr_level)
         bucket = self.buckets.setdefault(key, Bucket())
-        bucket.add(reward_r, atr=atr, rsi=rsi, supertrend=supertrend)
+        bucket.add(reward_r, atr=atr, rsi=rsi, supertrend=supertrend, volume=volume)
         return self.evaluate(side, timeframe, sr_level, max_leverage=5.0)
 
     def record_warning(self, verdict: GovernorVerdict) -> None:
@@ -286,7 +299,8 @@ class Governor:
                             "wr": round(b.wr, 3), "avg_r": round(b.avg_r, 4),
                             "avg_atr": round(b.avg_atr, 4),
                             "avg_rsi": round(b.avg_rsi, 4),
-                            "avg_st": round(b.avg_st, 4)}
+                            "avg_st": round(b.avg_st, 4),
+                            "avg_vol": round(b.avg_vol, 4)}
                       for key, b in sorted(self.buckets.items())},
             "warnings": dict(sorted(self.warnings_seen.items())),
         }
@@ -311,7 +325,8 @@ class Governor:
                             reward_r=float(payload.get("avg_r", 0.0)) * n,
                             atr_sum=float(payload.get("avg_atr", 0.0)) * n,
                             rsi_sum=float(payload.get("avg_rsi", 0.0)) * n,
-                            st_sum=float(payload.get("avg_st", 0.0)) * n)
+                            st_sum=float(payload.get("avg_st", 0.0)) * n,
+                            vol_sum=float(payload.get("avg_vol", 0.0)) * n)
             self.buckets[key] = bucket
         self.warnings_seen = {str(k): int(v)
                               for k, v in (data.get("warnings") or {}).items()}
