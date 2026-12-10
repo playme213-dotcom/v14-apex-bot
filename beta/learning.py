@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 JOURNAL_FIELDS = [
-    "trade_id", "mode", "strategy", "side", "timeframe", "sr_level", "phase",
+    "trade_id", "mode", "strategy", "side", "timeframe", "sr_level",
+    "atr", "rsi", "supertrend", "phase",
     "entry_ts", "exit_ts", "entry_price", "exit_price", "size", "notional",
     "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r",
     "quality", "pnl_usd", "exit_reason", "hold_min",
@@ -55,6 +56,9 @@ class TradeRecord:
     side: str
     timeframe: str
     sr_level: str
+    atr: float
+    rsi: float
+    supertrend: float
     phase: str
     entry_ts: float
     exit_ts: float

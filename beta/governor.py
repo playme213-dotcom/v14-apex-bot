@@ -34,40 +34,40 @@ GOVERNOR_SIZE_MIN = float(os.getenv("GOVERNOR_SIZE_MIN", "0.55"))
 GOVERNOR_SIZE_MAX = float(os.getenv("GOVERNOR_SIZE_MAX", "1.25"))
 AUDITOR_BLOCKING = "NO"  # informational only, matching the v12 branch
 
-# Recommended minimum samples per level. Below this the auditor warns; it never
-# blocks and never zeroes a size.
-AUDITOR_RECOMMENDED_MIN_SAMPLES = {1: 100, 2: 50, 3: 20, 4: 5, 5: 4, 6: 2, 7: 2}
+# Tolerance (percentage points) applied to the win-rate floor so a cell that
+# just misses a threshold still counts (avoids razor-edge exclusions).
+GOVERNOR_TOL = float(os.getenv("GOVERNOR_TOL", "0.5"))
 
-# Win-rate thresholds that map a bucket to 1x..5x. L1-L3 use a target win rate
-# (2x sits half-way between 50% and the target); L4-L7 use evenly spaced bands.
-_L1_3_TARGET = {1: 95.0, 2: 90.0, 3: 85.0}
-_L4_5_BANDS = (66.7, 83.3)
-_L6_BANDS = (62.5, 75.0, 87.5)
-_L7_BANDS = (60.0, 70.0, 80.0, 90.0)
+# Governor level == leverage. Each level carries increasing (stricter) criteria:
+# a higher win-rate floor AND a lower minimum sample count. A cell earns the
+# highest level whose BOTH requirements are met; that level is its leverage cap.
+# Levels beyond 5 are not offered (cap at 5x).
+LEVEL_REQS: Dict[int, Tuple[int, float]] = {
+    1: (100, 50.0),   # 100 trades,  50%+ WR  -> 1x
+    2: (50,  55.0),   #  50 trades,  55%+ WR  -> 2x
+    3: (25,  60.0),   #  25 trades,  60%+ WR  -> 3x
+    4: (13,  65.0),   #  13 trades,  65%+ WR  -> 4x
+    5: (7,   70.0),   #   7 trades,  70%+ WR  -> 5x
+}
 
 
-def _banded(wr: float, bands: Iterable[float]) -> float:
-    """Return 1 + number of bands the win rate clears (0 below 50 is caller's job)."""
-    return 1.0 + sum(1 for b in bands if wr >= b)
+def governor_leverage_for_wr(level: int, wr: float,
+                             min_trades: int) -> float:
+    """Return leverage == level for the highest level the cell qualifies for.
 
-
-def governor_leverage_for_wr(level: int, wr: float) -> float:
-    """Map a level's win rate to a leverage ceiling (0 means do not trade)."""
-    if wr is None or wr < 50.0:
-        return 0.0
-    level = max(1, min(7, int(level)))
-    if level <= 3:
-        target = _L1_3_TARGET[level]
-        if wr >= target:
-            return 3.0
-        if wr >= 50.0 + (target - 50.0) / 2.0:
-            return 2.0
-        return 1.0
-    if level <= 5:
-        return _banded(wr, _L4_5_BANDS)
-    if level == 6:
-        return _banded(wr, _L6_BANDS)
-    return _banded(wr, _L7_BANDS)
+    A cell qualifies for level L when it has at least ``min_trades[L]`` samples
+    and a win rate at or above ``wr_floor[L] - GOVERNOR_TOL``. Returns 0.0
+    (do not trade) when no level is met.
+    """
+    wr = 0.0 if wr is None else float(wr)
+    best = 0
+    cap = max(1, min(5, int(level)))
+    for lev in range(cap, 0, -1):
+        req_trades, req_wr = LEVEL_REQS[lev]
+        if min_trades >= req_trades and wr >= req_wr - GOVERNOR_TOL:
+            best = lev
+            break
+    return float(best)
 
 
 @dataclass
@@ -75,6 +75,9 @@ class Bucket:
     trades: int = 0
     wins: int = 0
     reward_r: float = 0.0
+    atr_sum: float = 0.0
+    rsi_sum: float = 0.0
+    st_sum: float = 0.0
 
     @property
     def wr(self) -> float:
@@ -84,9 +87,25 @@ class Bucket:
     def avg_r(self) -> float:
         return self.reward_r / self.trades if self.trades else 0.0
 
-    def add(self, reward_r: float) -> None:
+    @property
+    def avg_atr(self) -> float:
+        return self.atr_sum / self.trades if self.trades else 0.0
+
+    @property
+    def avg_rsi(self) -> float:
+        return self.rsi_sum / self.trades if self.trades else 0.0
+
+    @property
+    def avg_st(self) -> float:
+        return self.st_sum / self.trades if self.trades else 0.0
+
+    def add(self, reward_r: float, atr: float = 0.0,
+            rsi: float = 0.0, supertrend: float = 0.0) -> None:
         self.trades += 1
         self.reward_r += float(reward_r)
+        self.atr_sum += float(atr or 0.0)
+        self.rsi_sum += float(rsi or 0.0)
+        self.st_sum += float(supertrend or 0.0)
         if reward_r > 0:
             self.wins += 1
 
@@ -100,6 +119,9 @@ class GovernorVerdict:
     level: int
     leverage: float
     size_mult: float
+    avg_atr: float = 0.0
+    avg_rsi: float = 0.0
+    avg_st: float = 0.0
     source: str = "EMPTY"
     warnings: Tuple[str, ...] = ()
 
@@ -143,7 +165,12 @@ class Governor:
         return self.buckets.get(key)
 
     def level_for_samples(self, trades: int) -> int:
-        """Sample-count level: more evidence unlocks a higher tier."""
+        """Sample-count level: more evidence unlocks a higher tier.
+
+        Kept as the raw sample-count signal that feeds ``min_trades`` into the
+        level == leverage table. The actual tier is chosen in ``evaluate()`` by
+        matching both sample count and win rate against ``LEVEL_REQS``.
+        """
         if trades <= 0:
             return 0
         if trades < 4:
@@ -160,6 +187,28 @@ class Governor:
             return 6
         return 7
 
+    @staticmethod
+    def indicator_level(atr: float, rsi: float, supertrend: float,
+                        price: float = 0.0) -> int:
+        """Indicator-derived tier boost (0..2) blended with sample count.
+
+        ATR is normalised against price when available (atr_pct = atr / price);
+        elevated volatility and a confirmed Supertrend trend both warrant a
+        higher conviction tier, while a flat/choppy regime caps it.
+        """
+        level = 0
+        atr_pct = (atr / price) if (atr and price and price > 0) else atr
+        # High volatility environment: more room, higher conviction ceiling.
+        if atr_pct >= 0.02:   # >= 2% ATR
+            level += 1
+        # RSI regime: trending (not overextended flat) supports a tier.
+        if 30.0 <= rsi <= 70.0:
+            level += 1
+        # Supertrend confirmed trend (non-zero) supports direction.
+        if supertrend and supertrend > 0:
+            level += 1
+        return min(level, 2)
+
     def evaluate(self, side: str, timeframe: str, sr_level: str,
                  max_leverage: float) -> GovernorVerdict:
         key = self.cell_key(side, timeframe, sr_level)
@@ -168,27 +217,40 @@ class Governor:
         n = bucket.trades if bucket else 0
         wr = bucket.wr if bucket else 0.0
         avg_r = bucket.avg_r if bucket else 0.0
+        avg_atr = bucket.avg_atr if bucket else 0.0
+        avg_rsi = bucket.avg_rsi if bucket else 0.0
+        avg_st = bucket.avg_st if bucket else 0.0
         source = "LIVE" if bucket else "EMPTY"
         if not bucket and key in self.priors:
             n, wr = self.priors[key]
-            avg_r = 0.0
+            avg_r = avg_atr = avg_rsi = avg_st = 0.0
             source = "PRIOR"
-        level = self.level_for_samples(n)
+        sample_level = self.level_for_samples(n)
+        # Indicator-derived tier boost (ATR/RSI/ST). Tier == leverage: the cell
+        # earns the highest level whose BOTH minimum-trades and win-rate floor
+        # are met (checked against n trades). Indicators may bump leverage up by
+        # their tier boost, but only if that higher level's own requirements are
+        # also satisfied -- so indicators never invent size out of thin air.
+        ind_level = self.indicator_level(avg_atr, avg_rsi, avg_st)
         if n <= 0:
             # No evidence at all: stay at the probe floor, never invent size.
             return GovernorVerdict(key, 0, 0.0, 0.0, 0, min(GOVERNOR_UNKNOWN_LEV,
                                                              max_leverage),
-                                   1.0, "EMPTY", ())
-        lev = governor_leverage_for_wr(level, wr)
-        # L6/L7 are conviction bonuses: they can raise the ceiling, never cut
-        # it below what L1-L5 already earned.
-        if level >= 6:
-            bonus = governor_leverage_for_wr(level, wr)
-            lev = max(lev, bonus)
+                                   1.0, 0.0, 0.0, 0.0, "EMPTY", ())
+        # Base tier from LEVEL_REQS (level == leverage), checking every level
+        # down from max_leverage against this cell's n trades and win rate.
+        lev = governor_leverage_for_wr(max_leverage, wr, min_trades=n)
+        # Indicator bump: try one level higher if strongly confirmed.
+        if ind_level > 0 and lev < max_leverage:
+            higher = min(int(lev) + ind_level, int(max_leverage))
+            req_trades, req_wr = LEVEL_REQS[higher]
+            if n >= req_trades and wr >= req_wr - GOVERNOR_TOL:
+                lev = float(higher)
+        level = int(lev)
         lev = min(float(lev), float(max_leverage))
-        rec = AUDITOR_RECOMMENDED_MIN_SAMPLES.get(level, 1)
-        if n < rec:
-            warnings.append(f"{key} n={n}<{rec} (L{level})")
+        req = LEVEL_REQS.get(level, (1, 0.0))[0]
+        if n < req:
+            warnings.append(f"{key} n={n}<{req} min for L{level}")
         if wr < 50.0:
             warnings.append(f"{key} WR {wr:.1f}%<50%")
         # Size multiplier: reward the winning cell, shrink the losing one.
@@ -200,14 +262,16 @@ class Governor:
                 size_mult = max(GOVERNOR_SIZE_MIN, 1.0 + avg_r * 0.25)
         size_mult = max(GOVERNOR_SIZE_MIN, min(GOVERNOR_SIZE_MAX, size_mult))
         return GovernorVerdict(key, n, wr, avg_r, level, lev, size_mult,
-                               source, tuple(warnings))
+                               avg_atr, avg_rsi, avg_st, source,
+                               tuple(warnings))
 
     # ---- learning -----------------------------------------------------
     def record(self, side: str, timeframe: str, sr_level: str,
-               reward_r: float) -> GovernorVerdict:
+               reward_r: float, atr: float = 0.0, rsi: float = 0.0,
+               supertrend: float = 0.0) -> GovernorVerdict:
         key = self.cell_key(side, timeframe, sr_level)
         bucket = self.buckets.setdefault(key, Bucket())
-        bucket.add(reward_r)
+        bucket.add(reward_r, atr=atr, rsi=rsi, supertrend=supertrend)
         return self.evaluate(side, timeframe, sr_level, max_leverage=5.0)
 
     def record_warning(self, verdict: GovernorVerdict) -> None:
@@ -219,7 +283,10 @@ class Governor:
         return {
             "schema": "vultr.governor.v1",
             "cells": {key: {"n": b.trades, "wins": b.wins,
-                            "wr": round(b.wr, 3), "avg_r": round(b.avg_r, 4)}
+                            "wr": round(b.wr, 3), "avg_r": round(b.avg_r, 4),
+                            "avg_atr": round(b.avg_atr, 4),
+                            "avg_rsi": round(b.avg_rsi, 4),
+                            "avg_st": round(b.avg_st, 4)}
                       for key, b in sorted(self.buckets.items())},
             "warnings": dict(sorted(self.warnings_seen.items())),
         }
@@ -241,7 +308,10 @@ class Governor:
             if n <= 0:
                 continue
             bucket = Bucket(trades=n, wins=wins,
-                            reward_r=float(payload.get("avg_r", 0.0)) * n)
+                            reward_r=float(payload.get("avg_r", 0.0)) * n,
+                            atr_sum=float(payload.get("avg_atr", 0.0)) * n,
+                            rsi_sum=float(payload.get("avg_rsi", 0.0)) * n,
+                            st_sum=float(payload.get("avg_st", 0.0)) * n)
             self.buckets[key] = bucket
         self.warnings_seen = {str(k): int(v)
                               for k, v in (data.get("warnings") or {}).items()}

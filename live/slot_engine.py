@@ -30,6 +30,7 @@ except ImportError:
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
+import numpy as np
 import pandas as pd
 
 if __package__:
@@ -301,6 +302,95 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "side": str(side or prior.get("side") or "short").lower(),
         }
 
+    def _indicator_snapshot(self, strat_key: str, price: float) -> dict:
+        """Capture ATR, RSI and Supertrend for the strategy's TF at entry.
+
+        Reads the last completed candle of the strategy's timeframe dataframe
+        and returns ``{"atr": float, "rsi": float, "supertrend": float}``.
+        Zeroes are returned when data is missing so the trade is still
+        journaled (the Governor treats zeros as unknown).
+        """
+        tf = self._strategy_timeframe(strat_key)
+        df = None
+        for attr in ("cached_df_5m_24h", "_live_df_15m", "cached_df_1h",
+                     "cached_df_4h", "cached_df_1d"):
+            cand = getattr(self, attr, None)
+            if cand is None:
+                continue
+            if attr == "cached_df_5m_24h" and tf == "5m":
+                df = cand
+                break
+            if attr == "_live_df_15m" and tf == "15m":
+                df = cand
+                break
+            if attr == "cached_df_1h" and tf == "1h":
+                df = cand
+                break
+            if attr == "cached_df_4h" and tf == "4h":
+                df = cand
+                break
+            if attr == "cached_df_1d" and tf == "1d":
+                df = cand
+                break
+        if df is None or len(df) < 15:
+            return {"atr": 0.0, "rsi": 0.0, "supertrend": 0.0}
+        d = df.iloc[:-1]  # completed candles only
+        try:
+            from live.strategies._sr_common import atr, rsi
+        except Exception:
+            from strategies._sr_common import atr, rsi
+        atr_series = atr(d, 14).to_numpy(float)
+        rsi_series = rsi(d["close"], 14).to_numpy(float)
+        atr_val = float(atr_series[-1]) if len(atr_series) and np.isfinite(atr_series[-1]) else 0.0
+        rsi_val = float(rsi_series[-1]) if len(rsi_series) and np.isfinite(rsi_series[-1]) else 0.0
+        # Supertrend (14, 3.0) on the last completed candle.
+        h = d["high"].to_numpy(float)
+        l = d["low"].to_numpy(float)
+        c = d["close"].to_numpy(float)
+        hl2 = (h + l) / 2.0
+        tr = np.maximum(np.maximum(h - l, np.abs(h - np.r_[np.nan, c[:-1]])),
+                        np.abs(l - np.r_[np.nan, c[:-1]]))
+        atr_s = pd.Series(tr).rolling(14, min_periods=14).mean().to_numpy(float)
+        mult = 3.0
+        basic_upper = hl2 + mult * atr_s
+        basic_lower = hl2 - mult * atr_s
+        n = len(c)
+        fu = np.full(n, np.nan)
+        fl = np.full(n, np.nan)
+        st = np.full(n, np.nan)
+        direction = np.full(n, 1)  # 1 = up, -1 = down
+        for i in range(14, n):
+            prev_fu = fu[i - 1] if np.isfinite(fu[i - 1]) else basic_upper[i - 1]
+            prev_fl = fl[i - 1] if np.isfinite(fl[i - 1]) else basic_lower[i - 1]
+            prev_c = c[i - 1]
+            # Final bands
+            if basic_upper[i] < prev_fu or prev_c > prev_fu:
+                fu[i] = basic_upper[i]
+            else:
+                fu[i] = prev_fu
+            if basic_lower[i] > prev_fl or prev_c < prev_fl:
+                fl[i] = basic_lower[i]
+            else:
+                fl[i] = prev_fl
+            # Direction + ST value
+            if i == 14:
+                direction[i] = 1 if c[i] > fu[i] else -1
+            else:
+                if direction[i - 1] == 1:
+                    if c[i] < fl[i]:
+                        direction[i] = -1
+                    else:
+                        direction[i] = 1
+                else:
+                    if c[i] > fu[i]:
+                        direction[i] = 1
+                    else:
+                        direction[i] = -1
+            st[i] = fl[i] if direction[i] == 1 else fu[i]
+        st_val = float(st[-1]) if n > 14 and np.isfinite(st[-1]) else 0.0
+        return {"atr": round(atr_val, 6), "rsi": round(rsi_val, 4),
+                "supertrend": round(st_val, 6)}
+
     # ------------------------------------------------------------------
     # DATA MANAGER — trade CSV persistence (root + journal), governor
     #                state load/save, data-cleaner hook
@@ -323,7 +413,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        pnl_usd: float, exit_reason: str,
                        entry_ts: float, exit_ts: Optional[float] = None,
                        slot_no: Optional[int] = None,
-                       mode: Optional[str] = None) -> Optional[float]:
+                       mode: Optional[str] = None,
+                       atr: float = 0.0, rsi: float = 0.0,
+                       supertrend: float = 0.0) -> Optional[float]:
         """Append one closed trade (live or shadow) to the learning journal.
 
         ``mode`` defaults to the engine's run mode, but the shadow book always
@@ -348,6 +440,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             side=side,
             timeframe=tf,
             sr_level=sr_level,
+            atr=float(atr or 0.0),
+            rsi=float(rsi or 0.0),
+            supertrend=float(supertrend or 0.0),
             phase=phase,
             entry_ts=entry_ts,
             exit_ts=exit_ts,
@@ -383,10 +478,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     _ROOT_CSV_HEADER = [
         "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
-        "phase", "entry_ts", "exit_ts", "entry_price", "exit_price", "size",
-        "notional", "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r",
-        "mae_r", "quality", "pnl_usd", "exit_reason", "hold_min", "slot_no",
-        "run_id",
+        "atr", "rsi", "supertrend", "phase", "entry_ts", "exit_ts",
+        "entry_price", "exit_price", "size", "notional", "sl_dist",
+        "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r", "quality",
+        "pnl_usd", "exit_reason", "hold_min", "slot_no", "run_id",
     ]
 
     def _root_csv_seen(self, path: Path) -> set[tuple]:
@@ -434,7 +529,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 w.writerow(self._ROOT_CSV_HEADER)
             w.writerow([
                 record.exit_ts, record.mode, record.strategy, record.side,
-                record.timeframe, record.sr_level, record.phase,
+                record.timeframe, record.sr_level,
+                record.atr, record.rsi, record.supertrend, record.phase,
                 record.entry_ts, record.exit_ts, record.entry_price,
                 record.exit_price, record.size, record.notional,
                 record.sl_dist, record.gross_r, record.reward_r,
@@ -585,7 +681,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl_dist=dist, gross_usd=gross_usd, fees_usd=fees,
             mfe_r=mfe_r, mae_r=mae_r, pnl_usd=pnl_usd,
             exit_reason=reason or "MANUAL",
-            entry_ts=entry_ts, slot_no=getattr(slot, "slot_no", None))
+            entry_ts=entry_ts, slot_no=getattr(slot, "slot_no", None),
+            atr=float(meta.get("atr", 0.0) or 0.0),
+            rsi=float(meta.get("rsi", 0.0) or 0.0),
+            supertrend=float(meta.get("supertrend", 0.0) or 0.0))
         try:
             self._telemetry_close(
                 "live", int(getattr(slot, "slot_no", 0) or 0),
@@ -597,7 +696,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mfe_r=round(float(mfe_r), 4), mae_r=round(float(mae_r), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"live telemetry close failed: {exc}")
-        verdict = self.governor.record(side, tf, sr_level, reward_r)
+        verdict = self.governor.record(side, tf, sr_level, reward_r,
+                                       atr=float(meta.get("atr", 0.0) or 0.0),
+                                       rsi=float(meta.get("rsi", 0.0) or 0.0),
+                                       supertrend=float(meta.get("supertrend", 0.0) or 0.0))
         self.governor.record_warning(verdict)
         try:
             self.governor.save(self.governor_file)
@@ -1420,6 +1522,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 ENGINE.dash_logger.info(
                     f"🧭 [GOVERNOR GATE] [{strat_key}] {gate_reason}")
         self._snapshot_entry_meta(strat_key, direction)
+        # Capture ATR/RSI/ST at entry so the Governor can tier on them later.
+        try:
+            self._strat_entry_meta[strat_key].update(
+                self._indicator_snapshot(strat_key, current_price))
+        except Exception as exc:
+            ENGINE.logger.debug(f"indicator snapshot failed: {exc}")
         self._governor_last[strat_key] = verdict
         if verdict.warnings:
             for warning in verdict.warnings:
