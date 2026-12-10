@@ -33,7 +33,7 @@ class SRVwapDev1h:
         frames = (ctx or {}).get("frames") or {}
         df_1h = frames.get("1h")
         if df_1h is None or "volume" not in df_1h.columns or len(df_1h) < 30:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
         d = done(df_1h)
         o, h, l, c = (d[x].to_numpy(float) for x in ("open", "high", "low", "close"))
         body = np.abs(c - o)
@@ -60,10 +60,10 @@ class SRVwapDev1h:
         long_ok = bool(long_trigger)
         short_ok = bool(short_trigger)
         if long_ok and (not short_ok or near_s <= near_r):
-            return Signal(True, clip_proximity(strength), "long", label, 1.15)
+            return Signal(True, clip_proximity(strength), "long", label, 1.15, entry_type="RETEST")
         if short_ok:
-            return Signal(True, clip_proximity(strength), "short", label, 1.15)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(strength), "short", label, 1.15, entry_type="RETEST")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

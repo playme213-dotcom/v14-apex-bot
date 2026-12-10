@@ -63,11 +63,11 @@ class SRReject15m:
 
         if long_ok and (not short_ok):  # long takes priority when only long fires
             mult = quality * (1.25 if near <= 0.6 else 1.0)
-            return Signal(True, clip_proximity(strength - 15.0 * (1.0 - quality)), "long", label, mult)
+            return Signal(True, clip_proximity(strength - 15.0 * (1.0 - quality)), "long", label, mult, entry_type="FAKEOUT")
         if short_ok:
             mult = quality * (1.25 if near <= 0.6 else 1.0)
-            return Signal(True, clip_proximity(strength - 15.0 * (1.0 - quality)), "short", label, mult)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(strength - 15.0 * (1.0 - quality)), "short", label, mult, entry_type="FAKEOUT")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="FAKEOUT")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

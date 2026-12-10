@@ -204,10 +204,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     def _governor_verdict(self, side: str, strat_key: str,
                           cap_lev: float) -> Any:
-        """Governor verdict for this strategy's (side, TF, S/R) cell."""
+        """Governor verdict for this strategy's (side, TF, entry_type) cell."""
         tf = self._strategy_timeframe(strat_key)
-        level = self._current_sr_level(strat_key)
-        return self.governor.evaluate(side, tf, level, max_leverage=cap_lev)
+        meta = self._strat_entry_meta.get(strat_key) or {}
+        entry_type = str(meta.get("entry_type", "") or "")
+        return self.governor.evaluate(side, tf, entry_type, max_leverage=cap_lev)
 
     def _governor_gate(self, verdict: Any) -> tuple[bool, str]:
         """Governor as a hard entry-quality gate for LIVE entries.
@@ -444,7 +445,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        supertrend: float = 0.0,
                        volume: float = 0.0,
                        fng: int = 0,
-                       liquidation: str = "") -> Optional[float]:
+                       liquidation: str = "",
+                       entry_type: str = "") -> Optional[float]:
         """Append one closed trade (live or shadow) to the learning journal.
 
         ``mode`` defaults to the engine's run mode, but the shadow book always
@@ -475,6 +477,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             volume=float(volume or 0.0),
             fng=int(fng or 0),
             liquidation=str(liquidation or ""),
+            entry_type=str(entry_type or ""),
             phase=phase,
             entry_ts=entry_ts,
             exit_ts=exit_ts,
@@ -510,7 +513,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     _ROOT_CSV_HEADER = [
         "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
-        "atr", "rsi", "supertrend", "volume", "fng", "liquidation", "phase", "entry_ts", "exit_ts",
+        "atr", "rsi", "supertrend", "volume", "fng", "liquidation", "entry_type", "phase", "entry_ts", "exit_ts",
         "entry_price", "exit_price", "size", "notional", "sl_dist",
         "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r", "quality",
         "pnl_usd", "exit_reason", "hold_min", "slot_no", "run_id",
@@ -778,7 +781,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             supertrend=float(meta.get("supertrend", 0.0) or 0.0),
             volume=float(meta.get("volume", 0.0) or 0.0),
             fng=int(meta.get("fng", 0) or 0),
-            liquidation=str(meta.get("liquidation", "") or ""))
+            liquidation=str(meta.get("liquidation", "") or ""),
+            entry_type=str(meta.get("entry_type", "") or ""))
         try:
             self._telemetry_close(
                 "live", int(getattr(slot, "slot_no", 0) or 0),
@@ -790,7 +794,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mfe_r=round(float(mfe_r), 4), mae_r=round(float(mae_r), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"live telemetry close failed: {exc}")
-        verdict = self.governor.record(side, tf, sr_level, reward_r,
+        verdict = self.governor.record(side, tf,
+                                       str(meta.get("entry_type", "") or ""),
+                                       reward_r,
                                        atr=float(meta.get("atr", 0.0) or 0.0),
                                        rsi=float(meta.get("rsi", 0.0) or 0.0),
                                        supertrend=float(meta.get("supertrend", 0.0) or 0.0),
@@ -1199,7 +1205,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return atr_ref
 
     def _try_open_shadow(self, strat_key: str, side: str, sr_level: str,
-                         tp1_r: float, tp2_r: float, price: float) -> None:
+                         tp1_r: float, tp2_r: float, price: float,
+                         entry_type: str = "") -> None:
         """Open a rule-free shadow trade from a raw strategy signal."""
         if os.getenv("SHADOW_BOOK_ENABLED", "true").lower() not in (
                 "1", "true", "yes", "on"):
@@ -1232,7 +1239,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "entry": price, "size": size, "sl_dist": sl_dist,
             "sl": sl, "tp1": tp1, "tp2": tp2,
             "tp1_r": float(tp1_r), "tp2_r": float(tp2_r),
-            "entry_ts": now, "mfe_r": 0.0, "mae_r": 0.0,
+            "entry_ts": now, "entry_type": entry_type,
+            "mfe_r": 0.0, "mae_r": 0.0,
         }
         self._shadow_last_entry[strat_key] = now
         try:
@@ -1273,7 +1281,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 size=size, sl_dist=dist, gross_usd=gross, fees_usd=fees,
                 mfe_r=pos["mfe_r"], mae_r=pos["mae_r"], pnl_usd=pnl,
                 exit_reason=reason, entry_ts=pos["entry_ts"],
-                slot_no=None, mode="shadow")
+                slot_no=None, mode="shadow",
+                entry_type=str(pos.get("entry_type", "") or ""))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow journal failed: {exc}")
         try:
@@ -1447,7 +1456,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             self._strat_entry_meta[key] = {"tf": self._strategy_timeframe(key),
                                            "sr": sr_level,
-                                           "side": side}
+                                           "side": side,
+                                           "entry_type": str(getattr(signal, "entry_type", "") or "")}
             self.strategy_pool[key].desirability = float(signal.desirability)
             if key not in out:
                 out.append(key)
@@ -1530,9 +1540,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             side = str(getattr(signal, "side", "short") or "short").lower()
             sr_level = str(getattr(signal, "sr_level", "") or "")
+            entry_type = str(getattr(signal, "entry_type", "") or "")
             self._try_open_shadow(
                 key, side, sr_level, float(profile.tp1_r),
-                float(profile.tp2_r), price)
+                float(profile.tp2_r), price, entry_type=entry_type)
 
     # ------------------------------------------------------------------
     # Phase caps (bull / consolidation / bear)

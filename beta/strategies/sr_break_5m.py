@@ -60,11 +60,11 @@ class SRBreak5m:
 
         if long_ok and (not short_ok or long_strength >= short_strength):
             mult = quality * (1.25 if near_r <= 0.75 else 1.0)
-            return Signal(True, clip_proximity(long_strength), "long", label, mult)
+            return Signal(True, clip_proximity(long_strength), "long", label, mult, entry_type="BREAKOUT")
         if short_ok:
             mult = quality * (1.2 if near_s <= 0.75 else 0.95)
-            return Signal(True, clip_proximity(short_strength), "short", label, mult)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(short_strength), "short", label, mult, entry_type="BREAKOUT")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="BREAKOUT")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

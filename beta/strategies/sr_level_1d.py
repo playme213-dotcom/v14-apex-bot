@@ -39,7 +39,7 @@ class SRLevel1d:
         frames = (ctx or {}).get("frames") or {}
         df_1d = frames.get("1d")
         if df_1d is None:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
         d, o, h, l, c, body, upper, lower, rng, e20, r = _vectors(df_1d)
         label = sr_level(dict(ctx, _tf="1d"))
         price = float(d["close"].iloc[-1])
@@ -68,11 +68,11 @@ class SRLevel1d:
 
         if long_ok and (not short_ok or long_strength >= short_strength):
             mult = quality * (1.35 if near_s <= 1.2 else 1.0)
-            return Signal(True, clip_proximity(long_strength), "long", label, mult)
+            return Signal(True, clip_proximity(long_strength), "long", label, mult, entry_type="BOUNCE")
         if short_ok:
             mult = quality * (1.35 if near_r <= 1.2 else 1.0)
-            return Signal(True, clip_proximity(short_strength), "short", label, mult)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(short_strength), "short", label, mult, entry_type="BOUNCE")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

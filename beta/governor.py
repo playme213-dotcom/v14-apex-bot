@@ -4,8 +4,9 @@ The Governor does not grant entry -- the phase gate still does that. It only
 answers two questions for an already-granted signal:
 
 1. **How strong is the evidence?**  Each completed trade is bucketed by
-   ``(side, timeframe, sr_level)`` -- the per-timeframe support/resistance cell
-   the strategy traded into. Rare cells and cells that lost are down-weighted;
+   ``(side, timeframe, entry_type)`` -- the per-timeframe entry-signal cell
+   the strategy traded into (Bounce/Rejection, Breakout/Breakdown, Retest,
+   Fakeout, or Liquidity Sweep). Rare cells and cells that lost are down-weighted;
    repeatable winning cells are up-weighted.
 2. **How much leverage may this cell use?**  Levels L1-L7 follow the legacy
    ladder, but the ladder is now fed by the cell's win rate instead of
@@ -166,8 +167,8 @@ class Governor:
 
     # ---- lookup -------------------------------------------------------
     @staticmethod
-    def cell_key(side: str, timeframe: str, sr_level: str) -> str:
-        return f"{(side or '?').upper()}|{timeframe or '?'}|{sr_level or '-'}"
+    def cell_key(side: str, timeframe: str, entry_type: str) -> str:
+        return f"{(side or '?').upper()}|{timeframe or '?'}|{(entry_type or '-').upper()}"
 
     def _bucket(self, key: str) -> Optional[Bucket]:
         return self.buckets.get(key)
@@ -221,9 +222,9 @@ class Governor:
             level += 1
         return min(level, 2)
 
-    def evaluate(self, side: str, timeframe: str, sr_level: str,
+    def evaluate(self, side: str, timeframe: str, entry_type: str,
                  max_leverage: float) -> GovernorVerdict:
-        key = self.cell_key(side, timeframe, sr_level)
+        key = self.cell_key(side, timeframe, entry_type)
         bucket = self._bucket(key)
         warnings = []
         n = bucket.trades if bucket else 0
@@ -279,13 +280,13 @@ class Governor:
                                tuple(warnings))
 
     # ---- learning -----------------------------------------------------
-    def record(self, side: str, timeframe: str, sr_level: str,
+    def record(self, side: str, timeframe: str, entry_type: str,
                reward_r: float, atr: float = 0.0, rsi: float = 0.0,
                supertrend: float = 0.0, volume: float = 0.0) -> GovernorVerdict:
-        key = self.cell_key(side, timeframe, sr_level)
+        key = self.cell_key(side, timeframe, entry_type)
         bucket = self.buckets.setdefault(key, Bucket())
         bucket.add(reward_r, atr=atr, rsi=rsi, supertrend=supertrend, volume=volume)
-        return self.evaluate(side, timeframe, sr_level, max_leverage=5.0)
+        return self.evaluate(side, timeframe, entry_type, max_leverage=5.0)
 
     def record_warning(self, verdict: GovernorVerdict) -> None:
         for warning in verdict.warnings:

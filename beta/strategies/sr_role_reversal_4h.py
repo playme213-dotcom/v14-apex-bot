@@ -38,7 +38,7 @@ class SRRoleReversal4h:
         frames = (ctx or {}).get("frames") or {}
         df_4h = frames.get("4h")
         if df_4h is None or len(df_4h) < 40:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
         d, o, h, l, c, body, upper_wick, lower_wick, rng = _vectors(df_4h)
         label = sr_level(dict(ctx, _tf="4h")) or "FLIP"
         price = float(d["close"].iloc[-1])
@@ -62,10 +62,10 @@ class SRRoleReversal4h:
         long_ok = bool(long_trigger[-1])
         short_ok = bool(short_trigger[-1])
         if long_ok and (not short_ok or near_s <= near_r):
-            return Signal(True, clip_proximity(strength), "long", label, 1.2)
+            return Signal(True, clip_proximity(strength), "long", label, 1.2, entry_type="RETEST")
         if short_ok:
-            return Signal(True, clip_proximity(strength), "short", label, 1.2)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(strength), "short", label, 1.2, entry_type="RETEST")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

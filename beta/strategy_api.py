@@ -50,6 +50,9 @@ class Signal:
     # scales conviction (0.0 drops the signal, 1.0 is neutral, >1 favours it).
     sr_level: str = ""
     desirability: float = 1.0
+    # Entry classification used by the Governor to isolate same-signal-type
+    # data per timeframe. One of: BOUNCE | BREAKOUT | RETEST | FAKEOUT | SWEEP
+    entry_type: str = ""
 
 
 class Strategy(Protocol):

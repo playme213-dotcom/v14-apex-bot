@@ -61,10 +61,10 @@ class SRPivot15m:
         long_ok = bool(long_trigger[-1])
         short_ok = bool(short_trigger[-1])
         if long_ok and (not short_ok or long_strength >= short_strength):
-            return Signal(True, clip_proximity(long_strength), "long", label, 1.1)
+            return Signal(True, clip_proximity(long_strength), "long", label, 1.1, entry_type="RETEST")
         if short_ok:
-            return Signal(True, clip_proximity(short_strength), "short", label, 1.1)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(short_strength), "short", label, 1.1, entry_type="RETEST")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

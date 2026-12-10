@@ -40,7 +40,7 @@ class SRSwing4h:
         frames = (ctx or {}).get("frames") or {}
         df_4h = frames.get("4h")
         if df_4h is None:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
         d, o, h, l, c, body, upper, lower, rng, e20, e50, r = _vectors(df_4h)
         label = sr_level(dict(ctx, _tf="4h"))
         price = float(d["close"].iloc[-1])
@@ -69,11 +69,11 @@ class SRSwing4h:
 
         if long_ok and (not short_ok or long_strength >= short_strength):
             mult = quality * (1.3 if near_s <= 1.0 else 1.0)
-            return Signal(True, clip_proximity(long_strength), "long", label, mult)
+            return Signal(True, clip_proximity(long_strength), "long", label, mult, entry_type="BOUNCE")
         if short_ok:
             mult = quality * (1.3 if near_r <= 1.0 else 1.0)
-            return Signal(True, clip_proximity(short_strength), "short", label, mult)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(short_strength), "short", label, mult, entry_type="BOUNCE")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

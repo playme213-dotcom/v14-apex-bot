@@ -59,10 +59,10 @@ class SRBBMeanRevert15m:
         long_ok = bool(long_trigger[-1])
         short_ok = bool(short_trigger[-1])
         if long_ok and (not short_ok or near_s <= near_r):
-            return Signal(True, clip_proximity(strength), "long", label, 1.1)
+            return Signal(True, clip_proximity(strength), "long", label, 1.1, entry_type="BOUNCE")
         if short_ok:
-            return Signal(True, clip_proximity(strength), "short", label, 1.1)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(strength), "short", label, 1.1, entry_type="BOUNCE")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

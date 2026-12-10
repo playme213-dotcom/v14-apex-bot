@@ -36,7 +36,7 @@ class SROrderBlock4h:
         frames = (ctx or {}).get("frames") or {}
         df_4h = frames.get("4h")
         if df_4h is None or len(df_4h) < 60:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
         d, o, h, l, c, body, rng = _vectors(df_4h)
         label = sr_level(dict(ctx, _tf="4h")) or "OB"
         price = float(d["close"].iloc[-1])
@@ -47,7 +47,7 @@ class SROrderBlock4h:
         strong = body > 0.6 * rng
         idxs = np.flatnonzero(strong[-60:])
         if idxs.size == 0:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
         ob_idx = int(idxs[-1])  # most recent strong candle
         base = len(d) - 60 + ob_idx
         ob_o, ob_h, ob_l, ob_c = o[base], h[base], l[base], c[base]
@@ -65,10 +65,10 @@ class SROrderBlock4h:
         long_ok = bool(long_trigger[-1])
         short_ok = bool(short_trigger[-1])
         if long_ok and (not short_ok or ob_bullish):
-            return Signal(True, clip_proximity(strength), "long", label, 1.2)
+            return Signal(True, clip_proximity(strength), "long", label, 1.2, entry_type="RETEST")
         if short_ok:
-            return Signal(True, clip_proximity(strength), "short", label, 1.2)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(strength), "short", label, 1.2, entry_type="RETEST")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="RETEST")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

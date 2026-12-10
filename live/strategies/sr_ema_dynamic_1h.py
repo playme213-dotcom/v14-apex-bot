@@ -38,7 +38,7 @@ class SREmaDynamic1h:
         frames = (ctx or {}).get("frames") or {}
         df_1h = frames.get("1h")
         if df_1h is None:
-            return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
         d, o, h, l, c, body, upper_wick, lower_wick, rng = _vectors(df_1h)
         label = sr_level(dict(ctx, _tf="1h")) or "EMA"
         price = float(d["close"].iloc[-1])
@@ -61,10 +61,10 @@ class SREmaDynamic1h:
         long_ok = bool(long_trigger[-1])
         short_ok = bool(short_trigger[-1])
         if long_ok and (not short_ok or near <= 0.9):
-            return Signal(True, clip_proximity(strength), "long", label, 1.1)
+            return Signal(True, clip_proximity(strength), "long", label, 1.1, entry_type="BOUNCE")
         if short_ok:
-            return Signal(True, clip_proximity(strength), "short", label, 1.1)
-        return Signal(False, -100.0, "short", "", 0.0)
+            return Signal(True, clip_proximity(strength), "short", label, 1.1, entry_type="BOUNCE")
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="BOUNCE")
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)

@@ -27,7 +27,7 @@ JOURNAL_FIELDS = [
     "atr", "rsi", "supertrend", "phase",
     "entry_ts", "exit_ts", "entry_price", "exit_price", "size", "notional",
     "volume",
-    "fng", "liquidation",
+    "fng", "liquidation", "entry_type",
     "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r",
     "quality", "pnl_usd", "exit_reason", "hold_min",
 ]
@@ -83,6 +83,7 @@ class TradeRecord:
     volume: float
     fng: int
     liquidation: str
+    entry_type: str
     sl_dist: float
     gross_r: float
     reward_r: float
