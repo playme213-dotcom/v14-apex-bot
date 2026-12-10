@@ -30,7 +30,7 @@ JOURNAL_FIELDS = [
 ]
 
 # ---- cleaner thresholds -------------------------------------------------
-NOISE_MIN_ABS_R = 0.05       # flatter than this teaches nothing
+NOISE_MIN_ABS_R = 1.0       # keep only trades at or beyond 1R (both directions)
 NOISE_MAX_ABS_R = 12.0       # beyond this is a data error, not a trade
 NOISE_TIME_STOP_R = 0.20     # a time stop that barely moved is noise
 MIN_QUALITY = 0.30           # low-quality evidence, win or lose

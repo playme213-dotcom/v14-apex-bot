@@ -27,6 +27,12 @@ SR_WINDOW = int(__import__("os").getenv("SR_WINDOW", "180"))
 SR_MAX_LEVELS = int(__import__("os").getenv("SR_MAX_LEVELS", "3"))
 # Two swings within this fraction of price are treated as one level.
 SR_MERGE_PCT = float(__import__("os").getenv("SR_MERGE_PCT", "0.0015"))
+# Bollinger 20 bands double as dynamic S/R on every timeframe.
+BB_PERIOD = int(__import__("os").getenv("SR_BB_PERIOD", "20"))
+BB_MULT = float(__import__("os").getenv("SR_BB_MULT", "2.0"))
+BB_PREFIX_R = "BBR"
+BB_PREFIX_S = "BBS"
+
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,8 @@ class SRMap:
     price: float
     resistances: Tuple[float, ...]   # ascending: R1 nearest above, then R2, R3
     supports: Tuple[float, ...]      # descending: S1 nearest below, then S2, S3
+    bb_upper: Optional[float] = None
+    bb_lower: Optional[float] = None
 
     def level(self, label: str) -> Optional[float]:
         if not label:
@@ -94,6 +102,17 @@ def build_sr_map(df_tf: pd.DataFrame, price: float,
     # Prior session extremes act as structural levels too.
     piv_h.append(float(done["high"].max()))
     piv_l.append(float(done["low"].min()))
+    # Bollinger 20 bands as dynamic support/resistance.
+    close = done["close"].to_numpy(float)
+    if len(close) >= BB_PERIOD:
+        sma = pd.Series(close).rolling(BB_PERIOD).mean().to_numpy(float)
+        sd = pd.Series(close).rolling(BB_PERIOD).std().to_numpy(float)
+        upper = sma[-1] + BB_MULT * sd[-1]
+        lower = sma[-1] - BB_MULT * sd[-1]
+        if upper > price:
+            piv_h.append(float(upper))
+        if lower < price:
+            piv_l.append(float(lower))
     # Newest swings first so de-duplication keeps the freshest level.
     piv_h.reverse()
     piv_l.reverse()
@@ -102,7 +121,9 @@ def build_sr_map(df_tf: pd.DataFrame, price: float,
     resist.sort()
     support.sort(reverse=True)
     return SRMap(timeframe, float(price),
-                 tuple(resist[:SR_MAX_LEVELS]), tuple(support[:SR_MAX_LEVELS]))
+                 tuple(resist[:SR_MAX_LEVELS]), tuple(support[:SR_MAX_LEVELS]),
+                 bb_upper=float(upper) if 'upper' in locals() else None,
+                 bb_lower=float(lower) if 'lower' in locals() else None)
 
 
 def label_for_price(srmap: SRMap, price: float) -> str:
@@ -113,6 +134,8 @@ def label_for_price(srmap: SRMap, price: float) -> str:
     An untagged price returns "" (the Governor treats that as a neutral cell).
     """
     band = float(__import__("os").getenv("SR_TAG_BAND_PCT", "0.0035"))
+    bb_upper = srmap.bb_upper
+    bb_lower = srmap.bb_lower
     best_label, best_dist = "", band
     for prefix, ladder in (("R", srmap.resistances), ("S", srmap.supports)):
         for rank, level in enumerate(ladder, 1):
@@ -120,7 +143,13 @@ def label_for_price(srmap: SRMap, price: float) -> str:
             # Rank 2 gets 1.5x the band, rank 3 gets 2x.
             allowed = band * (1.0 + 0.5 * (rank - 1))
             if dist <= allowed and dist <= best_dist:
-                best_label, best_dist = f"{prefix}{rank}", dist
+                if prefix == "R" and bb_upper is not None                         and abs(level - bb_upper) <= SR_MERGE_PCT * price:
+                    best_label = f"{BB_PREFIX_R}{rank}"
+                elif prefix == "S" and bb_lower is not None                         and abs(level - bb_lower) <= SR_MERGE_PCT * price:
+                    best_label = f"{BB_PREFIX_S}{rank}"
+                else:
+                    best_label = f"{prefix}{rank}"
+                best_dist = dist
     return best_label
 
 
