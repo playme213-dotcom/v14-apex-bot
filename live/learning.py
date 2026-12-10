@@ -27,6 +27,7 @@ JOURNAL_FIELDS = [
     "atr", "rsi", "supertrend", "phase",
     "entry_ts", "exit_ts", "entry_price", "exit_price", "size", "notional",
     "volume",
+    "fng", "liquidation",
     "sl_dist", "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r",
     "quality", "pnl_usd", "exit_reason", "hold_min",
 ]
@@ -39,6 +40,18 @@ MIN_QUALITY = 0.30           # low-quality evidence, win or lose
 MIN_MFE_R = 0.15             # never worked in our favour: no signal
 MAX_FEE_SHARE = 0.60         # fees ate most of the gross move: noise
 MIN_CELL_SAMPLES = 8
+
+# ---- dynamic quality floor ----
+# As trade_data.csv fills up, the minimum quality required to keep a row
+MIN_QUALITY_START = 0.30   # floor when the CSV is empty
+MIN_QUALITY_CAP = 0.85     # ceiling as the CSV nears its row cap
+
+def min_quality_for_count(count: int, cap: int = 10000) -> float:
+    """Rising quality floor: more stored data => stricter bar to stay."""
+    if cap <= 0:
+        return MIN_QUALITY_START
+    ratio = min(1.0, count / max(cap, 1))
+    return round(MIN_QUALITY_START + (MIN_QUALITY_CAP - MIN_QUALITY_START) * ratio, 4)
 
 
 def _f(value, default=float("nan")) -> float:
@@ -68,6 +81,8 @@ class TradeRecord:
     size: float
     notional: float
     volume: float
+    fng: int
+    liquidation: str
     sl_dist: float
     gross_r: float
     reward_r: float
@@ -119,7 +134,7 @@ class TradeJournal:
             return list(csv.DictReader(fh))
 
 
-def _noise_reason(row: dict) -> Optional[str]:
+def _noise_reason(row: dict, min_quality: float = MIN_QUALITY) -> Optional[str]:
     """Return a discard reason, or ``None`` when the row is usable evidence.
 
     The checks never look at the sign of the result. A tiny winner is exactly
@@ -141,7 +156,7 @@ def _noise_reason(row: dict) -> Optional[str]:
     q = _f(row.get("quality"), 0.0)
     if not math.isfinite(q):
         q = 0.0
-    if q < MIN_QUALITY:
+    if q < min_quality:
         return "low_quality"
     mfe = _f(row.get("mfe_r"), 0.0)
     if not math.isfinite(mfe):
@@ -195,9 +210,11 @@ def rebuild_governor(journal: TradeJournal,
                      min_samples: int = MIN_CELL_SAMPLES) -> dict:
     """Fold cleaned evidence into per-cell stats. Live rows weigh double."""
     cleaned = clean_journal(journal)
+    total_rows = len(journal.rows())
+    dyn_min_q = min_quality_for_count(total_rows)
     cells: Dict[str, dict] = {}
     for row in journal.rows():
-        if _noise_reason(row):
+        if _noise_reason(row, min_quality=dyn_min_q):
             continue
         weight = 2.0 if str(row.get("mode", "")).lower() == "live" else 1.0
         key = cell_key(row.get("side", ""), row.get("timeframe", ""),

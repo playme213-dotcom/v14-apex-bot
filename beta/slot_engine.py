@@ -396,6 +396,27 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "supertrend": round(st_val, 6),
                 "volume": round(float(vol_val), 6)}
 
+    def _market_context(self) -> tuple:
+        """Read live FNG + liquidation context for Governor tier context.
+
+        Returns (fng:int, liquidation:str) where liquidation is one of:
+        "LONG>SHORT", "SHORT>LONG", "NEUTRAL", "UNKNOWN". Reads values
+        exposed on the engine by the market data feeder (fng_value,
+        depth_bid_usd/depth_ask_usd); defaults to neutral/unknown when absent.
+        """
+        fng = int(getattr(self, "fng_value", 0) or 0)
+        bid = float(getattr(self, "depth_bid_usd", 0.0) or 0.0)
+        ask = float(getattr(self, "depth_ask_usd", 0.0) or 0.0)
+        if bid > ask * 1.05:
+            liq = "LONG>SHORT"
+        elif ask > bid * 1.05:
+            liq = "SHORT>LONG"
+        elif bid > 0 or ask > 0:
+            liq = "NEUTRAL"
+        else:
+            liq = "UNKNOWN"
+        return fng, liq
+
     # ------------------------------------------------------------------
     # DATA MANAGER — trade CSV persistence (root + journal), governor
     #                state load/save, data-cleaner hook
@@ -421,7 +442,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        mode: Optional[str] = None,
                        atr: float = 0.0, rsi: float = 0.0,
                        supertrend: float = 0.0,
-                       volume: float = 0.0) -> Optional[float]:
+                       volume: float = 0.0,
+                       fng: int = 0,
+                       liquidation: str = "") -> Optional[float]:
         """Append one closed trade (live or shadow) to the learning journal.
 
         ``mode`` defaults to the engine's run mode, but the shadow book always
@@ -450,6 +473,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             rsi=float(rsi or 0.0),
             supertrend=float(supertrend or 0.0),
             volume=float(volume or 0.0),
+            fng=int(fng or 0),
+            liquidation=str(liquidation or ""),
             phase=phase,
             entry_ts=entry_ts,
             exit_ts=exit_ts,
@@ -485,7 +510,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     _ROOT_CSV_HEADER = [
         "timestamp", "mode", "strategy", "side", "timeframe", "sr_level",
-        "atr", "rsi", "supertrend", "volume", "phase", "entry_ts", "exit_ts",
+        "atr", "rsi", "supertrend", "volume", "fng", "liquidation", "phase", "entry_ts", "exit_ts",
         "entry_price", "exit_price", "size", "notional", "sl_dist",
         "gross_r", "reward_r", "fees_usd", "mfe_r", "mae_r", "quality",
         "pnl_usd", "exit_reason", "hold_min", "slot_no", "run_id",
@@ -539,7 +564,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             w.writerow([
                 record.exit_ts, record.mode, record.strategy, record.side,
                 record.timeframe, record.sr_level,
-                record.atr, record.rsi, record.supertrend, record.volume, record.phase,
+                record.atr, record.rsi, record.supertrend, record.volume, record.fng, record.liquidation, record.phase,
                 record.entry_ts, record.exit_ts, record.entry_price,
                 record.exit_price, record.size, record.notional,
                 record.sl_dist, record.gross_r, record.reward_r,
@@ -751,7 +776,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             atr=float(meta.get("atr", 0.0) or 0.0),
             rsi=float(meta.get("rsi", 0.0) or 0.0),
             supertrend=float(meta.get("supertrend", 0.0) or 0.0),
-            volume=float(meta.get("volume", 0.0) or 0.0))
+            volume=float(meta.get("volume", 0.0) or 0.0),
+            fng=int(meta.get("fng", 0) or 0),
+            liquidation=str(meta.get("liquidation", "") or ""))
         try:
             self._telemetry_close(
                 "live", int(getattr(slot, "slot_no", 0) or 0),
@@ -1516,11 +1543,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         bear        -> short 1..5x, long 1x
         consolidation -> short 1..5x, long 1..2x
         bull        -> long 1..2x, short 1x
+        A ``bias`` ("BULLISH"/"BEARISH") is added so the dashboard and the
+        Governor can read the current regime alongside the phase caps.
         """
         state = int(getattr(self, "market_state", 0) or 0)
+        bullish = bool(getattr(self, "bull_regime", False))
+        if bullish:
+            return {"phase": "BULL", "bias": "BULLISH",
+                    "short_max": 1.0, "long_max": 2.0}
         if state == 2:
-            return {"phase": "CONSOLIDATION", "short_max": 5.0, "long_max": 2.0}
-        return {"phase": "BEAR", "short_max": 5.0, "long_max": 1.0}
+            return {"phase": "CONSOLIDATION", "bias": "BEARISH",
+                    "short_max": 5.0, "long_max": 2.0}
+        return {"phase": "BEAR", "bias": "BEARISH",
+                "short_max": 5.0, "long_max": 1.0}
 
     # ------------------------------------------------------------------
     # Governor hooks into dispatch/sizing
@@ -1596,6 +1631,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._indicator_snapshot(strat_key, current_price))
         except Exception as exc:
             ENGINE.logger.debug(f"indicator snapshot failed: {exc}")
+        # Capture FNG + liquidation context for Governor tier context.
+        try:
+            _fng, _liq = self._market_context()
+            self._strat_entry_meta[strat_key]["fng"] = _fng
+            self._strat_entry_meta[strat_key]["liquidation"] = _liq
+        except Exception as exc:
+            ENGINE.logger.debug(f"market context snapshot failed: {exc}")
         self._governor_last[strat_key] = verdict
         if verdict.warnings:
             for warning in verdict.warnings:

@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.8"
+VERSION = "v14.10.9"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,7 +57,22 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'b9e7994025691141fb40ac526bbbca64acc16b9bbbe662a9e88a627318c2ec7f',
+    'VERSION': 'e3d7c8347c7f1c740a2496932036262add62337c1173c88dc5aa5b17c3e60d13',
+    'beta/strategies/sr_bb_meanrevert_15m.py': 'e88d36ff87c8a8ecf5afb99862f377e71c97e63835c629de9173cd3ab980fd9f',
+    'beta/strategies/sr_bounce_long_1h.py': 'f28ca28e7f8dc6eae011dd19e73c68e5f01f554876d340209331a66ab2e7e1ca',
+    'beta/strategies/sr_break_5m.py': '3601058ead2f2b772f6bfa7ded1aed0d6bc7abc7320de44108a67adf603e6ace',
+    'beta/strategies/sr_donchian_1h.py': '39561f5ecb5cade581ee15cc5364138827439f9f2ecaa71d05912b06d80e65ec',
+    'beta/strategies/sr_ema_dynamic_1h.py': '2975db2d6ec480ec74e8fb633d977c88f7124a1befaa5900f99a20ab81a7ceef',
+    'beta/strategies/sr_fade_1h.py': 'd981b715c00cc21ac118d8108fb3ffab0ed8c9a0fd3297c13afb4950e68b1a66',
+    'beta/strategies/sr_fib_retrace_1h.py': '02d059732096d3288b46afc7fe3ba9186d845401055249a006a512ecc8b32675',
+    'beta/strategies/sr_level_1d.py': 'd8cad3cf215c89671cf3de7eb8cccd40a0d1daf1bc0c03024a50443e50f3b35d',
+    'beta/strategies/sr_orderblock_4h.py': 'ea2c7ca497e6e7ce20e7bcf0c56e34e0a952f6bc4de4e412ab2fd641ceba2efc',
+    'beta/strategies/sr_pivot_15m.py': 'eb19de106aa04dce56ac83d6807fe235ffc3a03095ae24865add9f881d978121',
+    'beta/strategies/sr_reject_15m.py': '4b901754bb8056c600938bd7e55273fed2cea4b6baaf9907bc7c8e509dd5fea1',
+    'beta/strategies/sr_role_reversal_4h.py': 'fb5d0c21e79d309a871ef18b07494c71b34c2112b7d41a839ac75e79201dfc3c',
+    'beta/strategies/sr_sweep_reverse_5m.py': '27a42d597e0eb6744c79b7c55cb97e4d925da3223bae5e55c3c6711fcff35934',
+    'beta/strategies/sr_swing_4h.py': '051aca5760c1a134303f7785768ebee36fec86e2e076f208ae46ad19ea67a5de',
+    'beta/strategies/sr_vwap_dev_1h.py': 'cb50dedfaff15f227f1bcd35a3e38de63a02989e8221ece656a635d25ea3f828',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -67,7 +82,7 @@ FILES: dict[str, str] = {
     'live/app.py': '2f5bf4ee49587b882de85fdcc51f5d2d9c19c6105d169924464a6c97e3b3f894',
     'live/board.tcss': 'fc02b72af9a8323e5b2522f1af4d94cf9215a4e376bd0c6177807befb11bc42e',
     'live/governor.py': '41cbb431c54487e87f1a7fe083331ae9361957d24189143575b53b3f5b544a98',
-    'live/learning.py': 'e18508b75aba0bd0b52797b37c8038e5fa7b3248be14826435b146a7cbc7e51b',
+    'live/learning.py': '2136c28aa5b48e6dde98eba9c07ed8493b1831c99162f14484ab0ec48d2b4040',
     'live/paths.py': '689d11954e8516112863e4a9273ae5cb0ba55b5fea914d399d80438e2b5483a0',
     'live/pool/candidates/bb_upper_reject.py': 'a42777eb7ee7998cefd9f7ff08a9ed3001c0f343ec9816cf0a1bc9f7c0c73668',
     'live/pool/candidates/donchian_fail.py': '0b33d8b7f9584ad9c5986bc4636c89ff744c9a275a899558da14a492eed82709',
@@ -81,8 +96,8 @@ FILES: dict[str, str] = {
     'live/pool/strategies/sr_level_1d.py': '4dca96751c7a91e39ea9ae407af5bbe0d62bff3ca0c5208ae386b4e71f4167fb',
     'live/pool/strategies/sr_reject_15m.py': '4b7b780f20ddf6a99de59467f3254d7b12c5fc419788ff2cba8da048ca11b3b2',
     'live/pool/strategies/sr_swing_4h.py': '73c4b1ff6c57b1f0d4d02fae99d5a77384ed0377539308996d4b2acbda5a0986',
-    'live/slot_engine.py': 'ed0caf44369730b0e18890c050833771bce109d13ca07923389fdfa501a2fbfb',
-    'live/sr_levels.py': '7f60443d02818c2e5c2eb6a20e34502286d023daca25f27abf6d0e1c8f0c592c',
+    'live/slot_engine.py': 'c62fe5dbf341928bcebf4e3217652cfcb9aff6326d625a0f7c59cd93f363d13b',
+    'live/sr_levels.py': '9d2f751c6fcf65c9a4c23c4384d5c5fc81225c7ed1f0ea268961861d3fbf2549',
     'live/start.py': '511e4f5e00b8afac349a30aa83f605a8b2dc1e93ad7aed1feb069e13742affee',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
     'live/strategies/_TEMPLATE.py': 'c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928',
@@ -141,6 +156,8 @@ FILES: dict[str, str] = {
     'strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'v14_board.py': 'd0938a83d786132236b986d7823c1585daabfff3e1eeb2d30c29b3eada7b546d',
 }
+
+
 
 PRESERVED_FILES = (
     "strategy_pool/selection.json",
