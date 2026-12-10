@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.6"
+VERSION = "v14.10.7"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,7 +57,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '827ab585c93face8f53127f8cff285102c630b27dd072a1e6b4b6cc9c413b11d',
+    'VERSION': '6078620a0d47e910741d1bff595364976f0e1b753d0d9cc6e61e7e8e25c42e3d',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -66,8 +66,8 @@ FILES: dict[str, str] = {
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '2f5bf4ee49587b882de85fdcc51f5d2d9c19c6105d169924464a6c97e3b3f894',
     'live/board.tcss': 'fc02b72af9a8323e5b2522f1af4d94cf9215a4e376bd0c6177807befb11bc42e',
-    'live/governor.py': '58391e31b122cb374c139e9e5ec895bffe57d18d0aa93f2e229899abebd3149f',
-    'live/learning.py': '74fa9b07b1497264195b2934d6217bb2ae88b81f0775675db2ba136f97c54d30',
+    'live/governor.py': '41cbb431c54487e87f1a7fe083331ae9361957d24189143575b53b3f5b544a98',
+    'live/learning.py': 'e18508b75aba0bd0b52797b37c8038e5fa7b3248be14826435b146a7cbc7e51b',
     'live/paths.py': '689d11954e8516112863e4a9273ae5cb0ba55b5fea914d399d80438e2b5483a0',
     'live/pool/candidates/bb_upper_reject.py': 'a42777eb7ee7998cefd9f7ff08a9ed3001c0f343ec9816cf0a1bc9f7c0c73668',
     'live/pool/candidates/donchian_fail.py': '0b33d8b7f9584ad9c5986bc4636c89ff744c9a275a899558da14a492eed82709',
@@ -81,7 +81,7 @@ FILES: dict[str, str] = {
     'live/pool/strategies/sr_level_1d.py': '4dca96751c7a91e39ea9ae407af5bbe0d62bff3ca0c5208ae386b4e71f4167fb',
     'live/pool/strategies/sr_reject_15m.py': '4b7b780f20ddf6a99de59467f3254d7b12c5fc419788ff2cba8da048ca11b3b2',
     'live/pool/strategies/sr_swing_4h.py': '73c4b1ff6c57b1f0d4d02fae99d5a77384ed0377539308996d4b2acbda5a0986',
-    'live/slot_engine.py': '4cc479321aa8389ddec42d67089bdb89021f40deb717f3995a06314c3daabb62',
+    'live/slot_engine.py': 'bf4cc90208f6d4e2da7dae3301f5f0f1932579d0cebfc2442df04cca6ec64f36',
     'live/sr_levels.py': '7f60443d02818c2e5c2eb6a20e34502286d023daca25f27abf6d0e1c8f0c592c',
     'live/start.py': '511e4f5e00b8afac349a30aa83f605a8b2dc1e93ad7aed1feb069e13742affee',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
