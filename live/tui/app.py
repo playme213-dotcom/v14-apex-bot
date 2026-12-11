@@ -369,7 +369,7 @@ def _gov_side_segment(row: dict[str, Any] | None, levels: dict[str, Any],
     row = row or {}
     trades = int(_number(row.get("trades"), 0))
     if trades <= 0:
-        return "[#738794] —   —    —     —     —    —   —   —[/]"
+        return "[#738794]L —  n —  WR —%  R —   ATR —  RSI —  ST —  V —[/]"
     wr = _number(row.get("wr"))
     avg_r = _number(row.get("avg_r"))
     atr = _number(row.get("avg_atr"))
@@ -381,15 +381,16 @@ def _gov_side_segment(row: dict[str, Any] | None, levels: dict[str, Any],
     wr_col = _gov_wr_color(wr, trades)
     r_col = STATUS_BLUE if avg_r >= 0 else STATUS_RED
     st_col = STATUS_BLUE if st >= 0 else STATUS_RED
-    return (f"[{lv_col}]L{level}[/] {trades:>3} [{wr_col}]{wr:>3.0f}%[/] "
+    return (f"[{lv_col}]L{level}[/] "
+            f"{trades:>3} [{wr_col}]{wr:>3.0f}%[/] "
             f"[{r_col}]{avg_r:+.2f}[/] {atr:.3f} {rsi:>3.0f} "
-            f"[{st_col}]{st:+.0f}[/] {vol:.1f}")
+            f"[{st_col}]{st:+.0f}[/] {vol:.1f}k")
 
 
 def _gov_entry_header() -> str:
     """Column legend for the compact two-side pooled-cell rows."""
-    seg = "[#738794]L  n  WR     R   ATR RSI ST  V[/]"
-    return f"[#738794]{'ENTRY':<9}[/]{seg} │ {seg}"
+    seg = ("[#738794]L  n   WR   R   ATR  RSI  ST   V[/]")
+    return f"[#738794]{'ENTRY':<9}[/] {seg}   ┃   {seg}"
 
 
 def _gov_entry_row(entry: str, by_cell: dict[str, dict[str, Any]],
@@ -398,16 +399,15 @@ def _gov_entry_row(entry: str, by_cell: dict[str, dict[str, Any]],
     long_row = by_cell.get(f"LONG|{entry}")
     short_row = by_cell.get(f"SHORT|{entry}")
     return (f"[#8fd7ff]{entry:<9}[/]"
-            f"{_gov_side_segment(long_row, levels, tol)} │ "
-            f"{_gov_side_segment(short_row, levels, tol)}")
+            f"  {_gov_side_segment(long_row, levels, tol)}"
+            f"   ┃   {_gov_side_segment(short_row, levels, tol)}")
 
 
 def _gov_dashboard_lines(data: dict[str, Any]) -> list[str]:
-    """Compact Governor block for the consolidated Execution panel.
+    """Expanded Governor cell view: one row per entry type, LONG | SHORT.
 
-    Narrow-panel friendly: one line per side carrying all five entry types
-    (``n/WR``), then the strongest cell's R plus its ATR/RSI/Supertrend/volume
-    signature. The cell view expands the same ten cells with evidence levels.
+    Each row shows evidence level, trade count, win rate, avg R, ATR, RSI,
+    Supertrend and volume for both sides of the same S/R entry type.
     """
     gov = data.get("governor") or {}
     by_cell = _gov_cell_map(data)
@@ -418,27 +418,20 @@ def _gov_dashboard_lines(data: dict[str, Any]) -> list[str]:
     detail = list(gov.get("cells_detail") or [])
     top = detail[0] if detail else None
     tol = _number(gov.get("tol"), 0.0)
+
     lines = [
-        f"🧠 [#738794]GOV[/] "
-        f"[{STATUS_BLUE if filled else STATUS_WHITE}]{filled}/10[/] "
-        f"[{phase_col}]{phase}[/] "
-        f"[#738794]L1[/] {int(_number(l1.get('trades'), 0))}"
+        f"[#738794]POOL[/] side|entry · all TF  "
+        f"cells [{STATUS_BLUE if filled else STATUS_WHITE}]{filled}/10[/]"
+        f"[#738794]  phase[/] [{phase_col}]{phase}[/]"
+        f"[#738794]  L1[/] {int(_number(l1.get('trades'), 0))}"
         f"@{_number(l1.get('wr')):.0f}%"
+        f"[#738794]  tol[/] ±{tol:.1f}",
+        _gov_entry_header(),
+        "",
     ]
-    for side in GOV_SIDES:
-        side_color = STATUS_BLUE if side == "LONG" else STATUS_RED
-        parts = []
-        for entry in GOV_ENTRY_TYPES:
-            row = by_cell.get(f"{side}|{entry}")
-            trades = int(_number((row or {}).get("trades"), 0))
-            wr = _number((row or {}).get("wr"))
-            short = entry[:2]
-            if trades <= 0:
-                parts.append(f"[#738794]{short} —[/]")
-            else:
-                col = _gov_wr_color(wr, trades)
-                parts.append(f"[#738794]{short}[/] [{col}]{trades}/{wr:.0f}%[/]")
-        lines.append(f"[{side_color}]{side[:1]}[/] " + "  ".join(parts))
+    for entry in GOV_ENTRY_TYPES:
+        lines.append(_gov_entry_row(entry, by_cell, levels, tol))
+    lines.append("")
     if top:
         lines.append(
             f"[#738794]top[/] [#8fd7ff]{_plain(top.get('cell'))}[/] "
