@@ -2414,8 +2414,11 @@ class V14MultiSlotPortfolioEngine:
         # only when it is a genuine impulse (positive momentum) avoids both
         # knife-catching and locking out the first valid reclaim candle.
         stance_ok = bar_close >= ema20_1m
-        rsi_prev = float(getattr(self, "_prev_rsi_1h", self.rsi_1h))
-        rsi_now = float(self.rsi_1h)
+        rsi_prev_raw = getattr(self, "_prev_rsi_1h", None)
+        if rsi_prev_raw is None:
+            rsi_prev_raw = self.rsi_1h
+        rsi_prev = float(rsi_prev_raw if rsi_prev_raw is not None else 50.0)
+        rsi_now = float(self.rsi_1h if self.rsi_1h is not None else 50.0)
         rsi_rising = np.isfinite(rsi_prev) and rsi_now > rsi_prev
         momentum = bar_close - float(closes.iloc[-6:-2].mean())
         if not (rsi_rising or momentum > 0):

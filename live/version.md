@@ -1,3 +1,8 @@
+## v14.10.25 — startup RSI None fix
+- `_long_entry_safeguard` now falls back to 50.0 when `_prev_rsi_1h` is None instead of calling float(None)
+- Removes the remaining main-loop error that still aborted the entry pass on a cold start
+- Main-loop errors now log full tracebacks for faster diagnosis
+
 ## v14.10.24 — armed-but-not-triggered fix
 - Guarded v14.9 builtin strategy lookups in the shared base engine; missing keys no longer raise KeyError and abort the entry pass
 - The legacy "proximity > 90 = exhausted" filter now applies only to builtin strategies, so S/R plugins firing at a level are no longer skipped
