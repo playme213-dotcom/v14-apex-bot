@@ -1,3 +1,9 @@
+## v14.10.34 — Governor-owned slot leverage + column spacing
+- Live plugin entries are marked governor-owned; the legacy 1x-probe/full stage no longer overrides the Governor cap
+- Slot stores the applied `entry_lev`; ledger STAGE column replaced with LEV showing governor leverage (e.g. 1.6x)
+- ANSI slot ledger pads SLOT/CLASS/strategy/LEV to fixed widths so columns align
+- Snapshot exposes `lev` per slot
+
 ## v14.10.33 — Scope the last proximity>90 veto to legacy builtins
 - `allocate_and_enter` still hard-blocked any strategy with proximity > 90, which for S/R plugins means the *best* entry
 - Veto is now scoped to non-plugin (v14.9 builtin) strategies only, matching dispatch

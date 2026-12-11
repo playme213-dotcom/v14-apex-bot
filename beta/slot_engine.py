@@ -1952,6 +1952,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         original = slot.max_lev
         self._gov_mult = float(verdict.size_mult)
         slot.max_lev = cap
+        # The Governor owns leverage for this entry; the base engine must not
+        # fall back to the legacy 1x-probe/full stage sizing.
+        prev_gov_lev = bool(getattr(self, "_governor_owns_lev", False))
+        self._governor_owns_lev = True
         prev_source = getattr(self, "sl_atr_source", "1h")
         prev_atr = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
         tf_atr = self._tf_atr_ref(strat_key, slot)
@@ -1969,6 +1973,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         finally:
             slot.max_lev = original
             self._gov_mult = 1.0
+            self._governor_owns_lev = prev_gov_lev
             self.sl_atr_source = prev_source
             self.macro_atr_1h = prev_atr
         if slot.occupied and slot.active_strat_key == strat_key:

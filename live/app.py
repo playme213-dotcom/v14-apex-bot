@@ -186,7 +186,7 @@ SLOT_COLUMNS = (
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
-    ("STAGE", 9, "center"), ("BE", 4, "center"),
+    ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
 COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
@@ -1372,14 +1372,14 @@ class Board(App):
                 entry = sl = tp1 = tp2 = "—"
                 be = "—"
             class_name = ("LONG" if long_slot else "SHORT") if occupied else "—"
-            stage = ("1x PROBE" if occupied and int(slot.get("stage") or 0) == 1 else
-                     "FULL" if occupied else "—")
+            lev = float(slot.get("lev") or 0.0)
+            stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
                 "CLASS": class_name, "STATE": state, "STRATEGY": strategy,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
-                "TP2": tp2, "AGE": age, "STAGE": stage, "BE": be,
+                "TP2": tp2, "AGE": age, "LEV": stage, "BE": be,
                 "T1": "YES" if slot.get("tp1_hit") else "no",
             }
             for table in tables:

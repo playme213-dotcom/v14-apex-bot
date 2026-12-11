@@ -764,6 +764,7 @@ class PhysicalSlot:
     be_active: bool = False
     vol_locked: bool = False
     scale_stage: int = 0       # 1: 1x Probe, 2: Full Leverage
+    entry_lev: float = 0.0     # leverage actually applied by the Governor/gate
     order_id: Optional[str] = None
     stop_order_id: Optional[str] = None
     tp2_order_id: Optional[str] = None
@@ -806,6 +807,7 @@ class PhysicalSlot:
         self.be_active = False
         self.vol_locked = False
         self.scale_stage = 0
+        self.entry_lev = 0.0
         self.mae = 0.0
         self.order_id = None
         self.stop_order_id = None
@@ -3541,7 +3543,8 @@ class V14MultiSlotPortfolioEngine:
                         f"TP {LONG_BULL_TP_R:.1f}R){C_RESET}"
                     )
                 continue
-            slot_badge = f"[SLOT-{s.slot_no:02d} | {s.conviction} {s.max_lev:.0f}x]"
+            applied_lev = float(getattr(s, "entry_lev", 0.0) or s.max_lev)
+            slot_badge = f"[SLOT-{s.slot_no:02d} | {s.conviction} {applied_lev:.1f}x]"
             if s.occupied and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]
                 elapsed = (now - s.entry_time) / 60.0
@@ -3556,7 +3559,7 @@ class V14MultiSlotPortfolioEngine:
                 pnl_pct = ((s.entry_price - self.current_price) / s.entry_price) * 100.0
                 r_mult = (s.entry_price - self.current_price) / (s.sl_dist + 1e-9)
                 item_pnl_col = C_GREEN if unrealized >= 0 else C_RED
-                stage_str = f"{C_CYAN}1x PROBE{C_RESET}" if s.scale_stage == 1 else f"{C_BOLD}{C_MAGENTA}{s.max_lev:.0f}x FULL{C_RESET}"
+                stage_str = f"{C_BOLD}{C_MAGENTA}{float(getattr(s, 'entry_lev', 0.0) or s.max_lev):.1f}x{C_RESET}"
                 tp1_status = f"{C_GREEN}HIT{C_RESET}" if s.tp1_hit else f"${s.tp1_price:.2f}"
 
                 dash_logger.info(
@@ -6250,7 +6253,15 @@ class V14MultiSlotPortfolioEngine:
         # probe is always 1x; a normal grant is capped at the gate ceiling.
         # Conviction routing still selects the slot, but the gate decides how
         # much leverage that slot may actually use.
-        if gate_probe:
+        governor_owns_lev = bool(getattr(self, "_governor_owns_lev", False))
+        if governor_owns_lev:
+            # Governor owns leverage for live plugin entries. It has already
+            # set slot.max_lev to its cap; the legacy probe/full stage must
+            # not override it. Stage 2 = use the full (capped) slot ceiling.
+            effective_lev = min(slot.max_lev, gate_leverage or slot.max_lev)
+            stage_num = 2
+            stage_name = f"Governor ({effective_lev:.1f}x)"
+        elif gate_probe:
             consensus_leverage = 0.0
             effective_lev = min(ENTRY_GATE_PROBE_LEV, slot.max_lev)
             stage_num = 1
@@ -6566,6 +6577,7 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_hit = False
         slot.be_active = False
         slot.scale_stage = stage_num
+        slot.entry_lev = float(effective_lev)
         slot.order_id = order_id
         self.record_notional_peak(current_price)
 
@@ -7186,6 +7198,7 @@ class V14MultiSlotPortfolioEngine:
                 "tp2": number(slot.tp2_price), "size": number(slot.size),
                 "entry_time": number(slot.entry_time), "tp1_hit": bool(slot.tp1_hit),
                 "be_active": bool(slot.be_active), "stage": int(slot.scale_stage),
+                "lev": number(getattr(slot, "entry_lev", 0.0) or 0.0),
                 "tp1_r": number(slot.tp1_r), "tp2_r": number(slot.tp2_r),
                 "be_r": number(slot.be_r), "time_stop_min": number(slot.time_stop_min),
                 "trailing_start_r": number(slot.trailing_start_r),

@@ -1952,6 +1952,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         original = slot.max_lev
         self._gov_mult = float(verdict.size_mult)
         slot.max_lev = cap
+        # The Governor owns leverage for this entry; the base engine must not
+        # fall back to the legacy 1x-probe/full stage sizing.
+        prev_gov_lev = bool(getattr(self, "_governor_owns_lev", False))
+        self._governor_owns_lev = True
         prev_source = getattr(self, "sl_atr_source", "1h")
         prev_atr = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
         tf_atr = self._tf_atr_ref(strat_key, slot)
@@ -1969,6 +1973,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         finally:
             slot.max_lev = original
             self._gov_mult = 1.0
+            self._governor_owns_lev = prev_gov_lev
             self.sl_atr_source = prev_source
             self.macro_atr_1h = prev_atr
         if slot.occupied and slot.active_strat_key == strat_key:
@@ -3363,13 +3368,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 pnl_usd = (self.current_price - s.entry_price) * sign * s.size
                 r_mult = ((self.current_price - s.entry_price) * sign / (s.sl_dist + 1e-9))
                 pnl_col = green if pnl_usd >= 0 else red
-                stage = "1x PROBE" if s.scale_stage == 1 else f"{s.max_lev:.0f}x FULL"
+                lev = float(getattr(s, "entry_lev", 0.0) or s.max_lev)
+                stage = f"{lev:.1f}x"
                 tp1 = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
                 side_tag = "LONG" if sign > 0 else "SHORT"
                 slot_lines.append(
-                    f"{C.C_MAGENTA}{badge}{reset} | {side_tag} {strat.key} {stage} | "
-                    f"sz {s.size:.2f} | {pnl_col}{pnl_pct:+.2f}% (${pnl_usd:+.2f} {r_mult:+.2f}R){reset} | "
-                    f"SL ${s.sl_price:.2f} | T1 {tp1} | T2 ${s.tp2_price:.2f} | "
+                    f"{C.C_MAGENTA}{badge:<18}{reset} | {side_tag:<5} "
+                    f"{strat.key:<16} {stage:>6} | sz {s.size:>5.2f} | "
+                    f"{pnl_col}{pnl_pct:+.2f}% (${pnl_usd:+.2f} {r_mult:+.2f}R){reset} | "
+                    f"SL ${s.sl_price:.2f} | T1 {tp1:<8} | T2 ${s.tp2_price:.2f} | "
                     f"{(now-s.entry_time)/60.0:.0f}m")
             else:
                 budget_notional = (float(getattr(self, "account_equity", 0.0))
