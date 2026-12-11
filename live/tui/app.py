@@ -78,21 +78,28 @@ def _kv(label: str, value: str) -> str:
 
 
 def _align(label: str, width: int, align: str) -> str:
-    """Pad table headers to the same alignment as their cells."""
+    """Pad a table cell with a visible left gutter inside its fixed width."""
     width = max(1, int(width))
+    if width == 1:
+        return label[:1]
+    content_width = width - 1
     if align == "right":
-        return label.rjust(width)
-    if align == "center":
-        return label.center(width)
-    return label.ljust(width)
+        content = label.rjust(content_width)
+    elif align == "center":
+        content = label.center(content_width)
+    else:
+        content = label.ljust(content_width)
+    return " " + content
 
 
 def _cell(value: Any, width: int, align: str) -> str:
     """Pad a table cell exactly like its header so columns stay aligned."""
     width = max(1, int(width))
     text = _plain(value)
-    if len(text) > width:
-        text = text[:max(0, width - 1)] + "…" if width > 1 else text[:width]
+    content_width = width - 1
+    if len(text) > content_width:
+        text = (text[:max(0, content_width - 1)] + "…"
+                if content_width > 1 else text[:content_width])
     return _align(text, width, align)
 
 

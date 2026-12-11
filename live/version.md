@@ -1,3 +1,6 @@
+## v14.10.43 — Separate table columns visibly
+- Add an in-width gutter to fixed-width table headers and cells so adjacent Strategy Desk and slot columns do not run together
+
 ## v14.10.42 — Refresh strategy status after exits
 - Refresh the strategy row's Governor verdict and evidence count as soon as an exit is recorded
 - Persist released slot and strategy state even when the final quantity is zero
