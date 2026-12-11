@@ -19,9 +19,13 @@ META = StrategyMeta(
 )
 
 
-def _vwap(df):
+def _vwap(df, window: int = 24):
+    """Trailing 24h VWAP (24x1H bars or 6x4H bars), not a cache-lifetime anchor."""
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    return (tp * df["volume"]).cumsum() / df["volume"].cumsum()
+    vol = df["volume"].astype(float)
+    pv = (tp * vol).rolling(window, min_periods=max(2, window // 2)).sum()
+    vv = vol.rolling(window, min_periods=max(2, window // 2)).sum()
+    return (pv / vv).ffill()
 
 
 class SRVwap1h:

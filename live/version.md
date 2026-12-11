@@ -1,3 +1,7 @@
+## v14.10.23 — trailing 24h VWAP
+- SR_VWAP_1H and SR_VWAP_4H now use a trailing 24h VWAP (24×1H or 6×4H bars)
+- Fixes VWAP proximity stuck at 0.0 when the cumulative cache anchor sat days away from price
+
 ## v14.10.22 — higher-TF warmup
 - 1H and 4H OHLCV fetches raised from 50 to 120 bars
 - SR_EMA_1H, SR_EMA_4H and SR_ORDERBLOCK_4H now clear their 55/60-bar warmup and report PROX

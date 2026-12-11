@@ -19,9 +19,13 @@ META = StrategyMeta(
 )
 
 
-def _vwap(df):
+def _vwap(df, window: int = 24):
+    """Trailing 24h VWAP (24x1H bars or 6x4H bars), not a cache-lifetime anchor."""
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    return (tp * df["volume"]).cumsum() / df["volume"].cumsum()
+    vol = df["volume"].astype(float)
+    pv = (tp * vol).rolling(window, min_periods=max(2, window // 2)).sum()
+    vv = vol.rolling(window, min_periods=max(2, window // 2)).sum()
+    return (pv / vv).ffill()
 
 
 class SRVwap4h:
@@ -32,7 +36,7 @@ class SRVwap4h:
         if d is None or len(d) < 30 or "volume" not in d.columns:
             return Signal(False, -100.0, "short", "", 0.0, entry_type="")
         label = "VWAP"
-        vwap = _vwap(d).to_numpy(float)[-1]
+        vwap = _vwap(d, window=6).to_numpy(float)[-1]
         atr_val = float(atr(d).to_numpy(float)[-1])
         atr_val = atr_val if np.isfinite(atr_val) and atr_val > 0 else 0.0
         res = classify(d, [vwap - atr_val], [vwap + atr_val], atr_val)
