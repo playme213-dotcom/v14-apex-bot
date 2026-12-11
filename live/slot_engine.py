@@ -1387,7 +1387,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 sr_level=sr_level or "-", slot_no=0,
                 entry=price, sl=sl, sl_dist=sl_dist, tp1=tp1, tp2=tp2,
                 size=size, notional=round(size * price, 2),
-                leverage=1.0, mode="shadow")
+                leverage=1.0, mode="shadow",
+                entry_type=str(entry_type or ""))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow telemetry open failed: {exc}")
         ENGINE.dash_logger.info(
@@ -2009,6 +2010,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                    * float(slot.entry_price or 0.0), 2),
                     leverage=float(getattr(slot, "max_lev", 0.0) or 0.0),
                     mode=str(getattr(self, "_journal_mode", "live")),
+                    entry_type=str(meta.get("entry_type") or ""),
                 )
             except Exception as exc:
                 ENGINE.logger.debug(f"telemetry open failed: {exc}")

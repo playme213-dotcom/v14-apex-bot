@@ -2778,6 +2778,7 @@ class V14MultiSlotPortfolioEngine:
                     "stop_armed_price": s.stop_armed_price,
                     "stop_armed_size": s.stop_armed_size,
                     "conviction_score": s.conviction_score,
+                    "entry_type": str(getattr(s, "_beta_entry_type", "") or ""),
                 }
             payload = {
                 "version": self.engine_version,
@@ -2938,6 +2939,7 @@ class V14MultiSlotPortfolioEngine:
                                 slot.time_stop_min = float(s_info.get("time_stop_min", slot.time_stop_min))
                                 slot.conviction = str(s_info.get("conviction", slot.conviction))
                                 slot.conviction_score = float(s_info.get("conviction_score", 0.0))
+                                slot._beta_entry_type = str(s_info.get("entry_type", "") or "")
                                 slot.tp1_price = float(s_info.get("tp1_price", round(entry_price - (slot.tp1_r * slot.sl_dist), 2)))
                                 slot.tp2_price = float(s_info.get("tp2_price", round(entry_price - (slot.tp2_r * slot.sl_dist), 2)))
                                 slot.tp1_hit = bool(s_info.get("tp1_hit", False))
@@ -7102,31 +7104,27 @@ class V14MultiSlotPortfolioEngine:
         except Exception:
             short_gate = {"allowed": False, "reason": "gate error"}
 
-        # 1) Open exposure is always the headline.
-        if occupied > 0 or getattr(self, "long_bull_active", False):
-            bits = []
-            if occupied > 0:
-                bits.append(f"{occupied} SHORT OPEN")
-            if getattr(self, "long_bull_active", False):
-                bits.append("LONG OPEN")
-            return {"kind": "in_position", "color": "blue",
-                    "text": " + ".join(bits) + " - managing exits"}
-
-        # 2) Book full -> probe waiting.
-        if free_short <= 0 and waiting:
-            names = ", ".join(str(w.get("strat", w)) for w in waiting[:3])
-            return {"kind": "waiting", "color": "white",
-                    "text": f"SHORT PROBE WAITING - book full, queue: {names}"}
+        # Open exposure and book capacity are *context*, not the phase. The
+        # panel must always name the market phase (Short Probe / Short Full /
+        # Neutral / Long+Short Probe) and append the live book state as a note.
+        open_bits = []
+        if occupied > 0:
+            open_bits.append(f"{occupied} short open")
+        if getattr(self, "long_bull_active", False):
+            open_bits.append("long open")
         if free_short <= 0:
-            return {"kind": "waiting", "color": "white",
-                    "text": "NEUTRAL - all short slots occupied"}
+            open_bits.append("book full")
+        elif waiting:
+            open_bits.append(f"{len(waiting)} queued")
+        open_suffix = (" · " + ", ".join(open_bits)) if open_bits else ""
 
-        # 2b) Consolidation / no clear trend blocks all new entries.
+        # 1) Consolidation / no clear trend blocks all new entries.
         if CONSOL_FILTER_ENABLED and int(getattr(self, "market_state", 0)) == 2:
             adx = _num(getattr(self, "macro_adx_1h", 0.0))
             return {"kind": "consolidation", "color": "white",
                     "text": (f"CONSOLIDATION - NO CLEAR TREND (ADX {adx:.1f} "
-                             f"< {CONSOL_ADX_MAX:.0f}), entries paused")}
+                             f"< {CONSOL_ADX_MAX:.0f}), entries paused"
+                             f"{open_suffix}")}
 
         # 3) SHORT allowed only if the real gate allows a short AND a slot is free.
         if bool(short_gate.get("allowed")):
@@ -7135,26 +7133,28 @@ class V14MultiSlotPortfolioEngine:
             if mode == "probe":
                 return {"kind": "short_probe", "color": "white",
                         "text": f"SHORT PROBE ALLOWED - 4/4 funnel, x{lev:.0f} "
-                                f"({free_short} slot{'s' if free_short != 1 else ''} free)"}
+                                f"({free_short} slot{'s' if free_short != 1 else ''} free)"
+                                f"{open_suffix}"}
             return {"kind": "short_ready", "color": "blue",
                     "text": f"SHORT FULL ALLOWED - price below VWAP + short liquidity, "
-                            f"x{lev:.0f} ({free_short} slot{'s' if free_short != 1 else ''} free)"}
+                            f"x{lev:.0f} ({free_short} slot{'s' if free_short != 1 else ''} free)"
+                            f"{open_suffix}"}
 
         # 4) LONG allowed only if the real long gate allows it.
         if bool(long_gate.get("allowed")):
             return {"kind": "long_ready", "color": "blue",
                     "text": f"LONG ALLOWED - price above VWAP + long liquidity, "
-                            f"x{_num(long_gate.get('leverage')):.0f}"}
+                            f"x{_num(long_gate.get('leverage')):.0f}{open_suffix}"}
 
         # 5) Nothing allowed -> explain the actual blocker from the gate reason.
         if state == "long":
             why = short_gate.get("reason") or "PRIORITY LONG - shorts limited to 1x probe"
             return {"kind": "resting", "color": "white",
-                    "text": f"LONG AND SHORT PROBE(4/4 FUNNEL) ALLOWED - {why}"}
+                    "text": f"LONG AND SHORT PROBE(4/4 FUNNEL) ALLOWED - {why}{open_suffix}"}
         if state == "short":
             why = long_gate.get("reason") or "short regime - longs blocked"
             return {"kind": "resting", "color": "white",
-                    "text": f"SHORT ALLOWED - {why}"}
+                    "text": f"SHORT ALLOWED - {why}{open_suffix}"}
         side = "inside"
         if vwap > 0 and price > 0:
             if price >= vwap * 1.01:
@@ -7166,7 +7166,7 @@ class V14MultiSlotPortfolioEngine:
         else:
             why = short_gate.get("reason") or long_gate.get("reason") or "filters unaligned"
         return {"kind": "resting", "color": "white",
-                "text": f"NEUTRAL - {why}"}
+                "text": f"NEUTRAL - {why}{open_suffix}"}
 
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Return a complete, read-only dashboard snapshot.
@@ -7201,6 +7201,8 @@ class V14MultiSlotPortfolioEngine:
                 "max_lev": number(slot.max_lev), "budget_pct": number(slot.budget_pct),
                 "conviction": str(slot.conviction), "long": bool(long_slot),
                 "occupied": bool(slot.occupied), "strategy": slot.active_strat_key or "",
+                "entry_type": (str(getattr(slot, "_beta_entry_type", "") or "")
+                               if slot.occupied else ""),
                 "entry": number(slot.entry_price), "sl": number(slot.sl_price),
                 "sl_dist": number(slot.sl_dist), "tp1": number(slot.tp1_price),
                 "tp2": number(slot.tp2_price), "size": number(slot.size),

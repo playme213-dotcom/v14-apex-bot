@@ -1,3 +1,9 @@
+## v14.10.37 — Phase-type headline + triggered signal type on slots
+- CURRENT PHASE now always names the market phase (Short Probe / Short Full / Neutral / Long+Short Probe 4/4) even while slots are open; open count and book-full state move to a suffix
+- Slot ledger gains a SIG column showing the entry type that fired (BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP)
+- entry_type is persisted in slot state and captured in live/shadow telemetry opens
+- Position rows survive restarts with their signal type; legacy restored rows show — until the next entry
+
 ## v14.10.36 — Accurate LEV fallback for legacy restored slots
 - Restored rows without a persisted `entry_lev` infer 1x for stage-1 and the slot ceiling for stage-2
 - New entries keep the Governor's applied leverage; the column never shows probe/full text

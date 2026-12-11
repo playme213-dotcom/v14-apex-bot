@@ -208,13 +208,15 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
 SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
     ("STATE", 8, "center"),
-    ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
+    ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
+    ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
     ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
+COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIG", "SIZE", "ENTRY",
+                     "PNL", "R")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -239,8 +241,8 @@ COMPACT_STRATEGY_COLUMNS = (
 )
 COMPACT_SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
-    ("BUDGET", 9, "right"), ("SIZE", 8, "right"), ("PNL", 11, "right"),
-    ("R", 6, "right"),
+    ("SIG", 8, "center"), ("BUDGET", 9, "right"), ("SIZE", 8, "right"),
+    ("PNL", 11, "right"), ("R", 6, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -1803,6 +1805,8 @@ class Board(App):
                 pnl_text = r_text = age = "—"
                 entry = sl = tp1 = tp2 = "—"
                 be = "—"
+            signal_type = (str(slot.get("entry_type") or "").upper()
+                           if occupied else "") or "—"
             # CLASS is the trade side. Leverage and conviction belong to
             # the Governor's entry decision, not the slot row.
             class_name = ("LONG" if long_slot else "SHORT") if occupied else "—"
@@ -1817,7 +1821,7 @@ class Board(App):
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
                 "CLASS": class_name, "BUDGET": budget_text,
-                "STATE": state, "STRATEGY": strategy,
+                "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
                 "TP2": tp2, "AGE": age, "LEV": stage, "BE": be,
