@@ -1,3 +1,7 @@
+## v14.10.22 — higher-TF warmup
+- 1H and 4H OHLCV fetches raised from 50 to 120 bars
+- SR_EMA_1H, SR_EMA_4H and SR_ORDERBLOCK_4H now clear their 55/60-bar warmup and report PROX
+
 ## v14.10.21 — persist proximity on every evaluation
 - `_strategy_signal` now writes each strategy's proximity reading back to its profile
 - PROX refreshes from the shadow feed even when the full live entry loop returns early

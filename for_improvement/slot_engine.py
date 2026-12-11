@@ -3101,7 +3101,7 @@ class V14MultiSlotPortfolioEngine:
                 
                 # 2. 4H OHLCV (every 300s)
                 if self.cached_df_4h is None or (now - self.last_htf_update_time) >= 300.0:
-                    ohlcv_4h = await self.exchange.fetch_ohlcv(self.market, "4h", limit=50)
+                    ohlcv_4h = await self.exchange.fetch_ohlcv(self.market, "4h", limit=120)
                     self.cached_df_4h = pd.DataFrame(ohlcv_4h, columns=["timestamp", "open", "high", "low", "close", "volume"])
                 # 2b. 12H OHLCV for the Supertrend regime (matches the backtest).
                 if SUPERTREND_FILTER_ENABLED and (getattr(self, "cached_df_12h", None) is None
@@ -3113,7 +3113,7 @@ class V14MultiSlotPortfolioEngine:
                         self.cached_df_12h = None
 
                 # 3. 1H OHLCV (every 60s)
-                ohlcv_1h = await self.exchange.fetch_ohlcv(self.market, "1h", limit=50)
+                ohlcv_1h = await self.exchange.fetch_ohlcv(self.market, "1h", limit=120)
                 self.cached_df_1h = pd.DataFrame(ohlcv_1h, columns=["timestamp", "open", "high", "low", "close", "volume"])
 
                 # 4. 5m OHLCV for 24H Rolling VWAP (288 bars = 24h)
