@@ -1,3 +1,8 @@
+## v14.10.20 — live strategy proximity fix
+- Fixed all 15 S/R strategies passing 4 args to a 3-arg `proximity_pct` helper (13 raised TypeError, leaving PROX at “—”)
+- 15m OHLCV fetch raised from 50 to 120 bars so SR_EMA_15M clears its 55-bar warmup
+- Strategy Desk PROX now reports the real distance-to-nearest-S/R reading
+
 ## v14.10.19 — slot side clarity + lean ledger
 - Slot CLASS now reports LONG / SHORT (— while idle) instead of conviction labels
 - Removed redundant T1 column (TP1 already shows HIT)

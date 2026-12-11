@@ -37,8 +37,7 @@ class SRVwap4h:
         atr_val = atr_val if np.isfinite(atr_val) and atr_val > 0 else 0.0
         res = classify(d, [vwap - atr_val], [vwap + atr_val], atr_val)
         if res is None:
-            prox = proximity_pct(float(d["close"].iloc[-1]),
-                                   [vwap - atr_val], [vwap + atr_val], atr_val)
+            prox = proximity_pct(float(d["close"].iloc[-1]), [vwap - atr_val] + [vwap + atr_val], atr_val)
             return Signal(False, prox, "short", "", 0.0, entry_type="")
         side, entry_type, strength = res
         return Signal(True, strength, side, label, 1.15, entry_type=entry_type)

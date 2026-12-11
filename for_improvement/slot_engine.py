@@ -7755,7 +7755,7 @@ class V14MultiSlotPortfolioEngine:
                         df_1m = pd.DataFrame(ohlcv_1m, columns=["timestamp", "open", "high", "low", "close", "volume"])
                         ohlcv_5m = await self.exchange.fetch_ohlcv(self.market, "5m", limit=80)
                         df_5m = pd.DataFrame(ohlcv_5m, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                        ohlcv_15m = await self.exchange.fetch_ohlcv(self.market, "15m", limit=50)
+                        ohlcv_15m = await self.exchange.fetch_ohlcv(self.market, "15m", limit=120)
                         df_15m = pd.DataFrame(ohlcv_15m, columns=["timestamp", "open", "high", "low", "close", "volume"])
 
                         self.current_price = float(df_1m["close"].iloc[-1])

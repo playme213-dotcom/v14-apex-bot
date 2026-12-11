@@ -38,8 +38,7 @@ class SREma4h:
             supports, resistances = [], [float(e20[-1])]
         res = classify(d, supports, resistances, atr_val)
         if res is None:
-            prox = proximity_pct(float(d["close"].iloc[-1]),
-                                   supports, resistances, atr_val)
+            prox = proximity_pct(float(d["close"].iloc[-1]), supports + resistances, atr_val)
             return Signal(False, prox, "short", "", 0.0, entry_type="")
         side, entry_type, strength = res
         return Signal(True, strength, side, label, 1.1, entry_type=entry_type)
