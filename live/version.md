@@ -1,3 +1,7 @@
+## v14.10.36 — Accurate LEV fallback for legacy restored slots
+- Restored rows without a persisted `entry_lev` infer 1x for stage-1 and the slot ceiling for stage-2
+- New entries keep the Governor's applied leverage; the column never shows probe/full text
+
 ## v14.10.35 — Persist applied leverage across restarts
 - Slot state now saves/restores `entry_lev` so a restart keeps the Governor's leverage on open rows
 - LEV column falls back to the slot ceiling for legacy restored positions instead of showing blank
