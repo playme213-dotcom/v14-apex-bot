@@ -1,3 +1,8 @@
+## v14.10.32 — TP1 path is advisory, not a hard veto
+- Short S/R signals (SR_VWAP_4H, SR_BOLL_4H) were blocked even when votes allowed them, because a support sat inside the 1.6R TP1 path
+- `_beta_tp_room_ok` now logs the tight path but lets the vote-approved entry through; BE at 0.2R and trailing still protect it
+- Keeps the standing rule: the vote stack is the only hard direction gate
+
 ## v14.10.31 — Real bid/ask touch for the spread guard
 - Gate futures `watch_ticker` has no bid/ask; the main loop now pulls REST `fetch_ticker` every 5s for `highest_bid`/`lowest_ask`
 - Depth override no longer writes the integer-grouped 57/58 ladder as a fake touch

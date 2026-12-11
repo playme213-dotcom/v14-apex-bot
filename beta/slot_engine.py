@@ -1064,10 +1064,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         supports = list(srmap.get("sr_supports") or ())
         if side == "long":
             tp1 = round(price + tp1_r * sl_dist, 2)
-            return not self._beta_levels_between(price, tp1, resistances)
-        # short
-        tp1 = round(price - tp1_r * sl_dist, 2)
-        return not self._beta_levels_between(tp1, price, supports)
+            blocked = self._beta_levels_between(price, tp1, resistances)
+        else:
+            tp1 = round(price - tp1_r * sl_dist, 2)
+            blocked = self._beta_levels_between(tp1, price, supports)
+        if blocked:
+            # Advisory only: the vote stack is the sole hard gate. A level
+            # inside the TP1 path just means the first target may tag early;
+            # BE at 0.2R still protects the position, so don't starve entries.
+            ENGINE.dash_logger.info(
+                f"⚠️ [{strat_key}] TP1 path crosses S/R ({side} "
+                f"{price:.2f}->{tp1:.2f}); entering on vote approval.")
+        return True
 
     def update_order_book_depth(self, bids, asks, mid: float = 0.0) -> None:
         """Keep the integer-grouped display ladder.
