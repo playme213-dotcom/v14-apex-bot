@@ -1228,3 +1228,9 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 ## v14.8.2 - Earlier release
 
 - Previous production package before the five-tier promotion.
+## v14.10.48 — Correct losing-trade Today PnL
+
+- Preserve realized loss quantity when an exchange stop already flattened the position.
+- Centralize UTC daily PnL rollover and apply negative realized PnL consistently.
+- Keep long TP1/runner updates aligned with the same daily accounting path.
+

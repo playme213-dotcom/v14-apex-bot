@@ -1283,6 +1283,14 @@ class V14MultiSlotPortfolioEngine:
                     or position.get("size", 0.0) or 0.0))
         return result
 
+    def _add_daily_realized_pnl(self, amount: float) -> None:
+        """Apply realized PnL to the current UTC trading day, including losses."""
+        current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+        self.daily_realized_pnl += float(amount or 0.0)
+
     def slot_mark_notional(self, slot: PhysicalSlot, price: Optional[float] = None) -> float:
         """Current mark-to-market notional for one occupied short slot."""
         if not slot.occupied:
@@ -4270,11 +4278,7 @@ class V14MultiSlotPortfolioEngine:
 
                 partial_realized_usd = (tick_price - s.entry_price) * _sign(s) * scale_qty
                 self.total_realized_pnl += partial_realized_usd
-                current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
-                if self.daily_pnl_date != current_utc_date:
-                    self.daily_pnl_date = current_utc_date
-                    self.daily_realized_pnl = 0.0
-                self.daily_realized_pnl += partial_realized_usd
+                self._add_daily_realized_pnl(partial_realized_usd)
                 strat.live_realized_pnl += partial_realized_usd
                 s.tp1_realized_usd += partial_realized_usd
                 self.save_statistics()
@@ -4325,6 +4329,7 @@ class V14MultiSlotPortfolioEngine:
 
         strat = self.strategy_pool[slot.active_strat_key]
         exec_qty = round(slot.size, 1)
+        close_order_qty = exec_qty
         if exec_qty <= 0:
             await self.cancel_slot_exchange_stop(slot)
             strat.current_slot_no = None
@@ -4362,9 +4367,17 @@ class V14MultiSlotPortfolioEngine:
                         live_side_qty += live_contracts
                 if live_side_qty <= 0.01:
                     logger.warning(f"[SAFETY] Exchange has no {_want_side} contracts for SLOT-{slot.slot_no:02d}; skipping close order.")
-                    exec_qty = 0.0
+                    # A native exchange stop may have already flattened the
+                    # position before reconciliation observes it. Preserve the
+                    # slot quantity for realized-PnL accounting, but never
+                    # submit a second close order. Ordinary/manual closes with
+                    # no live position remain zero-quantity bookkeeping.
+                    close_order_qty = 0.0
+                    if not str(reason).startswith("EXCHANGE_"):
+                        exec_qty = 0.0
                 else:
                     exec_qty = round(min(exec_qty, live_side_qty), 1)
+                    close_order_qty = exec_qty
             except Exception:
                 pass
 
@@ -4381,11 +4394,7 @@ class V14MultiSlotPortfolioEngine:
             self.total_win_trades += 1
 
         # Track daily PnL
-        current_utc_date = time.strftime("%Y-%m-%d", time.gmtime())
-        if self.daily_pnl_date != current_utc_date:
-            self.daily_pnl_date = current_utc_date
-            self.daily_realized_pnl = 0.0
-        self.daily_realized_pnl += runner_pnl
+        self._add_daily_realized_pnl(runner_pnl)
 
         strat.live_closed_trades += 1
         strat.live_realized_pnl += realized_usd
@@ -4413,10 +4422,10 @@ class V14MultiSlotPortfolioEngine:
         # Cancel this slot's individual protective stop on Gate.io
         await self.cancel_slot_exchange_stop(slot)
 
-        if not self.dry_run and exec_qty > 0:
+        if not self.dry_run and close_order_qty > 0:
             try:
                 _close_side = "sell" if _sign > 0 else "buy"
-                await self.exchange.create_order(self.market, "market", _close_side, exec_qty, params={"reduceOnly": True})
+                await self.exchange.create_order(self.market, "market", _close_side, close_order_qty, params={"reduceOnly": True})
             except Exception as e:
                 logger.error(f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}")
 
@@ -5238,7 +5247,7 @@ class V14MultiSlotPortfolioEngine:
         realized = (price - self.long_bull_entry) * trim_qty
         self.long_bull_tp1_realized += realized
         self.total_realized_pnl += realized
-        self.daily_realized_pnl += realized
+        self._add_daily_realized_pnl(realized)
         if hasattr(self.exchange, "close_long"):
             self.exchange.close_long(trim_qty, price, reason="LONG_TP1",
                                      strategy="LONG_BULL")
@@ -6114,7 +6123,7 @@ class V14MultiSlotPortfolioEngine:
         trade_pnl = runner_pnl + self.long_bull_tp1_realized
         # TP1 was booked when the partial filled; only the runner is new PnL.
         self.total_realized_pnl += runner_pnl
-        self.daily_realized_pnl += runner_pnl
+        self._add_daily_realized_pnl(runner_pnl)
         self.total_closed_trades += 1
         if trade_pnl > 0:
             self.total_win_trades += 1
