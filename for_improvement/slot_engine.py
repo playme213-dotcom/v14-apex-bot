@@ -7846,20 +7846,27 @@ class V14MultiSlotPortfolioEngine:
                     last_price = float(ticker.get("last", 0.0) or ticker.get("close", 0.0) or self.current_price)
                     if last_price > 0:
                         self.current_price = last_price
-                    # True touch for the spread guard. The depth ladder is
-                    # integer-grouped for display, so its 57/58 levels would
-                    # read as a fake ~1.7% spread on a $57 instrument.
-                    try:
-                        bid = float(ticker.get("bid")
-                                    or ticker.get("highest_bid") or 0.0)
-                        ask = float(ticker.get("ask")
-                                    or ticker.get("lowest_ask") or 0.0)
-                        if bid > 0 and ask > 0 and ask >= bid:
-                            self._book_best_bid = bid
-                            self._book_best_ask = ask
-                            self._book_touch_ts = time.time()
-                    except (TypeError, ValueError):
-                        pass
+                    # True touch for the spread guard. Gate's futures
+                    # watch_ticker carries no bid/ask, and the depth ladder is
+                    # integer-grouped for display (57/58 would fake a ~1.7%
+                    # spread at $57). Pull the REST ticker, which has the real
+                    # highest_bid/lowest_ask, every few seconds.
+                    now_touch = time.time()
+                    if now_touch - getattr(self, "_book_touch_fetch_ts", 0.0) >= 5.0:
+                        self._book_touch_fetch_ts = now_touch
+                        try:
+                            rt = await self.exchange.fetch_ticker(self.market)
+                            info = rt.get("info") or {}
+                            bid = float(rt.get("bid")
+                                        or info.get("highest_bid") or 0.0)
+                            ask = float(rt.get("ask")
+                                        or info.get("lowest_ask") or 0.0)
+                            if bid > 0 and ask > 0 and ask >= bid:
+                                self._book_best_bid = bid
+                                self._book_best_ask = ask
+                                self._book_touch_ts = now_touch
+                        except (TypeError, ValueError):
+                            pass
 
                     self.manage_long_bull_exits(self.current_price)
                     await self.manage_slot_exits(self.current_price)
@@ -7867,7 +7874,7 @@ class V14MultiSlotPortfolioEngine:
                     await asyncio.sleep(0.5)
 
                 except Exception as e:
-                    logger.error(f"Main loop error: {e}")
+                    logger.exception(f"Main loop error: {e}")
                     await asyncio.sleep(2.0)
         finally:
             self.cleanup_stdin_listener()

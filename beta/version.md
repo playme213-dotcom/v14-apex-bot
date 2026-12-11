@@ -1,3 +1,9 @@
+## v14.10.31 — Real bid/ask touch for the spread guard
+- Gate futures `watch_ticker` has no bid/ask; the main loop now pulls REST `fetch_ticker` every 5s for `highest_bid`/`lowest_ask`
+- Depth override no longer writes the integer-grouped 57/58 ladder as a fake touch
+- Spread guard skips stale touches and drops the stale price-vs-touch veto that blocked valid entries
+- Main-loop errors now log full tracebacks
+
 ## v14.10.30 — Gate.io ticker touch + safe spread fallback
 - Gate.io's ticker exposes `highest_bid`/`lowest_ask`; the spread guard now reads them
 - Removed the integer depth ladder as a spread fallback: 57/58 display levels no longer fake a 1.7% spread

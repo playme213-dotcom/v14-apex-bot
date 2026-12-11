@@ -1070,22 +1070,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return not self._beta_levels_between(tp1, price, supports)
 
     def update_order_book_depth(self, bids, asks, mid: float = 0.0) -> None:
-        """Capture the true touch before the base groups to whole numbers.
+        """Keep the integer-grouped display ladder.
 
-        The base ``update_order_book_depth`` collapses the book to integer
-        price levels for the depth display. That is far too coarse to measure
-        a real spread ($66 vs $67 reads as 1.5%), so snapshot the raw best
-        bid/ask here first, then let the base run unchanged.
+        The depth feed is pre-grouped to whole numbers, so it cannot supply a
+        real spread. The true touch comes from the main loop's REST ticker
+        fetch instead; this override is retained so the base remains the sole
+        owner of the display ladder.
         """
-        try:
-            best_bid = max(float(r[0]) for r in (bids or []) if float(r[0]) > 0)
-            best_ask = min(float(r[0]) for r in (asks or []) if float(r[0]) > 0)
-            if best_bid > 0 and best_ask > 0 and best_ask >= best_bid:
-                self._book_best_bid = best_bid
-                self._book_best_ask = best_ask
-                self._book_touch_ts = float(ENGINE.time.time())
-        except (TypeError, ValueError, IndexError):
-            pass
         return super().update_order_book_depth(bids, asks, mid)
 
     def _spread_ok(self, price: float, side: str) -> bool:
@@ -1102,12 +1093,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return True
         best_bid = float(getattr(self, "_book_best_bid", 0.0) or 0.0)
         best_ask = float(getattr(self, "_book_best_ask", 0.0) or 0.0)
-        if best_bid <= 0 or best_ask <= 0:
-            # No true touch available. The depth ladder is integer-grouped
-            # for display (e.g. 57 / 58) and would fake a wide spread, so
-            # skip the check instead of blocking on display data.
-            return True
         if best_bid <= 0 or best_ask <= 0 or best_ask <= best_bid:
+            # No real touch available; the display ladder is integer-grouped
+            # and would fake a wide spread, so skip rather than block on it.
+            return True
+        touch_age = ENGINE.time.time() - float(
+            getattr(self, "_book_touch_ts", 0.0) or 0.0)
+        if touch_age > 30.0:
+            # Stale touch; skip rather than block a good entry on old data.
             return True
         mid = (best_bid + best_ask) / 2.0
         spread_pct = (best_ask - best_bid) / mid
@@ -1116,15 +1109,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             ENGINE.dash_logger.info(
                 f"🛑 [SPREAD BLOCK] spread {spread_pct*100:.3f}% > "
                 f"{max_spread*100:.3f}% (bid {best_bid}, ask {best_ask})")
-            return False
-        # Enter at the correct side of the book: long at bid, short at ask.
-        if side == "short" and price > best_ask * 1.001:
-            ENGINE.dash_logger.info(
-                f"🛑 [SPREAD BLOCK] short price {price} above ask {best_ask}")
-            return False
-        if side == "long" and price < best_bid * 0.999:
-            ENGINE.dash_logger.info(
-                f"🛑 [SPREAD BLOCK] long price {price} below bid {best_bid}")
             return False
         return True
 
