@@ -88,7 +88,7 @@ ENGINE = _load_base_module()
 
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
-from beta import governor as governor_mod  # noqa: E402
+from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
                            rebuild_governor, journal_path_for,
@@ -2213,7 +2213,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         pre-existing stats file can still contain more enabled flags. Keep a
         deterministic first-N set so a restart cannot bypass the limit.
         """
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         enabled = sorted(key for key, profile in self.strategy_pool.items()
                          if getattr(profile, "enabled", False))
         if len(enabled) <= catalog.MAX_ENABLED_STRATEGIES:
@@ -2231,7 +2231,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """The plugin set the launcher asked to run, or None when unconstrained."""
         enabled = _env_set("ENABLED_STRATEGIES")
         if enabled is None:
-            from beta import strategy_pool as catalog
+            from live import strategy_pool as catalog
             if catalog.selection_is_all_off():
                 enabled = set()
             else:
@@ -2268,7 +2268,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             profile.enabled = key in launch_selected
 
     def _install_plugin_pool(self) -> None:
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         profile_cls = type(next(iter(self.strategy_pool.values())))
         # The base engine evaluates all built-in keys before the plugin hook.
         # Keep those profiles registered as disabled placeholders so a selected
@@ -2537,7 +2537,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _catalog_metric(self, key: str, field: str):
         """Return a single catalog metric for a strategy (or None)."""
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
         if not entry:
             return None
@@ -2545,7 +2545,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _annual_trade_count(self, key: str) -> Optional[int]:
         """Return the measured one-year trade frequency, or None when unknown."""
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
         if not entry:
             return None
@@ -2686,7 +2686,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         updates. Without this write, a toggle made from the [G] menu only
         lived in bot_statistics.json and was lost on the next deploy.
         """
-        from beta import strategy_pool as catalog
+        from live import strategy_pool as catalog
         dash_logger = ENGINE.dash_logger
         try:
             enabled_keys = sorted(key for key, strat in self.strategy_pool.items()
@@ -2712,7 +2712,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         changed = []
         blocked = []
         if enabled:
-            from beta import strategy_pool as catalog
+            from live import strategy_pool as catalog
             already = sum(1 for strat in self.strategy_pool.values()
                           if strat.enabled)
             adding = sum(1 for strat in self.strategy_pool.values()
