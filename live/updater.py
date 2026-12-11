@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.16"
+VERSION = "v14.10.17"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,7 +57,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'd08a7116608806bd70fe9960ed24ba16e920d9f44b4af61fcee406680a49aa72',
+    'VERSION': '796a55b07ff8f20609eeabd6c73dbc40c0fb8677b0a02a2b49af46389e0b82cf',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -65,7 +65,7 @@ FILES: dict[str, str] = {
     'slot_engine.py': '5a5069c7ce5b0372c6038498f1bf970fa895b44babfd81f69f4a229d650edd73',
     'start_bot.py': '2344e8a0791891ad2cb06bf21e0e1c1b590f4d46300f7c02d3c4951b20bc6d30',
     'v14_board.py': 'd0938a83d786132236b986d7823c1585daabfff3e1eeb2d30c29b3eada7b546d',
-    'for_improvement/slot_engine.py': '14c0a6913a9d85a400d0c9ae14ca3d8de47b314584f774421bfb33914a6927af',
+    'for_improvement/slot_engine.py': '5929721a7d8e461371dc5bcad9e49e4a6638f9ca97c554416272fc90aa54c2a1',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '2f5bf4ee49587b882de85fdcc51f5d2d9c19c6105d169924464a6c97e3b3f894',
     'live/board.tcss': 'fc02b72af9a8323e5b2522f1af4d94cf9215a4e376bd0c6177807befb11bc42e',
@@ -79,7 +79,7 @@ FILES: dict[str, str] = {
     'live/strategy_api.py': '46e11987c7ff8f1fb765f552d2c616988ea850fc328197a4c2907ec4e9d875aa',
     'live/strategy_loader.py': '9e4e822bc028438adfdb4dcc29bdda2988b498580b78313746b352331c78f84f',
     'live/strategy_pool.py': '1b5eb3e4d19269bcb065211a7d0295f4d04f78aeecedde170939faca58bec6ce',
-    'live/version.md': '98b0739a8a1a79ca037379c9db7425930f364e04d415e2cfc2c75d017788de01',
+    'live/version.md': 'be7590478916deca962b74d494d7f18c80af3f4cb57ba0cd81f1bb240c0549dc',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',
     'strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
@@ -362,6 +362,11 @@ def validate_release_rules(target: Path, overlay: Path | None = None) -> dict[st
     if {tier: counts.get(tier, 0) for tier in range(1, 6)} != {
             1: 1, 2: 1, 3: 1, 4: 1, 5: 1}:
         raise ValueError(f"governor book must have one slot per tier; {counts}")
+    budgets = [float(value) for value in re.findall(
+        r"\(\s*\d+\s*,\s*\d+\s*,\s*[0-9.]+\s*,\s*([0-9.]+)\s*,", specs)]
+    if len(budgets) != 5 or any(abs(value - 0.20) > 1e-9 for value in budgets):
+        raise ValueError(
+            f"per-slot budget must be 1/5 of the 5x book (0.20); {budgets}")
     # Pure hedge mode: the subclass removes the legacy LONG_ONLY reservation
     # in ``_init_shared_slots`` and overrides ``is_long_slot`` to be False.
     name_engine = "live/slot_engine.py"

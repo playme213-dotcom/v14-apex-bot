@@ -144,7 +144,12 @@ budgets = {tier: float(plugin_engine.ENGINE.TIER_TOTAL_BUDGET_PCT[tier])
 if budgets != expected_budgets:
     raise SystemExit(
         f"tier budget mismatch: budgets={budgets} expected={expected_budgets}")
+slot_budgets = {round(float(s.budget_pct), 3) for s in slots}
+if slot_budgets != {0.2}:
+    raise SystemExit(
+        f"per-slot budget must be 1/5 of the 5x book (0.2), found {slot_budgets}")
 print(f"Slot book: {len(slots)} shared slots (tiers {counts})")
+print(f"Per-slot budget: {sorted(slot_budgets)} (1/5 of 5x notional)")
 print(f"Tier budgets: {budgets}")
 print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
 print("Strategy folder and slot checks: PASSED")

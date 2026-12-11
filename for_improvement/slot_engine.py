@@ -934,14 +934,15 @@ class V14MultiSlotPortfolioEngine:
                 (5, 3, 3.0, 0.082, "RISKY"),
             ]
         elif layout in ("governor5", "governor-5", "gov5", "5gov"):
-            # One shared slot per Governor tier. Leverage is decided by the
-            # Governor at entry, so the slot only carries its tier budget.
+            # One shared slot per Governor tier. Every slot carries the same
+            # ceiling: 20% margin at 5x = 1/5 of the 5x book (one equity unit
+            # of notional). The Governor caps leverage per entry.
             specs = [
-                (1, 1, 5.0, 0.300, "HIGH"),
-                (2, 2, 4.0, 0.250, "NORMAL"),
-                (3, 3, 3.0, 0.200, "NORMAL"),
-                (4, 4, 2.0, 0.150, "BALANCED"),
-                (5, 5, 1.0, 0.100, "RISKY"),
+                (1, 1, 5.0, 0.20, "HIGH"),
+                (2, 2, 5.0, 0.20, "NORMAL"),
+                (3, 3, 5.0, 0.20, "NORMAL"),
+                (4, 4, 5.0, 0.20, "BALANCED"),
+                (5, 5, 5.0, 0.20, "RISKY"),
             ]
         elif layout in ("4", "4slot", "4-slot", "compact"):
             specs = [
@@ -976,9 +977,13 @@ class V14MultiSlotPortfolioEngine:
         for slot in self.short_slots():
             tier_counts[slot.tier] = tier_counts.get(slot.tier, 0) + 1
         for slot in self.short_slots():
-            total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
-            slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
-                               if tier_counts[slot.tier] else 0.0)
+            if layout in ("governor5", "governor-5", "gov5", "5gov"):
+                # Equal per-slot allocation: 1/5 of the 5x notional book.
+                slot.budget_pct = 0.20 * budget_scale
+            else:
+                total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
+                slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
+                                   if tier_counts[slot.tier] else 0.0)
         # Flex long slot. This is an extra slot, not part of
         # the short book. Its leverage may vary inside the configured 1x-2x
         # range; the budget is margin and never borrows from short tiers.

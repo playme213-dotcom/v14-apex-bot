@@ -1,3 +1,7 @@
+## v14.10.17 — equal slot budgets
+- Every slot caps at 1/5 of the 5x notional book (20% margin at 5x = one equity unit)
+- Governor still caps leverage per entry
+
 ## v14.10.16 — 5-slot governor book
 - Slot ledger shows no leverage in the class; Governor decides entry leverage
 - Per-slot BUDGET column shows 5x notional
