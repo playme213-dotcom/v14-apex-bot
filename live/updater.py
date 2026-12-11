@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.13"
+VERSION = "v14.10.14"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,7 +57,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'c7bc49e980975a3f6e5c1122427e71cc05adc82b433776e5871ce0f96dd6c80f',
+    'VERSION': 'f5e9cd298c037d88f10193f3fbfff634b079b86fa4cb2541d466ce87e6dbdbb8',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -72,15 +72,14 @@ FILES: dict[str, str] = {
     'live/governor.py': '80471dc034ecb0a23a070484ea6e42a39d0ef790d3d9af81578a9d493ea6d614',
     'live/learning.py': 'a448143368793915e0275eb0a7c7e348beb62546c7e766488bc5ac268625231f',
     'live/paths.py': '3a978b25dd6b66038704183f5f06e28323bc6bc1a6ce8958eee0a3f489f7dfa6',
-    'live/slot_engine.py': '5fbca7f31ed12c92b14ebb86559d28591eedf5cdd0879ff067cf03f4445618ea',
+    'live/slot_engine.py': 'ed887f4db0f52ca7e26ebfd77caffa0e69b551b17df5dae11023d19fa133e0bf',
     'live/sr_levels.py': '0003335076fede02773e00bb814d117a37ff73efcea2ff3486be090b3b9d80f5',
-    'live/start.py': '511e4f5e00b8afac349a30aa83f605a8b2dc1e93ad7aed1feb069e13742affee',
+    'live/start.py': 'ed617d0f7ebd930f85d4c028a735bb88c3a7d4472ab9e5ebe757475ca594fdc6',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
     'live/strategy_api.py': '46e11987c7ff8f1fb765f552d2c616988ea850fc328197a4c2907ec4e9d875aa',
     'live/strategy_loader.py': '9e4e822bc028438adfdb4dcc29bdda2988b498580b78313746b352331c78f84f',
     'live/strategy_pool.py': '1b5eb3e4d19269bcb065211a7d0295f4d04f78aeecedde170939faca58bec6ce',
-    'live/updater.py': 'e39fcc5badbc31326e07d2a678c716f8a53cf50e882fe62a7d377946cd8d1df7',
-    'live/version.md': '255ff4d67ab9641c30da62f80d86acae338ad09f5b987d3967d41c0b814193ef',
+    'live/version.md': 'cc7fac93d1497529a0be5bbc4ba8d54caad529e690a1de0b6a3de489e3bbdeaa',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',
     'strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
@@ -109,7 +108,7 @@ FILES: dict[str, str] = {
     'live/strategy_pool/governor_priors.json': 'd7692951828b13c4f5a9726aeb2b384244fa9d2bb8b058def21b1513615d85ca',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '77c8828bf5b25b9440e6c40d63b6769b10a704a39a8c0494e0a9b0f7cdb29028',
+    'live/tui/app.py': '98817c5728a0f27be8101601ef366d31b320d848e933cc4035c10b37036cb6b6',
     'live/tui/board.tcss': '07f3dc9c65385415ca927fa070ef40f5e252bd0f9118c63741ab65b05b9a3af4',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
 }
@@ -211,6 +210,8 @@ def fetch_release_bytes(name: str, base_url: str = REMOTE_BASE,
 def changed_files(target: Path, force: bool = False) -> list[str]:
     changed = []
     for name, expected in sorted(FILES.items()):
+        if name == "live/updater.py":
+            continue
         if not _safe_relative(name) or _runtime_path(name):
             continue
         local = target / name

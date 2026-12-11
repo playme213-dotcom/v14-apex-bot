@@ -486,7 +486,7 @@ def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
         "TF": _plain(row.get("timeframe")),
         "NAME": _plain(row.get("name")),
         "WR": f"{float(row.get('win_rate') or 0):.1f}%",
-        "DD": f"{float(row.get('max_dd') or 0):.1f}%",
+        "DD": f"{float(row.get('max_dd') or 0):.2f}%",
         "FREQ": "n/a" if freq is None else str(freq),
         "GOV": _governor_value(row),
         "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",

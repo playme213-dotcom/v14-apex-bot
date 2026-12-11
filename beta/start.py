@@ -153,7 +153,10 @@ def embedded_manifest(source: str) -> dict[str, str]:
 
 def drifted_files(manifest: dict[str, str]) -> list[str]:
     """Return deployable files that no longer match the remote release."""
+    # updater.py is fetched and executed by this watcher on every check, so it
+    # cannot carry a stable hash of itself. Never treat it as drift.
     return sorted(name for name, digest in manifest.items()
+                  if name != "live/updater.py"
                   if file_hash(ROOT_DIR / name) != digest)
 
 

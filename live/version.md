@@ -1,3 +1,8 @@
+## v14.10.14 — live strategy stats
+- Strategy Desk WR/DD/frequency now computed from trade_data.csv
+- Proximity field restored on strategy menu rows
+- Restart-loop fix: updater self-hash excluded from drift; clean deploy carries root manifest paths and preserves learning data
+
 ## v14.10.5 - 2026-12-09
 
 - **Pure hedge mode, no LONG_BULL overlay.** All 8 slots are a shared book;

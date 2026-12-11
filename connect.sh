@@ -185,9 +185,15 @@ deploy_local_files() {
 CLEAN_DEPLOY_PATHS=(
     "VERSION"
     ".tmux.conf"
+    "bot.py"
+    "cmd_close.py"
+    "cmd_strategies.py"
+    "slot_engine.py"
+    "start_bot.py"
     "v14_board.py"
     "requirements-tui.txt"
     "for_improvement/slot_engine.py"
+    "strategy_pool"
     "sim/feature_cache.py"
     "sim/replay_market.py"
     "live"
@@ -214,6 +220,7 @@ clean_deploy_live() {
     ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$backup' && cd '$APP_DIR' && \
         cp -a .env bot_statistics.json '$backup'/ 2>/dev/null || true; \
         cp -a live/strategy_pool/selection.json '$backup'/selection.json 2>/dev/null || true; \
+        cp -a live/strategy_pool/governor_state.json '$backup'/governor_state.json 2>/dev/null || true; \
         cp -a live/trade_data.csv '$backup'/trade_data.csv 2>/dev/null || true; \
         echo '      backup ready'"
     echo "   2/6 stopping engine and board..."
@@ -229,6 +236,11 @@ clean_deploy_live() {
         -czf - "${CLEAN_DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && chmod +x live/start.py live/start_bot.py live/slot_engine.py 2>/dev/null || true"
+    echo "   4b/6 restoring runtime learning data..."
+    ssh -i "$KEY_PATH" "$SERVER" "if [ -f '$backup'/trade_data.csv ]; then cp -a '$backup'/trade_data.csv '$APP_DIR'/live/trade_data.csv; fi; \
+        if [ -f '$backup'/governor_state.json ]; then cp -a '$backup'/governor_state.json '$APP_DIR'/live/strategy_pool/governor_state.json; fi; \
+        if [ -f '$backup'/selection.json ]; then cp -a '$backup'/selection.json '$APP_DIR'/live/strategy_pool/selection.json; fi; \
+        echo '      runtime data restored'"
     echo "   5/6 validating deployed package..."
     ssh -i "$KEY_PATH" "$SERVER" "$REMOTE_PACKAGE_CHECK"
     echo "   6/6 restarting engine and Textual Board..."

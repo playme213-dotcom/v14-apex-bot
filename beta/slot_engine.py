@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import getpass
+import csv
 import json
 import os
 import re
@@ -200,6 +201,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_shadow = 0            # current shadow rows on disk
         self._data_live = 0              # current live rows on disk
         self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
+        # Live, data-derived strategy stats (WR/DD/frequency) read from the
+        # canonical trade_data.csv beside this module.
+        self._csv_stats_sig: Optional[tuple] = None
+        self._csv_stats_at = 0.0
+        self._csv_stats_cache: Dict[str, Dict[str, float]] = {}
         self._gov_dirty = 0
         self._gov_save_at = 0.0
         # Cap trade_data.csv size; when full, lowest-quality rows are evicted
@@ -1999,6 +2005,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Extend the read-only snapshot with the rule-free shadow book."""
         snap = super().dashboard_snapshot()
+        # Strategy WR/DD/frequency come from the outcomes the engine actually
+        # recorded, so the desk keeps updating itself as new trades land.
+        try:
+            self._apply_strategy_stats(snap.get("strategies") or [])
+        except Exception as exc:
+            ENGINE.logger.debug(f"strategy stats overlay failed: {exc}")
         # The base snapshot still labels every shared slot as short. Re-derive
         # each row from the slot's actual direction so ledger PnL, CAPITAL and
         # BROKER all agree, and so a long is never valued with the short formula.
@@ -2512,11 +2524,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "win_rate": float(strat.win_rate),
                 "max_dd": float(strat.max_dd),
                 "annual_trades": self._annual_trade_count(key),
+                "proximity_pct": float(getattr(strat, "proximity_pct", -100.0)),
                 "return_pct": self._catalog_metric(key, "return_pct"),
                 "profit_factor": self._catalog_metric(key, "profit_factor"),
                 "slots_5x": self._catalog_metric(key, "slots_5x"),
                 "slots_4x": self._catalog_metric(key, "slots_4x"),
             })
+        self._apply_strategy_stats(rows)
         if sort_key == "w":
             rows.sort(key=lambda row: (-row["win_rate"], row["key"]))
         elif sort_key == "d":
@@ -2542,6 +2556,96 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if not entry:
             return None
         return catalog.catalog_metrics(entry).get(field)
+
+    def _strategy_csv_stats(self, max_age: float = 60.0) -> Dict[str, Dict[str, float]]:
+        """Per-strategy performance computed live from ``trade_data.csv``.
+
+        The catalog's WR/DD/frequency are frozen at build time. The engine keeps
+        appending real and shadow outcomes to the CSV, so the Strategy Desk must
+        read the table it is actually producing. Results are cached until the
+        file changes (or ``max_age`` elapses) to keep snapshot rendering cheap.
+        """
+        path = Path(os.getenv("V14_TRADE_DATA_PATH")
+                    or (PKG_DIR / "trade_data.csv"))
+        try:
+            stat = path.stat()
+            signature = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
+        except OSError:
+            return {}
+        now = time.time()
+        if (self._csv_stats_sig == signature
+                and now - self._csv_stats_at < max_age):
+            return self._csv_stats_cache
+
+        samples: Dict[str, list[tuple[float, float]]] = {}
+        first_ts = last_ts = 0.0
+        try:
+            with path.open("r", newline="", encoding="utf-8") as handle:
+                reader = csv.DictReader(handle)
+                for row in reader:
+                    key = str(row.get("strategy") or "").strip()
+                    if not key:
+                        continue
+                    try:
+                        pnl = float(row.get("pnl_usd") or 0.0)
+                        ts = float(row.get("exit_ts") or row.get("timestamp") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    samples.setdefault(key, []).append((ts, pnl))
+                    if ts > 0:
+                        first_ts = ts if first_ts <= 0 else min(first_ts, ts)
+                        last_ts = ts if last_ts <= 0 else max(last_ts, ts)
+        except OSError:
+            return {}
+
+        span_days = max(0.0, (last_ts - first_ts) / 86400.0)
+        equity = max(1.0, float(getattr(self, "account_equity", 10000.0)
+                                or 10000.0))
+        stats: Dict[str, Dict[str, float]] = {}
+        for key, rows in samples.items():
+            n = len(rows)
+            if n <= 0:
+                continue
+            wins = sum(1 for _, pnl in rows if pnl > 0.0)
+            rows.sort(key=lambda item: item[0])
+            cum = peak = dd_usd = 0.0
+            for _, pnl in rows:
+                cum += pnl
+                peak = max(peak, cum)
+                dd_usd = max(dd_usd, peak - cum)
+            freq = int(round(n * 365.0 / span_days)) if span_days >= 1.0 else n
+            stats[key] = {
+                "trades": float(n),
+                "win_rate": round(100.0 * wins / n, 2),
+                "max_dd": round(dd_usd / equity * 100.0, 3),
+                "dd_usd": round(dd_usd, 2),
+                "annual_trades": float(freq),
+            }
+
+        self._csv_stats_cache = stats
+        self._csv_stats_sig = signature
+        self._csv_stats_at = now
+        return stats
+
+    def _apply_strategy_stats(self, rows: Iterable[dict]) -> None:
+        """Overlay CSV-derived WR/DD/frequency onto strategy rows in place."""
+        stats = self._strategy_csv_stats()
+        if not stats:
+            return
+        for row in rows:
+            entry = stats.get(str(row.get("key") or ""))
+            if not entry:
+                continue
+            row["win_rate"] = entry["win_rate"]
+            row["max_dd"] = entry["max_dd"]
+            row["dd_usd"] = entry["dd_usd"]
+            row["annual_trades"] = int(entry["annual_trades"])
+            row["data_trades"] = int(entry["trades"])
+            strat = self.strategy_pool.get(str(row.get("key") or ""))
+            if strat is not None:
+                strat.win_rate = float(entry["win_rate"])
+                strat.max_dd = float(entry["max_dd"])
+                strat.annual_trades = int(entry["annual_trades"])
 
     def _annual_trade_count(self, key: str) -> Optional[int]:
         """Return the measured one-year trade frequency, or None when unknown."""
@@ -2582,7 +2686,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             open_tag = f"{C_YELLOW}OPEN{C_RESET}" if row["in_position"] else "    "
             reward = format_reward(row["tp1_r"], row["tp2_r"])
             wr_text = f"{row['win_rate']:5.1f}%"
-            dd_text = f"{row['max_dd']:5.1f}%"
+            dd_text = f"{row['max_dd']:5.2f}%"
             freq_text = "n/a" if row["annual_trades"] is None else str(row["annual_trades"])
             pnl_val = row.get("return_pct")
             pnl_text = "  n/a" if pnl_val is None else f"{float(pnl_val):+5.1f}"
@@ -3297,7 +3401,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             freq = strat.annual_trades if strat.annual_trades is not None else "n/a"
             strategy_lines.append(
                 f"{key} T{strat.tier} {getattr(strat, 'timeframe', '?')} | "
-                f"Freq: {freq} | WR {strat.win_rate:.1f}% DD {strat.max_dd:.1f}% | "
+                f"Freq: {freq} | WR {strat.win_rate:.1f}% DD {strat.max_dd:.2f}% | "
                 f"R {strat.tp1_r:.1f}/{strat.tp2_r:.1f} | {state}")
 
         waiting = []
