@@ -2634,28 +2634,34 @@ class V14MultiSlotPortfolioEngine:
 
     def select_preempting_slot(self, strat_key: str, price: float,
                                strict: bool = False, relaxed: bool = False) -> Optional[PhysicalSlot]:
-        """Return a same-tier open slot that a stronger signal may replace.
+        """Return an open slot at the same or lower level that a stronger signal may replace.
 
-        Conviction preemption is restricted to the same tier: a higher-scored
-        signal can evict the weakest same-tier position regardless of its PnL.
-        It never evicts a higher tier, and never the reserved long slot.
+        Cross-tier eviction: a higher-level strategy (lower tier number, higher
+        leverage) may evict a weaker strategy at a lower level (higher tier
+        number, lower leverage). It never evicts a higher tier (lower number)
+        than its own, and never the reserved long slot.
         """
         if not CONVICTION_PREEMPTION:
             return None
         strat = self.strategy_pool[strat_key]
         score = self._conviction_score(strat, price, strict, relaxed)
-        same_tier_open = [
+        # Lower tier number = higher level. A strategy can evict any occupied
+        # slot at a lower level (tier_rank >= strat.tier), never a higher level.
+        lower_level_open = [
             s for s in self.short_slots()
-            if s.occupied and self.tier_rank(s) == strat.tier
+            if s.occupied and self.tier_rank(s) >= strat.tier
         ]
-        if not same_tier_open:
+        if not lower_level_open:
             return None
         now = time.time()
-        eligible = [s for s in same_tier_open
+        eligible = [s for s in lower_level_open
                     if (now - s.entry_time) / 60.0 >= CONVICTION_PREEMPT_MIN_HOLD_MIN]
         if not eligible:
             return None
         weakest = min(eligible, key=lambda s: (s.conviction_score, s.entry_time))
+        # A strategy must never evict a higher level than its own.
+        if self.tier_rank(weakest) < strat.tier:
+            return None
         # Vote-aligned signals preempt with a small extra edge (never blocks).
         margin = CONVICTION_PREEMPT_MARGIN
         if self.vote_alignment("short") == "aligned":

@@ -1892,7 +1892,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             if str(getattr(slot, "direction", "short") or "short").lower() != side:
                 continue
-            if self.tier_rank(slot) > int(getattr(strat, "tier", 0) or 0):
+            if self.tier_rank(slot) < int(getattr(strat, "tier", 0) or 0):
                 continue
             if (now - float(getattr(slot, "entry_time", 0.0) or 0.0)) / 60.0 < min_hold:
                 continue

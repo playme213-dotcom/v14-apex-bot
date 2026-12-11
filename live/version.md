@@ -1,3 +1,10 @@
+## v14.10.40 — Cross-tier slot eviction (higher level evicts lower level)
+- `select_preempting_slot` now allows a higher-level strategy (lower tier number,
+  higher leverage) to evict a weaker strategy at a lower level (higher tier number,
+  lower leverage) when no free slot is available
+- A strategy never evicts a higher level than its own, and never the reserved long slot
+- Same minimum hold time, conviction margin, and vote-alignment rules apply
+- Fixed backwards tier_rank comparison in live/slot_engine.py select_preempting_slot
 ## v14.10.39 — Exact entry-bar SIG backfill
 - Backfill now anchors on the candle containing the entry timestamp, so `done()` drops that candle and classifies the same last closed bar the live signal saw
 - Fixes v14.10.38 values that were computed one bar early
