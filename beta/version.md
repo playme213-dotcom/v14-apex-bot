@@ -1,3 +1,8 @@
+## v14.10.38 — Backfill SIG for legacy open slots
+- On startup, occupied slots restored without `entry_type` replay their strategy's own timeframe up to the entry bar
+- The S/R classifier runs on that historical window and stores the reconstructed BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP
+- Backfilled types are written back to slot state so the SIG column survives the next restart
+
 ## v14.10.37 — Phase-type headline + triggered signal type on slots
 - CURRENT PHASE now always names the market phase (Short Probe / Short Full / Neutral / Long+Short Probe 4/4) even while slots are open; open count and book-full state move to a suffix
 - Slot ledger gains a SIG column showing the entry type that fired (BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP)

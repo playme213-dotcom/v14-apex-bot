@@ -235,6 +235,54 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         tf = self._strategy_timeframe(strat_key)
         return str((self._slot_sr.get(tf) or {}).get("sr_level") or "")
 
+    async def _backfill_slot_entry_types(self) -> None:
+        """Rebuild SIG for positions restored from state that predates it.
+
+        Replays the strategy's own timeframe up to the entry bar, so legacy
+        rows show the entry type that actually fired instead of a blank.
+        """
+        tf_secs = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600,
+                   "4h": 14400, "1d": 86400}
+        touched = False
+        for slot in list(self.slots.values()):
+            if not slot.occupied or str(getattr(slot, "_beta_entry_type", "") or ""):
+                continue
+            strat_key = str(slot.active_strat_key or "")
+            plugin = self.plugin_strategies.get(strat_key)
+            tf = self._strategy_timeframe(strat_key)
+            span = tf_secs.get(tf, 0)
+            if plugin is None or not span or not slot.entry_time:
+                continue
+            try:
+                since = int(float(slot.entry_time) * 1000) - span * 1000 * 300
+                rows = await self.exchange.fetch_ohlcv(
+                    self.market, timeframe=tf, since=since, limit=300)
+                cutoff = int(float(slot.entry_time) * 1000)
+                rows = [row for row in rows if int(row[0]) <= cutoff]
+                if len(rows) < 30:
+                    continue
+                frame = pd.DataFrame(
+                    rows, columns=["ts", "open", "high", "low", "close", "volume"])
+                frame = frame.drop_duplicates(subset="ts").sort_values("ts")
+                ctx = {"frames": {tf: frame}, "_tf": tf, "tf_sr": {}}
+                signal = plugin.evaluate_sr(frame, frame, frame, ctx)
+                entry_type = str(getattr(signal, "entry_type", "") or "").upper()
+                if signal.trigger and entry_type:
+                    slot._beta_entry_type = entry_type
+                    touched = True
+                    ENGINE.dash_logger.info(
+                        f"🧩 [SIG BACKFILL] SLOT-{int(slot.slot_no):02d} "
+                        f"{strat_key} {entry_type} reconstructed from {tf} entry bar")
+            except Exception as exc:
+                ENGINE.logger.debug(
+                    f"entry-type backfill failed for slot {slot.slot_no}: {exc}")
+        if touched:
+            try:
+                self.save_statistics()
+            except Exception:
+                pass
+
+
     # ------------------------------------------------------------------
     # GATE/FILTER AGENT — VWAP gate, governor cell verdict, spread/TP-room
     #                   guards, entry_direction_gate

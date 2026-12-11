@@ -2980,6 +2980,14 @@ class V14MultiSlotPortfolioEngine:
                     strat.current_slot_no = slot_target
                     dash_logger.info(f"   Adopted remaining position ({slot.size:.2f} SOL) into [SLOT-{slot_target:02d}] -> Strategy [{strat.key}]!")
 
+                # Rebuild SIG for legacy rows that predate entry_type persistence.
+                backfill = getattr(self, "_backfill_slot_entry_types", None)
+                if backfill is not None:
+                    try:
+                        await backfill()
+                    except Exception as e:
+                        logger.warning(f"Entry-type backfill failed: {e}")
+
                 # Startup integrity check: has price breached SL while bot was restarting?
                 try:
                     ticker = await self.exchange.fetch_ticker(self.market)
