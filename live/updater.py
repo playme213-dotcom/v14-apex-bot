@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.45"
+VERSION = "v14.10.46"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,11 +57,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '3ddb25ed7cf5df6759af66395c75d7d09c716df0e324eed1cc0c918bbafa79d1',
+    'VERSION': '05140cfe10eb98ce7edccf1af0e862ae5b2ac4b291b6161d4217c39de92c6718',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': '3ef52d055169f288001adb61acfed7fc18ebe835a32fc48842cbf9f0382cd1dd',
+    'for_improvement/slot_engine.py': '7b3c59a8830bb59fe4ecaad69e2003ed8ac30aa65dacfa2d1b8e56b35368b072',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '8af239d581f82785555a3903be20c0901a8f7623022fc7e3374adcfb85d6e53a',
     'live/board.tcss': '53cf75b83e9054d5beb57470a405e89e205eea5863600c105848c970c57b1a77',

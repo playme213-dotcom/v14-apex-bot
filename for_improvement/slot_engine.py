@@ -2910,17 +2910,24 @@ class V14MultiSlotPortfolioEngine:
         try:
             positions = await self.exchange.fetch_positions([self.market])
             active_pos = None
+            active_positions = []
             for p in positions:
                 contracts = float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0)
                 if abs(contracts) > 0 and p.get("symbol") == self.market:
-                    active_pos = p
-                    break
+                    active_positions.append(p)
+            if HEDGE_MODE and active_positions:
+                active_pos = next(
+                    (p for p in active_positions
+                     if str(p.get("side", "")).lower() == "short"),
+                    active_positions[0])
+            elif active_positions:
+                active_pos = active_positions[0]
 
             if active_pos:
                 contracts = abs(float(active_pos.get("contracts", 0.0) or active_pos.get("size", 0.0)))
                 entry_price = float(active_pos.get("entryPrice", 0.0))
                 side = active_pos.get("side", "short")
-                if str(side).lower() == "long":
+                if str(side).lower() == "long" and not HEDGE_MODE:
                     if self._restore_long_bull(contracts, entry_price):
                         await self.arm_long_exchange_stop()
                         await self.rearm_exchange_master_stop_loss()
@@ -3688,6 +3695,10 @@ class V14MultiSlotPortfolioEngine:
             return
         if self.dry_run or slot.size < 0.1:
             return
+        direction = str(getattr(slot, "direction", "short") or "").lower()
+        if direction not in ("long", "short"):
+            logger.error(f"[SAFETY] Refusing exchange stop for SLOT-{slot.slot_no:02d}: invalid direction {direction!r}")
+            return
         target_sl = round(slot.sl_price, 2)
         target_qty = round(slot.size, 1)
 
@@ -3704,7 +3715,7 @@ class V14MultiSlotPortfolioEngine:
                 pass  # Order may already be filled/cancelled
             slot.stop_order_id = None
 
-        _stop_side = "sell" if str(getattr(slot, "direction", "short")).lower() == "long" else "buy"
+        _stop_side = "sell" if direction == "long" else "buy"
         try:
             order = await self.exchange.create_order(
                 self.market,
@@ -3912,7 +3923,10 @@ class V14MultiSlotPortfolioEngine:
                 tracked_ids.discard("")
                 extras = [str(o.get("id")) for o in open_price_orders
                           if str(o.get("id")) not in tracked_ids]
-                if len(open_price_orders) > max(len(tracked_ids), 1) + 1 or len(extras) > 1:
+                # Fail closed: every live conditional order must belong to a
+                # currently active slot/overlay. Untracked orders are stale
+                # and can otherwise stack after restarts or partial fills.
+                if extras or len(open_price_orders) > len(tracked_ids):
                     dash_logger.info(
                         f"🧹 [ORDER HYGIENE] {len(open_price_orders)} price orders open "
                         f"(tracked {len(tracked_ids)}); cancelling {len(extras)} stale.")
@@ -4257,25 +4271,37 @@ class V14MultiSlotPortfolioEngine:
             self.save_statistics()
             return
 
-        _slot_dir_long = (str(getattr(slot, "direction", "short")).lower() == "long")
+        _slot_direction = str(getattr(slot, "direction", "short") or "").lower()
+        if _slot_direction not in ("long", "short"):
+            logger.error(f"[SAFETY] Refusing close for SLOT-{slot.slot_no:02d}: invalid direction {_slot_direction!r}")
+            await self.cancel_slot_exchange_stop(slot)
+            slot.reset()
+            self.save_statistics()
+            return
+        _slot_dir_long = (_slot_direction == "long")
         peer_slots = [s for s in self.slots.values()
                       if s.occupied and not self.is_long_slot(s)
                       and s.slot_no != slot.slot_no]
         is_last_standing = (len(peer_slots) == 0)
 
-        # Micro dust wipeout on final position
-        if is_last_standing and not self.dry_run:
+        # Cap every close to the exchange-side quantity for this direction so
+        # stale slot state can never oversize a reduce-only hedge order.
+        if not self.dry_run:
             try:
                 live_positions = await self.exchange.fetch_positions([self.market])
+                live_side_qty = 0.0
+                _want_side = "long" if _slot_dir_long else "short"
                 for p in live_positions:
                     # A long must never supply the quantity for a short exit.
-                    _want_side = "long" if _slot_dir_long else "short"
                     if (p.get("symbol") == self.market
                             and str(p.get("side", "")).lower() == _want_side):
                         live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
-                        if live_contracts > 0:
-                            exec_qty = round(live_contracts, 1)
-                            break
+                        live_side_qty += live_contracts
+                if live_side_qty <= 0.01:
+                    logger.warning(f"[SAFETY] Exchange has no {_want_side} contracts for SLOT-{slot.slot_no:02d}; skipping close order.")
+                    exec_qty = 0.0
+                else:
+                    exec_qty = round(min(exec_qty, live_side_qty), 1)
             except Exception:
                 pass
 
@@ -4324,7 +4350,7 @@ class V14MultiSlotPortfolioEngine:
         # Cancel this slot's individual protective stop on Gate.io
         await self.cancel_slot_exchange_stop(slot)
 
-        if not self.dry_run:
+        if not self.dry_run and exec_qty > 0:
             try:
                 _close_side = "sell" if _sign > 0 else "buy"
                 await self.exchange.create_order(self.market, "market", _close_side, exec_qty, params={"reduceOnly": True})

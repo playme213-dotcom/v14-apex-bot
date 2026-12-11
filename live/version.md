@@ -1184,6 +1184,13 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Every plugin now declares its own META.timeframe; root strategies/pool/
   strategy_pool mirrors re-synced to live/.
 
+## v14.10.46 — Expanded hedge safety harness
+
+- Restore hedge-mode startup state without trusting exchange position ordering.
+- Refuse protective stops/closes with invalid side metadata.
+- Cap every reduce-only close to the live exchange quantity for that side.
+- Cancel every untracked conditional order immediately during hygiene sweeps.
+
 ## v14.9.2 - 2026-12-03
 
 - Fix the locked --no-entry-filters preset: only auto-enable the tight
