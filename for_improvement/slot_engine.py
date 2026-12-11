@@ -4281,6 +4281,24 @@ class V14MultiSlotPortfolioEngine:
         """Overridable plugin proximity hook. No-op in the archive engine."""
         return None
 
+    def _pool_strategy(self, key: str):
+        """Safe strategy_pool lookup.
+
+        The v14.10 S/R catalog no longer registers the v14.9 builtin strategy
+        keys. Hard-indexing those names raised KeyError and aborted the whole
+        entry pass, so every lookup now degrades to ``None``.
+        """
+        return self.strategy_pool.get(key)
+
+    def _set_proximity(self, key: str, value) -> None:
+        strat = self.strategy_pool.get(key)
+        if strat is not None:
+            strat.proximity_pct = value
+
+    def _can_trigger(self, key: str) -> bool:
+        strat = self.strategy_pool.get(key)
+        return strat is not None and not strat.in_position
+
     def _configure_strategy_slot(self, slot: "PhysicalSlot", strat: "StrategyProfile") -> None:
         """Apply strategy-preferred exit policy to a leased slot."""
         # Disjoint ownership: the strategy supplies its reward multiples and its
@@ -4587,84 +4605,84 @@ class V14MultiSlotPortfolioEngine:
         if len(df_5m) >= 45:
             # FT Sniper & FT Stoch
             ft_prox = (ft_val / 1.50) * 100.0 if 'ft_val' in locals() else -20.0
-            self.strategy_pool["FT_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, ft_prox)), 1)
+            self._set_proximity("FT_SNIPER", round(max(-100.0, min(120.0, ft_prox)), 1))
             ft_stoch_prox = ft_prox * 0.9 if ('stoch_rsi_k_val' in locals() and stoch_rsi_k_val <= stoch_rsi_d_val) else ft_prox * 0.5
-            self.strategy_pool["FT_STOCH"].proximity_pct = round(max(-100.0, min(120.0, ft_stoch_prox)), 1)
+            self._set_proximity("FT_STOCH", round(max(-100.0, min(120.0, ft_stoch_prox)), 1))
             # MFI Stoch Confluence
             mfi_prox = ((mfi_15m_val - 50.0) / 15.0) * 90.0 if 'mfi_15m_val' in locals() else -20.0
-            self.strategy_pool["MFI_STOCH"].proximity_pct = round(max(-100.0, min(90.0, mfi_prox)), 1)
+            self._set_proximity("MFI_STOCH", round(max(-100.0, min(90.0, mfi_prox)), 1))
             # CMO Sniper & CMO Volband
             cmo_prox = (cmo_val / 50.0) * 100.0 if 'cmo_val' in locals() else -20.0
-            self.strategy_pool["CMO_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, cmo_prox)), 1)
-            self.strategy_pool["CMO_VOLBAND"].proximity_pct = round(max(-100.0, min(120.0, (cmo_val / 35.0) * 100.0)), 1)
+            self._set_proximity("CMO_SNIPER", round(max(-100.0, min(120.0, cmo_prox)), 1))
+            self._set_proximity("CMO_VOLBAND", round(max(-100.0, min(120.0, (cmo_val / 35.0) * 100.0)), 1))
             # Cycle DPO
             dpo_val = dpo_5m.iloc[-2] if len(dpo_5m) >= 2 else 0.0
-            self.strategy_pool["CYCLE_DPO"].proximity_pct = round(-dpo_val * 60.0, 1)
+            self._set_proximity("CYCLE_DPO", round(-dpo_val * 60.0, 1))
             # Hilbert Cycle Crest (Ehlers Sine Wave)
             if crest_flip:
-                self.strategy_pool["HILBERT_CREST"].proximity_pct = round(100.0 + (sine_curr * 20.0), 1)
+                self._set_proximity("HILBERT_CREST", round(100.0 + (sine_curr * 20.0), 1))
             elif sine_curr > 0.15:
                 lead_gap = lead_curr - sine_curr
-                self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-50.0, min(95.0, (1.0 - lead_gap / 0.60) * 100.0)), 1)
+                self._set_proximity("HILBERT_CREST", round(max(-50.0, min(95.0, (1.0 - lead_gap / 0.60) * 100.0)), 1))
             else:
-                self.strategy_pool["HILBERT_CREST"].proximity_pct = round(max(-100.0, sine_curr * 100.0), 1)
+                self._set_proximity("HILBERT_CREST", round(max(-100.0, sine_curr * 100.0), 1))
             # Carter Squeeze Breakout
-            self.strategy_pool["CARTER_SQZ"].proximity_pct = round(85.0 if is_squeezed else -30.0, 1)
+            self._set_proximity("CARTER_SQZ", round(85.0 if is_squeezed else -30.0, 1))
             # Momentum PPO Pulse & Trend KST
-            self.strategy_pool["MOM_PPO"].proximity_pct = round(max(-100.0, min(120.0, -float(ppo.iloc[-2]) * 150.0)), 1)
-            self.strategy_pool["TREND_KST"].proximity_pct = round(max(-100.0, min(120.0, -float(kst.iloc[-2]) * 100.0)), 1)
+            self._set_proximity("MOM_PPO", round(max(-100.0, min(120.0, -float(ppo.iloc[-2]) * 150.0)), 1))
+            self._set_proximity("TREND_KST", round(max(-100.0, min(120.0, -float(kst.iloc[-2]) * 100.0)), 1))
             # Fractal Wavelet Confluence
             if sig_fractal_wav:
-                self.strategy_pool["FRACTAL_WAV"].proximity_pct = 100.0
+                self._set_proximity("FRACTAL_WAV", 100.0)
             else:
                 fcb_prox = (rolling_high_10.iloc[-2] / (fcb_upper.iloc[-2] + 1e-9) - 0.990) / 0.010 * 50.0
                 wav_prox = 50.0 if d2_turning else -20.0
-                self.strategy_pool["FRACTAL_WAV"].proximity_pct = round(max(-100.0, min(95.0, fcb_prox + wav_prox)), 1)
+                self._set_proximity("FRACTAL_WAV", round(max(-100.0, min(95.0, fcb_prox + wav_prox)), 1))
             # Wavelet Confluence
-            self.strategy_pool["WAVELET_OSC"].proximity_pct = 100.0 if sig_wavelet else -25.0
+            self._set_proximity("WAVELET_OSC", 100.0 if sig_wavelet else -25.0)
             # Hybrids
-            self.strategy_pool["HYBRID_CMO_RIBBON"].proximity_pct = round((cmo_prox + (100.0 if sig_ribbon else -15.0)) / 2.0, 1)
-            self.strategy_pool["HYBRID_WAV_RIBBON"].proximity_pct = 100.0 if (sig_wavelet and sig_ribbon) else -20.0
+            self._set_proximity("HYBRID_CMO_RIBBON", round((cmo_prox + (100.0 if sig_ribbon else -15.0)) / 2.0, 1))
+            self._set_proximity("HYBRID_WAV_RIBBON", 100.0 if (sig_wavelet and sig_ribbon) else -20.0)
 
         if len(df_15m) >= 25:
             # Elder Ray
             d_bear = bear_p.iloc[-2] - bear_p.iloc[-3]
             scale = abs(bear_p.iloc[-3]) + 1e-6
-            self.strategy_pool["ELDER_RAY"].proximity_pct = round((-d_bear / scale) * 100.0, 1)
+            self._set_proximity("ELDER_RAY", round((-d_bear / scale) * 100.0, 1))
             # CVD Acceleration Sniper & Taker Delta Burst (PF 30.74 & PF 29.81 Titans)
             mean_vol_15 = np.mean(vols_15[-11:-1]) + 1e-9
             norm_accel = accel / mean_vol_15
             norm_vel = delta_velocity / mean_vol_15
-            self.strategy_pool["CVD_ACCEL_SNIPER"].proximity_pct = round(max(-100.0, min(120.0, -norm_accel * 120.0)), 1)
-            self.strategy_pool["TAKER_DELTA_BURST"].proximity_pct = round(max(-100.0, min(120.0, (-norm_vel - norm_accel) * 60.0)), 1)
+            self._set_proximity("CVD_ACCEL_SNIPER", round(max(-100.0, min(120.0, -norm_accel * 120.0)), 1))
+            self._set_proximity("TAKER_DELTA_BURST", round(max(-100.0, min(120.0, (-norm_vel - norm_accel) * 60.0)), 1))
             # Prop Shield VWAS Session
             vwas_diff_pct = ((vwas_20ma.iloc[-2] - spread.iloc[-2]) / (vwas_20ma.iloc[-2] + 1e-9)) * 100.0 if not pd.isna(vwas_20ma.iloc[-2]) else 0.0
-            self.strategy_pool["PROP_VWAS"].proximity_pct = round(max(-100.0, min(120.0, vwas_diff_pct)), 1)
+            self._set_proximity("PROP_VWAS", round(max(-100.0, min(120.0, vwas_diff_pct)), 1))
             # Global CVD Divergence (30-bar swing high failure)
             if bar_high > prev_h_30:
                 cvd_ratio = curr_cvd_30 / (prev_cvd_30 + 1e-9) if prev_cvd_30 > 0 else 1.0
                 if cvd_ratio < 0.70:
-                    self.strategy_pool["GLOBAL_CVD"].proximity_pct = round(100.0 + (0.70 - cvd_ratio) * 100.0, 1)
+                    self._set_proximity("GLOBAL_CVD", round(100.0 + (0.70 - cvd_ratio) * 100.0, 1))
                 else:
-                    self.strategy_pool["GLOBAL_CVD"].proximity_pct = round((1.0 - cvd_ratio) * 100.0, 1)
+                    self._set_proximity("GLOBAL_CVD", round((1.0 - cvd_ratio) * 100.0, 1))
             else:
                 dist_to_peak = (bar_high / (prev_h_30 + 1e-9) - 1.0) * 100.0
-                self.strategy_pool["GLOBAL_CVD"].proximity_pct = round(max(-100.0, min(90.0, dist_to_peak * 20.0)), 1)
+                self._set_proximity("GLOBAL_CVD", round(max(-100.0, min(90.0, dist_to_peak * 20.0)), 1))
             # Apex AVWAP Confluence Master
             vwap_4h_dist_pct = ((bar_high / (vwap_4h_val + 1e-9) - 1.0) * 100.0)
             prox_avwap = max(0.0, min(100.0, (1.0 - abs(vwap_4h_dist_pct) / 0.50) * 100.0))
             if sig_apex_conf:
-                self.strategy_pool["APEX_CONF"].proximity_pct = 100.0
+                self._set_proximity("APEX_CONF", 100.0)
             else:
-                self.strategy_pool["APEX_CONF"].proximity_pct = round(min(prox_avwap, max(-50.0, vwas_diff_pct)), 1)
+                self._set_proximity("APEX_CONF", round(min(prox_avwap, max(-50.0, vwas_diff_pct)), 1))
 
         # OBI Round Number Sweep ($2.50 Major vs $1.00 Round)
         dist_25 = abs(current_price - round(current_price / 2.5) * 2.5)
         dist_10 = abs(current_price - round(current_price / 1.0) * 1.0)
         obi_prox_25 = (0.25 - dist_25) / 0.25 * 100.0 if upper_wick > bar_body else -20.0
         obi_prox_10 = (0.20 - dist_10) / 0.20 * 100.0 if upper_wick > bar_body else -20.0
-        self.strategy_pool["OBI_ROUND_25"].proximity_pct = round(max(-100.0, min(120.0, obi_prox_25)), 1)
-        self.strategy_pool["OBI_ROUND_1"].proximity_pct = round(max(-100.0, min(120.0, obi_prox_10)), 1)
+        self._set_proximity("OBI_ROUND_25", round(max(-100.0, min(120.0, obi_prox_25)), 1))
+        self._set_proximity("OBI_ROUND_1", round(max(-100.0, min(120.0, obi_prox_10)), 1))
 
         sig_obi_25 = bool(dist_25 <= 0.20 and upper_wick >= bar_body * 1.2 and bar_close < bar_open)
         sig_obi_1 = bool(dist_10 <= 0.15 and upper_wick >= bar_body * 1.1 and bar_close < bar_open)
@@ -4820,57 +4838,57 @@ class V14MultiSlotPortfolioEngine:
             return
         triggers = []
         # Microstructure Round-Number sweeps (self-contained order-book sweeps)
-        if not self.strategy_pool["OBI_ROUND_25"].in_position and sig_obi_25:
+        if self._can_trigger("OBI_ROUND_25") and sig_obi_25:
             triggers.append("OBI_ROUND_25")
-        if not self.strategy_pool["OBI_ROUND_1"].in_position and sig_obi_1:
+        if self._can_trigger("OBI_ROUND_1") and sig_obi_1:
             triggers.append("OBI_ROUND_1")
 
         # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4) passes
         if self.funnel_pass_strict or self.funnel_pass_relaxed:
             # === Tier 1 Snipers (5x Dedicated Leverage | 30.0% Tier Budget) ===
-            if not self.strategy_pool["CVD_ACCEL_SNIPER"].in_position and sig_cvd_accel:
+            if self._can_trigger("CVD_ACCEL_SNIPER") and sig_cvd_accel:
                 triggers.append("CVD_ACCEL_SNIPER")
-            if not self.strategy_pool["TAKER_DELTA_BURST"].in_position and sig_taker_delta:
+            if self._can_trigger("TAKER_DELTA_BURST") and sig_taker_delta:
                 triggers.append("TAKER_DELTA_BURST")
-            if not self.strategy_pool["MFI_STOCH"].in_position and sig_mfi_stoch:
+            if self._can_trigger("MFI_STOCH") and sig_mfi_stoch:
                 triggers.append("MFI_STOCH")
-            if not self.strategy_pool["FT_SNIPER"].in_position and sig_ft:
+            if self._can_trigger("FT_SNIPER") and sig_ft:
                 triggers.append("FT_SNIPER")
-            if not self.strategy_pool["CMO_SNIPER"].in_position and sig_cmo:
+            if self._can_trigger("CMO_SNIPER") and sig_cmo:
                 triggers.append("CMO_SNIPER")
-            if not self.strategy_pool["FT_STOCH"].in_position and sig_ft_stoch:
+            if self._can_trigger("FT_STOCH") and sig_ft_stoch:
                 triggers.append("FT_STOCH")
-            if not self.strategy_pool["HILBERT_CREST"].in_position and sig_hilbert:
+            if self._can_trigger("HILBERT_CREST") and sig_hilbert:
                 triggers.append("HILBERT_CREST")
 
             # === Tier 2 Swings (4x Dedicated Leverage | 25.0% Tier Budget) ===
-            if not self.strategy_pool["HYBRID_CMO_RIBBON"].in_position and (sig_cmo_vol and sig_ribbon):
+            if self._can_trigger("HYBRID_CMO_RIBBON") and (sig_cmo_vol and sig_ribbon):
                 triggers.append("HYBRID_CMO_RIBBON")
-            if not self.strategy_pool["HYBRID_WAV_RIBBON"].in_position and (sig_wavelet and sig_ribbon):
+            if self._can_trigger("HYBRID_WAV_RIBBON") and (sig_wavelet and sig_ribbon):
                 triggers.append("HYBRID_WAV_RIBBON")
-            if not self.strategy_pool["CARTER_SQZ"].in_position and sig_sqz:
+            if self._can_trigger("CARTER_SQZ") and sig_sqz:
                 triggers.append("CARTER_SQZ")
-            if not self.strategy_pool["ELDER_RAY"].in_position and sig_elder:
+            if self._can_trigger("ELDER_RAY") and sig_elder:
                 triggers.append("ELDER_RAY")
-            if not self.strategy_pool["MOM_PPO"].in_position and sig_ppo:
+            if self._can_trigger("MOM_PPO") and sig_ppo:
                 triggers.append("MOM_PPO")
-            if not self.strategy_pool["GLOBAL_CVD"].in_position and sig_global_cvd:
+            if self._can_trigger("GLOBAL_CVD") and sig_global_cvd:
                 triggers.append("GLOBAL_CVD")
-            if not self.strategy_pool["FRACTAL_WAV"].in_position and sig_fractal_wav:
+            if self._can_trigger("FRACTAL_WAV") and sig_fractal_wav:
                 triggers.append("FRACTAL_WAV")
 
             # === Tier 3 Runners (3x Dedicated Leverage | 3.5% Budget) ===
-            if not self.strategy_pool["CYCLE_DPO"].in_position and sig_dpo:
+            if self._can_trigger("CYCLE_DPO") and sig_dpo:
                 triggers.append("CYCLE_DPO")
-            if not self.strategy_pool["CMO_VOLBAND"].in_position and sig_cmo_vol:
+            if self._can_trigger("CMO_VOLBAND") and sig_cmo_vol:
                 triggers.append("CMO_VOLBAND")
-            if not self.strategy_pool["WAVELET_OSC"].in_position and sig_wavelet:
+            if self._can_trigger("WAVELET_OSC") and sig_wavelet:
                 triggers.append("WAVELET_OSC")
-            if not self.strategy_pool["TREND_KST"].in_position and sig_kst:
+            if self._can_trigger("TREND_KST") and sig_kst:
                 triggers.append("TREND_KST")
-            if not self.strategy_pool["PROP_VWAS"].in_position and sig_vwas:
+            if self._can_trigger("PROP_VWAS") and sig_vwas:
                 triggers.append("PROP_VWAS")
-            if not self.strategy_pool["APEX_CONF"].in_position and sig_apex_conf:
+            if self._can_trigger("APEX_CONF") and sig_apex_conf:
                 triggers.append("APEX_CONF")
 
         # Optional plugin hook. The standalone engine installs plugin-owned
@@ -4882,7 +4900,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Disabled strategies must not contribute signals, waiting-list items,
         # or preemption candidates. The dispatcher below relies on this list.
-        triggers = [k for k in triggers if self.strategy_pool[k].enabled]
+        triggers = [k for k in triggers if (self.strategy_pool.get(k) is not None and self.strategy_pool[k].enabled)]
         self._mark_triggered(triggers)
 
         now = time.time()
@@ -4919,7 +4937,16 @@ class V14MultiSlotPortfolioEngine:
                 if chosen_strat.in_position or (
                         now - chosen_strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS):
                     continue
-                if chosen_strat.proximity_pct > 90.0 or chosen_strat.proximity_pct < 0.0:
+                # Legacy exhaustion filter. It only makes sense for the v14.9
+                # builtin strategies, where a proximity above 90 meant the move
+                # was already stretched. S/R plugins report closeness-to-level
+                # on a 0-99 scale, so a high reading is the *best* entry, not
+                # an exhausted one; never let it block plugin signals.
+                is_plugin_signal = chosen_strat_key in getattr(
+                    self, "_strat_entry_meta", {})
+                if (not is_plugin_signal
+                        and (chosen_strat.proximity_pct > 90.0
+                             or chosen_strat.proximity_pct < 0.0)):
                     continue
                 if not self.has_free_short_slot():
                     preempt_slot = self.select_preempting_slot(

@@ -1,3 +1,8 @@
+## v14.10.24 — armed-but-not-triggered fix
+- Guarded v14.9 builtin strategy lookups in the shared base engine; missing keys no longer raise KeyError and abort the entry pass
+- The legacy "proximity > 90 = exhausted" filter now applies only to builtin strategies, so S/R plugins firing at a level are no longer skipped
+- Shadow feed was already immune; live dispatch now reaches `_plugin_triggers` and the Governor
+
 ## v14.10.23 — trailing 24h VWAP
 - SR_VWAP_1H and SR_VWAP_4H now use a trailing 24h VWAP (24×1H or 6×4H bars)
 - Fixes VWAP proximity stuck at 0.0 when the cumulative cache anchor sat days away from price
