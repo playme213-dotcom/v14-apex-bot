@@ -1,3 +1,9 @@
+## v14.10.18 — hard notional caps + indicator guard
+- Hard per-slot cap: one slot can never exceed 1x equity notional (1/5 of the 5x book)
+- Hard portfolio cap: the five shared slots cap at 5x equity notional total
+- Governor rejects a missing RSI (0 sentinel) instead of treating it as oversold
+- ATR/RSI/Supertrend remain persisted in TradeRecord and trade_data.csv for every live/shadow trade
+
 ## v14.10.17 — equal slot budgets
 - Every slot caps at 1/5 of the 5x notional book (20% margin at 5x = one equity unit)
 - Governor still caps leverage per entry

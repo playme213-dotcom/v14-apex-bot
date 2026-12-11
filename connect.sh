@@ -148,8 +148,18 @@ slot_budgets = {round(float(s.budget_pct), 3) for s in slots}
 if slot_budgets != {0.2}:
     raise SystemExit(
         f"per-slot budget must be 1/5 of the 5x book (0.2), found {slot_budgets}")
+equity = float(engine.account_equity)
+slot_cap = float(engine.slot_notional_limit())
+portfolio_cap = float(engine.portfolio_notional_limit())
+if abs(slot_cap - equity) > 0.01:
+    raise SystemExit(
+        f"per-slot notional cap must be 1x equity (1/5 of 5x), found ${slot_cap:,.2f} vs ${equity:,.2f}")
+if abs(portfolio_cap - equity * 5.0) > 0.01:
+    raise SystemExit(
+        f"portfolio notional cap must be 5x equity, found ${portfolio_cap:,.2f}")
 print(f"Slot book: {len(slots)} shared slots (tiers {counts})")
 print(f"Per-slot budget: {sorted(slot_budgets)} (1/5 of 5x notional)")
+print(f"Notional caps: slot ${slot_cap:,.2f} | portfolio ${portfolio_cap:,.2f}")
 print(f"Tier budgets: {budgets}")
 print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
 print("Strategy folder and slot checks: PASSED")

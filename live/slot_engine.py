@@ -62,8 +62,9 @@ DISPLAY_MODE = _display_mode_default()
 SLOT_ENGINE_DEFAULTS = {
     "MAX_TRADE_RISK_PCT": "1.75",
     "MAX_COMBINED_RISK_PCT": "5.5",
-    "MAX_PORTFOLIO_NOTIONAL_PCT": "6.0",
-    "MAX_SLOT_NOTIONAL_PCT": "6.0",
+    "MAX_PORTFOLIO_NOTIONAL_PCT": "5.0",
+    # One slot owns exactly 1/5 of the 5x account book = 1x equity notional.
+    "MAX_SLOT_NOTIONAL_PCT": "1.0",
 }
 for _name, _value in SLOT_ENGINE_DEFAULTS.items():
     os.environ.setdefault(_name, _value)
@@ -1552,6 +1553,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         for slot_no, slot in list(self.slots.items()):
             if getattr(slot, "reserved_for", None) == "LONG_ONLY":
                 self.slots.pop(slot_no, None)
+
+    def slot_notional_limit(self) -> float:
+        """Hard cap: one slot may never exceed 1/5 of the 5x notional book."""
+        equity = max(0.0, float(self.account_equity))
+        return min(super().slot_notional_limit(), equity)
+
+    def portfolio_notional_limit(self) -> float:
+        """Hard cap: the five shared slots may hold at most 5x equity notional."""
+        equity = max(0.0, float(self.account_equity))
+        return min(super().portfolio_notional_limit(), equity * float(self.base_leverage))
 
     # ---- Hedge-mode overrides: no cross-side exclusivity -------------------
     def long_short_conflict(self, direction: str) -> bool:

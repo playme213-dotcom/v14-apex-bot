@@ -341,6 +341,10 @@ class Governor:
         side = (side or "").upper()
         kind = (entry_type or "").upper()
         cur_rsi = float(rsi or 0.0)
+        # 0 is the missing-indicator sentinel. It must not masquerade as an
+        # extreme oversold reading and unlock the RSI filter by accident.
+        if cur_rsi <= 0.0 or cur_rsi > 100.0:
+            return 2, tuple(passed)
         if kind in ("BOUNCE", "FAKEOUT", "SWEEP"):
             # Reversal setups fire from oversold/overbought extremes; requiring
             # a neutral RSI here would reject the very signals the strategy
