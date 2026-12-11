@@ -348,7 +348,7 @@ def validate_release_rules(target: Path, overlay: Path | None = None) -> dict[st
         raise ValueError(f"strategy cap must be 15, found {cap or 'missing'}")
 
     layout_match = re.search(
-        r'layout in \("conviction", "conviction7".*?specs = \[(.*?)\]',
+        r'layout in \("governor5".*?specs = \[(.*?)\]',
         base_text, re.DOTALL)
     specs = layout_match.group(1) if layout_match else ""
     rows = re.findall(
@@ -356,12 +356,14 @@ def validate_release_rules(target: Path, overlay: Path | None = None) -> dict[st
     counts: dict[int, int] = {}
     for _slot, tier, _lev in rows:
         counts[int(tier)] = counts.get(int(tier), 0) + 1
-    if len(rows) != 7:
+    if len(rows) != 5:
         raise ValueError(
-            f"conviction book must define 7 base slots; found {len(rows)}")
-    # Pure hedge mode: the extra 8th slot must exist and must NOT remain a
-    # long-only reservation. The subclass clears LONG_ONLY in
-    # ``_init_shared_slots`` and overrides ``is_long_slot`` to always be False.
+            f"governor book must define 5 base slots; found {len(rows)}")
+    if {tier: counts.get(tier, 0) for tier in range(1, 6)} != {
+            1: 1, 2: 1, 3: 1, 4: 1, 5: 1}:
+        raise ValueError(f"governor book must have one slot per tier; {counts}")
+    # Pure hedge mode: the subclass removes the legacy LONG_ONLY reservation
+    # in ``_init_shared_slots`` and overrides ``is_long_slot`` to be False.
     name_engine = "live/slot_engine.py"
     try:
         engine_text = candidate(name_engine).read_text(encoding="utf-8")

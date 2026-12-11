@@ -127,12 +127,12 @@ if not ok:
     raise SystemExit("; ".join(errors))
 engine = plugin_engine.PluginSlotEngine()
 slots = list(engine.slots.values())
-expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 3}
+expected = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
 expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}
 counts = {}
 for slot in slots:
     counts[slot.tier] = counts.get(slot.tier, 0) + 1
-if len(slots) != 8 or counts != expected:
+if len(slots) != 5 or counts != expected:
     raise SystemExit(
         f"slot book mismatch: slots={len(slots)} tiers={counts} "
         f"expected={expected}")
