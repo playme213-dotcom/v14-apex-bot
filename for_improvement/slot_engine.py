@@ -6176,7 +6176,11 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(f"🛑 [DAILY LOSS LIMIT HIT] Today's loss (${self.daily_realized_pnl:+.2f}) reached -{DAILY_LOSS_LIMIT_PCT*100:.1f}% equity limit (-${daily_loss_limit:.2f}). Blocking entry for [{strat_key}].")
             return
 
-        if strat.proximity_pct > 90.0:
+        # Legacy exhaustion veto is only meaningful for the v14.9 builtins.
+        # S/R plugins report closeness-to-level (higher = better entry), so a
+        # >90 reading must never block them.
+        is_plugin_signal = strat_key in getattr(self, "_strat_entry_meta", {})
+        if not is_plugin_signal and strat.proximity_pct > 90.0:
             dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
             return
         if now - strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS:

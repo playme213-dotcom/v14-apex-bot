@@ -1,3 +1,8 @@
+## v14.10.33 — Scope the last proximity>90 veto to legacy builtins
+- `allocate_and_enter` still hard-blocked any strategy with proximity > 90, which for S/R plugins means the *best* entry
+- Veto is now scoped to non-plugin (v14.9 builtin) strategies only, matching dispatch
+- SR_VWAP_4H / SR_BOLL_4H short signals no longer die on a stale exhaustion rule
+
 ## v14.10.32 — TP1 path is advisory, not a hard veto
 - Short S/R signals (SR_VWAP_4H, SR_BOLL_4H) were blocked even when votes allowed them, because a support sat inside the 1.6R TP1 path
 - `_beta_tp_room_ok` now logs the tight path but lets the vote-approved entry through; BE at 0.2R and trailing still protect it
