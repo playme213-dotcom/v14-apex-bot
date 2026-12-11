@@ -43,6 +43,11 @@ else:
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
 BASE_ENGINE = find_base_engine()
+# This plugin is a true hedge book: long and short slots may coexist. Set the
+# base safety mode before importing it so it cannot place a single wrong-side
+# aggregate stop for both directions.
+os.environ.setdefault("HEDGE_MODE", "true")
+os.environ.setdefault("MASTER_STOP_ONLY", "false")
 
 
 def _display_mode_default() -> str:

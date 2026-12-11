@@ -144,11 +144,12 @@ MAX_COMBINED_RISK_PCT = float(os.getenv("MAX_COMBINED_RISK_PCT", "6.5")) / 100.0
 MAX_STOPS_PER_CLUSTER = int(os.getenv("MAX_STOPS_PER_CLUSTER", "3"))              # max slots with SLs bunched together
 STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))         # "bunched" = within 0.25 x 1H ATR
 EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
-# When true, the exchange holds exactly ONE conditional stop (the master book
-# stop). Per-slot and long conditional stops are not placed, eliminating the
-# stacking that otherwise occurs because Gate price orders are invisible to
-# ccxt cancel_order.
-MASTER_STOP_ONLY = os.getenv("MASTER_STOP_ONLY", "true").lower() == "true"
+# Hedge mode requires side-specific protective orders: one aggregate buy stop
+# cannot protect shorts and longs at the same time. The live plugin enables
+# HEDGE_MODE, which forces per-slot stops and disables the master stop.
+HEDGE_MODE = os.getenv("HEDGE_MODE", "false").lower() == "true"
+MASTER_STOP_ONLY = (os.getenv("MASTER_STOP_ONLY", "true").lower() == "true"
+                    and not HEDGE_MODE)
 POSITION_RECONCILE_SECS = 15.0
 LOSS_STREAK_PAUSE_N = int(os.getenv("LOSS_STREAK_PAUSE_N", "3"))                  # pause strategy after N straight losses
 LOSS_STREAK_PAUSE_HOURS = float(os.getenv("LOSS_STREAK_PAUSE_HOURS", "24"))
@@ -2784,6 +2785,7 @@ class V14MultiSlotPortfolioEngine:
                     "vol_locked": s.vol_locked,
                     "scale_stage": s.scale_stage,
                     "entry_lev": s.entry_lev,
+                    "direction": str(getattr(s, "direction", "short") or "short"),
                     "stop_order_id": s.stop_order_id,
                     "stop_armed_price": s.stop_armed_price,
                     "stop_armed_size": s.stop_armed_size,
@@ -2942,6 +2944,10 @@ class V14MultiSlotPortfolioEngine:
                                 strat = self.strategy_pool[strat_key]
                                 slot.occupied = True
                                 slot.active_strat_key = strat_key
+                                slot.direction = str(
+                                    s_info.get("direction", "short") or "short").lower()
+                                if slot.direction not in ("long", "short"):
+                                    slot.direction = "short"
                                 slot.entry_price = float(s_info.get("entry_price", entry_price))
                                 slot.mfe = 0.0
                                 slot.mae = 0.0
@@ -3892,8 +3898,7 @@ class V14MultiSlotPortfolioEngine:
             self.last_reconcile_time = now
             # 3a. Safety sweep: if Gate.io has more price-triggered orders than
             # the bot is tracking, stale stops are stacking. Cancel every price
-            # order that is not one of our currently-tracked stop ids, then
-            # re-arm a single fresh master stop.
+            # order that is not one of our currently-tracked stop ids.
             try:
                 open_price_orders = await self.list_price_orders()
                 tracked_ids = {
@@ -3913,7 +3918,8 @@ class V14MultiSlotPortfolioEngine:
                         f"(tracked {len(tracked_ids)}); cancelling {len(extras)} stale.")
                     for o_id in extras:
                         await self.cancel_price_order(o_id)
-                    await self.rearm_exchange_master_stop_loss()
+                    if not HEDGE_MODE:
+                        await self.rearm_exchange_master_stop_loss()
             except Exception as e:
                 logger.warning(f"Conditional order hygiene sweep: {e}")
             occupied_slots = [s for s in self.slots.values()
@@ -3921,22 +3927,39 @@ class V14MultiSlotPortfolioEngine:
             if occupied_slots:
                 try:
                     positions = await self.exchange.fetch_positions([self.market])
-                    live_contracts = 0.0
+                    live_contracts = {"long": 0.0, "short": 0.0}
                     for p in positions:
-                        if (p.get("symbol") == self.market
-                                and str(p.get("side", "")).lower() == "short"):
-                            live_contracts = abs(float(p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
-                            break
-                    if live_contracts == 0:
+                        side = str(p.get("side", "")).lower()
+                        if p.get("symbol") == self.market and side in live_contracts:
+                            live_contracts[side] = abs(float(
+                                p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
+                    if HEDGE_MODE:
+                        empty_slots = [s for s in occupied_slots
+                                       if live_contracts.get(str(getattr(s, "direction", "short")).lower(), 0.0) <= 0.01]
+                    else:
+                        empty_slots = occupied_slots if live_contracts["short"] <= 0 else []
+                    if empty_slots:
                         dash_logger.info("ℹ️  [POSITION RECONCILIATION] Gate.io has 0 open contracts. Clearing finished slots...")
-                        for s in list(occupied_slots):
+                        for s in list(empty_slots):
                             await self.close_slot(s, reason="EXCHANGE_FLATTENED")
-                        await self.rearm_exchange_master_stop_loss()
+                        if not HEDGE_MODE:
+                            await self.rearm_exchange_master_stop_loss()
                 except Exception as e:
                     logger.warning(f"Position reconciliation check: {e}")
 
     async def rearm_exchange_master_stop_loss(self):
         """Maintains native exchange-side conditional Stop Loss order on Gate.io."""
+        if HEDGE_MODE:
+            # A single buy-side master stop is unsafe with simultaneous long
+            # and short positions. Hedge mode uses one side-aware stop per slot.
+            if self.master_stop_order_id and not self.dry_run:
+                try:
+                    await self.cancel_price_order(self.master_stop_order_id)
+                except Exception:
+                    pass
+            self.master_stop_order_id = None
+            self.master_stop_price = 0.0
+            return
         occupied_slots = [s for s in self.slots.values()
                           if s.occupied and s.size > 0
                           and not self.is_long_slot(s) and s.active_strat_key != "LONG_BULL"]

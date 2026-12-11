@@ -1,3 +1,8 @@
+## v14.10.45 — Hedge-mode safety harness
+- Force hedge mode to use side-aware per-slot protective stops
+- Disable the unsafe aggregate master stop when long and short positions can coexist
+- Persist and restore slot direction, and reconcile live positions by side
+
 ## v14.10.44 — Prevent conditional stop stacking
 - Clear Gate price-triggered orders during startup cleanup
 - Reconcile a tracked master stop whenever extra price orders exist instead of returning early
