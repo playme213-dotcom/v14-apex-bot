@@ -7850,8 +7850,10 @@ class V14MultiSlotPortfolioEngine:
                     # integer-grouped for display, so its 57/58 levels would
                     # read as a fake ~1.7% spread on a $57 instrument.
                     try:
-                        bid = float(ticker.get("bid") or 0.0)
-                        ask = float(ticker.get("ask") or 0.0)
+                        bid = float(ticker.get("bid")
+                                    or ticker.get("highest_bid") or 0.0)
+                        ask = float(ticker.get("ask")
+                                    or ticker.get("lowest_ask") or 0.0)
                         if bid > 0 and ask > 0 and ask >= bid:
                             self._book_best_bid = bid
                             self._book_best_ask = ask

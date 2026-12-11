@@ -1103,15 +1103,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         best_bid = float(getattr(self, "_book_best_bid", 0.0) or 0.0)
         best_ask = float(getattr(self, "_book_best_ask", 0.0) or 0.0)
         if best_bid <= 0 or best_ask <= 0:
-            bid_ladder = getattr(self, "depth_bid_ladder", None) or []
-            ask_ladder = getattr(self, "depth_ask_ladder", None) or []
-            if not bid_ladder or not ask_ladder:
-                return True
-            try:
-                best_bid = float(bid_ladder[0][0])
-                best_ask = float(ask_ladder[0][0])
-            except (IndexError, ValueError, TypeError):
-                return True
+            # No true touch available. The depth ladder is integer-grouped
+            # for display (e.g. 57 / 58) and would fake a wide spread, so
+            # skip the check instead of blocking on display data.
+            return True
         if best_bid <= 0 or best_ask <= 0 or best_ask <= best_bid:
             return True
         mid = (best_bid + best_ask) / 2.0

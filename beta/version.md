@@ -1,3 +1,8 @@
+## v14.10.30 — Gate.io ticker touch + safe spread fallback
+- Gate.io's ticker exposes `highest_bid`/`lowest_ask`; the spread guard now reads them
+- Removed the integer depth ladder as a spread fallback: 57/58 display levels no longer fake a 1.7% spread
+- If no true touch is available the spread check is skipped instead of blocking display-rounded data
+
 ## v14.10.29 — real bid/ask for the spread guard
 - The depth feed is integer-grouped for display, so the spread guard read 57/58 as a fake 1.7% spread and blocked every entry
 - The main loop now stores the true ticker bid/ask and the spread guard uses that touch
