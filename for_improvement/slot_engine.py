@@ -2168,17 +2168,18 @@ class V14MultiSlotPortfolioEngine:
             return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
         if not state_ok:
             return {"mode": "block", "reason": "market state", "volume_profile": False}
+        # ADX no longer hard-blocks; it is a weighted voter in
+        # ``directional_regime``. VWAP and market-state remain the only
+        # structural gates, so a high-ADX bear phase can still short.
         if adx_ok:
             return {"mode": "allow", "reason": "ADX", "volume_profile": False}
         profile_ok = bool(LONG_VOLUME_PROFILE_OVERRIDE
                           and self.long_volume_profile_ok(price))
-        if profile_ok:
-            return {
-                "mode": "volume_probe",
-                "reason": f"ADX {self.macro_adx_1h:.1f} blocked; 1H profile bullish",
-                "volume_profile": True,
-            }
-        return {"mode": "block", "reason": "ADX", "volume_profile": False}
+        return {
+            "mode": "volume_probe" if profile_ok else "allow",
+            "reason": (f"ADX {self.macro_adx_1h:.1f} off-band; vote decides"),
+            "volume_profile": profile_ok,
+        }
 
     def long_entry_filter_ok(self, price: float) -> bool:
         return self.long_entry_decision(price)["mode"] != "block"
@@ -2220,17 +2221,18 @@ class V14MultiSlotPortfolioEngine:
             return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
         if not state_ok:
             return {"mode": "block", "reason": "market state", "volume_profile": False}
+        # ADX no longer hard-blocks; it is a weighted voter in
+        # ``directional_regime``. VWAP and market-state remain the only
+        # structural gates, so a high-ADX bear phase can still short.
         if adx_ok:
             return {"mode": "allow", "reason": "ADX", "volume_profile": False}
         profile_ok = bool(SHORT_VOLUME_PROFILE_OVERRIDE
                           and self.short_volume_profile_ok(price))
-        if profile_ok:
-            return {
-                "mode": "volume_probe",
-                "reason": f"ADX {self.macro_adx_1h:.1f} blocked; 1H profile bearish",
-                "volume_profile": True,
-            }
-        return {"mode": "block", "reason": "ADX", "volume_profile": False}
+        return {
+            "mode": "volume_probe" if profile_ok else "allow",
+            "reason": (f"ADX {self.macro_adx_1h:.1f} off-band; vote decides"),
+            "volume_profile": profile_ok,
+        }
 
     def short_entry_filter_ok(self, price: float) -> bool:
         return self.short_entry_decision(price)["mode"] != "block"
@@ -2436,10 +2438,9 @@ class V14MultiSlotPortfolioEngine:
                     "ok": False,
                     "reason": f"price must be <= ${required:.2f} ({SHORT_MIN_VWAP_DIST_PCT:.1f}% below VWAP)",
                 }
-        if self.macro_adx_1h < SHORT_ADX_MIN:
-            return {"ok": False, "reason": f"1H ADX {self.macro_adx_1h:.1f} < {SHORT_ADX_MIN:.0f}"}
-        if self.macro_adx_1h > SHORT_ADX_MAX:
-            return {"ok": False, "reason": f"1H ADX {self.macro_adx_1h:.1f} > {SHORT_ADX_MAX:.0f}"}
+        # ADX is a vote, not a hard gate. Its trend-quality reading already
+        # enters ``directional_regime`` with its own weight, so it must not
+        # veto an otherwise vote-approved short.
         if SHORT_ALLOWED_STATES and int(self.market_state) not in SHORT_ALLOWED_STATES:
             return {"ok": False, "reason": f"market state {self.market_state} not allowed"}
         return {"ok": True, "reason": "PASS"}

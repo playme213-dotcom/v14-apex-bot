@@ -1,3 +1,8 @@
+## v14.10.26 — ADX vote-only (unblock short entries)
+- ADX is a weighted vote in `directional_regime`, but `short_entry_decision` / `short_entry_gate_status` still forced a hard block when 1H ADX > 40
+- Removed the ADX hard gate on both sides; VWAP and market-state remain the only structural gates
+- Fixes "armed but not triggered" when the phase is short-allowed and the vote is short
+
 ## v14.10.25 — startup RSI None fix
 - `_long_entry_safeguard` now falls back to 50.0 when `_prev_rsi_1h` is None instead of calling float(None)
 - Removes the remaining main-loop error that still aborted the entry pass on a cold start
