@@ -1597,8 +1597,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         ctx["_tf"] = self._strategy_timeframe(key)
         evaluator = getattr(plugin, "evaluate_sr", None)
         if evaluator is not None:
-            return evaluator(df_1m, df_5m, df_15m, ctx)
-        return plugin.evaluate(df_1m, df_5m, df_15m, ctx)
+            signal = evaluator(df_1m, df_5m, df_15m, ctx)
+        else:
+            signal = plugin.evaluate(df_1m, df_5m, df_15m, ctx)
+        # Persist the reading on every evaluation. The shadow feed calls this
+        # for every enabled strategy each cycle, so the desk's PROX column
+        # stays live even when the full entry loop returns early.
+        try:
+            profile.proximity_pct = float(signal.proximity_pct)
+        except Exception:
+            pass
+        return signal
 
     # ------------------------------------------------------------------
     # ENTRY AGENT — signal validation, spread check, slot selection,

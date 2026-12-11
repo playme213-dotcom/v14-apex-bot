@@ -1,3 +1,7 @@
+## v14.10.21 — persist proximity on every evaluation
+- `_strategy_signal` now writes each strategy's proximity reading back to its profile
+- PROX refreshes from the shadow feed even when the full live entry loop returns early
+
 ## v14.10.20 — live strategy proximity fix
 - Fixed all 15 S/R strategies passing 4 args to a 3-arg `proximity_pct` helper (13 raised TypeError, leaving PROX at “—”)
 - 15m OHLCV fetch raised from 50 to 120 bars so SR_EMA_15M clears its 55-bar warmup
