@@ -1419,16 +1419,18 @@ class V14MultiSlotPortfolioEngine:
             return 4
         return 5
 
-    def tier_notional_capacity(self, tier_rank: int) -> float:
+    def tier_notional_capacity(self, tier_rank: int,
+                               leverage: Optional[float] = None) -> float:
         """Total entry-notional capacity allocated to one leverage tier.
 
-        The configured tier budget is margin. Gate posts notional at the fixed
-        market leverage, while the engine's investor leverage is expressed
-        against that same 5x basis, so this conversion is invariant across
-        tiers: margin budget x 5 = entry notional.
+        Tier budgets are margin allocations. Convert them using the leverage
+        actually assigned to the position; using the exchange's fixed 5x
+        setting here made lower-leverage slots receive oversized positions.
         """
         total_pct = TIER_TOTAL_BUDGET_PCT.get(int(tier_rank), 0.0)
-        return float(self.account_equity) * total_pct / 100.0 * self.base_leverage
+        tier_leverage = (TIER_LEVERAGE.get(int(tier_rank), 1.0)
+                         if leverage is None else max(0.0, float(leverage)))
+        return float(self.account_equity) * total_pct / 100.0 * tier_leverage
 
     def tier_slot_count(self, tier_rank: int) -> int:
         """Physical short-slot count for a tier, used for the equal split."""
@@ -1464,9 +1466,11 @@ class V14MultiSlotPortfolioEngine:
                         if s.occupied and self.tier_rank(s) == tier_rank)
         return max(0.0, self.tier_pool_notional(tier_rank) - committed)
 
-    def tier_target_notional(self, tier_rank: int) -> float:
-        """Fixed per-slot notional share for this tier."""
-        return self.tier_notional_capacity(tier_rank) / self.tier_slot_count(tier_rank)
+    def tier_target_notional(self, tier_rank: int,
+                             leverage: Optional[float] = None) -> float:
+        """Fixed per-slot notional share at the requested tier leverage."""
+        return (self.tier_notional_capacity(tier_rank, leverage)
+                / self.tier_slot_count(tier_rank))
 
     def tier_stop_risk(self, tier_rank: int) -> float:
         return sum(float(s.size) * float(s.sl_dist)
@@ -6117,6 +6121,8 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = round(((slot.entry_price * slot.size) + (current_price * additional_qty)) / full_target_qty, 2)
         slot.size = full_target_qty
         slot.scale_stage = 2
+        slot.entry_lev = (full_target_qty * current_price
+                          / max(usable_margin, 1e-9))
         slot.tp1_price = round(slot.entry_price - (slot.tp1_r * slot.sl_dist), 2)
         slot.tp2_price = round(slot.entry_price - (slot.tp2_r * slot.sl_dist), 2)
         self.record_notional_peak(current_price)
@@ -6382,7 +6388,8 @@ class V14MultiSlotPortfolioEngine:
         alloc_tier = self.tier_rank(slot)
         tier_pool = 0.0
         if TIER_BUDGET_ENABLED and consensus_leverage <= 0:
-            tier_pool = min(self.tier_target_notional(alloc_tier),
+            tier_pool = min(self.tier_target_notional(alloc_tier)
+                            * effective_lev / max(slot.max_lev, 1e-9),
                             max(0.0, self.portfolio_notional_limit() - self.long_entry_notional()))
             # Apply Fear & Greed conviction/size multiplier to tier pool
             # Short-biased book: greed amplifies shorts / throttles longs; fear does
@@ -6603,7 +6610,9 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_hit = False
         slot.be_active = False
         slot.scale_stage = stage_num
-        slot.entry_lev = float(effective_lev)
+        # Store the leverage represented by the final, post-cap order size.
+        # Risk, margin, and notional caps can reduce the requested sizing tier.
+        slot.entry_lev = target_notional / max(allocated_margin, 1e-9)
         slot.order_id = order_id
         self.record_notional_peak(current_price)
 

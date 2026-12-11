@@ -1804,7 +1804,8 @@ class Board(App):
             # the Governor's entry decision, not the slot row.
             class_name = ("LONG" if long_slot else "SHORT") if occupied else "—"
             equity = float(data.get("equity") or 0.0)
-            budget_notional = equity * float(slot.get("budget_pct") or 0.0) * 5.0
+            budget_notional = (equity * float(slot.get("budget_pct") or 0.0)
+                               * float(slot.get("max_lev") or 1.0))
             budget_text = f"${budget_notional:,.0f}" if budget_notional else "—"
             lev = float(slot.get("lev") or 0.0)
             if lev <= 0 and occupied:

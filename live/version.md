@@ -1,3 +1,8 @@
+## v14.10.41 — Match position size to applied leverage
+- Tier notional now scales with the selected leverage instead of always using the exchange's fixed 5x setting
+- Slot LEV records the effective leverage represented by the final capped position size, including after scale-in
+- Standby budget labels use the slot's leverage ceiling
+
 ## v14.10.40 — Cross-tier slot eviction (higher level evicts lower level)
 - `select_preempting_slot` now allows a higher-level strategy (lower tier number,
   higher leverage) to evict a weaker strategy at a lower level (higher tier number,

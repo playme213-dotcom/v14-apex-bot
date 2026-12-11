@@ -3441,10 +3441,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"{(now-s.entry_time)/60.0:.0f}m")
             else:
                 budget_notional = (float(getattr(self, "account_equity", 0.0))
-                                   * float(s.budget_pct) * 5.0)
+                                   * float(s.budget_pct)
+                                   * float(getattr(s, "max_lev", 1.0)))
                 slot_lines.append(
                     f"{gray}{badge} | STANDBY LIQUID{reset} | "
-                    f"budget ${budget_notional:,.0f} (5x notional)")
+                    f"budget ${budget_notional:,.0f} "
+                    f"({float(getattr(s, 'max_lev', 1.0)):.0f}x notional)")
 
         if size.lines < 34 and width >= 100:
             paired = []
