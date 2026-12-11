@@ -1,3 +1,8 @@
+## v14.10.28 — dispatch falls through rejected triggers
+- Dispatch scheduled the top-weight entry and broke immediately; if its TP-room/spread/order check failed, every other valid trigger was starved (head-of-line blocking)
+- Dispatch now tries the priority-sorted candidates until one actually fills a slot
+- Fixes repeated "CONVICTION DISPATCH" with no open position when the top pick has S/R in the way of TP1
+
 ## v14.10.27 — probe entries can lease Governor slots
 - In the 5-slot Governor layout every slot has a 5x ceiling, so RSI 20-30 probe routing (which required a physical 1x slot) found no slot and silently dispatched nothing
 - Probe mode now falls back to any free shared slot; the entry still sizes at 1x via `min(PROBE_LEVERAGE_MULT, slot.max_lev)`

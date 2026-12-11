@@ -4946,6 +4946,7 @@ class V14MultiSlotPortfolioEngine:
         # Dispatch highest conviction strategy to available slot matching tier (Loop to prevent Head-of-Line Blocking)
         if triggers and not entry_pacing_active and occupied_count < len(self.slots):
             triggers.sort(key=lambda k: self.strategy_pool[k].weight, reverse=True)
+            dispatch_candidates = []
             for chosen_strat_key in triggers:
                 chosen_strat = self.strategy_pool[chosen_strat_key]
                 # Pre-filter to avoid picking exhausted signals or strategies currently in cooldown
@@ -4992,13 +4993,40 @@ class V14MultiSlotPortfolioEngine:
                 if target_slot:
                     target_slot.conviction_score = chosen_strat.last_conviction_score
                     dash_logger.info(f"🎯 [CONVICTION DISPATCH] [{chosen_strat_key}] -> {chosen_strat.last_conviction} (score {chosen_strat.last_conviction_score:.1f}) -> [SLOT-{target_slot.slot_no:02d} | {target_slot.conviction} {target_slot.max_lev:.0f}x].")
-                    asyncio.create_task(self.allocate_and_enter(
-                        target_slot.slot_no, chosen_strat_key, current_price,
-                        anchor_high, is_strict=self.funnel_pass_strict,
-                        volume_probe=self.volume_probe_active))
-                    break
+                    dispatch_candidates.append(
+                        (target_slot.slot_no, chosen_strat_key))
+            if dispatch_candidates:
+                # Try candidates in priority order until one actually fills.
+                # Breaking on the first *scheduled* entry let a strategy whose
+                # TP-room/spread/Gate order failed block every valid trigger
+                # behind it (head-of-line blocking).
+                asyncio.create_task(self._dispatch_first_fill(
+                    dispatch_candidates, current_price, anchor_high,
+                    self.funnel_pass_strict, self.funnel_pass_relaxed,
+                    self.volume_probe_active))
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
+
+    async def _dispatch_first_fill(self, candidates, current_price, anchor_high,
+                                   strict: bool, relaxed: bool,
+                                   volume_probe: bool) -> bool:
+        """Allocate the first candidate that actually fills a slot."""
+        for slot_no, strat_key in candidates:
+            slot = self.slots.get(slot_no)
+            if slot is None or slot.occupied:
+                continue
+            strat = self.strategy_pool.get(strat_key)
+            if strat is None or strat.in_position or not strat.enabled:
+                continue
+            try:
+                await self.allocate_and_enter(
+                    slot_no, strat_key, current_price, anchor_high,
+                    is_strict=strict, volume_probe=volume_probe)
+            except Exception as exc:
+                logger.debug(f"dispatch {strat_key} failed: {exc}")
+            if slot.occupied or strat.in_position:
+                return True
+        return False
 
     async def _preempt_and_enter(self, slot_no: int, strat_key: str,
                                  price: float, lookback_high: float,
