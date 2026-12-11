@@ -1809,7 +1809,7 @@ class Board(App):
             equity = float(data.get("equity") or 0.0)
             budget_notional = equity * float(slot.get("budget_pct") or 0.0) * 5.0
             budget_text = f"${budget_notional:,.0f}" if budget_notional else "—"
-            lev = float(slot.get("lev") or 0.0)
+            lev = float(slot.get("lev") or slot.get("max_lev") or 0.0)
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",

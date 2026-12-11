@@ -1372,7 +1372,7 @@ class Board(App):
                 entry = sl = tp1 = tp2 = "—"
                 be = "—"
             class_name = ("LONG" if long_slot else "SHORT") if occupied else "—"
-            lev = float(slot.get("lev") or 0.0)
+            lev = float(slot.get("lev") or slot.get("max_lev") or 0.0)
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",

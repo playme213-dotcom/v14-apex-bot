@@ -1,3 +1,7 @@
+## v14.10.35 — Persist applied leverage across restarts
+- Slot state now saves/restores `entry_lev` so a restart keeps the Governor's leverage on open rows
+- LEV column falls back to the slot ceiling for legacy restored positions instead of showing blank
+
 ## v14.10.34 — Governor-owned slot leverage + column spacing
 - Live plugin entries are marked governor-owned; the legacy 1x-probe/full stage no longer overrides the Governor cap
 - Slot stores the applied `entry_lev`; ledger STAGE column replaced with LEV showing governor leverage (e.g. 1.6x)

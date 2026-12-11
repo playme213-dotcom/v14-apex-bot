@@ -2773,6 +2773,7 @@ class V14MultiSlotPortfolioEngine:
                     "be_active": s.be_active,
                     "vol_locked": s.vol_locked,
                     "scale_stage": s.scale_stage,
+                    "entry_lev": s.entry_lev,
                     "stop_order_id": s.stop_order_id,
                     "stop_armed_price": s.stop_armed_price,
                     "stop_armed_size": s.stop_armed_size,
@@ -2943,6 +2944,9 @@ class V14MultiSlotPortfolioEngine:
                                 slot.be_active = bool(s_info.get("be_active", False))
                                 slot.vol_locked = bool(s_info.get("vol_locked", False))
                                 slot.scale_stage = int(s_info.get("scale_stage", 2))
+                                slot.entry_lev = float(
+                                    s_info.get("entry_lev", 0.0)
+                                    or slot.max_lev or 0.0)
                                 strat.current_slot_no = s_no
                                 restored_size += slot.size
                                 stage_label = "1x PROBE" if slot.scale_stage == 1 else f"{slot.max_lev:.0f}x FULL"
