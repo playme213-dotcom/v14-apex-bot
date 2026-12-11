@@ -46,8 +46,8 @@ Header {
 #market { width: 1.1fr; }
 #capital { width: 1fr; }
 #gates { width: 1.35fr; }
-#status { width: 1fr; min-width: 28; }
-#chart { width: 1fr; }
+#status { width: 1.3fr; min-width: 30; }
+#chart { width: 0.7fr; min-width: 20; }
 #slots { width: 1fr; height: 1fr; min-height: 0; max-height: 1fr; }
 #book-left {
     width: 1fr;

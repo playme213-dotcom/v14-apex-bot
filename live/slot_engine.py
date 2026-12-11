@@ -992,6 +992,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                        supertrend=float(meta.get("supertrend", 0.0) or 0.0),
                                        volume=float(meta.get("volume", 0.0) or 0.0),
                                        price=float(entry))
+        # The strategy row is rendered from this cache. Refresh it with the
+        # post-exit evidence so its Governor tier and sample count change on
+        # the next dashboard snapshot, not only after another entry.
+        self._governor_last[key] = verdict
         self.governor.record_warning(verdict)
         try:
             self._governor_persist()

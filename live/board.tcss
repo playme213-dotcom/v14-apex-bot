@@ -34,8 +34,8 @@ Header {
 #market { width: 1.1fr; }
 #capital { width: 1fr; }
 #gates { width: 1.35fr; }
-#status { width: 1fr; min-width: 28; }
-#chart { width: 1fr; }
+#status { width: 1.3fr; min-width: 30; }
+#chart { width: 0.7fr; min-width: 20; }
 #slots { width: 1fr; }
 #book-row {
     layout: horizontal;
@@ -254,8 +254,8 @@ Screen.compact #slots-compact {
 
 Screen.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
-Screen.view-grid #status { width: 1fr; min-width: 30; }
-Screen.view-grid #chart { width: 1fr; min-width: 28; height: 10; min-height: 10; max-height: 10; }
+Screen.view-grid #status { width: 1.3fr; min-width: 30; }
+Screen.view-grid #chart { width: 0.7fr; min-width: 20; height: 10; min-height: 10; max-height: 10; }
 Screen.view-grid #ledger { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #slots { height: 11; min-height: 11; max-height: 11; }
 Screen.view-grid #broker { width: 1fr; min-width: 28; }

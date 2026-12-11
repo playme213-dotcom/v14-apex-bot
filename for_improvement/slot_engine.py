@@ -4223,6 +4223,7 @@ class V14MultiSlotPortfolioEngine:
             strat.last_exit_time = time.time()
             strat.last_exit_reason = reason
             slot.reset()
+            self.save_statistics()
             return
 
         _slot_dir_long = (str(getattr(slot, "direction", "short")).lower() == "long")

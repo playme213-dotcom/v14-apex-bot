@@ -1,3 +1,8 @@
+## v14.10.42 — Refresh strategy status after exits
+- Refresh the strategy row's Governor verdict and evidence count as soon as an exit is recorded
+- Persist released slot and strategy state even when the final quantity is zero
+- Widen the execution panel and narrow the 1H candle panel in the grid layout
+
 ## v14.10.41 — Match position size to applied leverage
 - Tier notional now scales with the selected leverage instead of always using the exchange's fixed 5x setting
 - Slot LEV records the effective leverage represented by the final capped position size, including after scale-in
