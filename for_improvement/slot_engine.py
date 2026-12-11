@@ -2503,7 +2503,18 @@ class V14MultiSlotPortfolioEngine:
                 if not s.occupied and not s.reserved_for
                 and not self.is_long_slot(s) and float(s.max_lev) <= 1.0
             ]
-            return sorted(one_x, key=lambda s: s.slot_no)[0] if one_x else None
+            if one_x:
+                return sorted(one_x, key=lambda s: s.slot_no)[0]
+            # Governor layout: every slot carries a 5x *ceiling* and the
+            # entry itself is sized at 1x via ``min(PROBE_LEVERAGE_MULT,
+            # slot.max_lev)``. Requiring a physical 1x slot here left probe
+            # signals unable to lease any slot at all.
+            free = [
+                s for s in self.slots.values()
+                if not s.occupied and not s.reserved_for
+                and not self.is_long_slot(s)
+            ]
+            return sorted(free, key=lambda s: s.slot_no)[0] if free else None
         rank = CONVICTION_RANK[conviction]
         allowed = [
             s for s in self.slots.values()

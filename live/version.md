@@ -1,3 +1,8 @@
+## v14.10.27 — probe entries can lease Governor slots
+- In the 5-slot Governor layout every slot has a 5x ceiling, so RSI 20-30 probe routing (which required a physical 1x slot) found no slot and silently dispatched nothing
+- Probe mode now falls back to any free shared slot; the entry still sizes at 1x via `min(PROBE_LEVERAGE_MULT, slot.max_lev)`
+- Live entries now fire when the phase is short-allowed, RSI is in the probe band, and the funnel is relaxed 2/4
+
 ## v14.10.26 — ADX vote-only (unblock short entries)
 - ADX is a weighted vote in `directional_regime`, but `short_entry_decision` / `short_entry_gate_status` still forced a hard block when 1H ADX > 40
 - Removed the ADX hard gate on both sides; VWAP and market-state remain the only structural gates
