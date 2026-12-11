@@ -2882,6 +2882,12 @@ class V14MultiSlotPortfolioEngine:
         if self.dry_run:
             return
         try:
+            # Gate price-triggered orders live outside ccxt's regular open
+            # order list. Clear that book explicitly so stale stops from an
+            # older process cannot survive a restart and stack with the
+            # current master stop.
+            keep = {str(keep_order_id)} if keep_order_id else set()
+            await self.cancel_all_price_orders(keep_ids=keep)
             open_triggers = await self.exchange.fetch_open_orders(self.market)
             for o in open_triggers:
                 o_id = o.get("id")
@@ -3954,7 +3960,9 @@ class V14MultiSlotPortfolioEngine:
             # exists in the live price-orders book.
             if not self.dry_run:
                 live_ids = {str(o.get("id")) for o in await self.list_price_orders()}
-                if self.master_stop_order_id and str(self.master_stop_order_id) in live_ids:
+                if (self.master_stop_order_id
+                        and str(self.master_stop_order_id) in live_ids
+                        and len(live_ids) == 1):
                     return
                 # Order is gone: fall through and re-arm below.
             else:

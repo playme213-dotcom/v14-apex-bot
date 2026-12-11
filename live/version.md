@@ -1,3 +1,7 @@
+## v14.10.44 — Prevent conditional stop stacking
+- Clear Gate price-triggered orders during startup cleanup
+- Reconcile a tracked master stop whenever extra price orders exist instead of returning early
+
 ## v14.10.43 — Separate table columns visibly
 - Add an in-width gutter to fixed-width table headers and cells so adjacent Strategy Desk and slot columns do not run together
 
