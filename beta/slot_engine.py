@@ -245,7 +245,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                    "4h": 14400, "1d": 86400}
         touched = False
         for slot in list(self.slots.values()):
-            if not slot.occupied or str(getattr(slot, "_beta_entry_type", "") or ""):
+            if not slot.occupied:
+                continue
+            # A real live entry is authoritative; only legacy/backfilled rows
+            # are replayed so a restart never rewrites a value the engine saw.
+            if str(getattr(slot, "_beta_sig_source", "") or "") == "live":
                 continue
             strat_key = str(slot.active_strat_key or "")
             plugin = self.plugin_strategies.get(strat_key)
@@ -254,11 +258,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if plugin is None or not span or not slot.entry_time:
                 continue
             try:
-                since = int(float(slot.entry_time) * 1000) - span * 1000 * 300
+                bar_ms = span * 1000
+                entry_ms = int(float(slot.entry_time) * 1000)
+                # Include the candle containing the entry timestamp. ``done()``
+                # drops it, so the classifier sees the last *closed* bar the
+                # live signal was actually computed from.
+                entry_bar = (entry_ms // bar_ms) * bar_ms
+                since = entry_bar - bar_ms * 302
                 rows = await self.exchange.fetch_ohlcv(
-                    self.market, timeframe=tf, since=since, limit=300)
-                cutoff = int(float(slot.entry_time) * 1000)
-                rows = [row for row in rows if int(row[0]) <= cutoff]
+                    self.market, timeframe=tf, since=since, limit=320)
+                rows = [row for row in rows if int(row[0]) <= entry_bar]
                 if len(rows) < 30:
                     continue
                 frame = pd.DataFrame(
@@ -269,6 +278,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 entry_type = str(getattr(signal, "entry_type", "") or "").upper()
                 if signal.trigger and entry_type:
                     slot._beta_entry_type = entry_type
+                    slot._beta_sig_source = "backfill"
                     touched = True
                     ENGINE.dash_logger.info(
                         f"🧩 [SIG BACKFILL] SLOT-{int(slot.slot_no):02d} "
@@ -2032,6 +2042,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          "entry": float(slot.entry_price)})
             self._strat_entry_meta[strat_key] = meta
             slot._beta_entry_type = str(meta.get("entry_type", "") or "")
+            slot._beta_sig_source = "live"
             slot._beta_confirmed_score = (
                 float(getattr(slot, "conviction_score", 0.0) or 0.0)
                 + 0.40 * float(getattr(verdict, "wr", 0.0) or 0.0)

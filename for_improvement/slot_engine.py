@@ -2779,6 +2779,7 @@ class V14MultiSlotPortfolioEngine:
                     "stop_armed_size": s.stop_armed_size,
                     "conviction_score": s.conviction_score,
                     "entry_type": str(getattr(s, "_beta_entry_type", "") or ""),
+                    "entry_type_source": str(getattr(s, "_beta_sig_source", "") or ""),
                 }
             payload = {
                 "version": self.engine_version,
@@ -2940,6 +2941,7 @@ class V14MultiSlotPortfolioEngine:
                                 slot.conviction = str(s_info.get("conviction", slot.conviction))
                                 slot.conviction_score = float(s_info.get("conviction_score", 0.0))
                                 slot._beta_entry_type = str(s_info.get("entry_type", "") or "")
+                                slot._beta_sig_source = str(s_info.get("entry_type_source", "") or "")
                                 slot.tp1_price = float(s_info.get("tp1_price", round(entry_price - (slot.tp1_r * slot.sl_dist), 2)))
                                 slot.tp2_price = float(s_info.get("tp2_price", round(entry_price - (slot.tp2_r * slot.sl_dist), 2)))
                                 slot.tp1_hit = bool(s_info.get("tp1_hit", False))

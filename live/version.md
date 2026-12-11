@@ -1,3 +1,8 @@
+## v14.10.39 — Exact entry-bar SIG backfill
+- Backfill now anchors on the candle containing the entry timestamp, so `done()` drops that candle and classifies the same last closed bar the live signal saw
+- Fixes v14.10.38 values that were computed one bar early
+- Backfilled rows are tagged `backfill`; real live entries are tagged `live` and are never overwritten by replay
+
 ## v14.10.38 — Backfill SIG for legacy open slots
 - On startup, occupied slots restored without `entry_type` replay their strategy's own timeframe up to the entry bar
 - The S/R classifier runs on that historical window and stores the reconstructed BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP
