@@ -897,7 +897,7 @@ class V14MultiSlotPortfolioEngine:
         # Slot book is explicit and testable. CONVICTION_LAYOUT gives the
         # broker a RISKY 1x, BALANCED 2x, NORMAL 3x, and HIGH 5x book. The
         # legacy layouts remain available for reproducible A/B replays.
-        default_layout = "conviction" if CONVICTION_ROUTING else "10"
+        default_layout = "governor5" if CONVICTION_ROUTING else "10"
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
         budget_scale = float(os.getenv("SLOT_BUDGET_SCALE", "1.0"))
         if layout in ("conviction", "conviction7", "conviction-7", "7",
@@ -932,6 +932,16 @@ class V14MultiSlotPortfolioEngine:
                 (3, 2, 4.0, 0.120, "NORMAL"),
                 (4, 3, 3.0, 0.082, "RISKY"),
                 (5, 3, 3.0, 0.082, "RISKY"),
+            ]
+        elif layout in ("governor5", "governor-5", "gov5", "5gov"):
+            # One shared slot per Governor tier. Leverage is decided by the
+            # Governor at entry, so the slot only carries its tier budget.
+            specs = [
+                (1, 1, 5.0, 0.300, "HIGH"),
+                (2, 2, 4.0, 0.250, "NORMAL"),
+                (3, 3, 3.0, 0.200, "NORMAL"),
+                (4, 4, 2.0, 0.150, "BALANCED"),
+                (5, 5, 1.0, 0.100, "RISKY"),
             ]
         elif layout in ("4", "4slot", "4-slot", "compact"):
             specs = [

@@ -1,3 +1,8 @@
+## v14.10.16 — 5-slot governor book
+- Slot ledger shows no leverage in the class; Governor decides entry leverage
+- Per-slot BUDGET column shows 5x notional
+- Default book is 5 shared slots, one per Governor tier (30/25/20/15/10%)
+
 ## v14.10.15 — real proximity readings
 - Strategies now report distance-to-nearest-S/R proximity when idle
 - Strategy Desk state thresholds (NEAR >= 10%) so far setups stay IDLE

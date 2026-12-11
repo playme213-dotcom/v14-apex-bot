@@ -206,7 +206,8 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
+    ("SLOT", 8, "left"), ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
+    ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
@@ -238,7 +239,8 @@ COMPACT_STRATEGY_COLUMNS = (
 )
 COMPACT_SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
-    ("SIZE", 8, "right"), ("PNL", 11, "right"), ("R", 6, "right"),
+    ("BUDGET", 9, "right"), ("SIZE", 8, "right"), ("PNL", 11, "right"),
+    ("R", 6, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -1801,12 +1803,18 @@ class Board(App):
                 pnl_text = r_text = age = "—"
                 entry = sl = tp1 = tp2 = "—"
                 be = "—"
-            class_name = "LONG 1x" if long_slot else f"{slot.get('conviction', '')} {float(slot.get('max_lev') or 0):.0f}x"
+            # Leverage belongs to the Governor's entry decision, not the
+            # slot class. The slot only shows its conviction tier.
+            class_name = str(slot.get("conviction") or "")
+            equity = float(data.get("equity") or 0.0)
+            budget_notional = equity * float(slot.get("budget_pct") or 0.0) * 5.0
+            budget_text = f"${budget_notional:,.0f}" if budget_notional else "—"
             stage = ("LONG" if long_slot else
                      ("1x PROBE" if int(slot.get("stage") or 0) == 1 else "FULL" if occupied else "—"))
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
-                "CLASS": class_name, "STATE": state, "STRATEGY": strategy,
+                "CLASS": class_name, "BUDGET": budget_text,
+                "STATE": state, "STRATEGY": strategy,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
                 "TP2": tp2, "AGE": age, "STAGE": stage, "BE": be,

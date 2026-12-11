@@ -1544,14 +1544,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Every slot is a shared book slot: long or short may occupy it.
 
         Pure hedge mode: the legacy dedicated LONG_ONLY slot is dissolved and
-        its budget/leverage folded into the shared book, so all 8 slots can
+        its budget/leverage folded into the shared book, so every slot can
         host either direction. The base engine is cleared of any long overlay.
         """
         self._shared_slot_book = True
         self.long_bull_active = False
-        for slot in self.slots.values():
+        for slot_no, slot in list(self.slots.items()):
             if getattr(slot, "reserved_for", None) == "LONG_ONLY":
-                slot.reserved_for = None
+                self.slots.pop(slot_no, None)
 
     # ---- Hedge-mode overrides: no cross-side exclusivity -------------------
     def long_short_conflict(self, direction: str) -> bool:
@@ -3347,7 +3347,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot_lines = []
         for slot_no in sorted(self.slots):
             s = self.slots[slot_no]
-            badge = f"SLOT-{s.slot_no:02d} {s.conviction} {s.max_lev:.0f}x"
+            badge = f"SLOT-{s.slot_no:02d} {s.conviction}"
             if s.occupied and s.active_strat_key:
                 strat = self.strategy_pool[s.active_strat_key]
                 sign = 1.0 if str(getattr(s, "direction", "short")).lower() == "long" else -1.0
@@ -3365,9 +3365,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"SL ${s.sl_price:.2f} | T1 {tp1} | T2 ${s.tp2_price:.2f} | "
                     f"{(now-s.entry_time)/60.0:.0f}m")
             else:
+                budget_notional = (float(getattr(self, "account_equity", 0.0))
+                                   * float(s.budget_pct) * 5.0)
                 slot_lines.append(
                     f"{gray}{badge} | STANDBY LIQUID{reset} | "
-                    f"budget {s.budget_pct*100:.1f}% @ {s.max_lev:.0f}x")
+                    f"budget ${budget_notional:,.0f} (5x notional)")
 
         if size.lines < 34 and width >= 100:
             paired = []
