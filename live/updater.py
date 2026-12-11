@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.46"
+VERSION = "v14.10.47"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -61,7 +61,7 @@ FILES: dict[str, str] = {
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': '7b3c59a8830bb59fe4ecaad69e2003ed8ac30aa65dacfa2d1b8e56b35368b072',
+    'for_improvement/slot_engine.py': 'e62b2660331da20d93016640a3e093107fb1ebd029849dcec589ad26a9dc1ddf',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '8af239d581f82785555a3903be20c0901a8f7623022fc7e3374adcfb85d6e53a',
     'live/board.tcss': '53cf75b83e9054d5beb57470a405e89e205eea5863600c105848c970c57b1a77',
@@ -102,7 +102,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': 'b831c2b4335032fe876c6e21d0258c2559e61571aa086c8179abd35e1f203e88',
     'live/tui/board.tcss': 'd0bf12df0063cd2a826d8030e6d683b900e9860728b995b30bf153fb7ebc88b4',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '524483128b553371b231be1b086daae3307bd0d8eafedb1165f12294ac1d03dd',
+    'live/version.md': 'a052987141dbe3617ab21040c55b7b7c18f20840af8a9b57072efbd46aa06479',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

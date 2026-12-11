@@ -1184,6 +1184,14 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Every plugin now declares its own META.timeframe; root strategies/pool/
   strategy_pool mirrors re-synced to live/.
 
+## v14.10.47 — Fail-closed hedge reconciliation
+
+- Add side-specific exchange position snapshots for hedge reconciliation.
+- Halt new entries when live side quantity is below tracked slot quantity.
+- Verify newly armed protective stops are visible in the exchange trigger book.
+- Restore startup remainder quantities against the matching hedge side.
+- Correct long-side startup stop-breach direction checks.
+
 ## v14.10.46 — Expanded hedge safety harness
 
 - Restore hedge-mode startup state without trusting exchange position ordering.

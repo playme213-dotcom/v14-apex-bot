@@ -1229,6 +1229,10 @@ class V14MultiSlotPortfolioEngine:
         self.last_confirm_action = None
         self.last_confirm_time = 0.0
         self.broker_confirm_count = 0
+        # Fail-closed latch: exchange/slot state mismatches stop new entries
+        # until reconciliation proves the book is safe again.
+        self.safety_halt = False
+        self.safety_halt_reason = ""
 
         for strat_k, strat_obj in self.strategy_pool.items():
             if strat_k in DISABLED_STRATEGIES:
@@ -1251,6 +1255,33 @@ class V14MultiSlotPortfolioEngine:
         if price is not None and float(price) > 0:
             return float(price)
         return float(self.current_price) if self.current_price > 0 else 0.0
+
+    def _set_safety_halt(self, reason: str) -> None:
+        reason = str(reason or "exchange safety mismatch")[:240]
+        if not self.safety_halt or self.safety_halt_reason != reason:
+            dash_logger.error(f"🛑 [SAFETY HALT] New entries blocked: {reason}")
+        self.safety_halt = True
+        self.safety_halt_reason = reason
+
+    def _clear_safety_halt(self) -> None:
+        if self.safety_halt:
+            dash_logger.info("✅ [SAFETY HALT CLEARED] Exchange and slot state reconciled.")
+        self.safety_halt = False
+        self.safety_halt_reason = ""
+
+    async def _position_snapshot(self) -> Dict[str, float]:
+        """Return live exchange contracts by hedge side, fail-closed on errors."""
+        positions = await self.exchange.fetch_positions([self.market])
+        result = {"long": 0.0, "short": 0.0}
+        for position in positions:
+            if position.get("symbol") != self.market:
+                continue
+            side = str(position.get("side", "")).lower()
+            if side in result:
+                result[side] += abs(float(
+                    position.get("contracts", 0.0)
+                    or position.get("size", 0.0) or 0.0))
+        return result
 
     def slot_mark_notional(self, slot: PhysicalSlot, price: Optional[float] = None) -> float:
         """Current mark-to-market notional for one occupied short slot."""
@@ -2941,6 +2972,7 @@ class V14MultiSlotPortfolioEngine:
                 # Check if we have persistent slot data
                 saved_slots = getattr(self, "_saved_active_slots", {})
                 restored_size = 0.0
+                restored_by_side = {"long": 0.0, "short": 0.0}
                 if saved_slots:
                     for s_no_str, s_info in saved_slots.items():
                         s_no = int(s_no_str)
@@ -2986,11 +3018,15 @@ class V14MultiSlotPortfolioEngine:
                                                       else slot.max_lev)
                                 strat.current_slot_no = s_no
                                 restored_size += slot.size
+                                restored_by_side[slot.direction] += max(0.0, slot.size)
                                 stage_label = "1x PROBE" if slot.scale_stage == 1 else f"{slot.max_lev:.0f}x FULL"
                                 dash_logger.info(f"   Restored [SLOT-{s_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat.key}] | Stage: {stage_label} | Size: {slot.size:.2f} SOL | SL: ${slot.sl_price:.2f}")
 
                 # If no saved slots or mismatch between restored size and exchange contracts, adopt remainder
-                diff = round(contracts - restored_size, 2)
+                # In hedge mode, compare only against the matching side. A
+                # saved long must never consume the short position's quantity.
+                side_restored = restored_by_side.get(str(side).lower(), restored_size)
+                diff = round(contracts - side_restored, 2)
                 if diff > 0.01:
                     slot_target = 1 if not self.slots[1].occupied else next(
                         (i for i in sorted(self.slots) if not self.slots[i].occupied), 1)
@@ -2998,10 +3034,11 @@ class V14MultiSlotPortfolioEngine:
                     strat = self.strategy_pool.get("FT_SNIPER", list(self.strategy_pool.values())[0])
                     slot.occupied = True
                     slot.active_strat_key = strat.key
+                    slot.direction = str(side).lower() if str(side).lower() in ("long", "short") else "short"
                     slot.entry_price = entry_price
                     slot.mae = 0.0
                     slot.mfe = 0.0
-                    slot.size = diff if restored_size > 0 else contracts
+                    slot.size = diff if side_restored > 0 else contracts
                     slot.entry_time = time.time()
                     slot.sl_dist = max(0.60, round(self.macro_atr_1h * 1.5, 2))
                     slot.sl_price = round(entry_price + slot.sl_dist, 2)
@@ -3026,7 +3063,9 @@ class V14MultiSlotPortfolioEngine:
                     if cur_price > 0:
                         self.current_price = cur_price
                         for s in list(self.slots.values()):
-                            if s.occupied and s.sl_price > 0 and cur_price >= s.sl_price:
+                            s_long = str(getattr(s, "direction", "short")).lower() == "long"
+                            breached = (cur_price <= s.sl_price) if s_long else (cur_price >= s.sl_price)
+                            if s.occupied and s.sl_price > 0 and breached:
                                 dash_logger.info(f"🛑 [STARTUP BREACH EXIT] Restored [SLOT-{s.slot_no:02d} | {s.active_strat_key}] price ${cur_price:.2f} >= SL ${s.sl_price:.2f}. Liquidating immediately to prevent runaway loss!")
                                 await self.close_slot(s, reason="STARTUP_BREACHED_SL")
                 except Exception as e:
@@ -3727,6 +3766,13 @@ class V14MultiSlotPortfolioEngine:
             slot.stop_order_id = str(order.get("id"))
             slot.stop_armed_price = target_sl
             slot.stop_armed_size = target_qty
+            live_ids = {str(o.get("id")) for o in await self.list_price_orders()}
+            if not slot.stop_order_id or slot.stop_order_id not in live_ids:
+                slot.stop_order_id = None
+                slot.stop_armed_price = 0.0
+                slot.stop_armed_size = 0.0
+                self._set_safety_halt(f"SLOT-{slot.slot_no:02d} protective stop was not verified on exchange")
+                return
             dash_logger.info(f"🛡️ [SLOT-{slot.slot_no:02d} EXCHANGE SL ARMED] Order {slot.stop_order_id} Trigger: ${target_sl:.2f} for {target_qty:.1f} SOL")
         except Exception as e:
             logger.warning(f"Could not arm exchange SL for SLOT-{slot.slot_no:02d}: {e}")
@@ -3754,6 +3800,12 @@ class V14MultiSlotPortfolioEngine:
             self.long_stop_order_id = str(order.get("id"))
             self.long_stop_armed_price = target_sl
             self.long_stop_armed_size = target_qty
+            live_ids = {str(o.get("id")) for o in await self.list_price_orders()}
+            if not self.long_stop_order_id or self.long_stop_order_id not in live_ids:
+                self.long_stop_order_id = None
+                self.long_stop_armed_price = 0.0
+                self.long_stop_armed_size = 0.0
+                self._set_safety_halt("long protective stop was not verified on exchange")
         except Exception as e:
             logger.warning(f"Could not arm long-only exchange SL: {e}")
 
@@ -3940,18 +3992,29 @@ class V14MultiSlotPortfolioEngine:
                               if s.occupied and s.size > 0 and not self.is_long_slot(s)]
             if occupied_slots:
                 try:
-                    positions = await self.exchange.fetch_positions([self.market])
-                    live_contracts = {"long": 0.0, "short": 0.0}
-                    for p in positions:
-                        side = str(p.get("side", "")).lower()
-                        if p.get("symbol") == self.market and side in live_contracts:
-                            live_contracts[side] = abs(float(
-                                p.get("contracts", 0.0) or p.get("size", 0.0) or 0.0))
+                    live_contracts = await self._position_snapshot()
+                    tracked_contracts = {"long": 0.0, "short": 0.0}
+                    for slot in occupied_slots:
+                        side = str(getattr(slot, "direction", "short")).lower()
+                        if side in tracked_contracts:
+                            tracked_contracts[side] += max(0.0, float(slot.size))
                     if HEDGE_MODE:
                         empty_slots = [s for s in occupied_slots
                                        if live_contracts.get(str(getattr(s, "direction", "short")).lower(), 0.0) <= 0.01]
                     else:
                         empty_slots = occupied_slots if live_contracts["short"] <= 0 else []
+                    # A partial/manual exchange reduction is unsafe to assign
+                    # to an arbitrary slot. Halt new entries until an operator
+                    # or a later full reconciliation resolves the mismatch.
+                    for side in ("long", "short"):
+                        if (tracked_contracts[side] > 0.01
+                                and live_contracts[side] + 0.05 < tracked_contracts[side]):
+                            self._set_safety_halt(
+                                f"{side} exchange qty {live_contracts[side]:.1f} "
+                                f"below tracked slot qty {tracked_contracts[side]:.1f}")
+                    if all(live_contracts[s] + 0.05 >= tracked_contracts[s]
+                           for s in ("long", "short")):
+                        self._clear_safety_halt()
                     if empty_slots:
                         dash_logger.info("ℹ️  [POSITION RECONCILIATION] Gate.io has 0 open contracts. Clearing finished slots...")
                         for s in list(empty_slots):
@@ -6198,6 +6261,12 @@ class V14MultiSlotPortfolioEngine:
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
         now = time.time()
+
+        if self.safety_halt and not self.dry_run:
+            dash_logger.info(
+                f"⏸️ [{strat_key}] Entry blocked by safety halt: "
+                f"{self.safety_halt_reason or 'unresolved exchange mismatch'}")
+            return
 
         if slot.occupied or strat.in_position:
             return
