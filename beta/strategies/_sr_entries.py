@@ -34,6 +34,19 @@ def _near(price, levels, atr_val, tol=0.8):
     return min(abs(float(price) - float(lv)) / atr_val for lv in levels)
 
 
+def proximity_pct(price, levels, atr_val: float) -> float:
+    """Distance-to-nearest-level as a 0-100 readiness score.
+
+    Returns a real reading even when no entry triggers, so the board can show
+    how close price is to the strategy's support/resistance instead of the
+    legacy ``-100`` (no reading) sentinel. 0 ATR away = 99, 3+ ATR away = 0.
+    """
+    near = _near(price, levels, atr_val)
+    if near >= 99.0:
+        return 0.0
+    return float(np.clip(100.0 * (1.0 - near / 3.0), 0.0, 99.0))
+
+
 def classify(df: pd.DataFrame, supports, resistances, atr_val: float,
              swing_lookback: int = 12):
     """Return (side, entry_type, strength) or None."""

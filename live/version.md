@@ -1,3 +1,7 @@
+## v14.10.15 — real proximity readings
+- Strategies now report distance-to-nearest-S/R proximity when idle
+- Strategy Desk state thresholds (NEAR >= 10%) so far setups stay IDLE
+
 ## v14.10.14 — live strategy stats
 - Strategy Desk WR/DD/frequency now computed from trade_data.csv
 - Proximity field restored on strategy menu rows

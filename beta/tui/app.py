@@ -469,7 +469,7 @@ def _strategy_state(row: dict[str, Any]) -> str:
             return "TRIGGERED"
         if proximity >= 50.0:
             return "ARMED"
-        if proximity >= 0:
+        if proximity >= 10.0:
             return "NEAR"
         return "IDLE"
     return "OFF"

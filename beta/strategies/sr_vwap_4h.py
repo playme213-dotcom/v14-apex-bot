@@ -9,7 +9,7 @@ import numpy as np
 
 from beta.strategy_api import Signal, StrategyMeta
 from beta.strategies._sr_common import done, atr
-from beta.strategies._sr_entries import classify
+from beta.strategies._sr_entries import classify, proximity_pct
 
 META = StrategyMeta(
     key="SR_VWAP_4H", name="4h VWAP S/R",
@@ -37,7 +37,9 @@ class SRVwap4h:
         atr_val = atr_val if np.isfinite(atr_val) and atr_val > 0 else 0.0
         res = classify(d, [vwap - atr_val], [vwap + atr_val], atr_val)
         if res is None:
-            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+            prox = proximity_pct(float(d["close"].iloc[-1]),
+                                   [vwap - atr_val], [vwap + atr_val], atr_val)
+            return Signal(False, prox, "short", "", 0.0, entry_type="")
         side, entry_type, strength = res
         return Signal(True, strength, side, label, 1.15, entry_type=entry_type)
 

@@ -3382,7 +3382,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        if strat.enabled]
         active_pool.sort(key=lambda item: (
             0 if item[1].in_position else 1 if item[1].proximity_pct >= 50.0 else
-            2 if item[1].proximity_pct >= 0.0 else 3,
+            2 if item[1].proximity_pct >= 10.0 else 3,
             -float(item[1].proximity_pct), item[0]))
         strategy_lines = []
         for key, strat in active_pool:
@@ -3394,7 +3394,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 state = f"{red}EXHAUST{reset}"
             elif strat.proximity_pct >= 50.0:
                 state = f"{green}STRIKE {strat.proximity_pct:+.0f}%{reset}"
-            elif strat.proximity_pct >= 0.0:
+            elif strat.proximity_pct >= 10.0:
                 state = f"{cyan}APPROACH {strat.proximity_pct:+.1f}%{reset}"
             else:
                 state = f"{gray}{strat.proximity_pct:+.1f}%{reset}"

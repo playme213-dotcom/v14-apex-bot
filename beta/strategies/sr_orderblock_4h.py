@@ -11,7 +11,7 @@ import numpy as np
 
 from beta.strategy_api import Signal, StrategyMeta
 from beta.strategies._sr_common import done, atr
-from beta.strategies._sr_entries import classify
+from beta.strategies._sr_entries import classify, proximity_pct
 
 META = StrategyMeta(
     key="SR_ORDERBLOCK_4H", name="4h Order Block S/R",
@@ -59,7 +59,9 @@ class SROrderBlock4h:
             resistances = [ob_bot, ob_top]
         res = classify(d, supports, resistances, atr_val)
         if res is None:
-            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+            prox = proximity_pct(float(d["close"].iloc[-1]),
+                                   supports, resistances, atr_val)
+            return Signal(False, prox, "short", "", 0.0, entry_type="")
         side, entry_type, strength = res
         return Signal(True, strength, side, label, 1.2, entry_type=entry_type)
 

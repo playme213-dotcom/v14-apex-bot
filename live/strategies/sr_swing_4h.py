@@ -9,7 +9,7 @@ import numpy as np
 
 from live.strategy_api import Signal, StrategyMeta
 from live.strategies._sr_common import done, atr
-from live.strategies._sr_entries import classify
+from live.strategies._sr_entries import classify, proximity_pct
 
 META = StrategyMeta(
     key="SR_SWING_4H", name="4h Swing S/R",
@@ -47,7 +47,9 @@ class SRSwing4h:
         atr_val = atr_val if np.isfinite(atr_val) and atr_val > 0 else 0.0
         res = classify(d, supports, resistances, atr_val)
         if res is None:
-            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+            prox = proximity_pct(float(d["close"].iloc[-1]),
+                                   supports, resistances, atr_val)
+            return Signal(False, prox, "short", "", 0.0, entry_type="")
         side, entry_type, strength = res
         return Signal(True, strength, side, label, 1.2, entry_type=entry_type)
 
