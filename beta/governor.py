@@ -47,11 +47,11 @@ GOVERNOR_TOL = float(os.getenv("GOVERNOR_TOL", "1.5"))
 # whose requirements are met; that level is its leverage cap. Levels beyond 5
 # are not offered (cap at 5x).
 LEVEL_REQS: Dict[int, Tuple[int, float]] = {
-    1: (5, 50.0),   # 5 trades, 50%+ WR -> 1x (simple bootstrap tier)
-    2: (5, 55.0),   # 5 trades, 55%+ WR -> 2x
-    3: (5, 60.0),   # 5 trades, 60%+ WR -> 3x
-    4: (5, 65.0),   # 5 trades, 65%+ WR -> 4x
-    5: (5, 70.0),   # 5 trades, 70%+ WR -> 5x
+    1: (5, 25.0),   # 5 trades, 25%+ WR -> 1x (optimized: profitability > WR)
+    2: (5, 30.0),   # 5 trades, 30%+ WR -> 2x
+    3: (5, 35.0),   # 5 trades, 35%+ WR -> 3x
+    4: (5, 40.0),   # 5 trades, 40%+ WR -> 4x
+    5: (5, 45.0),   # 5 trades, 45%+ WR -> 5x
 }
 
 
@@ -455,7 +455,7 @@ class Governor:
         size_mult = 1.0
         if GOVERNOR_BOOST_ENABLED:
             if avg_r >= 0:
-                size_mult = 1.0 + min(GOVERNOR_SIZE_MAX - 1.0, avg_r * 0.5)
+                size_mult = 1.0 + min(GOVERNOR_SIZE_MAX - 1.0, avg_r * 0.25)
             else:
                 size_mult = max(GOVERNOR_SIZE_MIN, 1.0 + avg_r * 0.25)
             # Indicator confirmation nudges size within the same clamp; unknown

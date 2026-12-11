@@ -91,7 +91,8 @@ from beta.strategy_loader import discover_strategies  # noqa: E402
 from beta import governor as governor_mod  # noqa: E402
 from beta.governor import Governor  # noqa: E402
 from beta.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
-                           rebuild_governor, journal_path_for)
+                           rebuild_governor, journal_path_for,
+                           fair_sample_rows)
 
 
 def _env_set(name: str) -> Optional[set[str]]:
@@ -657,7 +658,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         seen = self._root_csv_seen(root_csv)
         if sig in seen:
             return
-        # Enforce row cap: evict lowest-quality rows before appending.
+        # Enforce the row cap with an outcome-agnostic stratified sample.
         self._evict_lowest_quality(root_csv)
         new_file = (not root_csv.exists()) or root_csv.stat().st_size == 0
         with root_csv.open("a", newline="", encoding="utf-8") as fh:
@@ -686,13 +687,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
 
     def _evict_lowest_quality(self, root_csv: Path) -> None:
-        """If trade_data.csv exceeds MAX_TRADE_DATA_ROWS, drop the lowest-quality
-        rows (smallest |reward_r|, then lowest quality score) to make room.
+        """If trade_data.csv exceeds MAX_TRADE_DATA_ROWS, keep a fair sample.
 
-        The cleaner's quality score already captures MFE progress, fee share and
-        capture; we reuse it here so only genuinely weak evidence is evicted.
-        Live rows are never evicted while shadow rows remain (live evidence is
-        promoted weight 2 by the Governor rebuild).
+        Selection is intentionally outcome-agnostic: live rows are protected,
+        shadow rows are stratified by strategy/side/entry-type and sampled
+        evenly across time. Ranking by quality/reward made the learning set a
+        99%-winner echo chamber even though the replay was ~45% WR.
         """
         cap = int(self.MAX_TRADE_DATA_ROWS)
         if cap <= 0 or not root_csv.exists():
@@ -715,28 +715,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         total = len(rows)
         if total <= cap:
             return
-        to_drop = total - cap
-        if to_drop <= 0:
-            return
-        # Score each row for eviction priority (lower = evict first).
-        # Live rows are protected unless nothing but live remains.
-        scored = []
-        for row in rows:
-            try:
-                quality = float(row.get("quality") or 0.0)
-                reward_r = abs(float(row.get("reward_r") or 0.0))
-                mode = str(row.get("mode") or "shadow")
-                # (evict_priority, index) — lower evicted first.
-                # Live rows get +1e6 penalty so they are evicted last.
-                live_penalty = 1_000_000.0 if mode == "live" else 0.0
-                # Signed reward keeps winners and evicts big losers.
-                evict_priority = quality + reward_r * 0.5 + live_penalty
-                scored.append((evict_priority, len(scored), row))
-            except Exception:
-                scored.append((0.0, len(scored), row))
-        scored.sort(key=lambda x: (x[0], x[1]))
-        drop_indices = {idx for _, idx, _ in scored[:to_drop]}
-        kept = [row for i, row in enumerate(rows) if i not in drop_indices]
+        # Outcome-agnostic stratified sample: never evict by PnL/quality, or
+        # the learning set turns into a winner-only echo chamber.
+        kept = fair_sample_rows(rows, cap)
         try:
             with root_csv.open("w", newline="", encoding="utf-8") as fh:
                 w = _csv.DictWriter(fh, fieldnames=fields)

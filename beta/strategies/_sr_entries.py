@@ -77,9 +77,9 @@ def classify(df: pd.DataFrame, supports, resistances, atr_val: float,
 
     # ---------- FAKEOUT ----------
     if nearest_sup is not None and (l[-1] < nearest_sup * 0.999) and (c[-1] > o[-1]) and (near <= 1.0):
-        candidates.append(("long", "FAKEOUT", 55.0))
+        candidates.append(("long", "FAKEOUT", 68.0))
     if nearest_res is not None and (h[-1] > nearest_res * 1.001) and (c[-1] < o[-1]) and (near <= 1.0):
-        candidates.append(("short", "FAKEOUT", 55.0))
+        candidates.append(("short", "FAKEOUT", 68.0))
 
     # ---------- SWEEP ----------
     if len(l) > swing_lookback:

@@ -1,0 +1,49 @@
+"""4h VWAP S/R — all five entry point types.
+
+VWAP ± 1 ATR forms dynamic support/resistance. Any of the 5 entry types
+can fire: BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from live.strategy_api import Signal, StrategyMeta
+from live.strategies._sr_common import done, atr
+from live.strategies._sr_entries import classify
+
+META = StrategyMeta(
+    key="SR_VWAP_4H", name="4h VWAP S/R",
+    tier=2, weight=56, timeframe="4h",
+    tp1_r=2.4, tp2_r=4.8, time_stop_min=960.0, default_enabled=True,
+    description="VWAP ± 1 ATR as support/resistance; all 5 entry types",
+)
+
+
+def _vwap(df):
+    tp = (df["high"] + df["low"] + df["close"]) / 3.0
+    return (tp * df["volume"]).cumsum() / df["volume"].cumsum()
+
+
+class SRVwap4h:
+    META = META
+
+    def evaluate_sr(self, df_1m, df_5m, df_15m, ctx) -> Signal:
+        d = done((ctx or {}).get("frames", {}).get("4h"))
+        if d is None or len(d) < 30 or "volume" not in d.columns:
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+        label = "VWAP"
+        vwap = _vwap(d).to_numpy(float)[-1]
+        atr_val = float(atr(d).to_numpy(float)[-1])
+        atr_val = atr_val if np.isfinite(atr_val) and atr_val > 0 else 0.0
+        res = classify(d, [vwap - atr_val], [vwap + atr_val], atr_val)
+        if res is None:
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+        side, entry_type, strength = res
+        return Signal(True, strength, side, label, 1.15, entry_type=entry_type)
+
+    def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
+        return self.evaluate_sr(df_1m, df_5m, df_15m, ctx)
+
+    def vectorize(self, df_1m, shared_cache=None):
+        return {"trigger": np.zeros(len(df_1m), bool),
+                "proximity": np.full(len(df_1m), -100.0)}

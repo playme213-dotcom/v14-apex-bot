@@ -8,15 +8,26 @@ fixed per strategy.
 """
 from __future__ import annotations
 
+import os
 import numpy as np
 import pandas as pd
 
+SR_MAX_LOOKBACK_BARS = int(os.getenv("SR_MAX_LOOKBACK_BARS", "600"))
 
 def done(df: pd.DataFrame) -> pd.DataFrame:
-    """Return only completed candles (drop the still-forming last bar)."""
+    """Return only completed candles (drop the still-forming last bar).
+
+    Strategies only need a bounded lookback (Boll 20, Donchian 20, EMA 50,
+    order-block 60, swing 30, S/R 180). Copying the growing cumulative frame
+    on every 1m replay bar made later 90-day chunks quadratic in runtime, so
+    we hand each strategy only the trailing window it can use. Indicators are
+    local/short-window, so results match full-history after a short warmup.
+    """
     if df is None or len(df) < 3:
         return df
-    return df.iloc[:-1]
+    end = len(df) - 1          # drop the still-forming last bar
+    start = max(0, end - SR_MAX_LOOKBACK_BARS)
+    return df.iloc[start:end]
 
 
 def ema(values: pd.Series, span: int) -> pd.Series:

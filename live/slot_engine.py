@@ -40,6 +40,7 @@ else:
     from live.paths import REPO_ROOT, find_base_engine
 
 ROOT = REPO_ROOT
+PKG_DIR = Path(__file__).resolve().parent
 BASE_ENGINE = find_base_engine()
 
 
@@ -66,6 +67,11 @@ SLOT_ENGINE_DEFAULTS = {
 for _name, _value in SLOT_ENGINE_DEFAULTS.items():
     os.environ.setdefault(_name, _value)
 
+# Volume is journaled as a ratio to the trailing 20-candle average. A near-empty
+# baseline can otherwise turn one spike into a 50-100x reading that dominates a
+# Governor cell's average, so cap the ratio at a sane multiple.
+VOLUME_RATIO_CAP = max(0.0, float(os.getenv("VOLUME_RATIO_CAP", "5.0") or 5.0))
+
 
 def _load_base_module():
     os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
@@ -82,9 +88,11 @@ ENGINE = _load_base_module()
 
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
+from beta import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
-                           rebuild_governor, journal_path_for)
+                           rebuild_governor, journal_path_for,
+                           fair_sample_rows)
 
 
 def _env_set(name: str) -> Optional[set[str]]:
@@ -162,10 +170,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # Governor (v14.10 beta): per-cell evidence, leverage ladder, auditor
     # ------------------------------------------------------------------
     def _init_governor(self) -> None:
-        priors = ROOT / "live" / "strategy_pool" / "governor_priors.json"
+        priors = PKG_DIR / "strategy_pool" / "governor_priors.json"
         self.governor = Governor.from_priors(priors)
-        self.governor_file = str(ROOT / "live" / "strategy_pool" / "governor_state.json")
+        self.governor_file = str(
+            os.getenv("V14_GOVERNOR_STATE_PATH")
+            or (PKG_DIR / "strategy_pool" / "governor_state.json"))
+        self.governor_config_file = str(
+            PKG_DIR / "strategy_pool" / "governor_config.json")
         self.governor.load(self.governor_file)
+        self._governor_config_mtime = 0.0
+        self._reload_governor_config(force=True)
         self._governor_last = {}
         self._slot_sr = {}
         self._strat_entry_meta = {}
@@ -186,9 +200,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_shadow = 0            # current shadow rows on disk
         self._data_live = 0              # current live rows on disk
         self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
+        self._gov_dirty = 0
+        self._gov_save_at = 0.0
         # Cap trade_data.csv size; when full, lowest-quality rows are evicted
         # to make room for newer (potentially higher-quality) evidence.
         self.MAX_TRADE_DATA_ROWS = int(os.getenv("MAX_TRADE_DATA_ROWS", "10000"))
+
+    def _reload_governor_config(self, force: bool = False) -> dict:
+        """Reload operator-edited WR tiers when the config file changes."""
+        path = Path(getattr(self, "governor_config_file", ""))
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        if not force and mtime and mtime == getattr(
+                self, "_governor_config_mtime", 0.0):
+            return governor_mod.default_config()
+        config = governor_mod.load_config(path)
+        self._governor_config_mtime = mtime
+        return config
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -203,12 +233,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     #                   guards, entry_direction_gate
     # ------------------------------------------------------------------
     def _governor_verdict(self, side: str, strat_key: str,
-                          cap_lev: float) -> Any:
-        """Governor verdict for this strategy's (side, TF, entry_type) cell."""
+                          cap_lev: float, price: float = 0.0) -> Any:
+        """Governor verdict for this strategy's (side, TF, entry_type) cell.
+
+        The current signal's ATR/RSI/Supertrend/volume are passed in when the
+        snapshot is available so the Governor grades the actual setup, not just
+        the cell's historical averages.
+        """
         tf = self._strategy_timeframe(strat_key)
         meta = self._strat_entry_meta.get(strat_key) or {}
         entry_type = str(meta.get("entry_type", "") or "")
-        return self.governor.evaluate(side, tf, entry_type, max_leverage=cap_lev)
+        fields = ("atr", "rsi", "supertrend", "volume")
+        known = any(float(meta.get(f, 0.0) or 0.0) != 0.0 for f in fields)
+        if not known:
+            return self.governor.evaluate(side, tf, entry_type,
+                                          max_leverage=cap_lev)
+        atr = float(meta.get("atr", 0.0) or 0.0)
+        atr_pct = (atr / float(price)) if (atr > 0 and price > 0) else 0.0
+        return self.governor.evaluate(
+            side, tf, entry_type, max_leverage=cap_lev,
+            atr_pct=atr_pct,
+            rsi=float(meta.get("rsi", 0.0) or 0.0),
+            supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+            volume=float(meta.get("volume", 0.0) or 0.0))
 
     def _governor_gate(self, verdict: Any) -> tuple[bool, str]:
         """Governor as a hard entry-quality gate for LIVE entries.
@@ -228,28 +275,46 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             lev = float(getattr(verdict, "leverage", 0.0) or 0.0)
         except Exception:
             return True, ""
-        min_trades = int(float(os.getenv("GOVERNOR_HARD_GATE_MIN_TRADES", "20")))
-        min_wr = float(os.getenv("GOVERNOR_HARD_GATE_MIN_WR", "52.0"))
+        min_trades = int(float(os.getenv("GOVERNOR_HARD_GATE_MIN_TRADES", "25")))
+        # L1 of the evidence ladder is 50% WR, so the gate must not silently
+        # veto the floor it just granted.
+        min_wr = float(os.getenv("GOVERNOR_HARD_GATE_MIN_WR", "0") or 0.0)
+        if min_wr <= 0.0:
+            # Follow the operator-edited L1 floor instead of duplicating 50%.
+            min_wr = governor_mod.wr_floor_for_level(1)
         if n <= 0:
             return True, "no evidence yet (probe)"
         if n < min_trades:
             return True, f"low sample n={n}<{min_trades} (advisory only)"
-        # An untagged S/R cell ("SHORT|1h|-") means the signal fired away from
+        # An untagged entry-type cell ("SHORT|-") means the signal fired away from
         # any level. That is missing context, not evidence of a weak setup, so
         # the Governor may only scale it -- it never vetoes on an empty tag.
-        # Tagged level cells (R1/S2/...) keep the full veto.
+        # Tagged cells (BOUNCE/BREAKOUT/...) keep the full veto.
         cell = str(getattr(verdict, "cell", "") or "")
         if cell.endswith("|-") or cell.endswith("|"):
             return True, (f"untagged S/R cell (no level): leverage only "
                           f"WR {wr:.1f}% (n={n})")
-        if lev <= 0.0:
+        # A cell that trails the WR floor but is not clearly broken gets a
+        # 1x *probe* instead of a full veto. Shadow evidence pools fast and
+        # sits near 50%, so a binary floor starves the live book (4 trades in
+        # two months). The probe is capped at 1x below; only a cell that is
+        # both below the floor by a clear margin and losing money is vetoed.
+        avg_r = float(getattr(verdict, "avg_r", 0.0) or 0.0)
+        # Only a clearly broken cell may veto: deep below the floor AND
+        # losing money AND enough samples to trust the estimate. Everything
+        # else trades as a 1x probe so the live book keeps learning instead
+        # of being starved by noisy early shadow evidence.
+        margin = float(os.getenv("GOVERNOR_GATE_MARGIN", "12.0"))
+        if n < max(min_trades, 25):
+            return True, (f"probe 1x low sample n={n} WR {wr:.1f}% "
+                          f"(advisory)")
+        if wr < min_wr - margin and avg_r < -0.5:
             return (False,
                     f"cell {getattr(verdict, 'cell', '?')} vetoed: "
-                    f"no leverage allocated at n={n}")
-        if wr < min_wr:
-            return (False,
-                    f"cell {getattr(verdict, 'cell', '?')} quality failed: "
-                    f"WR {wr:.1f}% < {min_wr:.0f}% at n={n}")
+                    f"WR {wr:.1f}% < {min_wr - margin:.1f}% and avgR {avg_r:+.2f}")
+        if lev <= 0.0:
+            return True, (f"probe 1x WR {wr:.1f}% (n={n}) below floor "
+                          f"{min_wr:.1f}%")
         return True, f"quality pass WR {wr:.1f}% (n={n})"
 
     def entry_direction_gate(self, direction: str,
@@ -300,11 +365,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         records the correct (side, TF, S/R) cell when the trade closes.
         """
         prior = self._strat_entry_meta.get(strat_key) or {}
-        self._strat_entry_meta[strat_key] = {
+        fresh = {
             "tf": self._strategy_timeframe(strat_key),
-            "sr": self._current_sr_level(strat_key) or prior.get("sr", ""),
+            # Preserve the strategy/replay level captured at trigger time; only
+            # fall back to the generic ladder when the signal carried none.
+            "sr": prior.get("sr", "") or self._current_sr_level(strat_key),
             "side": str(side or prior.get("side") or "short").lower(),
+            "phase": str(self.phase_caps().get("phase", "") or ""),
         }
+        # Keep signal-time context captured by the plugin/replay dispatcher.
+        for field in ("entry_type", "atr", "rsi", "supertrend", "volume",
+                      "fng", "liquidation"):
+            if field in prior:
+                fresh[field] = prior[field]
+        self._strat_entry_meta[strat_key] = fresh
 
     def _indicator_snapshot(self, strat_key: str, price: float) -> dict:
         """Capture ATR, RSI and Supertrend for the strategy's TF at entry.
@@ -337,7 +411,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 df = cand
                 break
         if df is None or len(df) < 15:
-            return {"atr": 0.0, "rsi": 0.0, "supertrend": 0.0}
+            return {"atr": 0.0, "rsi": 0.0, "supertrend": 0.0,
+                    "volume": 0.0}
         d = df.iloc[:-1]  # completed candles only
         try:
             from live.strategies._sr_common import atr, rsi
@@ -391,11 +466,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     else:
                         direction[i] = -1
             st[i] = fl[i] if direction[i] == 1 else fu[i]
-        st_val = float(st[-1]) if n > 14 and np.isfinite(st[-1]) else 0.0
-        vol_val = float(d["volume"].iloc[-1]) if "volume" in d.columns and len(d) else 0.0
+        # Store the Supertrend *direction* (+1 bullish / -1 bearish) so the
+        # Governor can tier on trend agreement; the raw band is price-level
+        # dependent and would always be positive.
+        st_val = float(direction[-1]) if n > 14 else 0.0
+        # Volume is stored as a normalized ratio (current / recent average),
+        # never as a raw base-asset number, so it stays comparable across
+        # timeframes and market activity levels.
+        vol_ratio = 0.0
+        if "volume" in d.columns and len(d):
+            vols = d["volume"].astype(float)
+            vol_val = float(vols.iloc[-1])
+            if len(vols) >= 21:
+                baseline = float(vols.iloc[-21:-1].mean())
+            elif len(vols) > 1:
+                baseline = float(vols.iloc[:-1].mean())
+            else:
+                baseline = 0.0
+            if baseline > 0:
+                vol_ratio = vol_val / baseline
+                if not np.isfinite(vol_ratio):
+                    vol_ratio = 0.0
+                elif VOLUME_RATIO_CAP > 0:
+                    vol_ratio = min(vol_ratio, VOLUME_RATIO_CAP)
         return {"atr": round(atr_val, 6), "rsi": round(rsi_val, 4),
                 "supertrend": round(st_val, 6),
-                "volume": round(float(vol_val), 6)}
+                "volume": round(float(vol_ratio), 4)}
 
     def _market_context(self) -> tuple:
         """Read live FNG + liquidation context for Governor tier context.
@@ -403,19 +499,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         Returns (fng:int, liquidation:str) where liquidation is one of:
         "LONG>SHORT", "SHORT>LONG", "NEUTRAL", "UNKNOWN". Reads values
         exposed on the engine by the market data feeder (fng_value,
-        depth_bid_usd/depth_ask_usd); defaults to neutral/unknown when absent.
+        liq_long_24h/liq_short_24h); defaults to unknown when absent.
         """
         fng = int(getattr(self, "fng_value", 0) or 0)
-        bid = float(getattr(self, "depth_bid_usd", 0.0) or 0.0)
-        ask = float(getattr(self, "depth_ask_usd", 0.0) or 0.0)
-        if bid > ask * 1.05:
+        long_usd = float(getattr(self, "liq_long_24h", 0.0) or 0.0)
+        short_usd = float(getattr(self, "liq_short_24h", 0.0) or 0.0)
+        if long_usd > short_usd * 1.05:
             liq = "LONG>SHORT"
-        elif ask > bid * 1.05:
+        elif short_usd > long_usd * 1.05:
             liq = "SHORT>LONG"
-        elif bid > 0 or ask > 0:
+        elif long_usd > 0 or short_usd > 0:
             liq = "NEUTRAL"
         else:
-            liq = "UNKNOWN"
+            liq = "NO_DATA"
         return fng, liq
 
     # ------------------------------------------------------------------
@@ -446,7 +542,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        volume: float = 0.0,
                        fng: int = 0,
                        liquidation: str = "",
-                       entry_type: str = "") -> Optional[float]:
+                       entry_type: str = "",
+                       phase: Optional[str] = None) -> Optional[float]:
         """Append one closed trade (live or shadow) to the learning journal.
 
         ``mode`` defaults to the engine's run mode, but the shadow book always
@@ -463,7 +560,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         gross_r = float(gross_usd) / max(risk_usd, 1e-9)
         net_r = float(pnl_usd) / max(risk_usd, 1e-9)
         quality = trade_quality(gross_r, net_r, fees_usd, mfe_r, pnl_usd)
-        phase = str(self.phase_caps().get("phase", ""))
+        # Phase is a signal-time context, not an exit-time observation. Callers
+        # pass the phase captured when the trade triggered; the current phase is
+        # only a fallback for legacy rows.
+        phase = str(phase or self.phase_caps().get("phase", ""))
         record = TradeRecord(
             trade_id=f"{mode}-{strategy}-{int(entry_ts)}-{slot_no or 0}",
             mode=mode,
@@ -550,14 +650,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _append_root_trade_csv(self, record: TradeRecord,
                                slot_no: Optional[int]) -> None:
         import csv as _csv
-        root_csv = Path(__file__).resolve().parent / "trade_data.csv"
+        root_csv = Path(os.getenv("V14_TRADE_DATA_PATH")
+                        or (Path(__file__).resolve().parent / "trade_data.csv"))
         run_id = str(os.getenv("V14_RUN_ID", "") or "")
         sig = (run_id, str(record.mode), str(record.strategy),
                int(float(record.entry_ts)), str(slot_no or ""))
         seen = self._root_csv_seen(root_csv)
         if sig in seen:
             return
-        # Enforce row cap: evict lowest-quality rows before appending.
+        # Enforce the row cap with an outcome-agnostic stratified sample.
         self._evict_lowest_quality(root_csv)
         new_file = (not root_csv.exists()) or root_csv.stat().st_size == 0
         with root_csv.open("a", newline="", encoding="utf-8") as fh:
@@ -567,7 +668,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             w.writerow([
                 record.exit_ts, record.mode, record.strategy, record.side,
                 record.timeframe, record.sr_level,
-                record.atr, record.rsi, record.supertrend, record.volume, record.fng, record.liquidation, record.phase,
+                record.atr, record.rsi, record.supertrend, record.volume,
+                record.fng, record.liquidation, record.entry_type, record.phase,
                 record.entry_ts, record.exit_ts, record.entry_price,
                 record.exit_price, record.size, record.notional,
                 record.sl_dist, record.gross_r, record.reward_r,
@@ -585,15 +687,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
 
     def _evict_lowest_quality(self, root_csv: Path) -> None:
-        """If trade_data.csv exceeds MAX_TRADE_DATA_ROWS, drop the lowest-quality
-        rows (smallest |reward_r|, then lowest quality score) to make room.
+        """If trade_data.csv exceeds MAX_TRADE_DATA_ROWS, keep a fair sample.
 
-        The cleaner's quality score already captures MFE progress, fee share and
-        capture; we reuse it here so only genuinely weak evidence is evicted.
-        Live rows are never evicted while shadow rows remain (live evidence is
-        promoted weight 2 by the Governor rebuild).
+        Selection is intentionally outcome-agnostic: live rows are protected,
+        shadow rows are stratified by strategy/side/entry-type and sampled
+        evenly across time. Ranking by quality/reward made the learning set a
+        99%-winner echo chamber even though the replay was ~45% WR.
         """
-        if not root_csv.exists():
+        cap = int(self.MAX_TRADE_DATA_ROWS)
+        if cap <= 0 or not root_csv.exists():
+            return
+        # Evict in batches instead of re-reading and rewriting the file on
+        # every single append, which made a long replay quadratic.
+        batch = max(100, min(1000, cap // 10))
+        if int(getattr(self, "_data_rows", 0)) < cap + batch:
             return
         import csv as _csv
         rows = []
@@ -606,30 +713,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except Exception:
             return
         total = len(rows)
-        if total < self.MAX_TRADE_DATA_ROWS:
+        if total <= cap:
             return
-        # How many rows must go to stay under cap after this append.
-        to_drop = total - self.MAX_TRADE_DATA_ROWS + 1
-        if to_drop <= 0:
-            return
-        # Score each row for eviction priority (lower = evict first).
-        # Live rows are protected unless nothing but live remains.
-        scored = []
-        for row in rows:
-            try:
-                quality = float(row.get("quality") or 0.0)
-                reward_r = abs(float(row.get("reward_r") or 0.0))
-                mode = str(row.get("mode") or "shadow")
-                # (evict_priority, index) — lower evicted first.
-                # Live rows get +1e6 penalty so they are evicted last.
-                live_penalty = 1_000_000.0 if mode == "live" else 0.0
-                evict_priority = quality + reward_r * 0.5 + live_penalty
-                scored.append((evict_priority, len(scored), row))
-            except Exception:
-                scored.append((0.0, len(scored), row))
-        scored.sort(key=lambda x: (x[0], x[1]))
-        drop_indices = {idx for _, idx, _ in scored[:to_drop]}
-        kept = [row for i, row in enumerate(rows) if i not in drop_indices]
+        # Outcome-agnostic stratified sample: never evict by PnL/quality, or
+        # the learning set turns into a winner-only echo chamber.
+        kept = fair_sample_rows(rows, cap)
         try:
             with root_csv.open("w", newline="", encoding="utf-8") as fh:
                 w = _csv.DictWriter(fh, fieldnames=fields)
@@ -637,8 +725,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 for row in kept:
                     w.writerow(row)
             self._root_csv_sig_cache = None  # force re-parse next append
+            self._data_rows = len(kept)
+            self._data_shadow = sum(
+                1 for row in kept if str(row.get("mode")) == "shadow")
+            self._data_live = len(kept) - self._data_shadow
         except Exception as exc:
             ENGINE.logger.debug(f"quality eviction failed: {exc}")
+
+    def _governor_persist(self, force: bool = False) -> None:
+        """Persist the Governor in batches; in-memory state is authoritative."""
+        self._gov_dirty = int(getattr(self, "_gov_dirty", 0)) + 1
+        now = float(time.time())
+        if not force and self._gov_dirty < 25 and now - float(
+                getattr(self, "_gov_save_at", 0.0)) < 15.0:
+            return
+        try:
+            self.governor.save(self.governor_file)
+            self._gov_dirty = 0
+            self._gov_save_at = now
+        except Exception:
+            pass
 
     def _merged_journal(self) -> TradeJournal:
         """Journal that folds the root trade_data.csv into a single feed.
@@ -649,7 +755,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         (which only knows one journal) can run unchanged.
         """
         journal = self._journal_obj()
-        root_csv = Path(__file__).resolve().parent / "trade_data.csv"
+        root_csv = Path(os.getenv("V14_TRADE_DATA_PATH")
+                        or (Path(__file__).resolve().parent / "trade_data.csv"))
         if not root_csv.exists():
             return journal
         try:
@@ -674,6 +781,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         side=str(row.get("side") or ""),
                         timeframe=str(row.get("timeframe") or ""),
                         sr_level=str(row.get("sr_level") or ""),
+                        atr=float(row.get("atr") or 0.0),
+                        rsi=float(row.get("rsi") or 0.0),
+                        supertrend=float(row.get("supertrend") or 0.0),
+                        volume=float(row.get("volume") or 0.0),
+                        fng=int(float(row.get("fng") or 0)),
+                        liquidation=str(row.get("liquidation") or ""),
+                        entry_type=str(row.get("entry_type") or ""),
                         phase=str(row.get("phase") or ""),
                         entry_ts=float(row.get("entry_ts") or 0.0),
                         exit_ts=float(row.get("exit_ts") or 0.0),
@@ -704,7 +818,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._learning_last_clean = now
         journal = self._merged_journal()
         try:
-            result = rebuild_governor(journal)
+            result = rebuild_governor(journal, out_path=self.governor_file)
             if result.get("cells"):
                 self.governor.load(self.governor_file)
             cleaned = result.get("cleaned", {}) or {}
@@ -725,7 +839,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _record_data_counts(self) -> None:
         """Refresh on-disk trade-data counts for the board."""
         import csv as _csv
-        root_csv = Path(__file__).resolve().parent / "trade_data.csv"
+        root_csv = Path(os.getenv("V14_TRADE_DATA_PATH")
+                        or (Path(__file__).resolve().parent / "trade_data.csv"))
         total = live = shadow = 0
         if root_csv.exists():
             try:
@@ -756,19 +871,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         size = float(getattr(slot, "size", 0.0) or 0.0)
         meta = self._strat_entry_meta.pop(key, {})
         entry_size = float(meta.get("size") or size)
+        side = str(meta.get("side") or getattr(slot, "direction", "")
+                   or "short").lower()
+        if side not in ("long", "short"):
+            side = "short"
+        entry_type = str(meta.get("entry_type")
+                         or getattr(slot, "_beta_entry_type", "") or "")
         partial = float(getattr(slot, "tp1_realized_usd", 0.0) or 0.0)
-        gross_usd = (entry - exit_price) * size + partial
+        # Direction-aware PnL. Longs previously used the short formula, which
+        # inverted their reward_r and poisoned Governor evidence.
+        if side == "long":
+            gross_usd = (exit_price - entry) * size + partial
+        else:
+            gross_usd = (entry - exit_price) * size + partial
         fees = (entry * entry_size * float(ENGINE.MAKER_FEE_PCT)
                 + exit_price * entry_size * float(ENGINE.TAKER_FEE_PCT))
         pnl_usd = gross_usd - fees
         risk_usd = dist * max(entry_size, 0.1)
-        reward_r = gross_usd / max(risk_usd, 1e-9)
+        reward_r = pnl_usd / max(risk_usd, 1e-9)
         mfe_r = (float(getattr(slot, "mfe", 0.0)) / 100.0 * entry) / dist
         mae_r = (float(getattr(slot, "mae", 0.0)) / 100.0 * entry) / dist
         entry_ts = float(getattr(slot, "entry_time", 0.0) or 0.0)
         tf = meta.get("tf") or self._strategy_timeframe(key)
         sr_level = meta.get("sr", "")
-        side = str(meta.get("side") or "short").lower()
         self._journal_trade(
             strategy=key, side=side, tf=tf, sr_level=sr_level,
             entry=entry, exit_price=exit_price, size=entry_size,
@@ -782,7 +907,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             volume=float(meta.get("volume", 0.0) or 0.0),
             fng=int(meta.get("fng", 0) or 0),
             liquidation=str(meta.get("liquidation", "") or ""),
-            entry_type=str(meta.get("entry_type", "") or ""))
+            entry_type=entry_type,
+            phase=str(meta.get("phase", "") or ""))
         try:
             self._telemetry_close(
                 "live", int(getattr(slot, "slot_no", 0) or 0),
@@ -794,16 +920,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mfe_r=round(float(mfe_r), 4), mae_r=round(float(mae_r), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"live telemetry close failed: {exc}")
-        verdict = self.governor.record(side, tf,
-                                       str(meta.get("entry_type", "") or ""),
+        verdict = self.governor.record(side, tf, entry_type,
                                        reward_r,
                                        atr=float(meta.get("atr", 0.0) or 0.0),
                                        rsi=float(meta.get("rsi", 0.0) or 0.0),
                                        supertrend=float(meta.get("supertrend", 0.0) or 0.0),
-                                       volume=float(meta.get("volume", 0.0) or 0.0))
+                                       volume=float(meta.get("volume", 0.0) or 0.0),
+                                       price=float(entry))
         self.governor.record_warning(verdict)
         try:
-            self.governor.save(self.governor_file)
+            self._governor_persist()
         except Exception:
             pass
         ENGINE.dash_logger.info(
@@ -1022,7 +1148,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _init_telemetry(self) -> None:
         self._telem_enabled = os.getenv(
             "TELEMETRY_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-        self._telem_dir = ROOT / "live" / "data"
+        self._telem_dir = PKG_DIR / "data"
         self._telem_path = self._telem_dir / "trade_telemetry.jsonl"
         self._telem_samples: Dict[str, list] = {}
         self._telem_last_sample: Dict[str, float] = {}
@@ -1232,6 +1358,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl = round(price + sl_dist, 2)
             tp1 = round(price - tp1_r * sl_dist, 2)
             tp2 = round(price - tp2_r * sl_dist, 2)
+        try:
+            snap = self._indicator_snapshot(strat_key, price)
+        except Exception:
+            snap = {}
+        try:
+            fng_value, liq_value = self._market_context()
+        except Exception:
+            fng_value, liq_value = 0, "UNKNOWN"
         self._shadow_seq += 1
         self._shadow_positions[self._shadow_seq] = {
             "id": self._shadow_seq, "strategy": strat_key, "side": side,
@@ -1239,7 +1373,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "entry": price, "size": size, "sl_dist": sl_dist,
             "sl": sl, "tp1": tp1, "tp2": tp2,
             "tp1_r": float(tp1_r), "tp2_r": float(tp2_r),
+            "time_stop_min": float(getattr(
+                self.strategy_pool.get(strat_key), "time_stop_min", 720.0) or 720.0),
             "entry_ts": now, "entry_type": entry_type,
+            "phase": str(self.phase_caps().get("phase", "") or ""),
+            "atr": float(snap.get("atr", 0.0) or 0.0),
+            "rsi": float(snap.get("rsi", 0.0) or 0.0),
+            "supertrend": float(snap.get("supertrend", 0.0) or 0.0),
+            "volume": float(snap.get("volume", 0.0) or 0.0),
+            "fng": int(fng_value or 0), "liquidation": str(liq_value or ""),
             "mfe_r": 0.0, "mae_r": 0.0,
         }
         self._shadow_last_entry[strat_key] = now
@@ -1282,7 +1424,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mfe_r=pos["mfe_r"], mae_r=pos["mae_r"], pnl_usd=pnl,
                 exit_reason=reason, entry_ts=pos["entry_ts"],
                 slot_no=None, mode="shadow",
-                entry_type=str(pos.get("entry_type", "") or ""))
+                atr=float(pos.get("atr", 0.0) or 0.0),
+                rsi=float(pos.get("rsi", 0.0) or 0.0),
+                supertrend=float(pos.get("supertrend", 0.0) or 0.0),
+                volume=float(pos.get("volume", 0.0) or 0.0),
+                fng=int(pos.get("fng", 0) or 0),
+                liquidation=str(pos.get("liquidation", "") or ""),
+                entry_type=str(pos.get("entry_type", "") or ""),
+                phase=str(pos.get("phase", "") or ""))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow journal failed: {exc}")
         try:
@@ -1295,6 +1444,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mae_r=round(float(pos.get("mae_r", 0.0)), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow telemetry close failed: {exc}")
+        # Shadow is rule-free for *entry*, but its completed outcome is still
+        # evidence. Feed it into the same pooled Governor cells so a fresh live
+        # book can learn before it is allowed to take a full-size trade.
+        try:
+            verdict = self.governor.record(
+                str(pos.get("side", "")),
+                str(pos.get("tf", "")),
+                str(pos.get("entry_type", "") or ""),
+                float(pnl / max(dist * size, 1e-9)),
+                atr=float(pos.get("atr", 0.0) or 0.0),
+                rsi=float(pos.get("rsi", 0.0) or 0.0),
+                supertrend=float(pos.get("supertrend", 0.0) or 0.0),
+                volume=float(pos.get("volume", 0.0) or 0.0),
+                price=entry)
+            self.governor.record_warning(verdict)
+            self._governor_persist()
+        except Exception as exc:
+            ENGINE.logger.debug(f"shadow governor record failed: {exc}")
         ENGINE.dash_logger.info(
             f"👻 [SHADOW CLOSE] #{pos['id']} {pos['strategy']} "
             f"{pos['side'].upper()} {reason} ${pnl:+.2f} "
@@ -1400,10 +1567,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return list(self.slots.values())
 
     def _governor_record_persist(self) -> None:
-        try:
-            self.governor.save(self.governor_file)
-        except Exception:
-            pass
+        self._governor_persist()
 
     def _strategy_signal(self, plugin, key, df_1m, df_5m, df_15m,
                          current_price, lookback_high, strict, relaxed,
@@ -1491,6 +1655,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def evaluate_and_route_signals(self, df_1m, df_5m, df_15m):
         try:
+            self._reload_governor_config()
+        except Exception as exc:
+            ENGINE.logger.debug(f"governor config reload failed: {exc}")
+        try:
             self._refresh_tf_sr(df_15m)
         except Exception as exc:
             ENGINE.logger.debug(f"sr refresh failed: {exc}")
@@ -1563,7 +1731,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"phase": "BULL", "bias": "BULLISH",
                     "short_max": 1.0, "long_max": 2.0}
         if state == 2:
-            return {"phase": "CONSOLIDATION", "bias": "BEARISH",
+            return {"phase": "CONSOLIDATION", "bias": "NEUTRAL",
                     "short_max": 5.0, "long_max": 2.0}
         return {"phase": "BEAR", "bias": "BEARISH",
                 "short_max": 5.0, "long_max": 1.0}
@@ -1573,7 +1741,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     def stage_notional_factor(self, slot, stage_num: int) -> float:
         base = super().stage_notional_factor(slot, stage_num)
-        return base
+        # Governor conviction amplifies or throttles the tier budget. Keep the
+        # effect bounded; hard risk/notional caps still run afterwards.
+        mult = max(0.10, min(2.0, float(getattr(self, "_gov_mult", 1.0) or 1.0)))
+        return base * mult
 
     def select_conviction_slot(self, strat_key: str, price: float,
                                strict: bool = False,
@@ -1592,6 +1763,87 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             for slot in parked:
                 if slot.reserved_for == "__SWITCH_OFF__":
                     slot.reserved_for = None
+
+    # ------------------------------------------------------------------
+    # SIGNAL REPLACEMENT — stronger confirmed signal may replace a weaker slot
+    # ------------------------------------------------------------------
+    def _confirmed_quality_score(self, strat_key: str, price: float,
+                                 strict: bool, relaxed: bool) -> tuple[float, Any]:
+        """Return (live conviction + Governor conviction, verdict)."""
+        conviction = self.conviction_for_signal(strat_key, price, strict, relaxed)
+        strat = self.strategy_pool[strat_key]
+        base = float(getattr(strat, "last_conviction_score", 0.0) or 0.0)
+        side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "short")
+        verdict = self._governor_verdict(side, strat_key, 5.0, price=price)
+        n = int(getattr(verdict, "trades", 0) or 0)
+        wr = float(getattr(verdict, "wr", 0.0) or 0.0)
+        level = int(getattr(verdict, "level", 0) or 0)
+        avg_r = float(getattr(verdict, "avg_r", 0.0) or 0.0)
+        sample = min(100, n) * 0.05
+        confirmed = base + 0.40 * wr + 12.0 * level + 6.0 * avg_r + sample
+        return confirmed, verdict
+
+    def _slot_profit_r(self, slot, price: float) -> float:
+        entry = float(getattr(slot, "entry_price", 0.0) or 0.0)
+        dist = float(getattr(slot, "sl_dist", 0.0) or 0.0)
+        if entry <= 0 or dist <= 0:
+            return 0.0
+        side = str(getattr(slot, "direction", "short") or "short").lower()
+        move = (entry - price) if side == "short" else (price - entry)
+        return move / dist
+
+    def select_preempting_slot(self, strat_key: str, price: float,
+                               strict: bool = False, relaxed: bool = False):
+        """Evict a weaker confirmed trade for a stronger confirmed signal.
+
+        A replacement must be the same side, no higher tier than the incoming
+        strategy, at least ``SLOT_PREEMPTION_MIN_HOLD_MIN`` old, and below
+        ``SLOT_PREEMPTION_MAX_PROFIT_R``. This prevents closing a runner just
+        because another valid signal fired.
+        """
+        if not ENGINE.CONVICTION_PREEMPTION:
+            return None
+        strat = self.strategy_pool[strat_key]
+        new_score, verdict = self._confirmed_quality_score(
+            strat_key, price, strict, relaxed)
+        ok, _reason = self._governor_gate(verdict)
+        if not ok:
+            return None
+        side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "short").lower()
+        margin = float(os.getenv("SLOT_PREEMPTION_MARGIN", "8.0"))
+        min_hold = float(os.getenv("SLOT_PREEMPTION_MIN_HOLD_MIN", "5.0"))
+        max_profit_r = float(os.getenv("SLOT_PREEMPTION_MAX_PROFIT_R", "0.5"))
+        now = time.time()
+        candidates = []
+        for slot in self.slots.values():
+            if not getattr(slot, "occupied", False) or not getattr(slot, "active_strat_key", None):
+                continue
+            if str(getattr(slot, "direction", "short") or "short").lower() != side:
+                continue
+            if self.tier_rank(slot) > int(getattr(strat, "tier", 0) or 0):
+                continue
+            if (now - float(getattr(slot, "entry_time", 0.0) or 0.0)) / 60.0 < min_hold:
+                continue
+            if self._slot_profit_r(slot, price) >= max_profit_r:
+                continue
+            active_score = getattr(slot, "_beta_confirmed_score", None)
+            if active_score is None:
+                active_key = str(getattr(slot, "active_strat_key", "") or "")
+                active_meta = self._strat_entry_meta.get(active_key) or {}
+                active_side = str(active_meta.get("side") or getattr(slot, "direction", "short"))
+                active_verdict = self._governor_verdict(
+                    active_side, active_key, 5.0, price=price)
+                active_base = float(getattr(slot, "conviction_score", 0.0) or 0.0)
+                active_score = (active_base
+                                + 0.40 * float(getattr(active_verdict, "wr", 0.0) or 0.0)
+                                + 12.0 * int(getattr(active_verdict, "level", 0) or 0)
+                                + 6.0 * float(getattr(active_verdict, "avg_r", 0.0) or 0.0)
+                                + min(100, int(getattr(active_verdict, "trades", 0) or 0)) * 0.05)
+            if new_score > float(active_score) + margin:
+                candidates.append((float(active_score), slot))
+        if not candidates:
+            return None
+        return min(candidates, key=lambda item: (item[0], item[1].entry_time))[1]
 
     def _resolve_side(self, strat_key: str, direction: str) -> str:
         """Resolve the real trade side for this entry.
@@ -1618,14 +1870,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # enters so we record raw strategy performance for governor learning.
         # Live mode keeps all filters/gates.
         shadow_bypass = bool(getattr(self, "_journal_mode", "") == "shadow")
+        # Freeze the signal's cell context first, then snapshot the indicators,
+        # so the Governor can grade the actual setup rather than stale history.
+        self._snapshot_entry_meta(strat_key, direction)
+        try:
+            self._strat_entry_meta[strat_key].update(
+                self._indicator_snapshot(strat_key, current_price))
+        except Exception as exc:
+            ENGINE.logger.debug(f"indicator snapshot failed: {exc}")
         if shadow_bypass:
-            verdict = type("V", (), {"cell": "SHADOW", "level": 0, "leverage": float(slot.max_lev),
-                                     "size_mult": 1.0, "warnings": (), "cap": None})()
+            verdict = type("V", (), {
+                "cell": "SHADOW", "level": 0, "leverage": float(slot.max_lev),
+                "size_mult": 1.0, "warnings": (), "cap": None,
+                "wr": 0.0, "avg_r": 0.0, "trades": 0,
+                "indicator_level": 0, "indicator_filters": ()})()
         else:
             caps = self.phase_caps()
             side_cap = caps["short_max"] if direction == "short" else caps["long_max"]
             slot_cap = min(float(slot.max_lev), float(side_cap))
-            verdict = self._governor_verdict(direction, strat_key, slot_cap)
+            verdict = self._governor_verdict(direction, strat_key, slot_cap,
+                                             price=current_price)
         if not shadow_bypass:
             gate_ok, gate_reason = self._governor_gate(verdict)
             if not gate_ok:
@@ -1635,13 +1899,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if gate_reason:
                 ENGINE.dash_logger.info(
                     f"🧭 [GOVERNOR GATE] [{strat_key}] {gate_reason}")
-        self._snapshot_entry_meta(strat_key, direction)
-        # Capture ATR/RSI/ST at entry so the Governor can tier on them later.
-        try:
-            self._strat_entry_meta[strat_key].update(
-                self._indicator_snapshot(strat_key, current_price))
-        except Exception as exc:
-            ENGINE.logger.debug(f"indicator snapshot failed: {exc}")
         # Capture FNG + liquidation context for Governor tier context.
         try:
             _fng, _liq = self._market_context()
@@ -1674,8 +1931,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 ENGINE.logger.debug(f"spread check failed: {exc}")
         # Governor cap can only shrink the slot ceiling, never raise it.
         cap = float(slot_cap) if not shadow_bypass else float(slot.max_lev)
-        if verdict.leverage > 0 and not shadow_bypass:
-            cap = max(1.0, min(cap, float(verdict.leverage)))
+        if not shadow_bypass:
+            if verdict.leverage > 0:
+                cap = max(1.0, min(cap, float(verdict.leverage)))
+            elif int(getattr(verdict, "trades", 0) or 0) > 0:
+                cap = max(1.0, min(cap, 1.0))
         original = slot.max_lev
         self._gov_mult = float(verdict.size_mult)
         slot.max_lev = cap
@@ -1688,7 +1948,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         try:
             ENGINE.dash_logger.info(
                 f"🧭 [GOVERNOR] {strat_key} cell {verdict.cell} "
-                f"L{verdict.level} cap {cap:.0f}x size x{verdict.size_mult:.2f}")
+                f"L{verdict.level} (filters L{getattr(verdict, 'indicator_level', 0)}) "
+                f"cap {cap:.0f}x size x{verdict.size_mult:.2f}")
             result = await super().allocate_and_enter(
                 slot_no, strat_key, current_price, lookback_high,
                 direction=direction, bypass_entry_filter=shadow_bypass, **kwargs)
@@ -1703,6 +1964,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          "sr": meta.get("sr", ""), "size": float(slot.size),
                          "entry": float(slot.entry_price)})
             self._strat_entry_meta[strat_key] = meta
+            slot._beta_entry_type = str(meta.get("entry_type", "") or "")
+            slot._beta_confirmed_score = (
+                float(getattr(slot, "conviction_score", 0.0) or 0.0)
+                + 0.40 * float(getattr(verdict, "wr", 0.0) or 0.0)
+                + 12.0 * int(getattr(verdict, "level", 0) or 0)
+                + 6.0 * float(getattr(verdict, "avg_r", 0.0) or 0.0)
+                + min(100, int(getattr(verdict, "trades", 0) or 0)) * 0.05)
             # TELEMETRY: snapshot the indicator state the instant the trade
             # triggered, before any bar moves the engine state.
             try:
@@ -1731,6 +1999,68 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Extend the read-only snapshot with the rule-free shadow book."""
         snap = super().dashboard_snapshot()
+        # The base snapshot still labels every shared slot as short. Re-derive
+        # each row from the slot's actual direction so ledger PnL, CAPITAL and
+        # BROKER all agree, and so a long is never valued with the short formula.
+        try:
+            price = float(snap.get("price") or self.current_price or 0.0)
+            maker = float(ENGINE.MAKER_FEE_PCT)
+            taker = float(ENGINE.TAKER_FEE_PCT)
+            long_upnl = short_upnl = 0.0
+            long_contracts = short_contracts = 0.0
+            long_open = short_open = 0
+            for row in snap.get("slots") or []:
+                slot = self.slots.get(int(row.get("slot_no") or 0))
+                occupied = bool(row.get("occupied"))
+                direction = str(getattr(slot, "direction", "short")
+                                or "short").lower() if slot else "short"
+                row["long"] = bool(occupied and direction == "long")
+                if not occupied:
+                    continue
+                entry = float(row.get("entry") or 0.0)
+                size = float(row.get("size") or 0.0)
+                sl_dist = float(row.get("sl_dist") or 0.0)
+                if entry <= 0 or size <= 0 or price <= 0:
+                    continue
+                if row["long"]:
+                    gross = (price - entry) * size
+                    pnl_pct = (price / entry - 1.0) * 100.0
+                    r_mult = (price - entry) / (sl_dist + 1e-9)
+                    long_open += 1
+                    long_contracts += size
+                else:
+                    gross = (entry - price) * size
+                    pnl_pct = (entry - price) / entry * 100.0
+                    r_mult = (entry - price) / (sl_dist + 1e-9)
+                    short_open += 1
+                    short_contracts += size
+                fees = entry * size * maker + price * size * taker
+                upnl = gross - fees
+                row["pnl_usd"] = round(upnl, 4)
+                row["pnl_pct"] = round(pnl_pct, 4)
+                row["r_mult"] = round(r_mult, 4)
+                row["age_min"] = max(
+                    0.0, (float(time.time()) - float(row.get("entry_time") or 0)) / 60.0)
+                if row["long"]:
+                    long_upnl += upnl
+                else:
+                    short_upnl += upnl
+            broker = snap.get("broker") or {}
+            broker.update({
+                "long_open": long_open, "short_open": short_open,
+                "long_contracts": round(long_contracts, 4),
+                "short_contracts": round(short_contracts, 4),
+                "contracts": round(long_contracts + short_contracts, 4),
+                "long_upnl": round(long_upnl, 4),
+                "short_upnl": round(short_upnl, 4),
+                "upnl": round(long_upnl + short_upnl, 4),
+            })
+            snap["broker"] = broker
+            totals = snap.get("totals") or {}
+            totals["upnl"] = round(long_upnl + short_upnl, 4)
+            snap["totals"] = totals
+        except Exception as exc:
+            ENGINE.logger.debug(f"direction-aware snapshot failed: {exc}")
         try:
             longs, shorts = self._shadow_counts()
             snap["shadow"] = {
@@ -1767,13 +2097,59 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             }
         except Exception:
             snap["data"] = {}
+        # Expose the Governor's indicator-aware tier so the Textual board can
+        # show *why* a strategy is capped (ATR/RSI/Supertrend/volume filters),
+        # not just the legacy evidence tier.
+        try:
+            from live.governor import LEVEL_REQS, GOVERNOR_TOL
+            for row in snap.get("strategies") or []:
+                verdict = self._governor_last.get(str(row.get("key") or ""))
+                if verdict is None:
+                    row["governor"] = None
+                    continue
+                row["governor"] = {
+                    "cell": str(getattr(verdict, "cell", "")),
+                    "source": str(getattr(verdict, "source", "")),
+                    "level": int(getattr(verdict, "level", 0) or 0),
+                    "indicator_level": int(getattr(verdict, "indicator_level", 0) or 0),
+                    "leverage": float(getattr(verdict, "leverage", 0.0) or 0.0),
+                    "trades": int(getattr(verdict, "trades", 0) or 0),
+                    "wr": float(getattr(verdict, "wr", 0.0) or 0.0),
+                    "avg_atr": float(getattr(verdict, "avg_atr", 0.0) or 0.0),
+                    "avg_rsi": float(getattr(verdict, "avg_rsi", 0.0) or 0.0),
+                    "avg_st": float(getattr(verdict, "avg_st", 0.0) or 0.0),
+                    "avg_vol": float(getattr(verdict, "avg_vol", 0.0) or 0.0),
+                    "filters": list(getattr(verdict, "indicator_filters", ()) or ()),
+                }
+            snap["governor"] = {
+                "cells": len(self.governor.buckets),
+                "tol": float(GOVERNOR_TOL),
+                "levels": {str(lev): {"trades": req[0], "wr": req[1]}
+                           for lev, req in LEVEL_REQS.items()},
+                # Pooled signal-type evidence shared by every strategy/TF.
+                "cells_detail": [
+                    {"cell": cell_key,
+                     "trades": int(bucket.trades),
+                     "wr": round(float(bucket.wr), 1),
+                     "avg_r": round(float(bucket.avg_r), 3),
+                     "avg_atr": round(float(bucket.avg_atr), 5),
+                     "avg_rsi": round(float(bucket.avg_rsi), 1),
+                     "avg_st": round(float(bucket.avg_st), 2),
+                     "avg_vol": round(float(bucket.avg_vol), 2)}
+                    for cell_key, bucket in sorted(
+                        self.governor.buckets.items(),
+                        key=lambda item: -item[1].trades)[:12]
+                ],
+            }
+        except Exception:
+            pass
         return snap
 
     # ------------------------------------------------------------------
     # Slot on/off switches (retained {slot, strategy on/off} feature)
     # ------------------------------------------------------------------
     def _slot_switch_file(self) -> Path:
-        return ROOT / "live" / "strategy_pool" / "slots.json"
+        return PKG_DIR / "strategy_pool" / "slots.json"
 
     def _init_slot_switches(self) -> None:
         disabled = _env_set("DISABLED_SLOTS") or set()
@@ -1837,7 +2213,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         pre-existing stats file can still contain more enabled flags. Keep a
         deterministic first-N set so a restart cannot bypass the limit.
         """
-        from live import strategy_pool as catalog
+        from beta import strategy_pool as catalog
         enabled = sorted(key for key, profile in self.strategy_pool.items()
                          if getattr(profile, "enabled", False))
         if len(enabled) <= catalog.MAX_ENABLED_STRATEGIES:
@@ -1855,7 +2231,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """The plugin set the launcher asked to run, or None when unconstrained."""
         enabled = _env_set("ENABLED_STRATEGIES")
         if enabled is None:
-            from live import strategy_pool as catalog
+            from beta import strategy_pool as catalog
             if catalog.selection_is_all_off():
                 enabled = set()
             else:
@@ -1892,7 +2268,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             profile.enabled = key in launch_selected
 
     def _install_plugin_pool(self) -> None:
-        from live import strategy_pool as catalog
+        from beta import strategy_pool as catalog
         profile_cls = type(next(iter(self.strategy_pool.values())))
         # The base engine evaluates all built-in keys before the plugin hook.
         # Keep those profiles registered as disabled placeholders so a selected
@@ -2161,7 +2537,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _catalog_metric(self, key: str, field: str):
         """Return a single catalog metric for a strategy (or None)."""
-        from live import strategy_pool as catalog
+        from beta import strategy_pool as catalog
         entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
         if not entry:
             return None
@@ -2169,7 +2545,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _annual_trade_count(self, key: str) -> Optional[int]:
         """Return the measured one-year trade frequency, or None when unknown."""
-        from live import strategy_pool as catalog
+        from beta import strategy_pool as catalog
         entry = catalog.load_catalog(catalog.master_catalog_path())["_by_key"].get(key)
         if not entry:
             return None
@@ -2310,7 +2686,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         updates. Without this write, a toggle made from the [G] menu only
         lived in bot_statistics.json and was lost on the next deploy.
         """
-        from live import strategy_pool as catalog
+        from beta import strategy_pool as catalog
         dash_logger = ENGINE.dash_logger
         try:
             enabled_keys = sorted(key for key, strat in self.strategy_pool.items()
@@ -2336,7 +2712,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         changed = []
         blocked = []
         if enabled:
-            from live import strategy_pool as catalog
+            from beta import strategy_pool as catalog
             already = sum(1 for strat in self.strategy_pool.values()
                           if strat.enabled)
             adding = sum(1 for strat in self.strategy_pool.values()
@@ -2788,9 +3164,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         total_margin = self.current_portfolio_margin()
         max_notional = self.portfolio_notional_limit()
         notional_util = total_notional / max_notional * 100.0 if max_notional > 0 else 0.0
-        short_upnl = sum((s.entry_price - self.current_price) * s.size
-                         for s in occupied_slots)
-        upnl = short_upnl
+        # Direction-aware UPNL with the same fee treatment as the broker
+        # summary, so CAPITAL and BROKER can never disagree for a shared slot.
+        def _slot_upnl(s) -> float:
+            if str(getattr(s, "direction", "short")).lower() == "long":
+                gross = (self.current_price - s.entry_price) * s.size
+            else:
+                gross = (s.entry_price - self.current_price) * s.size
+            return (gross
+                    - (s.entry_price * s.size) * float(ENGINE.MAKER_FEE_PCT)
+                    - (self.current_price * s.size) * float(ENGINE.TAKER_FEE_PCT))
+
+        upnl = sum(_slot_upnl(s) for s in occupied_slots)
         upnl_pct = upnl / (total_entry_notional + 1e-9) * 100.0
         upnl_col = green if upnl >= 0 else red
         notional_col = (green if notional_util < 80.0 else
@@ -3085,6 +3470,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "ok", "slots": self.slot_switch_rows()}
         if action == "governor_state":
             return {"status": "ok", "governor": self.governor.to_dict()}
+        if action == "governor_config_get":
+            return {"status": "ok", "config": governor_mod.default_config()}
+        if action == "governor_config_save":
+            config = action_data.get("config")
+            if not isinstance(config, dict):
+                return {"status": "error", "message": "config object required"}
+            applied = governor_mod.apply_config(config)
+            path = Path(self.governor_config_file)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(applied, indent=2) + "\n", encoding="utf-8")
+            self._reload_governor_config(force=True)
+            levels = ", ".join(
+                f"L{lev}:{applied['levels'][str(lev)]['min_wr']:.1f}%"
+                for lev in range(1, 6))
+            return {"status": "ok",
+                    "message": f"Governor thresholds saved · {levels}",
+                    "config": applied}
         return await super().process_control_action(action_data)
 
 
@@ -3166,6 +3568,12 @@ def main() -> None:
         asyncio.run(main_async())
     except KeyboardInterrupt:
         pass
+    finally:
+        # Batched Governor writes may leave <25 trades unsaved on shutdown.
+        try:
+            ENGINE._governor_persist(force=True)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

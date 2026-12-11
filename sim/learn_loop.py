@@ -29,6 +29,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+from beta.learning import fair_sample_rows  # noqa: E402
 STATE = ROOT / "sim" / "state"
 RESULTS = ROOT / "sim" / "results"
 TRADE_CSV = ROOT / "beta" / "trade_data.csv"
@@ -134,10 +136,14 @@ def noise_reason(row: dict) -> str | None:
         return "flat"
     if r > MAX_ABS_R:
         return "outlier"
-    if _f(row.get("quality"), 0.0) < MIN_QUALITY:
-        return "low_quality"
     if _f(row.get("notional"), 0.0) <= 0 or _f(row.get("size"), 0.0) <= 0:
         return "missing_size"
+    # Real losses are evidence too: keep every >=1R loser regardless of
+    # MFE/quality so the Governor cannot learn from winners only.
+    if _f(row.get("reward_r"), 0.0) <= -MIN_ABS_R:
+        return None
+    if _f(row.get("quality"), 0.0) < MIN_QUALITY:
+        return "low_quality"
     if _f(row.get("mfe_r"), 0.0) < MIN_MFE_R:
         return "no_favourable_move"
     gross = abs(_f(row.get("pnl_usd"), 0.0)) + _f(row.get("fees_usd"), 0.0)
@@ -167,15 +173,8 @@ def save(rows: list[dict]) -> None:
 
 
 def cap_rows(rows: list[dict], cap: int = MAX_ROWS) -> list[dict]:
-    """Keep the best ``cap`` rows: live protected, then quality/reward."""
-    if len(rows) <= cap:
-        return rows
-    def score(row):
-        live = 1_000_000.0 if str(row.get("mode")) == "live" else 0.0
-        return live + _f(row.get("quality"), 0.0) + 0.5 * _f(row.get("reward_r"), 0.0)
-    ranked = sorted(rows, key=score, reverse=True)[:cap]
-    keys = {(str(r.get("run_id")), str(r.get("trade_id"))) for r in ranked}
-    return [r for r in rows if (str(r.get("run_id")), str(r.get("trade_id"))) in keys]
+    """Outcome-agnostic cap: live protected, stratified shadow sample."""
+    return fair_sample_rows(rows, cap)
 
 
 def aggregate(rows: list[dict]) -> dict:
@@ -324,10 +323,7 @@ def merge_root_rows(cap: int = MAX_ROWS) -> int:
             old = best.get(sig)
             if old is None or _root_score(row) >= _root_score(old):
                 best[sig] = row
-    rows = list(best.values())
-    if len(rows) > cap:
-        keep = set(id(r) for r in sorted(rows, key=_root_score, reverse=True)[:cap])
-        rows = [r for r in rows if id(r) in keep]
+    rows = fair_sample_rows(list(best.values()), cap)
     with TRADE_CSV.open("w", newline="", encoding="utf-8") as fh:
         writer = _csv.DictWriter(fh, fieldnames=fields)
         writer.writeheader()

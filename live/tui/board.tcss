@@ -137,6 +137,16 @@ Header {
     max-height: 5;
     width: 1fr;
 }
+#governor-compact {
+    height: 9;
+    min-height: 9;
+    max-height: 9;
+    width: 1fr;
+}
+#governor-compact-text {
+    height: auto;
+    min-height: 7;
+}
 .panel {
     background: #0e151c;
     border: round #2b6f92;
@@ -215,6 +225,16 @@ Header {
     background: #101821;
     text-style: bold;
 }
+#params-toggle {
+    height: 1;
+    width: 8;
+    min-width: 8;
+    max-width: 8;
+    content-align: right middle;
+    color: #8fd7ff;
+    background: #101821;
+    text-style: bold;
+}
 #slot-table, #slot-table-compact {
     height: 1fr;
     min-height: 6;
@@ -259,6 +279,12 @@ DataTable > .datatable--header {
 
 Screen.view-grid #compact-view { display: none; }
 Screen.view-compact #grid-view { display: none; }
+/* Let the board scroll the cell summary when the pooled Governor panel is
+   present, so the Strategy Desk and bottom controls stay reachable. */
+Screen.view-compact #compact-view {
+    height: auto;
+    min-height: 1fr;
+}
 
 Screen.compact #overview {
     height: 7;

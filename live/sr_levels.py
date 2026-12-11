@@ -131,7 +131,8 @@ def label_for_price(srmap: SRMap, price: float) -> str:
 
     A price within ``SR_TAG_BAND_PCT`` of a level is tagged with that level;
     the band widens with rank so R2/S2 still get tagged a little farther out.
-    An untagged price returns "" (the Governor treats that as a neutral cell).
+    Bollinger 20 bands are labeled BBR1/BBS1 (etc.) so the Governor learns
+    them as distinct cells. An untagged price returns "" (neutral cell).
     """
     band = float(__import__("os").getenv("SR_TAG_BAND_PCT", "0.0035"))
     bb_upper = srmap.bb_upper
@@ -140,12 +141,13 @@ def label_for_price(srmap: SRMap, price: float) -> str:
     for prefix, ladder in (("R", srmap.resistances), ("S", srmap.supports)):
         for rank, level in enumerate(ladder, 1):
             dist = abs(price - level) / max(srmap.price, 1e-9)
-            # Rank 2 gets 1.5x the band, rank 3 gets 2x.
             allowed = band * (1.0 + 0.5 * (rank - 1))
             if dist <= allowed and dist <= best_dist:
-                if prefix == "R" and bb_upper is not None                         and abs(level - bb_upper) <= SR_MERGE_PCT * price:
+                if prefix == "R" and bb_upper is not None \
+                        and abs(level - bb_upper) <= SR_MERGE_PCT * price:
                     best_label = f"{BB_PREFIX_R}{rank}"
-                elif prefix == "S" and bb_lower is not None                         and abs(level - bb_lower) <= SR_MERGE_PCT * price:
+                elif prefix == "S" and bb_lower is not None \
+                        and abs(level - bb_lower) <= SR_MERGE_PCT * price:
                     best_label = f"{BB_PREFIX_S}{rank}"
                 else:
                     best_label = f"{prefix}{rank}"

@@ -23,7 +23,7 @@ def data_root() -> Path:
         return Path(override).expanduser().resolve()
     if os.getenv("V14_LIVE_BUNDLE", "").lower() in ("1", "true", "yes"):
         return PACKAGE_DIR
-    # This package is self-contained (beta/): always own its strategies, pool,
+    # This package is self-contained (live/): always own its strategies, pool,
     # and strategy_pool so the v14.10 strategy set never mixes with root/live.
     return PACKAGE_DIR
 

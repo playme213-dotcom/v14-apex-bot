@@ -54,6 +54,83 @@ def min_quality_for_count(count: int, cap: int = 10000) -> float:
     return round(MIN_QUALITY_START + (MIN_QUALITY_CAP - MIN_QUALITY_START) * ratio, 4)
 
 
+def fair_sample_rows(rows: List[dict], cap: int = 10000,
+                     protect_live: bool = True) -> List[dict]:
+    """Cap a journal without selecting on outcome.
+
+    Keeping the "best" rows biases the Governor: the quality score rewards
+    favourable excursion, so a top-quality cap turns a 45% WR replay into a
+    99% WR sample. Instead, protect live rows and take an evenly spaced,
+    stratified sample of shadow rows across strategy/side/entry type. Both
+    winners and losers survive in their original proportion.
+    """
+    def _ts_of(row):
+        try:
+            return float(row.get("entry_ts") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    rows = list(rows)
+    if cap <= 0 or len(rows) <= cap:
+        return sorted(rows, key=_ts_of)
+
+    live = [r for r in rows if str(r.get("mode")) == "live"] if protect_live else []
+    if len(live) >= cap:
+        return sorted(live, key=_ts_of)[-cap:]
+    shadow = [r for r in rows if not protect_live or str(r.get("mode")) != "live"]
+    budget = cap - len(live)
+    if budget >= len(shadow):
+        return sorted(live + shadow, key=_ts_of)
+    if budget <= 0:
+        return sorted(live, key=_ts_of)
+
+    buckets: Dict[tuple, List[dict]] = {}
+    for row in shadow:
+        key = (str(row.get("strategy") or ""), str(row.get("side") or ""),
+               str(row.get("entry_type") or ""))
+        buckets.setdefault(key, []).append(row)
+    keys = sorted(buckets)
+    quotas: Dict[tuple, int] = {key: 0 for key in keys}
+    if budget < len(keys):
+        for key in sorted(keys, key=lambda k: len(buckets[k]), reverse=True)[:budget]:
+            quotas[key] = 1
+    else:
+        for key in keys:
+            quotas[key] = 1
+        remaining = budget - len(keys)
+        weights = {key: len(buckets[key]) - quotas[key] for key in keys}
+        total = sum(weights.values())
+        used = 0
+        fractions = []
+        if total > 0:
+            for key in keys:
+                share = remaining * weights[key] / total
+                extra = int(share)
+                quotas[key] += extra
+                used += extra
+                fractions.append((share - extra, key))
+        leftover = budget - sum(quotas.values())
+        for _, key in sorted(fractions, reverse=True)[:max(0, leftover)]:
+            quotas[key] += 1
+
+    kept: List[dict] = []
+    for key in keys:
+        bucket = sorted(buckets[key], key=_ts_of)
+        count = min(quotas.get(key, 0), len(bucket))
+        if count <= 0:
+            continue
+        if count >= len(bucket):
+            kept.extend(bucket)
+            continue
+        if count == 1:
+            indices = [len(bucket) // 2]
+        else:
+            indices = sorted({round(j * (len(bucket) - 1) / (count - 1))
+                              for j in range(count)})
+        kept.extend(bucket[i] for i in indices)
+    return sorted(live + kept, key=_ts_of)
+
+
 def _f(value, default=float("nan")) -> float:
     try:
         out = float(value)
@@ -154,6 +231,10 @@ def _noise_reason(row: dict, min_quality: float = MIN_QUALITY) -> Optional[str]:
         return "missing_stop"
     if _f(row.get("size"), 0.0) <= 0:
         return "missing_size"
+    # A real loss is evidence. Never let the MFE/quality filters hide a
+    # >=1R losing trade; only corrupt rows are discarded above.
+    if r <= -NOISE_MIN_ABS_R:
+        return None
     q = _f(row.get("quality"), 0.0)
     if not math.isfinite(q):
         q = 0.0

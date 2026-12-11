@@ -32,6 +32,40 @@
   cumulative journal, and rebuilds `strategy_pool/governor_state.json` between
   cycles so each 1-year pass learns from the previous one.
 
+## v14.10.5 - 2026-12-09
+
+- **Pure hedge mode, no LONG_BULL overlay.** All 8 slots are a shared book;
+  long and short may occupy separate slots but never the same slot. The legacy
+  dedicated long slot and its regime overlay are gone.
+- **Replay/cooldown clock fixed.** The base engine stamped `last_exit_time`
+  with real wall-clock time; the offline replay now patches that module too, so
+  the same-strategy re-entry cooldown compares against replay time instead of
+  leaving every strategy "on cooldown" for a year.
+- **S/R replay precompute.** S/R ladders are resolved once per completed candle
+  and reused across the candles' 1m bars (range-limited to the replay window),
+  and ATR references and the root-CSV signature set are memoised. A one-year
+  replay dropped from ~80 min to ~10 min.
+- **Root trade CSV header fix.** A truncated-but-present `trade_data.csv` no
+  longer swallows the first data row as a header; an empty file is re-headed.
+- **Cycle-scoped trade-data dedup.** `trade_data.csv` rows now carry a
+  `run_id` column; dedup keys on it so every learning-loop replay cycle records
+  its own live+shadow rows (previously replays deduped against all prior rows
+  and cycle 2+ recorded nothing). The loop drops earlier `loop*` rows from the
+  root CSV at start while the journal keeps them, so the file stays bounded and
+  growth persists.
+- **Updater drift fix.** `live/strategy_pool/selection.json` (runtime state)
+  is no longer in the embedded `FILES` manifest, ending the 60-second
+  supervisor restart loop; `VERSION`/`MANIFEST` are only stamped when files
+  are actually downloaded.
+- **Updater profile cleanup.** Stale v14.9 strategy files are pruned from
+  `live/strategies/` and `live/pool/strategies/` on deploy so only the six S/R
+  plugins load.
+- **Learning loop rewritten.** `sim/learn_loop.py` now drives the Governor
+  engine, ingests both live and shadow rows from the canonical
+  `beta/trade_data.csv`, noise-cleans them, folds quality rows into a
+  cumulative journal, and rebuilds `strategy_pool/governor_state.json` between
+  cycles so each 1-year pass learns from the previous one.
+
 ## v14.10.3 - 2026-12-09
 
 - **Trade telemetry is now actually saved.** Previously "telemetry" only
