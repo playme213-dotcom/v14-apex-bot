@@ -7846,6 +7846,18 @@ class V14MultiSlotPortfolioEngine:
                     last_price = float(ticker.get("last", 0.0) or ticker.get("close", 0.0) or self.current_price)
                     if last_price > 0:
                         self.current_price = last_price
+                    # True touch for the spread guard. The depth ladder is
+                    # integer-grouped for display, so its 57/58 levels would
+                    # read as a fake ~1.7% spread on a $57 instrument.
+                    try:
+                        bid = float(ticker.get("bid") or 0.0)
+                        ask = float(ticker.get("ask") or 0.0)
+                        if bid > 0 and ask > 0 and ask >= bid:
+                            self._book_best_bid = bid
+                            self._book_best_ask = ask
+                            self._book_touch_ts = time.time()
+                    except (TypeError, ValueError):
+                        pass
 
                     self.manage_long_bull_exits(self.current_price)
                     await self.manage_slot_exits(self.current_price)

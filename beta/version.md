@@ -1,3 +1,8 @@
+## v14.10.29 — real bid/ask for the spread guard
+- The depth feed is integer-grouped for display, so the spread guard read 57/58 as a fake 1.7% spread and blocked every entry
+- The main loop now stores the true ticker bid/ask and the spread guard uses that touch
+- Entries blocked with "Spread Block" on a normal book now pass
+
 ## v14.10.28 — dispatch falls through rejected triggers
 - Dispatch scheduled the top-weight entry and broke immediately; if its TP-room/spread/order check failed, every other valid trigger was starved (head-of-line blocking)
 - Dispatch now tries the priority-sorted candidates until one actually fills a slot
