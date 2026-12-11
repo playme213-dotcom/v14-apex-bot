@@ -186,7 +186,7 @@ SLOT_COLUMNS = (
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
-    ("STAGE", 9, "center"), ("BE", 4, "center"), ("T1", 4, "center"),
+    ("STAGE", 9, "center"), ("BE", 4, "center"),
 )
 
 COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
@@ -1367,13 +1367,13 @@ class Board(App):
                 be = "YES" if slot.get("be_active") else "no"
             else:
                 state = "LIQUID"
-                strategy = "LONG" if long_slot else "—"
+                strategy = "—"
                 pnl_text = r_text = age = "—"
                 entry = sl = tp1 = tp2 = "—"
                 be = "—"
-            class_name = "LONG 1x" if long_slot else f"{slot.get('conviction', '')} {float(slot.get('max_lev') or 0):.0f}x"
-            stage = ("LONG" if long_slot else
-                     ("1x PROBE" if int(slot.get("stage") or 0) == 1 else "FULL" if occupied else "—"))
+            class_name = ("LONG" if long_slot else "SHORT") if occupied else "—"
+            stage = ("1x PROBE" if occupied and int(slot.get("stage") or 0) == 1 else
+                     "FULL" if occupied else "—")
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
                 "CLASS": class_name, "STATE": state, "STRATEGY": strategy,

@@ -253,9 +253,9 @@ def test_hot_swap_never_copies_compiled_bytecode(tmp_path: Path) -> None:
 def test_release_rules_validate_slot_book_and_strategy_cap() -> None:
     rules = updater.validate_release_rules(ROOT)
     assert rules["strategy_cap"] == 15
-    assert rules["base_slots"] == 7
+    assert rules["base_slots"] == 5
     assert rules["shared_slots"] is True
-    assert rules["tier_counts"] == {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}
+    assert rules["tier_counts"] == {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
 
 
 def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
@@ -264,7 +264,7 @@ def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (tmp_path / "for_improvement").mkdir()
     base = (ROOT / "for_improvement" / "slot_engine.py").read_text(encoding="utf-8")
-    base = base.replace("(7, 5, 1.0, 0.082, \"RISKY\"),", "")
+    base = base.replace("(5, 5, 5.0, 0.20, \"RISKY\"),", "")
     (tmp_path / "for_improvement" / "slot_engine.py").write_text(
         base, encoding="utf-8")
     try:
@@ -301,7 +301,7 @@ def test_connect_validates_strategy_cap_and_slot_book() -> None:
     text = (ROOT / "connect.sh").read_text(encoding="utf-8")
     assert "MAX_ENABLED_STRATEGIES" in text
     assert "slot book mismatch" in text
-    assert "expected = {1: 1, 2: 1, 3: 1, 4: 2, 5: 2}" in text
+    assert "expected = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}" in text
     assert "expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}" in text
     assert "tier budget mismatch" in text
 

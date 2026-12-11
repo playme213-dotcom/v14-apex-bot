@@ -1,3 +1,8 @@
+## v14.10.19 — slot side clarity + lean ledger
+- Slot CLASS now reports LONG / SHORT (— while idle) instead of conviction labels
+- Removed redundant T1 column (TP1 already shows HIT)
+- STAGE reports only 1x PROBE / FULL; idle STRATEGY no longer repeats the side
+
 ## v14.10.18 — hard notional caps + indicator guard
 - Hard per-slot cap: one slot can never exceed 1x equity notional (1/5 of the 5x book)
 - Hard portfolio cap: the five shared slots cap at 5x equity notional total
