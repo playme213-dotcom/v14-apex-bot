@@ -2293,6 +2293,8 @@ class Board(App):
         uptime = (f"{hours}h {minutes:02d}m" if hours else
                   f"{minutes}m {seconds:02d}s")
         copiers = max(0, int(data.get("copier_count") or 0))
+        copier_limit = max(1, int(data.get("copier_limit") or 5))
+        copier_text = f"COPIERS {copiers}/{copier_limit} · {max(0, copier_limit - copiers)} free"
         if self.compact:
             sh = data.get("shadow") or {}
             sh_txt = (f" 👻 L{int(sh.get('long') or 0)} "
@@ -2302,7 +2304,7 @@ class Board(App):
                 f"[#738794]{stamp:%H:%M} UTC[/] [#5aa9ff]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'}"
-                f" [#738794]UP {uptime} · COPIERS {copiers}[/]"
+                f" [#738794]UP {uptime} · {copier_text}[/]"
                 f"[#738794]{sh_txt}[/] "
                 f"[#738794]G grid  C cell  A ansi  L live  D dry  [/]"))
             return
@@ -2310,7 +2312,7 @@ class Board(App):
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#5aa9ff]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
-            f"[#738794]UP {uptime} · COPIERS {copiers}[/]  "
+            f"[#738794]UP {uptime} · {copier_text}[/]  "
             "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  [/]"))
 
     def action_refresh(self) -> None:

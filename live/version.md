@@ -1345,3 +1345,9 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Add admin application review, approval-gated enrollment links, HTTPS-only credential intake, Gate permission/margin validation, and AES-GCM vault storage.
 - Show engine uptime and approved, assigned copier count in the Textual footer.
 - Keep credential intake disabled until the operator configures an HTTPS domain, TLS certificate, vault key, and margin threshold.
+
+## v14.10.70 — five copier seats and secure setup links
+
+- Enforce a hard maximum of five assigned copier seats and show used/free seats in admin and Textual status.
+- Let approved seated copiers use Telegram status and the shared one-time HTTPS setup link.
+- Make TLS bind/certificate errors visible and correct the setup guide/help text.

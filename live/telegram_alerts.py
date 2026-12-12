@@ -33,6 +33,13 @@ class TelegramAlerter:
             max_users = 5
         self.max_user_slots = max(1, max_users)
         self.allowed_status_chats = set(configured_chats[:self.max_user_slots])
+        try:
+            self.max_copier_slots = int(os.getenv("TELEGRAM_MAX_COPIER_SLOTS", "5"))
+        except (TypeError, ValueError):
+            self.max_copier_slots = 5
+        # This rollout is intentionally capped at five even if an environment
+        # value is accidentally set higher; lowering the value remains useful.
+        self.max_copier_slots = min(5, max(1, self.max_copier_slots))
         self.admin_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
         self.user_names_path = Path(os.getenv(
             "TELEGRAM_USER_NAMES_FILE", "telegram_user_names.json"))
@@ -79,6 +86,20 @@ class TelegramAlerter:
             return True
         except OSError:
             return False
+
+    def assigned_copier_count(self, registry: dict[str, dict] | None = None) -> int:
+        registry = registry if registry is not None else self.load_user_registry()
+        return sum(1 for row in registry.values()
+                   if isinstance(row, dict) and row.get("status") == "approved"
+                   and row.get("slot") is not None)
+
+    def copier_capacity_available(self, registry: dict[str, dict],
+                                  user_id: object) -> bool:
+        row = registry.get(str(user_id), {})
+        already_seated = (isinstance(row, dict)
+                          and row.get("status") == "approved"
+                          and row.get("slot") is not None)
+        return already_seated or self.assigned_copier_count(registry) < self.max_copier_slots
 
     def load_user_names(self) -> dict[str, str]:
         try:
@@ -170,4 +191,11 @@ class TelegramAlerter:
         return await asyncio.to_thread(_set)
 
     def status_chat_allowed(self, chat_id: object) -> bool:
-        return str(chat_id) in self.allowed_status_chats
+        user_id = str(chat_id)
+        if user_id in self.allowed_status_chats:
+            return True
+        registry = self.load_user_registry()
+        row = registry.get(user_id, {})
+        return (isinstance(row, dict) and row.get("status") == "approved"
+                and row.get("slot") is not None
+                and self.assigned_copier_count(registry) <= self.max_copier_slots)

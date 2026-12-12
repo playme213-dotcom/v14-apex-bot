@@ -108,6 +108,29 @@ def test_unassigned_user_cannot_reach_validator_or_vault(tmp_path):
                vault=Vault(), validator=validator)
 
 
+def test_enrollment_fails_closed_if_registry_exceeds_copier_cap(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_MAX_COPIER_SLOTS", "99")
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({
+        str(i): {"status": "approved", "slot": i} for i in range(1, 7)
+    }))
+    token_path = tmp_path / "tokens.json"
+    link = issue_enrollment_link("1", "https://copy.example.test",
+                                 token_path=token_path)
+
+    class Vault:
+        def put(self, *_args):
+            pytest.fail("over-cap credentials must never be stored")
+
+    def validator(*_args):
+        pytest.fail("over-cap credentials must not be validated")
+
+    with pytest.raises(EnrollmentError, match="capacity is exceeded"):
+        enroll("1", link.split("#token=", 1)[1], "fake-key", "fake-secret",
+               registry_path=registry, token_path=token_path,
+               vault=Vault(), validator=validator)
+
+
 def test_vault_encrypts_round_trips_and_deletes(tmp_path):
     key_path = tmp_path / "vault.key"
     key_path.write_bytes(os.urandom(32))

@@ -141,6 +141,15 @@ def _enroll_once(telegram_id: str, token: str, api_key: str, api_secret: str,
     record = registry.get(str(telegram_id)) if isinstance(registry, dict) else None
     if not isinstance(record, dict) or record.get("status") != "approved" or record.get("slot") is None:
         raise EnrollmentError("Your account is not approved with an assigned bot slot.")
+    try:
+        copier_limit = min(5, max(1, int(os.getenv("TELEGRAM_MAX_COPIER_SLOTS", "5"))))
+    except (TypeError, ValueError):
+        copier_limit = 5
+    seated = sum(1 for row in registry.values()
+                 if isinstance(row, dict) and row.get("status") == "approved"
+                 and row.get("slot") is not None)
+    if seated > copier_limit:
+        raise EnrollmentError("Copier capacity is exceeded. Contact the administrator before setting up credentials.")
     tokens = _read_json(tokens_file, {})
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     grant = tokens.get(token_hash)
@@ -239,8 +248,8 @@ def build_handler(origin: str, enroll_fn: Callable = enroll):
     return Handler
 
 
-def serve_https() -> None:
-    """Start the service only with an explicit HTTPS origin and TLS cert."""
+def create_https_server() -> ThreadingHTTPServer:
+    """Bind and configure the HTTPS listener, raising errors synchronously."""
     origin = os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/")
     cert = os.getenv("FOLLOWER_TLS_CERT", "")
     key = os.getenv("FOLLOWER_TLS_KEY", "")
@@ -253,7 +262,7 @@ def serve_https() -> None:
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
-    server.serve_forever()
+    return server
 
 
 def start_https_thread() -> threading.Thread | None:
@@ -261,6 +270,8 @@ def start_https_thread() -> threading.Thread | None:
     if not (os.getenv("FOLLOWER_SETUP_ORIGIN") and os.getenv("FOLLOWER_TLS_CERT")
             and os.getenv("FOLLOWER_TLS_KEY")):
         return None
-    thread = threading.Thread(target=serve_https, name="follower-https", daemon=True)
+    server = create_https_server()
+    thread = threading.Thread(target=server.serve_forever,
+                              name="follower-https", daemon=True)
     thread.start()
     return thread

@@ -45,3 +45,43 @@ def test_telegram_status_user_limit_has_safe_default(monkeypatch):
 
     assert alert.max_user_slots == 5
     assert alert.status_chat_allowed("sixth")
+
+
+def test_copier_slots_default_to_five_and_block_sixth(monkeypatch):
+    monkeypatch.delenv("TELEGRAM_MAX_COPIER_SLOTS", raising=False)
+    alert = TelegramAlerter()
+    seated = {str(i): {"status": "approved", "slot": i} for i in range(1, 6)}
+
+    assert alert.max_copier_slots == 5
+    assert alert.assigned_copier_count(seated) == 5
+    assert not alert.copier_capacity_available(seated, "sixth")
+    assert alert.copier_capacity_available(seated, "1")
+
+
+def test_approved_seated_copiers_are_allowed_without_allowlist(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "master")
+    monkeypatch.delenv("TELEGRAM_STATUS_CHAT_IDS", raising=False)
+    monkeypatch.setenv("TELEGRAM_USER_REGISTRY_FILE", str(tmp_path / "registry.json"))
+    alert = TelegramAlerter()
+    alert.save_user_registry({
+        "123": {"status": "approved", "slot": 1},
+        "456": {"status": "pending", "slot": None},
+    })
+
+    assert alert.status_chat_allowed("123")
+    assert not alert.status_chat_allowed("456")
+
+
+def test_copier_capacity_frees_when_slot_is_unassigned(monkeypatch):
+    alert = TelegramAlerter()
+    seated = {str(i): {"status": "approved", "slot": i} for i in range(1, 6)}
+    seated["5"]["slot"] = None
+
+    assert alert.assigned_copier_count(seated) == 4
+    assert alert.copier_capacity_available(seated, "sixth")
+
+
+def test_copier_slot_limit_cannot_be_raised_above_five(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_MAX_COPIER_SLOTS", "99")
+    alert = TelegramAlerter()
+    assert alert.max_copier_slots == 5
