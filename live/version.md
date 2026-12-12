@@ -1334,3 +1334,14 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 
 - Warn admins and copiers never to share API keys or secrets.
 
+## v14.10.68 — admin application review buttons
+
+- Add inline Approve and Decline controls to the master chat's applications menu.
+- Notify the master chat when a copier requests access and mention Gate.com setup.
+
+
+## v14.10.69 — copier onboarding and dashboard status
+
+- Add admin application review, approval-gated enrollment links, HTTPS-only credential intake, Gate permission/margin validation, and AES-GCM vault storage.
+- Show engine uptime and approved, assigned copier count in the Textual footer.
+- Keep credential intake disabled until the operator configures an HTTPS domain, TLS certificate, vault key, and margin threshold.

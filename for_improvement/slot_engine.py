@@ -1338,6 +1338,8 @@ class V14MultiSlotPortfolioEngine:
 
     async def _telegram_command_loop(self) -> None:
         """Read-only Telegram commands; no trading actions are accepted."""
+        from live.follower_onboarding import start_https_thread
+        start_https_thread()
         copier_commands = [
             {"command": "start", "description": "Register or view copier menu"},
             {"command": "status", "description": "View bot and copy slot status"},
@@ -1374,11 +1376,23 @@ class V14MultiSlotPortfolioEngine:
                     raw_text = str(message.get("text") or "").strip()
                     parts = raw_text.split(maxsplit=1)
                     text = parts[0].lower() if parts else ""
+                    is_admin = str(chat_id) == self.telegram.admin_chat_id
                     # Let anyone start the bot and see the intro. The allowlist
                     # still gates status, setup, and all other private actions.
+                    if text == "/start" and is_admin:
+                        await self.telegram.send(
+                            "🛡️ V14 MASTER ADMIN\n\nManage copier applications and monitor the source bot using the admin menu.\nTrading involves risk. Copy trades at your own risk.\nNever share API keys or secrets.",
+                            key=f"admin_start:{chat_id}", force=True,
+                            chat_id=chat_id,
+                            buttons=[[{"text": "Applications / users",
+                                       "callback_data": "admin_users"}],
+                                     [{"text": "Source bot status",
+                                       "callback_data": "admin_status"}]])
+                        continue
                     if text == "/start" and not self.telegram.status_chat_allowed(chat_id):
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only status and copy-trading access requests.\n\n"
+                            "Create your account on Gate.com first, then request copier access here.\n"
                             "To request access, contact the administrator with your Telegram ID: "
                             f"{chat_id}. Access requires approval and an assigned bot slot.\n"
                             "Trading involves risk. Copy trades at your own risk.\n"
@@ -1388,7 +1402,8 @@ class V14MultiSlotPortfolioEngine:
                             buttons=[[{"text": "Register / request access",
                                        "callback_data": "register"}]])
                         continue
-                    if callback and callback.get("data") == "register":
+                    callback_data = str(callback.get("data") or "")
+                    if callback and callback_data == "register":
                         registry = self.telegram.load_user_registry()
                         user_id = str(chat_id)
                         record = registry.get(user_id)
@@ -1412,14 +1427,31 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(reply, key=f"register_reply:{chat_id}",
                                                  force=True, chat_id=chat_id)
                         continue
-                    if not self.telegram.status_chat_allowed(chat_id):
+                    if callback and is_admin and callback_data.startswith(("admin_approve:", "admin_decline:")):
+                        action, target_id = callback_data.split(":", 1)
+                        registry = self.telegram.load_user_registry()
+                        row = registry.get(target_id)
+                        if row:
+                            if action == "admin_approve":
+                                row["status"] = "approved"
+                                reply = (f"Approved {row.get('name', target_id)}. Assign a bot slot with /assign {target_id} SLOT.")
+                            else:
+                                row["status"] = "declined"
+                                row["slot"] = None
+                                reply = f"Declined {row.get('name', target_id)}."
+                            self.telegram.save_user_registry(registry)
+                        else:
+                            reply = "Application not found. Refresh the applications menu."
+                        await self.telegram.send(reply, key=f"admin_decision:{target_id}",
+                                                 force=True, chat_id=chat_id)
+                        continue
+                    if not self.telegram.status_chat_allowed(chat_id) and not is_admin:
                         continue
                     names = self.telegram.load_user_names()
                     display_name = names.get(str(chat_id), "")
                     username = display_name or telegram_identity
                     registry = self.telegram.load_user_registry()
                     user_record = registry.get(str(chat_id), {})
-                    is_admin = str(chat_id) == self.telegram.admin_chat_id
                     if not is_admin and chat_id is not None and str(chat_id) not in registry:
                         registry[str(chat_id)] = {
                             "name": username or f"User {chat_id}",
@@ -1520,6 +1552,7 @@ class V14MultiSlotPortfolioEngine:
                             continue
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
+                            "Create your account on Gate.com first, then register for copy-trading access.\n"
                             "Use /name Your Name to set your display name and /status to view shared slots and PnL.\n"
                             "Trading involves risk. Copy trades at your own risk.\n"
                             "Never share your API key or secret with anyone.\n"
@@ -1549,28 +1582,42 @@ class V14MultiSlotPortfolioEngine:
                                 "Setup is locked until the administrator assigns you a slot. Ask them to use /assign YOUR_CHAT_ID SLOT.",
                                 key=f"setup_locked:{chat_id}", force=True, chat_id=chat_id)
                             continue
-                        await self.telegram.send(
-                            "Gate API setup guide (preparation only):\n"
-                            "1. Create a dedicated API key for this bot.\n"
-                            "2. Grant futures trading only; disable withdrawals and transfers.\n"
-                            "3. Restrict the key to the service IP if Gate offers IP allowlisting.\n"
-                            "4. Keep the key and secret on your device. Do not paste them into Telegram or send them to the operator.\n"
-                            "5. Future onboarding will encrypt the credentials on your device using your password before upload. The operator will not receive the password.\n\n"
-                            "Secure credential onboarding is not available yet; this command only provides setup guidance.",
-                            key=f"api_setup:{chat_id}", force=True, chat_id=chat_id)
+                        setup_origin = os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/")
+                        if not setup_origin.startswith("https://"):
+                            reply = ("Secure setup is not enabled yet. The administrator must configure a domain and trusted HTTPS certificate. "
+                                     "Never send your API key or secret in Telegram.")
+                        else:
+                            try:
+                                from live.follower_onboarding import issue_enrollment_link
+                                link = issue_enrollment_link(
+                                    str(chat_id), setup_origin)
+                                reply = ("Create/verify your Gate account first. Use a dedicated futures-only API key; "
+                                         "withdrawals and wallet/transfer permissions must be disabled. "
+                                         "If withdrawals are enabled, revoke the key and create a new one. "
+                                         "Transfer sufficient USDT to Futures manually before copying. "
+                                         "This one-time HTTPS link expires in 15 minutes:\n" + link)
+                            except Exception:
+                                reply = "Secure setup could not be started. No credentials were requested or stored."
+                        await self.telegram.send(reply, key=f"api_setup:{chat_id}",
+                                                 force=True, chat_id=chat_id)
                     elif callback:
                         callback_chat = chat_id
                         if (callback.get("data") == "admin_users" and is_admin):
-                            pending = [
-                                f"{row.get('name', 'Unnamed')} ({user_id}) — {row.get('status', 'pending')}"
-                                for user_id, row in registry.items()
-                                if row.get("status") == "pending"
-                            ]
+                            pending = [(user_id, row) for user_id, row in registry.items()
+                                       if row.get("status") == "pending"]
                             message_text = "📋 Pending registration requests:\n" + (
-                                "\n".join(pending) if pending else "none")
+                                "\n".join(f"{row.get('name', 'Unnamed')} ({user_id})"
+                                          for user_id, row in pending)
+                                if pending else "none")
+                            buttons = [[
+                                {"text": f"Approve {user_id}"[:30],
+                                 "callback_data": f"admin_approve:{user_id}"},
+                                {"text": f"Decline {user_id}"[:30],
+                                 "callback_data": f"admin_decline:{user_id}"},
+                            ] for user_id, _row in pending]
                             await self.telegram.send(message_text,
                                 key=f"admin_users:{callback_chat}", force=True,
-                                chat_id=callback_chat)
+                                chat_id=callback_chat, buttons=buttons or None)
                         elif (callback.get("data") == "admin_status" and is_admin):
                             await self.telegram.send(
                                 self._telegram_status_text(callback_chat, "MASTER ADMIN"),
@@ -8097,8 +8144,20 @@ class V14MultiSlotPortfolioEngine:
         safeguard = [str(x) for x in getattr(self, "macro_timing_safeguard_reasons", [])]
         invalidation = [str(x) for x in getattr(self, "macro_regime_invalidation_reasons", [])]
         rsi = number(getattr(self, "rsi_1h", 50.0), 50.0)
+        elapsed_seconds = max(0.0, now - number(getattr(self, "_engine_start_time", now)))
+        copier_count = 0
+        try:
+            registry = self.telegram.load_user_registry()
+            copier_count = sum(
+                1 for row in registry.values()
+                if isinstance(row, dict) and row.get("status") == "approved"
+                and row.get("slot") is not None
+            )
+        except Exception:
+            pass
         snapshot = {
             "timestamp": now, "engine_version": str(self.engine_version),
+            "elapsed_seconds": elapsed_seconds, "copier_count": copier_count,
             "safety_halt": bool(getattr(self, "safety_halt", False)),
             "safety_halt_reason": str(getattr(self, "safety_halt_reason", "")),
             "market_data_age": number(
