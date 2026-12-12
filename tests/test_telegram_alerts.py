@@ -1,4 +1,6 @@
 import asyncio
+import json
+from urllib.parse import parse_qs
 
 from live.telegram_alerts import TelegramAlerter
 
@@ -85,3 +87,29 @@ def test_copier_slot_limit_cannot_be_raised_above_five(monkeypatch):
     monkeypatch.setenv("TELEGRAM_MAX_COPIER_SLOTS", "99")
     alert = TelegramAlerter()
     assert alert.max_copier_slots == 5
+
+
+def test_send_attaches_inline_buttons_under_message(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-admin")
+    alert = TelegramAlerter()
+    captured = {}
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_urlopen(request, timeout):
+        captured["fields"] = parse_qs(request.data.decode())
+        return Response()
+
+    monkeypatch.setattr("live.telegram_alerts.urllib.request.urlopen", fake_urlopen)
+    buttons = [[{"text": "Status", "callback_data": "copier_status"}]]
+    assert asyncio.run(alert.send("Welcome", buttons=buttons))
+    markup = json.loads(captured["fields"]["reply_markup"][0])
+    assert markup == {"inline_keyboard": buttons}

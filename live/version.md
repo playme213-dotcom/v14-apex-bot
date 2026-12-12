@@ -1351,3 +1351,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Enforce a hard maximum of five assigned copier seats and show used/free seats in admin and Textual status.
 - Let approved seated copiers use Telegram status and the shared one-time HTTPS setup link.
 - Make TLS bind/certificate errors visible and correct the setup guide/help text.
+
+## v14.10.71 — Telegram inline menu actions
+
+- Add inline status, secure setup, and help buttons to copier messages; add application/status buttons to admin status and help.
+- Keep role-specific slash command suggestions and action callbacks aligned.

@@ -1588,12 +1588,19 @@ class V14MultiSlotPortfolioEngine:
                             "Never share your API key or secret with anyone.\n"
                             "Approved copiers can open a one-time HTTPS setup link with /api_setup. Never send API keys, secrets, or passwords in Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
-                            buttons=[[{"text": "Gate API setup guide", "callback_data": "api_setup"}]],
+                            buttons=[[{"text": "📊 My bot status", "callback_data": "copier_status"}],
+                                     [{"text": "🔐 Secure API setup", "callback_data": "api_setup"}],
+                                     [{"text": "❔ Help", "callback_data": "copier_help"}]],
                         )
                     elif text == "/status":
                         await self.telegram.send(
                             self._telegram_status_text(chat_id, username),
-                            key=f"status:{chat_id}", force=True, chat_id=chat_id)
+                            key=f"status:{chat_id}", force=True, chat_id=chat_id,
+                            buttons=([[{"text": "📋 Applications / users", "callback_data": "admin_users"},
+                                       {"text": "🔄 Refresh status", "callback_data": "admin_status"}]]
+                                     if is_admin else
+                                     [[{"text": "🔐 Secure API setup", "callback_data": "api_setup"},
+                                       {"text": "❔ Help", "callback_data": "copier_help"}]]))
                     elif text == "/help":
                         await self.telegram.send(
                             "Read-only commands:\n/status — shared slots, phase, protection, PnL, learning\n"
@@ -1602,7 +1609,12 @@ class V14MultiSlotPortfolioEngine:
                             "/help — this message\n\n"
                             "Never send your API key, secret, or password in Telegram. Use a dedicated Gate API key with futures permission only; withdrawals and wallet transfers must be disabled.\n"
                             "Secure setup requires administrator approval, an assigned bot slot, and the Vultr HTTPS service to be online.",
-                            key=f"help:{chat_id}", force=True, chat_id=chat_id)
+                            key=f"help:{chat_id}", force=True, chat_id=chat_id,
+                            buttons=([[{"text": "📋 Applications / users", "callback_data": "admin_users"},
+                                       {"text": "🔄 Bot status", "callback_data": "admin_status"}]]
+                                     if is_admin else
+                                     [[{"text": "📊 My bot status", "callback_data": "copier_status"},
+                                       {"text": "🔐 Secure API setup", "callback_data": "api_setup"}]]))
                     elif text == "/api_setup":
                         if not is_admin and (user_record.get("status") != "approved"
                                              or user_record.get("slot") is None):
@@ -1615,7 +1627,25 @@ class V14MultiSlotPortfolioEngine:
                                                  force=True, chat_id=chat_id)
                     elif callback:
                         callback_chat = chat_id
-                        if (callback.get("data") == "admin_users" and is_admin):
+                        if (callback.get("data") == "copier_status"
+                                and self.telegram.status_chat_allowed(callback_chat)):
+                            await self.telegram.send(
+                                self._telegram_status_text(callback_chat, username),
+                                key=f"status:{callback_chat}", force=True,
+                                chat_id=callback_chat,
+                                buttons=[[{"text": "🔐 Secure API setup", "callback_data": "api_setup"},
+                                          {"text": "❔ Help", "callback_data": "copier_help"}]])
+                        elif (callback.get("data") == "copier_help"
+                              and self.telegram.status_chat_allowed(callback_chat)):
+                            await self.telegram.send(
+                                "Commands: /status, /name Your Name, /api_setup, /help.\n"
+                                "Use a dedicated Gate futures API key with withdrawals and wallet transfers disabled. "
+                                "Never send API credentials in Telegram.",
+                                key=f"help:{callback_chat}", force=True,
+                                chat_id=callback_chat,
+                                buttons=[[{"text": "📊 My bot status", "callback_data": "copier_status"},
+                                          {"text": "🔐 Secure API setup", "callback_data": "api_setup"}]])
+                        elif (callback.get("data") == "admin_users" and is_admin):
                             pending = [(user_id, row) for user_id, row in registry.items()
                                        if row.get("status") == "pending"]
                             seated = self.telegram.assigned_copier_count(registry)
