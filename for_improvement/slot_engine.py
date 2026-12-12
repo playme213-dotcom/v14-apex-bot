@@ -7991,6 +7991,15 @@ class V14MultiSlotPortfolioEngine:
 
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
+        # A confirmed full flatten resolves any prior position/stop mismatch;
+        # do not carry a stale safety halt into the next clean session.
+        try:
+            live_after = await self._position_snapshot()
+            if all(float(live_after.get(side, 0.0)) <= 0.01
+                   for side in ("long", "short")):
+                self._clear_safety_halt()
+        except Exception:
+            pass
         self.save_statistics()
         dash_logger.info("✅ [EMERGENCY CLOSE ALL] All slots & broker positions successfully closed!")
 

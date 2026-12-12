@@ -1,3 +1,7 @@
+## v14.10.57 — Clear stale halt after confirmed flatten
+
+- Full broker flatten now verifies zero live contracts and clears an obsolete safety halt.
+
 ## v14.10.56 — Surface protection status in cell view
 
 - Show expected versus active broker stops and safety-halt reason in compact and full broker panels.
