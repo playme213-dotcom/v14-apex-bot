@@ -1366,3 +1366,9 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 
 - Support Nginx TLS termination with the enrollment app bound to HTTP on loopback only.
 - Add a connect.sh option to configure the trusted Vultr IP certificate, HTTPS proxy, vault paths, and five-day renewal timer.
+
+## v14.10.74 — time-limited copier seats
+
+- Add admin rental seat commands: assign with a term, extend a term, or unassign while preserving approval.
+- Automatically release expired seats, notify copier/admin, and retain approved status.
+- Show seat expiry and approved-but-unseated users in the admin applications menu.

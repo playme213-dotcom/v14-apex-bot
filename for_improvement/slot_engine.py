@@ -1371,15 +1371,30 @@ class V14MultiSlotPortfolioEngine:
         ]
         admin_commands = copier_commands + [
             {"command": "users", "description": "View copier requests and slots"},
-            {"command": "approve", "description": "Approve user and assign slot"},
+            {"command": "approve", "description": "Approve copier access"},
             {"command": "decline", "description": "Decline copier access"},
-            {"command": "assign", "description": "Assign a bot copy slot"},
-            {"command": "revoke", "description": "Revoke copier access"},
+            {"command": "assign", "description": "Assign slot and rental days"},
+            {"command": "extend", "description": "Extend assigned slot time"},
+            {"command": "unassign", "description": "Remove seat, keep approval"},
         ]
         await self.telegram.set_commands(copier_commands)
         await self.telegram.set_commands(admin_commands, self.telegram.admin_chat_id)
         while True:
             try:
+                now = time.time()
+                if (self.telegram.enabled
+                        and now - getattr(self, "_last_copier_expiry_check", 0.0) >= 30):
+                    self._last_copier_expiry_check = now
+                    expired_seats = self.telegram.expire_copier_slots(now)
+                    for seat in expired_seats:
+                        await self.telegram.send(
+                            f"Your time-limited bot slot {seat['slot']} expired. Your account remains approved but currently has no assigned slot. Contact the administrator to renew access.",
+                            key=f"seat_expired_user:{seat['user_id']}", force=True,
+                            chat_id=seat["user_id"])
+                        await self.telegram.send(
+                            f"Copier slot expired: {seat['name']} (ID {seat['user_id']}); approval retained, seat released.",
+                            key=f"seat_expired_admin:{seat['user_id']}", force=True,
+                            chat_id=self.telegram.admin_chat_id)
                 updates = await self.telegram.updates(self.telegram_update_offset)
                 for update in updates:
                     self.telegram_update_offset = max(
@@ -1430,8 +1445,13 @@ class V14MultiSlotPortfolioEngine:
                         user_id = str(chat_id)
                         record = registry.get(user_id)
                         if record and record.get("status") == "approved":
-                            reply = (f"You are registered as {record.get('name', telegram_identity)}. "
-                                     f"Assigned bot slot: {record.get('slot') or 'not assigned yet'}.")
+                            if record.get("slot") is None:
+                                reply = (f"You are approved as {record.get('name', telegram_identity)}, "
+                                         "but you currently have no assigned bot slot. Your approval remains active; "
+                                         "contact the administrator to renew or assign your seat.")
+                            else:
+                                reply = (f"You are registered as {record.get('name', telegram_identity)}. "
+                                         f"Assigned bot slot: {record.get('slot')}.")
                         else:
                             registry[user_id] = {
                                 "name": telegram_identity or f"User {user_id}",
@@ -1458,7 +1478,7 @@ class V14MultiSlotPortfolioEngine:
                         if row and row.get("status") == "pending":
                             if action == "admin_approve":
                                 row["status"] = "approved"
-                                reply = (f"Approved {row.get('name', target_id)}. Assign a bot slot with /assign {target_id} SLOT.")
+                                reply = (f"Approved {row.get('name', target_id)}. Assign a time-limited bot slot with /assign {target_id} SLOT DAYS.")
                             else:
                                 row["status"] = "declined"
                                 row["slot"] = None
@@ -1469,7 +1489,7 @@ class V14MultiSlotPortfolioEngine:
                             else:
                                 callback_answer = "Decision saved"
                                 applicant_message = (
-                                    "Your access request was approved. The administrator must assign your bot slot before API setup is available."
+                                    "Your access request was approved. The administrator must assign your time-limited bot slot before API setup is available."
                                     if action == "admin_approve" else
                                     "Your access request was declined. Contact the administrator if you think this was a mistake.")
                                 await self.telegram.send(
@@ -1500,11 +1520,11 @@ class V14MultiSlotPortfolioEngine:
                         user_record = registry[str(chat_id)]
                         if saved:
                             await self.telegram.send(
-                                f"Copy-trading application from {username or 'Telegram user'} (ID {chat_id}) is awaiting your review. Assign a bot slot after approving.",
+                                f"Copy-trading application from {username or 'Telegram user'} (ID {chat_id}) is awaiting your review. Approve, then assign a slot term with /assign {chat_id} SLOT DAYS.",
                                 key=f"access_request:{chat_id}", force=True,
                                 chat_id=self.telegram.admin_chat_id,
                                 buttons=self.telegram.application_review_buttons(chat_id))
-                    if text in ("/approve", "/decline", "/assign") and is_admin:
+                    if text in ("/approve", "/decline", "/assign", "/extend", "/unassign") and is_admin:
                         command_parts = raw_text.split()
                         if len(command_parts) >= 2:
                             target_id = command_parts[1]
@@ -1513,33 +1533,51 @@ class V14MultiSlotPortfolioEngine:
                                 result = f"Unknown user {target_id}."
                             elif text == "/approve":
                                 target["status"] = "approved"
-                                result = f"Approved {target.get('name', target_id)}. Assign a slot with /assign {target_id} SLOT."
+                                result = f"Approved {target.get('name', target_id)}. Assign a time-limited slot with /assign {target_id} SLOT DAYS."
                             elif text == "/decline":
                                 target["status"] = "declined"
                                 target["slot"] = None
+                                target["slot_expires_at"] = None
                                 result = f"Declined {target.get('name', target_id)}."
-                            elif len(command_parts) >= 3 and command_parts[2].isdigit():
-                                slot_no = int(command_parts[2])
-                                seated = self.telegram.assigned_copier_count(registry)
-                                if not self.telegram.copier_capacity_available(registry, target_id):
-                                    result = (f"Copier capacity is full ({seated}/"
-                                              f"{self.telegram.max_copier_slots}). Remove a copier slot before assigning another user.")
-                                elif not 1 <= slot_no <= len(self.slots):
-                                    result = f"Slot must be between 1 and {len(self.slots)}."
-                                elif any(str(other_id) != target_id and row.get("slot") == slot_no
-                                         for other_id, row in registry.items()):
-                                    result = f"Slot {slot_no} is already assigned."
+                            elif text == "/unassign":
+                                previous_slot = self.telegram.unassign_copier_slot(
+                                    registry, target_id)
+                                if previous_slot is None:
+                                    result = f"{target.get('name', target_id)} has no assigned slot. Approval status is unchanged."
                                 else:
-                                    target["status"] = "approved"
-                                    target["slot"] = slot_no
+                                    result = (f"Released slot {previous_slot} for {target.get('name', target_id)}. "
+                                              "Approval status is unchanged.")
+                            elif text == "/extend":
+                                if len(command_parts) < 3 or not command_parts[2].isdigit():
+                                    result = "Usage: /extend ID DAYS (user must be approved and currently seated)."
+                                else:
+                                    days = int(command_parts[2])
+                                    error = self.telegram.extend_copier_slot(
+                                        registry, target_id, days)
+                                    if error:
+                                        result = error
+                                    else:
+                                        result = (f"Extended {target.get('name', target_id)} by {days} days. "
+                                                  f"New expiry: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(target['slot_expires_at']))}.")
+                            elif (text == "/assign" and len(command_parts) >= 4
+                                  and command_parts[2].isdigit() and command_parts[3].isdigit()):
+                                slot_no = int(command_parts[2])
+                                days = int(command_parts[3])
+                                error = self.telegram.assign_copier_slot(
+                                    registry, target_id, slot_no, days, len(self.slots))
+                                if error:
+                                    result = error
+                                else:
                                     result = (f"Assigned shared-account slot {slot_no} to {target.get('name', target_id)} "
                                               f"({self.telegram.assigned_copier_count(registry)}/"
-                                              f"{self.telegram.max_copier_slots} copier slots used). "
+                                              f"{self.telegram.max_copier_slots} copier slots used for {days} days; expires "
+                                              f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(target['slot_expires_at']))}). "
                                               "This is an access reservation; trades/PnL remain shared.")
                             else:
-                                result = "Usage: /approve ID, /decline ID, or /assign ID SLOT"
+                                result = ("Usage: /approve ID, /decline ID, /assign ID SLOT DAYS, "
+                                          "/extend ID DAYS, or /unassign ID")
                             if not self.telegram.save_user_registry(registry):
-                                result = "Could not save the slot assignment. No seat was confirmed; check server storage and retry."
+                                result = "Could not save the registry change. No change was confirmed; check server storage and retry."
                             await self.telegram.send(result, key="user_admin", force=True,
                                                      chat_id=chat_id)
                         continue
@@ -1625,6 +1663,7 @@ class V14MultiSlotPortfolioEngine:
                             "Read-only commands:\n/status — shared slots, phase, protection, PnL, learning\n"
                             "/name Your Name — set your display name\n/users — admin overview in the main bot chat\n"
                             "/api_setup — open your one-time secure Gate setup link\n"
+                            "/assign ID SLOT DAYS, /extend ID DAYS, /unassign ID — admin seat time controls\n"
                             "/help — this message\n\n"
                             "Never send your API key, secret, or password in Telegram. Use a dedicated Gate API key with futures permission only; withdrawals and wallet transfers must be disabled.\n"
                             "Secure setup requires administrator approval, an assigned bot slot, and the Vultr HTTPS service to be online.",
@@ -1667,10 +1706,34 @@ class V14MultiSlotPortfolioEngine:
                         elif (callback.get("data") == "admin_users" and is_admin):
                             pending = [(user_id, row) for user_id, row in registry.items()
                                        if row.get("status") == "pending"]
+                            seated_rows = [(user_id, row) for user_id, row in registry.items()
+                                           if row.get("status") == "approved"
+                                           and row.get("slot") is not None]
+                            approved_waiting = [(user_id, row) for user_id, row in registry.items()
+                                                if row.get("status") == "approved"
+                                                and row.get("slot") is None]
                             seated = self.telegram.assigned_copier_count(registry)
+                            seat_summary_lines = []
+                            for user_id, row in seated_rows:
+                                try:
+                                    expiry = time.strftime(
+                                        "%Y-%m-%d %H:%M UTC",
+                                        time.gmtime(float(row["slot_expires_at"])))
+                                except (KeyError, TypeError, ValueError, OverflowError):
+                                    expiry = "no expiry set"
+                                seat_summary_lines.append(
+                                    f"• {row.get('name', user_id)} ({user_id}) — "
+                                    f"slot {row.get('slot')}, expires {expiry}")
+                            seat_summary = "\n".join(seat_summary_lines) or "No assigned copier seats."
+                            waiting_summary = "\n".join(
+                                f"• {row.get('name', user_id)} ({user_id}) — approved, no assigned slot"
+                                for user_id, row in approved_waiting
+                            ) or "None."
                             message_text = (f"🪑 Copier seats: {seated}/"
                                             f"{self.telegram.max_copier_slots} · available: "
                                             f"{max(0, self.telegram.max_copier_slots - seated)}\n\n"
+                                            f"Assigned seats:\n{seat_summary}\n\n"
+                                            f"Approved, not seated:\n{waiting_summary}\n\n"
                                             "📋 Pending registration requests:\n" + (
                                 "\n".join(f"{row.get('name', 'Unnamed')} ({user_id})"
                                           for user_id, row in pending)

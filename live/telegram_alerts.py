@@ -13,6 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 import json
+import tempfile
 from pathlib import Path
 
 
@@ -78,14 +79,52 @@ class TelegramAlerter:
             return {}
 
     def save_user_registry(self, registry: dict[str, dict]) -> bool:
+        temporary = None
         try:
             self.user_registry_path.parent.mkdir(parents=True, exist_ok=True)
-            self.user_registry_path.write_text(
-                json.dumps(registry, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8")
+            fd, temporary = tempfile.mkstemp(prefix=".telegram-registry-",
+                                             dir=str(self.user_registry_path.parent))
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps(registry, ensure_ascii=False, indent=2) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.user_registry_path)
+            temporary = None
+            os.chmod(self.user_registry_path, 0o600)
             return True
         except OSError:
             return False
+        finally:
+            if temporary:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+
+    def expire_copier_slots(self, now: float | None = None) -> list[dict]:
+        """Unassign expired seats while keeping user approval intact."""
+        current = time.time() if now is None else float(now)
+        registry = self.load_user_registry()
+        expired = []
+        for user_id, row in registry.items():
+            if row.get("status") != "approved" or row.get("slot") is None:
+                continue
+            try:
+                deadline = float(row.get("slot_expires_at"))
+            except (TypeError, ValueError):
+                continue
+            if deadline > current:
+                continue
+            expired.append({"user_id": str(user_id), "name": str(row.get("name", "Copier")),
+                            "slot": row.get("slot"), "expired_at": current})
+            row["last_expired_slot"] = row.get("slot")
+            row["slot"] = None
+            row["slot_expires_at"] = None
+            row["slot_expired_at"] = current
+        if expired and not self.save_user_registry(registry):
+            return []
+        return expired
 
     def assigned_copier_count(self, registry: dict[str, dict] | None = None) -> int:
         registry = registry if registry is not None else self.load_user_registry()
@@ -100,6 +139,61 @@ class TelegramAlerter:
                           and row.get("status") == "approved"
                           and row.get("slot") is not None)
         return already_seated or self.assigned_copier_count(registry) < self.max_copier_slots
+
+    def assign_copier_slot(self, registry: dict[str, dict], user_id: object,
+                           slot_no: int, days: int, bot_slot_count: int,
+                           now: float | None = None) -> str | None:
+        """Assign an approved user's time-limited seat; return an error string on refusal."""
+        uid = str(user_id)
+        target = registry.get(uid)
+        if not isinstance(target, dict):
+            return "Unknown user."
+        if not 1 <= int(days) <= 365:
+            return "Rental term must be between 1 and 365 days."
+        if not self.copier_capacity_available(registry, uid):
+            count = self.assigned_copier_count(registry)
+            return (f"Copier capacity is full ({count}/{self.max_copier_slots}). "
+                    "Remove a copier slot before assigning another user.")
+        if not 1 <= int(slot_no) <= int(bot_slot_count):
+            return f"Slot must be between 1 and {int(bot_slot_count)}."
+        if any(str(other_id) != uid and isinstance(row, dict)
+               and row.get("status") == "approved" and row.get("slot") == int(slot_no)
+               for other_id, row in registry.items()):
+            return f"Slot {int(slot_no)} is already assigned."
+        assigned_at = time.time() if now is None else float(now)
+        target["status"] = "approved"
+        target["slot"] = int(slot_no)
+        target["slot_assigned_at"] = assigned_at
+        target["slot_expires_at"] = assigned_at + int(days) * 86400
+        return None
+
+    def extend_copier_slot(self, registry: dict[str, dict], user_id: object,
+                           days: int, now: float | None = None) -> str | None:
+        target = registry.get(str(user_id))
+        if (not isinstance(target, dict) or target.get("status") != "approved"
+                or target.get("slot") is None):
+            return "User must be approved and currently seated."
+        if not 1 <= int(days) <= 365:
+            return "Extension must be between 1 and 365 days."
+        current = time.time() if now is None else float(now)
+        try:
+            expiry = float(target.get("slot_expires_at") or current)
+        except (TypeError, ValueError):
+            expiry = current
+        target["slot_expires_at"] = max(current, expiry) + int(days) * 86400
+        return None
+
+    @staticmethod
+    def unassign_copier_slot(registry: dict[str, dict], user_id: object,
+                             now: float | None = None) -> int | None:
+        target = registry.get(str(user_id))
+        if not isinstance(target, dict) or target.get("slot") is None:
+            return None
+        slot = int(target["slot"])
+        target["slot"] = None
+        target["slot_expires_at"] = None
+        target["slot_unassigned_at"] = time.time() if now is None else float(now)
+        return slot
 
     @staticmethod
     def application_review_buttons(user_id: object) -> list[list[dict[str, str]]]:

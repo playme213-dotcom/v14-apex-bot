@@ -74,6 +74,68 @@ def test_approved_seated_copiers_are_allowed_without_allowlist(tmp_path, monkeyp
     assert not alert.status_chat_allowed("456")
 
 
+def test_expired_slot_is_released_but_approval_is_retained(tmp_path, monkeypatch):
+    registry_path = tmp_path / "registry.json"
+    monkeypatch.setenv("TELEGRAM_USER_REGISTRY_FILE", str(registry_path))
+    alert = TelegramAlerter()
+    alert.save_user_registry({
+        "321": {"name": "copier", "status": "approved", "slot": 2,
+                "slot_expires_at": 999.0}
+    })
+
+    expired = alert.expire_copier_slots(now=1000.0)
+    row = alert.load_user_registry()["321"]
+
+    assert expired == [{"user_id": "321", "name": "copier",
+                        "slot": 2, "expired_at": 1000.0}]
+    assert row["status"] == "approved"
+    assert row["slot"] is None
+    assert row["slot_expires_at"] is None
+    assert row["last_expired_slot"] == 2
+
+
+def test_future_slot_expiry_keeps_seat_assigned(tmp_path, monkeypatch):
+    registry_path = tmp_path / "registry.json"
+    monkeypatch.setenv("TELEGRAM_USER_REGISTRY_FILE", str(registry_path))
+    alert = TelegramAlerter()
+    alert.save_user_registry({
+        "321": {"status": "approved", "slot": 2, "slot_expires_at": 1001.0}
+    })
+
+    assert alert.expire_copier_slots(now=1000.0) == []
+    assert alert.load_user_registry()["321"]["slot"] == 2
+
+
+def test_assign_extend_and_unassign_time_limited_seat():
+    alert = TelegramAlerter()
+    registry = {"321": {"status": "approved", "slot": None}}
+
+    assert alert.assign_copier_slot(registry, "321", 2, 30, 7, now=1000.0) is None
+    assert registry["321"]["slot"] == 2
+    assert registry["321"]["status"] == "approved"
+    assert registry["321"]["slot_expires_at"] == 1000.0 + 30 * 86400
+
+    old_expiry = registry["321"]["slot_expires_at"]
+    assert alert.extend_copier_slot(registry, "321", 10, now=2000.0) is None
+    assert registry["321"]["slot_expires_at"] == old_expiry + 10 * 86400
+
+    assert alert.unassign_copier_slot(registry, "321", now=3000.0) == 2
+    assert registry["321"]["slot"] is None
+    assert registry["321"]["status"] == "approved"
+    assert registry["321"]["slot_expires_at"] is None
+
+
+def test_assign_time_limited_seat_enforces_capacity_and_slot_exclusivity():
+    alert = TelegramAlerter()
+    registry = {str(i): {"status": "approved", "slot": i}
+                for i in range(1, 6)}
+    registry["6"] = {"status": "approved", "slot": None}
+
+    assert alert.assign_copier_slot(registry, "6", 6, 30, 7, now=1000.0)
+    assert alert.assign_copier_slot(registry, "1", 2, 30, 7, now=1000.0)
+    assert alert.assign_copier_slot(registry, "6", 9, 30, 7, now=1000.0)
+
+
 def test_copier_capacity_frees_when_slot_is_unassigned(monkeypatch):
     alert = TelegramAlerter()
     seated = {str(i): {"status": "approved", "slot": i} for i in range(1, 6)}
