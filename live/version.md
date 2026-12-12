@@ -1321,3 +1321,7 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Add a `/start` button that records a pending copy-trading access request.
 - Notify the main Telegram chat when a new user requests registration.
 
+## v14.10.65 — copy-trading risk notice
+
+- Add a trade-at-your-own-risk notice to both Telegram `/start` introductions.
+

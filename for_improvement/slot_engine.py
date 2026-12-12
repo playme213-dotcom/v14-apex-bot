@@ -1365,6 +1365,7 @@ class V14MultiSlotPortfolioEngine:
                             "Welcome to V14 APEX Monitor. This bot provides read-only status and copy-trading access requests.\n\n"
                             "To request access, contact the administrator with your Telegram ID: "
                             f"{chat_id}. Access requires approval and an assigned bot slot.\n"
+                            "Trading involves risk. Copy trades at your own risk.\n"
                             "Never send your API key or secret in Telegram. Credentials stored through the secure vault are encrypted at rest with AES-256-GCM; credential setup is not available through Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
                             buttons=[[{"text": "Register / request access",
@@ -1493,6 +1494,7 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
                             "Use /name Your Name to set your display name and /status to view shared slots and PnL.\n"
+                            "Trading involves risk. Copy trades at your own risk.\n"
                             "Follower API credentials stored through the secure vault are encrypted at rest with AES-256-GCM. Never send your API key or secret in Telegram.\n"
                             "API connection is for future setup only. Never send API keys or passwords in Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
