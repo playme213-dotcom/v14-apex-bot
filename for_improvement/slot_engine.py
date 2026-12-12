@@ -1302,7 +1302,7 @@ class V14MultiSlotPortfolioEngine:
         self.safety_halt = False
         self.safety_halt_reason = ""
 
-    def _telegram_status_text(self) -> str:
+    def _telegram_status_text(self, chat_id=None, username: str = "") -> str:
         snap = self.dashboard_snapshot()
         broker = snap.get("broker") or {}
         directional = snap.get("directional") or {}
@@ -1321,10 +1321,15 @@ class V14MultiSlotPortfolioEngine:
             for s in learning[:8]
         ] or ["no live learning samples yet"]
         phase = directional.get("state") or "neutral"
+        user_label = username or str(chat_id or "authorized user")
+        total_upnl = sum(float(s.get("pnl_usd") or 0.0) for s in active)
         return (f"📊 V14 STATUS | {self.market}\n"
+                f"User: {user_label}\n"
                 f"Phase: {phase} | State: {snap.get('market_state', 0)}\n"
                 f"Price: {float(snap.get('price') or 0):.2f}\n"
-                f"Slots: {len(active)}/{len(slots)} | Broker qty: {float(broker.get('contracts') or 0):.2f}\n"
+                f"Slots in use: {len(active)}/{len(slots)} | Available: {max(0, len(slots) - len(active))}\n"
+                f"Shared unrealized PnL: {total_upnl:+.2f}\n"
+                f"Broker qty: {float(broker.get('contracts') or 0):.2f}\n"
                 f"Protection: {broker.get('protection_active', 0)}/{broker.get('protection_expected', 0)}\n"
                 f"Daily PnL: {float((snap.get('totals') or {}).get('daily') or 0):+.2f}\n"
                 f"Safety: {'HALT' if snap.get('safety_halt') else 'CLEAR'}\n\n"
@@ -1344,22 +1349,137 @@ class V14MultiSlotPortfolioEngine:
                     callback_message = callback.get("message") or {}
                     chat_id = ((message.get("chat") or {}).get("id")
                                or (callback_message.get("chat") or {}).get("id"))
-                    text = str(message.get("text") or "").strip().split()[0].lower() if message.get("text") else ""
+                    sender = message.get("from") or callback.get("from") or {}
+                    telegram_identity = ("@" + str(sender["username"])
+                                if sender.get("username") else
+                                " ".join(str(sender.get(key, "")).strip()
+                                         for key in ("first_name", "last_name")
+                                         if sender.get(key)))
+                    raw_text = str(message.get("text") or "").strip()
+                    parts = raw_text.split(maxsplit=1)
+                    text = parts[0].lower() if parts else ""
+                    # Let anyone start the bot and see the intro. The allowlist
+                    # still gates status, setup, and all other private actions.
+                    if text == "/start" and not self.telegram.status_chat_allowed(chat_id):
+                        await self.telegram.send(
+                            "Welcome to V14 APEX Monitor. This bot provides read-only status and copy-trading access requests.\n\n"
+                            "To request access, contact the administrator with your Telegram ID: "
+                            f"{chat_id}. Access requires approval and an assigned bot slot.\n"
+                            "Never send your API key or secret in Telegram. Credentials stored through the secure vault are encrypted at rest with AES-256-GCM; credential setup is not available through Telegram.",
+                            key=f"start:{chat_id}", force=True, chat_id=chat_id)
+                        continue
                     if not self.telegram.status_chat_allowed(chat_id):
                         continue
-                    if text == "/start":
+                    names = self.telegram.load_user_names()
+                    display_name = names.get(str(chat_id), "")
+                    username = display_name or telegram_identity
+                    registry = self.telegram.load_user_registry()
+                    user_record = registry.get(str(chat_id), {})
+                    is_admin = str(chat_id) == self.telegram.admin_chat_id
+                    if not is_admin and chat_id is not None and str(chat_id) not in registry:
+                        registry[str(chat_id)] = {
+                            "name": username or f"User {chat_id}",
+                            "status": "pending", "slot": None,
+                        }
+                        self.telegram.save_user_registry(registry)
+                        user_record = registry[str(chat_id)]
+                        await self.telegram.send(
+                            f"Access request received for {username}. The administrator must approve you and assign a slot before setup is available.",
+                            key=f"access_request:{chat_id}", force=True,
+                            chat_id=self.telegram.admin_chat_id)
+                    if text in ("/approve", "/decline", "/assign") and is_admin:
+                        command_parts = raw_text.split()
+                        if len(command_parts) >= 2:
+                            target_id = command_parts[1]
+                            target = registry.get(target_id)
+                            if target is None:
+                                result = f"Unknown user {target_id}."
+                            elif text == "/approve":
+                                target["status"] = "approved"
+                                result = f"Approved {target.get('name', target_id)}. Assign a slot with /assign {target_id} SLOT."
+                            elif text == "/decline":
+                                target["status"] = "declined"
+                                target["slot"] = None
+                                result = f"Declined {target.get('name', target_id)}."
+                            elif len(command_parts) >= 3 and command_parts[2].isdigit():
+                                slot_no = int(command_parts[2])
+                                if not 1 <= slot_no <= len(self.slots):
+                                    result = f"Slot must be between 1 and {len(self.slots)}."
+                                elif any(str(other_id) != target_id and row.get("slot") == slot_no
+                                         for other_id, row in registry.items()):
+                                    result = f"Slot {slot_no} is already assigned."
+                                else:
+                                    target["status"] = "approved"
+                                    target["slot"] = slot_no
+                                    result = f"Assigned shared-account slot {slot_no} to {target.get('name', target_id)}. This is an access reservation; trades/PnL remain shared."
+                            else:
+                                result = "Usage: /approve ID, /decline ID, or /assign ID SLOT"
+                            self.telegram.save_user_registry(registry)
+                            await self.telegram.send(result, key="user_admin", force=True,
+                                                     chat_id=chat_id)
+                        continue
+                    if not is_admin and user_record.get("status") != "approved":
+                        if text == "/name":
+                            requested_name = parts[1].strip() if len(parts) > 1 else ""
+                            if requested_name:
+                                self.telegram.save_user_name(chat_id, requested_name)
+                                user_record["name"] = requested_name[:40]
+                                registry[str(chat_id)] = user_record
+                                self.telegram.save_user_registry(registry)
+                                response = "Display name saved. Your access request is awaiting admin approval."
+                            else:
+                                response = "Set your display name with /name Your Name."
+                            await self.telegram.send(response, key=f"name:{chat_id}",
+                                                     force=True, chat_id=chat_id)
+                        elif text == "/start":
+                            await self.telegram.send(
+                                "Your access request is pending. Set your name with /name Your Name. The administrator must approve you and assign a bot slot before /api_setup is available.",
+                                key=f"pending:{chat_id}", force=True, chat_id=chat_id)
+                        continue
+                    if text == "/name":
+                        requested_name = parts[1].strip() if len(parts) > 1 else ""
+                        if not requested_name:
+                            reply = "Set your display name with /name Your Name (up to 40 characters)."
+                        elif self.telegram.save_user_name(chat_id, requested_name):
+                            reply = f"Display name saved as: {requested_name[:40]}"
+                        else:
+                            reply = "Could not save your display name. Please try again later."
+                        await self.telegram.send(reply, key=f"name:{chat_id}",
+                                                 force=True, chat_id=chat_id)
+                    elif text == "/users" and str(chat_id) == self.telegram.admin_chat_id:
+                        snap = self.dashboard_snapshot()
+                        active = [slot for slot in snap.get("slots", [])
+                                  if slot.get("occupied")]
+                        upnl = sum(float(slot.get("pnl_usd") or 0.0)
+                                   for slot in active)
+                        lines = [
+                            f"{names.get(user_id, 'Unnamed')} ({user_id})"
+                            for user_id in sorted(self.telegram.allowed_status_chats)
+                        ] or ["No authorized users"]
+                        report = ("👥 USER STATUS\n" + "\n".join(lines) +
+                                  f"\n\nShared account: {len(active)}/{len(snap.get('slots', []))} slots occupied; "
+                                  f"{max(0, len(snap.get('slots', [])) - len(active))} available.\n"
+                                  f"Open slot unrealized PnL: {upnl:+.2f}\n"
+                                  "Slots and PnL belong to the shared account; individual user PnL is not tracked.")
+                        await self.telegram.send(report, key=f"users:{chat_id}",
+                                                 force=True, chat_id=chat_id)
+                    elif text == "/start":
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
-                            "Use /status to view slots, market phase, protection, PnL, and learning activity.\n"
+                            "Use /name Your Name to set your display name and /status to view shared slots and PnL.\n"
+                            "Follower API credentials stored through the secure vault are encrypted at rest with AES-256-GCM. Never send your API key or secret in Telegram.\n"
                             "API connection is for future setup only. Never send API keys or passwords in Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
                             buttons=[[{"text": "Gate API setup guide", "callback_data": "api_setup"}]],
                         )
                     elif text == "/status":
-                        await self.telegram.send(self._telegram_status_text(), key=f"status:{chat_id}", force=True, chat_id=chat_id)
+                        await self.telegram.send(
+                            self._telegram_status_text(chat_id, username),
+                            key=f"status:{chat_id}", force=True, chat_id=chat_id)
                     elif text == "/help":
                         await self.telegram.send(
-                            "Read-only commands:\n/status — slots, phase, protection, PnL, learning\n"
+                            "Read-only commands:\n/status — shared slots, phase, protection, PnL, learning\n"
+                            "/name Your Name — set your display name\n/users — admin overview in the main bot chat\n"
                             "/api_setup — prepare a Gate API key for future connection\n"
                             "/help — this message\n\n"
                             "API onboarding is not enabled yet. Never send your API key, secret, or encryption password in Telegram.\n"
@@ -1367,6 +1487,12 @@ class V14MultiSlotPortfolioEngine:
                             "Credentials must be encrypted on your own device before upload, so the service operator cannot read the plaintext. A Telegram password message is not a secure credential channel.",
                             key=f"help:{chat_id}", force=True, chat_id=chat_id)
                     elif text == "/api_setup":
+                        if not is_admin and (user_record.get("status") != "approved"
+                                             or user_record.get("slot") is None):
+                            await self.telegram.send(
+                                "Setup is locked until the administrator assigns you a slot. Ask them to use /assign YOUR_CHAT_ID SLOT.",
+                                key=f"setup_locked:{chat_id}", force=True, chat_id=chat_id)
+                            continue
                         await self.telegram.send(
                             "Gate API setup guide (preparation only):\n"
                             "1. Create a dedicated API key for this bot.\n"
@@ -1380,6 +1506,13 @@ class V14MultiSlotPortfolioEngine:
                         callback_chat = chat_id
                         if (callback.get("data") == "api_setup"
                                 and self.telegram.status_chat_allowed(callback_chat)):
+                            if not is_admin and (user_record.get("status") != "approved"
+                                                 or user_record.get("slot") is None):
+                                await self.telegram.send(
+                                    "Setup is locked. The administrator must approve you and assign a bot slot first.",
+                                    key=f"setup_locked:{callback_chat}", force=True,
+                                    chat_id=callback_chat)
+                                continue
                             await self.telegram.send(
                                 "Gate API setup guide (preparation only):\n"
                                 "1. Create a dedicated API key for this bot.\n"

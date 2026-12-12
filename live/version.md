@@ -1306,3 +1306,13 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Use the native Gate contract id for conditional-order listing.
 - Keep the ledger and safety sweeps aligned with the exchange's price-order book.
 
+## Unreleased — bounded Telegram multi-user status access
+
+- Add `TELEGRAM_MAX_USERS` (default `5`) to cap read-only Telegram status users
+  and avoid command fan-out slowing the trading bot.
+
+## v14.10.63 — reply to Telegram /start outside status allowlist
+
+- Return the welcome and access request instructions to new Telegram chats.
+- Keep status and setup commands restricted to authorized chat IDs.
+
