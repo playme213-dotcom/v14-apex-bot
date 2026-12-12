@@ -4081,6 +4081,7 @@ class V14MultiSlotPortfolioEngine:
         # 3. Position Reconciliation (every 15 seconds)
         if (now - self.last_reconcile_time) >= POSITION_RECONCILE_SECS:
             self.last_reconcile_time = now
+            conditional_protection_ok = True
             try:
                 await self.sync_conditional_order_ledger()
             except Exception as e:
@@ -4090,6 +4091,11 @@ class V14MultiSlotPortfolioEngine:
             # order that is not one of our currently-tracked stop ids.
             try:
                 open_price_orders = await self.list_price_orders()
+                if self.conditional_order_last_error:
+                    conditional_protection_ok = False
+                    self._set_safety_halt(
+                        f"unable to verify Gate conditional orders: {self.conditional_order_last_error}")
+                    open_price_orders = []
                 tracked_ids = {
                     str(self.master_stop_order_id) if self.master_stop_order_id else "",
                     str(self.long_stop_order_id) if self.long_stop_order_id else "",
@@ -4112,7 +4118,28 @@ class V14MultiSlotPortfolioEngine:
                         await self.cancel_price_order(o_id)
                     if not HEDGE_MODE:
                         await self.rearm_exchange_master_stop_loss()
+                if not self.conditional_order_last_error and not MASTER_STOP_ONLY:
+                    open_ids = {str(o.get("id")) for o in open_price_orders}
+                    unprotected = [s for s in self.slots.values()
+                                   if s.occupied and s.size > 0
+                                   and not self.is_long_slot(s)
+                                   and (not s.stop_order_id or str(s.stop_order_id) not in open_ids)]
+                    if unprotected:
+                        conditional_protection_ok = False
+                        self._set_safety_halt(
+                            "missing broker stop for " + ", ".join(
+                                f"SLOT-{s.slot_no:02d}" for s in unprotected))
+                        for slot in unprotected:
+                            await self.arm_slot_exchange_stop(slot)
+                    if (self.long_bull_active and self.long_bull_size >= 0.1
+                            and (not self.long_stop_order_id
+                                 or str(self.long_stop_order_id) not in open_ids)):
+                        conditional_protection_ok = False
+                        self._set_safety_halt("missing broker stop for LONG hedge")
+                        await self.arm_long_exchange_stop()
             except Exception as e:
+                conditional_protection_ok = False
+                self._set_safety_halt(f"conditional-order safety check failed: {e}")
                 logger.warning(f"Conditional order hygiene sweep: {e}")
             occupied_slots = [s for s in self.slots.values()
                               if s.occupied and s.size > 0 and not self.is_long_slot(s)]
@@ -4138,8 +4165,9 @@ class V14MultiSlotPortfolioEngine:
                             self._set_safety_halt(
                                 f"{side} exchange qty {live_contracts[side]:.1f} "
                                 f"below tracked slot qty {tracked_contracts[side]:.1f}")
-                    if all(live_contracts[s] + 0.05 >= tracked_contracts[s]
-                           for s in ("long", "short")):
+                    if (conditional_protection_ok
+                            and all(live_contracts[s] + 0.05 >= tracked_contracts[s]
+                                    for s in ("long", "short"))):
                         self._clear_safety_halt()
                     if empty_slots:
                         dash_logger.info("ℹ️  [POSITION RECONCILIATION] Gate.io has 0 open contracts. Clearing finished slots...")

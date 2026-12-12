@@ -1,3 +1,8 @@
+## v14.10.55 — Fail-closed stop protection invariant
+
+- Compare occupied slots with live broker conditional stops.
+- Re-arm missing protection and block entries while protection cannot be verified.
+
 ## v14.10.45 — Hedge-mode safety harness
 - Force hedge mode to use side-aware per-slot protective stops
 - Disable the unsafe aggregate master stop when long and short positions can coexist
