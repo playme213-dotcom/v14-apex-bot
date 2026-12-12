@@ -113,3 +113,35 @@ def test_send_attaches_inline_buttons_under_message(monkeypatch):
     assert asyncio.run(alert.send("Welcome", buttons=buttons))
     markup = json.loads(captured["fields"]["reply_markup"][0])
     assert markup == {"inline_keyboard": buttons}
+
+
+def test_application_review_keyboard_has_approve_and_decline():
+    assert TelegramAlerter.application_review_buttons("12345") == [[
+        {"text": "✅ Approve", "callback_data": "admin_approve:12345"},
+        {"text": "❌ Decline", "callback_data": "admin_decline:12345"},
+    ]]
+
+
+def test_answer_callback_query_posts_query_id(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-admin")
+    alert = TelegramAlerter()
+    captured = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"ok":true}'
+
+    def fake_urlopen(request, timeout):
+        captured["fields"] = parse_qs(request.data.decode())
+        return Response()
+
+    monkeypatch.setattr("live.telegram_alerts.urllib.request.urlopen", fake_urlopen)
+    assert asyncio.run(alert.answer_callback_query("fake-query", "Decision saved"))
+    assert captured["fields"]["callback_query_id"] == ["fake-query"]

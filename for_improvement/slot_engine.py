@@ -1443,9 +1443,10 @@ class V14MultiSlotPortfolioEngine:
                             if saved:
                                 await self.telegram.send(
                                     f"Copy-trading registration request: {telegram_identity or 'Telegram user'} "
-                                    f"(ID {user_id}). Review with /approve {user_id} SLOT or /decline {user_id}.",
+                                    f"(ID {user_id}) is awaiting your review. Approving still requires assigning a bot slot before API setup.",
                                     key=f"registration:{user_id}", force=True,
-                                    chat_id=self.telegram.admin_chat_id)
+                                    chat_id=self.telegram.admin_chat_id,
+                                    buttons=self.telegram.application_review_buttons(user_id))
                         await self.telegram.send(reply, key=f"register_reply:{chat_id}",
                                                  force=True, chat_id=chat_id)
                         continue
@@ -1453,7 +1454,8 @@ class V14MultiSlotPortfolioEngine:
                         action, target_id = callback_data.split(":", 1)
                         registry = self.telegram.load_user_registry()
                         row = registry.get(target_id)
-                        if row:
+                        callback_answer = "Application not found"
+                        if row and row.get("status") == "pending":
                             if action == "admin_approve":
                                 row["status"] = "approved"
                                 reply = (f"Approved {row.get('name', target_id)}. Assign a bot slot with /assign {target_id} SLOT.")
@@ -1461,11 +1463,26 @@ class V14MultiSlotPortfolioEngine:
                                 row["status"] = "declined"
                                 row["slot"] = None
                                 reply = f"Declined {row.get('name', target_id)}."
-                            self.telegram.save_user_registry(registry)
+                            if not self.telegram.save_user_registry(registry):
+                                reply = "Could not save the decision. The application state was not changed; retry after checking server storage."
+                                callback_answer = "Save failed"
+                            else:
+                                callback_answer = "Decision saved"
+                                applicant_message = (
+                                    "Your access request was approved. The administrator must assign your bot slot before API setup is available."
+                                    if action == "admin_approve" else
+                                    "Your access request was declined. Contact the administrator if you think this was a mistake.")
+                                await self.telegram.send(
+                                    applicant_message, key=f"applicant_decision:{target_id}",
+                                    force=True, chat_id=target_id)
+                        elif row:
+                            reply = f"Application is already {row.get('status', 'processed')}; no change was made."
+                            callback_answer = "Already processed"
                         else:
                             reply = "Application not found. Refresh the applications menu."
                         await self.telegram.send(reply, key=f"admin_decision:{target_id}",
                                                  force=True, chat_id=chat_id)
+                        await self.telegram.answer_callback_query(callback.get("id"), callback_answer)
                         continue
                     if not self.telegram.status_chat_allowed(chat_id) and not is_admin:
                         continue
@@ -1479,12 +1496,14 @@ class V14MultiSlotPortfolioEngine:
                             "name": username or f"User {chat_id}",
                             "status": "pending", "slot": None,
                         }
-                        self.telegram.save_user_registry(registry)
+                        saved = self.telegram.save_user_registry(registry)
                         user_record = registry[str(chat_id)]
-                        await self.telegram.send(
-                            f"Access request received for {username}. The administrator must approve you and assign a slot before setup is available.",
-                            key=f"access_request:{chat_id}", force=True,
-                            chat_id=self.telegram.admin_chat_id)
+                        if saved:
+                            await self.telegram.send(
+                                f"Copy-trading application from {username or 'Telegram user'} (ID {chat_id}) is awaiting your review. Assign a bot slot after approving.",
+                                key=f"access_request:{chat_id}", force=True,
+                                chat_id=self.telegram.admin_chat_id,
+                                buttons=self.telegram.application_review_buttons(chat_id))
                     if text in ("/approve", "/decline", "/assign") and is_admin:
                         command_parts = raw_text.split()
                         if len(command_parts) >= 2:

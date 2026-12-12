@@ -1356,3 +1356,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 
 - Add inline status, secure setup, and help buttons to copier messages; add application/status buttons to admin status and help.
 - Keep role-specific slash command suggestions and action callbacks aligned.
+
+## v14.10.72 — admin application decision buttons
+
+- Attach Approve and Decline inline buttons to new copier application notifications.
+- Persist decisions, acknowledge button callbacks, and notify applicants; slot assignment remains a separate admin step.

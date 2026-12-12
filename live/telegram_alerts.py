@@ -101,6 +101,14 @@ class TelegramAlerter:
                           and row.get("slot") is not None)
         return already_seated or self.assigned_copier_count(registry) < self.max_copier_slots
 
+    @staticmethod
+    def application_review_buttons(user_id: object) -> list[list[dict[str, str]]]:
+        uid = str(user_id)
+        return [[
+            {"text": "✅ Approve", "callback_data": f"admin_approve:{uid}"},
+            {"text": "❌ Decline", "callback_data": f"admin_decline:{uid}"},
+        ]]
+
     def load_user_names(self) -> dict[str, str]:
         try:
             data = json.loads(self.user_names_path.read_text(encoding="utf-8"))
@@ -189,6 +197,26 @@ class TelegramAlerter:
                 return False
 
         return await asyncio.to_thread(_set)
+
+    async def answer_callback_query(self, callback_id: object,
+                                    text: str = "") -> bool:
+        if not self.enabled or not callback_id:
+            return False
+        payload = urllib.parse.urlencode({
+            "callback_query_id": str(callback_id), "text": str(text)[:180],
+        }).encode()
+        url = f"https://api.telegram.org/bot{self.token}/answerCallbackQuery"
+
+        def _answer() -> bool:
+            try:
+                req = urllib.request.Request(url, data=payload, method="POST")
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    result = json.loads(response.read().decode())
+                return bool(result.get("ok"))
+            except Exception:
+                return False
+
+        return await asyncio.to_thread(_answer)
 
     def status_chat_allowed(self, chat_id: object) -> bool:
         user_id = str(chat_id)
