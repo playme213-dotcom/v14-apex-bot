@@ -1186,6 +1186,8 @@ class Board(App):
         waiting = list(data.get("waiting") or [])
         wait_text = ", ".join(_plain(item.get("strat", item)) for item in waiting) or "none"
         long_data = data.get("long") or {}
+        data_age = float(data.get("market_data_age") or 0.0)
+        age_color = "#54d18c" if data_age <= 10 else ("#e2b34b" if data_age <= 30 else "#ef6b6b")
         if self.compact:
             mode = "DRY" if data.get("dry_run") else "LIVE"
             lines = [
@@ -1195,6 +1197,8 @@ class Board(App):
                 + " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
                            for label, key in (("C", "candle"), ("S", "sweep"),
                                               ("V", "volume"), ("15m", "m15"))),
+                f"[#738794]DATA[/] [{age_color}]{data_age:.1f}s[/]"
+                + (" [#ef6b6b]STALE[/]" if data_age > 30 else ""),
             ]
             text = Text.from_markup("\n".join(lines))
             self._query_text("status", text)
@@ -1209,6 +1213,7 @@ class Board(App):
             _kv("OPEN", f"📌 {data.get('occupied_count', 0)}"),
             _kv("WAIT", f"⏳ {len(waiting)}  {wait_text}"),
             _kv("LPNL", f"💰 {_money(long_data.get('upnl'), True)}"),
+            _kv("DATA", f"[{age_color}]{data_age:.1f}s[/]"),
             _kv("KEYS", "⌨ G consolidated · C cell · L live · D dry"),
         ]
         self._query_text("status", Text.from_markup("\n".join(lines)))

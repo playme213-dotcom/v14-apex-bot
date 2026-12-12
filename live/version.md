@@ -1,3 +1,8 @@
+## v14.10.58 — Idempotent entries, stale-data guards, and Telegram alerts
+
+- Block entries on stale market data and suppress duplicate broker intents during timeouts.
+- Add dependency-free Telegram safety and flatten notifications.
+
 ## v14.10.57 — Clear stale halt after confirmed flatten
 
 - Full broker flatten now verifies zero live contracts and clears an obsolete safety halt.

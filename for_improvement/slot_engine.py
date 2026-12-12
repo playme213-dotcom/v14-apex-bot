@@ -52,6 +52,10 @@ import ccxt
 import socket
 import urllib.request
 try:
+    from live.telegram_alerts import TelegramAlerter
+except Exception:
+    TelegramAlerter = None
+try:
     import termios
     import tty
 except ImportError:
@@ -151,6 +155,7 @@ HEDGE_MODE = os.getenv("HEDGE_MODE", "false").lower() == "true"
 MASTER_STOP_ONLY = (os.getenv("MASTER_STOP_ONLY", "true").lower() == "true"
                     and not HEDGE_MODE)
 POSITION_RECONCILE_SECS = 15.0
+MARKET_DATA_STALE_SECS = max(5.0, float(os.getenv("MARKET_DATA_STALE_SECS", "30")))
 LOSS_STREAK_PAUSE_N = int(os.getenv("LOSS_STREAK_PAUSE_N", "3"))                  # pause strategy after N straight losses
 LOSS_STREAK_PAUSE_HOURS = float(os.getenv("LOSS_STREAK_PAUSE_HOURS", "24"))
 DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", "4.0")) / 100.0    # halt new entries for the UTC day
@@ -1216,7 +1221,12 @@ class V14MultiSlotPortfolioEngine:
         self.engine_version = ENGINE_VERSION
         self.stats_file = STATS_FILE
         self._entry_counts: Dict[str, int] = {}
+        # In-flight/idempotency guard: a broker timeout may hide an accepted
+        # market order. Do not immediately submit the same slot intent again.
+        self._entry_intents: Dict[str, float] = {}
         self._engine_start_time: float = time.time()
+        self.last_market_data_time = 0.0
+        self.telegram = TelegramAlerter() if TelegramAlerter else None
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
         self.long_stop_order_id = None
@@ -1276,6 +1286,13 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.error(f"🛑 [SAFETY HALT] New entries blocked: {reason}")
         self.safety_halt = True
         self.safety_halt_reason = reason
+        if self.telegram and self.telegram.enabled:
+            try:
+                asyncio.create_task(self.telegram.send(
+                    f"🛑 V14 SAFETY HALT\n{self.market}\n{reason}",
+                    key="safety_halt"))
+            except RuntimeError:
+                pass
 
     def _clear_safety_halt(self) -> None:
         if self.safety_halt:
@@ -6419,6 +6436,14 @@ class V14MultiSlotPortfolioEngine:
         strat = self.strategy_pool[strat_key]
         now = time.time()
 
+        data_age = now - float(getattr(self, "last_market_data_time", 0.0) or 0.0)
+        if data_age > MARKET_DATA_STALE_SECS:
+            reason = ("market data stale before entry "
+                      f"({data_age:.1f}s > {MARKET_DATA_STALE_SECS:.1f}s)")
+            self._set_safety_halt(reason)
+            dash_logger.info(f"⏸️ [{strat_key}] Entry blocked: {reason}")
+            return
+
         if self.safety_halt and not self.dry_run:
             dash_logger.info(
                 f"⏸️ [{strat_key}] Entry blocked by safety halt: "
@@ -6878,6 +6903,11 @@ class V14MultiSlotPortfolioEngine:
 
         order_id = f"paper-{int(now)}"
         order_side = "buy" if direction == "long" else "sell"
+        intent_key = f"{slot.slot_no}:{direction}:{strat_key}"
+        if now < float(self._entry_intents.get(intent_key, 0.0)):
+            dash_logger.info(f"⏸️ [{strat_key}] Entry held: prior broker intent still resolving")
+            return
+        self._entry_intents[intent_key] = now + max(30.0, ENTRY_REJECT_BACKOFF_SECS / 10.0)
         if not self.dry_run:
             try:
                 order = await self.exchange.create_order(self.market, "market", order_side, target_qty, params={"reduceOnly": False})
@@ -6885,7 +6915,18 @@ class V14MultiSlotPortfolioEngine:
             except Exception as e:
                 err_text = str(e).replace("\n", " ")[:160]
                 self._record_entry_rejection(slot, strat, err_text)
+                if self.telegram and self.telegram.enabled:
+                    try:
+                        asyncio.create_task(self.telegram.send(
+                            f"⚠️ V14 ENTRY REJECTED\n{self.market}\n{strat_key}: {err_text}",
+                            key=f"entry_reject:{strat_key}"))
+                    except RuntimeError:
+                        pass
                 return
+            else:
+                self._entry_intents.pop(intent_key, None)
+        else:
+            self._entry_intents.pop(intent_key, None)
 
         # Occupy physical slot
         slot.occupied = True
@@ -7751,6 +7792,8 @@ class V14MultiSlotPortfolioEngine:
             "timestamp": now, "engine_version": str(self.engine_version),
             "safety_halt": bool(getattr(self, "safety_halt", False)),
             "safety_halt_reason": str(getattr(self, "safety_halt_reason", "")),
+            "market_data_age": number(
+                max(0.0, now - float(getattr(self, "last_market_data_time", 0.0) or now))),
             "market": str(self.market), "dry_run": bool(self.dry_run),
             "build_date": str(getattr(self, "file_date_str", "")),
             "price": price, "equity": equity,
@@ -8002,6 +8045,13 @@ class V14MultiSlotPortfolioEngine:
             pass
         self.save_statistics()
         dash_logger.info("✅ [EMERGENCY CLOSE ALL] All slots & broker positions successfully closed!")
+        if self.telegram and self.telegram.enabled:
+            try:
+                asyncio.create_task(self.telegram.send(
+                    f"✅ V14 FLATTENED\n{self.market}\nAll broker positions and stops closed.",
+                    key="broker_flatten", force=True))
+            except RuntimeError:
+                pass
 
     async def check_cmd_file_queue(self):
         """Polls file-based command queue for CLI / external triggers."""
@@ -8259,6 +8309,7 @@ class V14MultiSlotPortfolioEngine:
                         df_15m = pd.DataFrame(ohlcv_15m, columns=["timestamp", "open", "high", "low", "close", "volume"])
 
                         self.current_price = float(df_1m["close"].iloc[-1])
+                        self.last_market_data_time = time.time()
                         await self.update_account_balance()
                         await self.update_macro_gates()
                         if LIQ_ENABLED:
