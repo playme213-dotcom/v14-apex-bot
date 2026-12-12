@@ -1247,3 +1247,10 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Require progressively stronger RVOL for 2x–5x entries: 0.90, 1.00, 1.10, 1.20.
 - Show volume-gate readiness consistently in phase-aware strategy availability.
 
+## v14.10.51 — Conditional-order lifecycle ledger
+
+- Persist Gate conditional order ids with owner, side, trigger, amount, and lifecycle status.
+- Reconcile active, filled, cancelled, missing, and untracked conditional orders.
+- Expose conditional-order details through dashboard snapshots and control IPC.
+- Add confirmed cancellation by a specific conditional order id.
+

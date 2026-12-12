@@ -1226,6 +1226,10 @@ class V14MultiSlotPortfolioEngine:
         # on the exchange for this market. Refreshed each dashboard snapshot.
         self.conditional_order_count = 0
         self.conditional_order_last_error = ""
+        # Persistent lifecycle ledger for Gate price-triggered orders. The
+        # exchange order id is the authoritative handle; trade ids are fills,
+        # not safe cancellation handles.
+        self.conditional_order_ledger: Dict[str, Dict[str, Any]] = {}
         
         # Manual Shortcut & IPC Control Setup
         self.sock_path = "/tmp/v14_engine.sock"
@@ -2762,6 +2766,7 @@ class V14MultiSlotPortfolioEngine:
                 self.daily_realized_pnl = 0.0
             self._saved_active_slots = data.get("active_slots", {})
             self._saved_long_bull = data.get("long_bull", {})
+            self.conditional_order_ledger = data.get("conditional_order_ledger", {}) or {}
             strat_stats = data.get("strategies", {})
             for key, strat in self.strategy_pool.items():
                 if key in strat_stats:
@@ -2857,6 +2862,7 @@ class V14MultiSlotPortfolioEngine:
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
                 "active_slots_count": len(occupied_slots),
                 "active_slots": slots_data,
+                "conditional_order_ledger": self.conditional_order_ledger,
                 "long_bull": {
                     "active": self.long_bull_active,
                     "entry": self.long_bull_entry,
@@ -3881,6 +3887,7 @@ class V14MultiSlotPortfolioEngine:
         """
         if self.dry_run:
             return []
+        self.conditional_order_last_error = ""
         try:
             resp = await self.exchange.privateFuturesGetSettlePriceOrders({
                 "settle": self.settle,
@@ -3892,6 +3899,66 @@ class V14MultiSlotPortfolioEngine:
             self.conditional_order_last_error = str(e)
             logger.warning(f"Could not list Gate price orders: {e}")
             return []
+
+    def _conditional_order_owner(self, order_id: str) -> str:
+        order_id = str(order_id)
+        if self.master_stop_order_id and str(self.master_stop_order_id) == order_id:
+            return "MASTER"
+        if self.long_stop_order_id and str(self.long_stop_order_id) == order_id:
+            return "LONG_BULL"
+        for slot in self.slots.values():
+            if getattr(slot, "stop_order_id", None) and str(slot.stop_order_id) == order_id:
+                return f"SLOT-{slot.slot_no:02d}"
+        return "UNTRACKED"
+
+    async def sync_conditional_order_ledger(self) -> list[dict]:
+        """Reconcile live Gate price orders with persistent id ownership."""
+        if self.dry_run:
+            return []
+        orders = await self.list_price_orders()
+        if self.conditional_order_last_error:
+            return list(self.conditional_order_ledger.values())
+        now = time.time()
+        seen = set()
+        for order in orders:
+            order_id = str(order.get("id") or order.get("id_string") or "")
+            if not order_id:
+                continue
+            seen.add(order_id)
+            trigger = order.get("trigger") or {}
+            initial = order.get("initial") or {}
+            row = self.conditional_order_ledger.setdefault(order_id, {})
+            row.update({
+                "id": order_id,
+                "owner": self._conditional_order_owner(order_id),
+                "status": str(order.get("status") or "open"),
+                "direction": str(order.get("direction") or ""),
+                "position_mode": str(order.get("position_mode") or ""),
+                "trigger_price": float(trigger.get("price") or 0.0),
+                "amount": float(initial.get("amount") or initial.get("size") or 0.0),
+                "reduce_only": bool(initial.get("is_reduce_only", False)),
+                "created_at": float(order.get("create_time") or row.get("created_at") or 0.0),
+                "last_seen": now,
+                "raw_status": order.get("status"),
+            })
+        # IDs that disappear from the open book are retained for audit. Query
+        # their native endpoint when possible so filled/cancelled is explicit.
+        for order_id, row in list(self.conditional_order_ledger.items()):
+            if order_id in seen or row.get("status") not in ("open", "active"):
+                continue
+            try:
+                detail = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                    "settle": self.settle, "order_id": order_id})
+                status = str(detail.get("status") or "missing")
+            except Exception:
+                status = "missing"
+            row["status"] = status
+            row["last_checked"] = now
+        self.conditional_order_count = len(orders)
+        # Keep the ledger durable so a restart can explain where an order id
+        # went, even after Gate removes it from the open book.
+        self.save_statistics()
+        return list(self.conditional_order_ledger.values())
 
     async def cancel_price_order(self, order_id) -> bool:
         """Cancel a single Gate.io price-triggered order by id."""
@@ -3977,6 +4044,10 @@ class V14MultiSlotPortfolioEngine:
         # 3. Position Reconciliation (every 15 seconds)
         if (now - self.last_reconcile_time) >= POSITION_RECONCILE_SECS:
             self.last_reconcile_time = now
+            try:
+                await self.sync_conditional_order_ledger()
+            except Exception as e:
+                logger.warning(f"Conditional order ledger sync: {e}")
             # 3a. Safety sweep: if Gate.io has more price-triggered orders than
             # the bot is tracking, stale stops are stacking. Cancel every price
             # order that is not one of our currently-tracked stop ids.
@@ -6824,6 +6895,29 @@ class V14MultiSlotPortfolioEngine:
             # its own cadence, so the cached value is safe to serve.
             return {"status": "ok", "snapshot": self.dashboard_snapshot()}
 
+        if action in ("conditional_orders", "conditional_order_status"):
+            rows = sorted(self.conditional_order_ledger.values(),
+                          key=lambda row: (str(row.get("status", "")),
+                                           str(row.get("id", ""))))
+            return {"status": "ok", "active": [row for row in rows
+                    if row.get("status") in ("open", "active")],
+                    "history": rows[-100:]}
+
+        if action == "cancel_conditional_order":
+            order_id = str(action_data.get("order_id") or "").strip()
+            if not order_id:
+                return {"status": "error", "message": "order_id required"}
+            if not force:
+                return {"status": "confirmation_required",
+                        "message": "set force=true to cancel this conditional order"}
+            ok = await self.cancel_price_order(order_id)
+            row = self.conditional_order_ledger.setdefault(order_id, {"id": order_id})
+            row["status"] = "cancelled" if ok else "cancel_failed"
+            row["last_checked"] = time.time()
+            self.save_statistics()
+            return {"status": "ok" if ok else "error", "order_id": order_id,
+                    "message": "conditional order cancelled" if ok else "cancel failed"}
+
         if action == "set_mode":
             return await self.set_run_mode(
                 str(action_data.get("mode", "")).strip().lower(),
@@ -7479,6 +7573,18 @@ class V14MultiSlotPortfolioEngine:
             - (number(row.get("entry")) * number(row.get("size"))) * MAKER_FEE_PCT   # entry notional fee
             - (price * number(row.get("size"))) * TAKER_FEE_PCT                        # exit notional fee
             for row in short_slots)
+        conditional_order_rows = []
+        for order in self.conditional_order_ledger.values():
+            conditional_order_rows.append({
+                "id": str(order.get("id", "")),
+                "owner": str(order.get("owner", "UNTRACKED")),
+                "status": str(order.get("status", "")),
+                "direction": str(order.get("direction", "")),
+                "position_mode": str(order.get("position_mode", "")),
+                "trigger_price": number(order.get("trigger_price", 0.0)),
+                "amount": number(order.get("amount", 0.0)),
+                "last_seen": number(order.get("last_seen", 0.0)),
+            })
         broker = {
             "mode": "DRY" if bool(getattr(self, "dry_run", True)) else "LIVE",
             "market": str(getattr(self, "market", "")),
@@ -7495,6 +7601,8 @@ class V14MultiSlotPortfolioEngine:
                 1 for s in self.slots.values() if getattr(s, "stop_order_id", None)
             ) + (1 if getattr(self, "master_stop_order_id", None) else 0)
             + (1 if getattr(self, "long_stop_order_id", None) else 0),
+            "conditional_order_details": sorted(
+                conditional_order_rows, key=lambda row: row["id"])[-100:],
         }
 
         strategies = []
