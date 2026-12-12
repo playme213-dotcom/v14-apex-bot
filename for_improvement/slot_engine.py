@@ -3099,6 +3099,10 @@ class V14MultiSlotPortfolioEngine:
                 for s in self.slots.values():
                     if s.occupied and s.size >= 0.1:
                         await self.arm_slot_exchange_stop(s)
+                # Persist the newly assigned exchange stop ids immediately so
+                # a restart can map each live trigger back to its slot.
+                await self.sync_conditional_order_ledger()
+                self.save_statistics()
                 dash_logger.info("**************************************************************************")
                 await self.rearm_exchange_master_stop_loss()
             else:
@@ -6896,6 +6900,11 @@ class V14MultiSlotPortfolioEngine:
             return {"status": "ok", "snapshot": self.dashboard_snapshot()}
 
         if action in ("conditional_orders", "conditional_order_status"):
+            if not self.dry_run:
+                try:
+                    await self.sync_conditional_order_ledger()
+                except Exception as e:
+                    logger.warning(f"Conditional order status sync: {e}")
             rows = sorted(self.conditional_order_ledger.values(),
                           key=lambda row: (str(row.get("status", "")),
                                            str(row.get("id", ""))))

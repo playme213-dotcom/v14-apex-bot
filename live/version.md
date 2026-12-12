@@ -1254,3 +1254,9 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Expose conditional-order details through dashboard snapshots and control IPC.
 - Add confirmed cancellation by a specific conditional order id.
 
+## v14.10.52 — Persist stop ownership after startup
+
+- Sync conditional orders immediately after startup stop arming.
+- Persist assigned stop ids so each live trigger maps back to its slot.
+- Refresh conditional-order status on explicit control queries.
+
