@@ -249,7 +249,7 @@ def build_handler(origin: str, enroll_fn: Callable = enroll):
 
 
 def create_https_server() -> ThreadingHTTPServer:
-    """Bind and configure the HTTPS listener, raising errors synchronously."""
+    """Bind the local service, behind HTTPS termination when configured."""
     origin = os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/")
     cert = os.getenv("FOLLOWER_TLS_CERT", "")
     key = os.getenv("FOLLOWER_TLS_KEY", "")
@@ -258,6 +258,11 @@ def create_https_server() -> ThreadingHTTPServer:
     host = os.getenv("FOLLOWER_SETUP_BIND", "127.0.0.1")
     port = int(os.getenv("FOLLOWER_SETUP_PORT", "8443"))
     server = ThreadingHTTPServer((host, port), build_handler(origin))
+    if os.getenv("FOLLOWER_TLS_TERMINATED", "").lower() in ("1", "true", "yes"):
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            server.server_close()
+            raise RuntimeError("TLS-terminated enrollment must bind only to loopback")
+        return server
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)

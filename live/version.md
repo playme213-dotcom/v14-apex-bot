@@ -1361,3 +1361,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 
 - Attach Approve and Decline inline buttons to new copier application notifications.
 - Persist decisions, acknowledge button callbacks, and notify applicants; slot assignment remains a separate admin step.
+
+## v14.10.73 — loopback TLS termination for HTTPS enrollment
+
+- Support Nginx TLS termination with the enrollment app bound to HTTP on loopback only.
+- Add a connect.sh option to configure the trusted Vultr IP certificate, HTTPS proxy, vault paths, and five-day renewal timer.

@@ -1,10 +1,12 @@
 import json
 import os
+import ssl
 
 import pytest
 
 from live.follower_onboarding import (
     EnrollmentError,
+    create_https_server,
     enroll,
     issue_enrollment_link,
     validate_gate_credentials,
@@ -160,3 +162,19 @@ def test_vault_rejects_tampered_ciphertext(tmp_path):
 
     with pytest.raises(FollowerVaultError, match="authenticated"):
         vault.get("123")
+
+
+def test_local_tls_termination_binds_plain_http_only_to_loopback(monkeypatch):
+    monkeypatch.setenv("FOLLOWER_SETUP_ORIGIN", "https://127.0.0.1")
+    monkeypatch.setenv("FOLLOWER_TLS_CERT", "/unused/behind-proxy")
+    monkeypatch.setenv("FOLLOWER_TLS_KEY", "/unused/behind-proxy")
+    monkeypatch.setenv("FOLLOWER_SETUP_BIND", "127.0.0.1")
+    monkeypatch.setenv("FOLLOWER_SETUP_PORT", "0")
+    monkeypatch.setenv("FOLLOWER_TLS_TERMINATED", "1")
+
+    server = create_https_server()
+    try:
+        assert server.server_port > 0
+        assert not isinstance(server.socket, ssl.SSLSocket)
+    finally:
+        server.server_close()

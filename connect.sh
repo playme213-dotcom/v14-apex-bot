@@ -336,8 +336,9 @@ echo "13) 💻 Run Bot Locally on This PC (No Vultr Needed)"
 echo "14) 🎛️  Install/Update Board Libraries (single bot venv)"
 echo "15) 🖥️  Launch Textual Board over SSH"
 echo "16) 🧨 Live Folder Clean Deploy (wipe $APP_DIR, sync local live/)"
+echo "17) 🔐 Configure Telegram HTTPS Enrollment on Vultr (trusted IP cert + 5-day renewal)"
 echo "=========================================================================="
-read -p "Select action [1-16, default: 1]: " ACTION
+read -p "Select action [1-17, default: 1]: " ACTION
 ACTION=${ACTION:-1}
 
 case "$ACTION" in
@@ -638,6 +639,14 @@ PYCHECK
         ;;
     16)
         clean_deploy_live
+        ;;
+    17)
+        echo "Configuring trusted HTTPS enrollment on $SERVER..."
+        ssh -i "$KEY_PATH" -o BatchMode=yes "$SERVER" \
+            "bash -s -- '$SERVER_IP'" < "$DIR/scripts/setup_telegram_https.sh"
+        echo "Checking the public HTTPS setup page..."
+        ssh -i "$KEY_PATH" -o BatchMode=yes "$SERVER" \
+            "curl -fsS --max-time 10 https://$SERVER_IP/setup >/dev/null && echo 'HTTPS page reachable with trusted TLS.'"
         ;;
     *)
         echo "Invalid selection. Connecting to SSH shell..."
