@@ -1338,6 +1338,22 @@ class V14MultiSlotPortfolioEngine:
 
     async def _telegram_command_loop(self) -> None:
         """Read-only Telegram commands; no trading actions are accepted."""
+        copier_commands = [
+            {"command": "start", "description": "Register or view copier menu"},
+            {"command": "status", "description": "View bot and copy slot status"},
+            {"command": "name", "description": "Set your display name"},
+            {"command": "api_setup", "description": "View secure setup status"},
+            {"command": "help", "description": "Show available commands"},
+        ]
+        admin_commands = copier_commands + [
+            {"command": "users", "description": "View copier requests and slots"},
+            {"command": "approve", "description": "Approve user and assign slot"},
+            {"command": "decline", "description": "Decline copier access"},
+            {"command": "assign", "description": "Assign a bot copy slot"},
+            {"command": "revoke", "description": "Revoke copier access"},
+        ]
+        await self.telegram.set_commands(copier_commands)
+        await self.telegram.set_commands(admin_commands, self.telegram.admin_chat_id)
         while True:
             try:
                 updates = await self.telegram.updates(self.telegram_update_offset)
@@ -1491,6 +1507,16 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(report, key=f"users:{chat_id}",
                                                  force=True, chat_id=chat_id)
                     elif text == "/start":
+                        if is_admin:
+                            await self.telegram.send(
+                                "🛡️ V14 MASTER ADMIN\n\nManage copy-trading access requests and monitor the shared source bot. Use the admin buttons below or /users and /status.\nTrading involves risk. Copy trades at your own risk.",
+                                key=f"admin_start:{chat_id}", force=True,
+                                chat_id=chat_id,
+                                buttons=[[{"text": "Registration requests",
+                                           "callback_data": "admin_users"}],
+                                         [{"text": "Bot status",
+                                           "callback_data": "admin_status"}]])
+                            continue
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
                             "Use /name Your Name to set your display name and /status to view shared slots and PnL.\n"
@@ -1532,7 +1558,23 @@ class V14MultiSlotPortfolioEngine:
                             key=f"api_setup:{chat_id}", force=True, chat_id=chat_id)
                     elif callback:
                         callback_chat = chat_id
-                        if (callback.get("data") == "api_setup"
+                        if (callback.get("data") == "admin_users" and is_admin):
+                            pending = [
+                                f"{row.get('name', 'Unnamed')} ({user_id}) — {row.get('status', 'pending')}"
+                                for user_id, row in registry.items()
+                                if row.get("status") == "pending"
+                            ]
+                            message_text = "📋 Pending registration requests:\n" + (
+                                "\n".join(pending) if pending else "none")
+                            await self.telegram.send(message_text,
+                                key=f"admin_users:{callback_chat}", force=True,
+                                chat_id=callback_chat)
+                        elif (callback.get("data") == "admin_status" and is_admin):
+                            await self.telegram.send(
+                                self._telegram_status_text(callback_chat, "MASTER ADMIN"),
+                                key=f"admin_status:{callback_chat}", force=True,
+                                chat_id=callback_chat)
+                        elif (callback.get("data") == "api_setup"
                                 and self.telegram.status_chat_allowed(callback_chat)):
                             if not is_admin and (user_record.get("status") != "approved"
                                                  or user_record.get("slot") is None):

@@ -2,6 +2,8 @@
 
 Alerts are disabled unless both TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are
 set. Network failures are swallowed so Telegram can never block trading.
+The read-only status command channel accepts at most TELEGRAM_MAX_USERS
+(default: 5) entries from TELEGRAM_STATUS_CHAT_IDS.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 import json
+from pathlib import Path
 
 
 class TelegramAlerter:
@@ -20,7 +23,82 @@ class TelegramAlerter:
         self.cooldown = max(0.0, float(os.getenv("TELEGRAM_ALERT_COOLDOWN", "60")))
         self._last: dict[str, float] = {}
         allowed = os.getenv("TELEGRAM_STATUS_CHAT_IDS", self.chat_id)
-        self.allowed_status_chats = {x.strip() for x in allowed.split(",") if x.strip()}
+        configured_chats = [x.strip() for x in allowed.split(",") if x.strip()]
+        # Keep the read-only command channel bounded.  A Telegram bot can be
+        # added to many chats, and each chat can generate status work; a hard
+        # user ceiling prevents an accidental fan-out from slowing the engine.
+        try:
+            max_users = int(os.getenv("TELEGRAM_MAX_USERS", "5"))
+        except (TypeError, ValueError):
+            max_users = 5
+        self.max_user_slots = max(1, max_users)
+        self.allowed_status_chats = set(configured_chats[:self.max_user_slots])
+        self.admin_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+        self.user_names_path = Path(os.getenv(
+            "TELEGRAM_USER_NAMES_FILE", "telegram_user_names.json"))
+        self.user_registry_path = Path(os.getenv(
+            "TELEGRAM_USER_REGISTRY_FILE", "telegram_user_registry.json"))
+        self.enrollment_path = Path(os.getenv(
+            "FOLLOWER_ENROLLMENT_FILE", "follower_enrollment.json"))
+
+    def load_enrollment(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self.enrollment_path.read_text(encoding="utf-8"))
+            return {str(key): value for key, value in data.items()
+                    if isinstance(value, dict)} if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_enrollment(self, data: dict[str, dict]) -> bool:
+        try:
+            self.enrollment_path.parent.mkdir(parents=True, exist_ok=True)
+            self.enrollment_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8")
+            os.chmod(self.enrollment_path, 0o600)
+            return True
+        except OSError:
+            return False
+
+    def load_user_registry(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self.user_registry_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return {}
+            return {str(key): value for key, value in data.items()
+                    if isinstance(value, dict)}
+        except (OSError, ValueError):
+            return {}
+
+    def save_user_registry(self, registry: dict[str, dict]) -> bool:
+        try:
+            self.user_registry_path.parent.mkdir(parents=True, exist_ok=True)
+            self.user_registry_path.write_text(
+                json.dumps(registry, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+    def load_user_names(self) -> dict[str, str]:
+        try:
+            data = json.loads(self.user_names_path.read_text(encoding="utf-8"))
+            return {str(key): str(value) for key, value in data.items()
+                    if str(value).strip()} if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_user_name(self, chat_id: object, name: str) -> bool:
+        names = self.load_user_names()
+        names[str(chat_id)] = name.strip()[:40]
+        try:
+            self.user_names_path.parent.mkdir(parents=True, exist_ok=True)
+            self.user_names_path.write_text(
+                json.dumps(names, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8")
+            return True
+        except OSError:
+            return False
 
     @property
     def enabled(self) -> bool:
@@ -69,6 +147,27 @@ class TelegramAlerter:
                 return []
 
         return await asyncio.to_thread(_get)
+
+    async def set_commands(self, commands: list[dict], chat_id: object | None = None) -> bool:
+        """Register Telegram slash-command suggestions, optionally for one chat."""
+        if not self.enabled:
+            return False
+        fields: dict[str, str] = {"commands": json.dumps(commands)}
+        if chat_id is not None:
+            fields["scope"] = json.dumps({"type": "chat", "chat_id": chat_id})
+        payload = urllib.parse.urlencode(fields).encode()
+        url = f"https://api.telegram.org/bot{self.token}/setMyCommands"
+
+        def _set() -> bool:
+            try:
+                req = urllib.request.Request(url, data=payload, method="POST")
+                with urllib.request.urlopen(req, timeout=8) as response:
+                    result = json.loads(response.read().decode())
+                return bool(result.get("ok"))
+            except Exception:
+                return False
+
+        return await asyncio.to_thread(_set)
 
     def status_chat_allowed(self, chat_id: object) -> bool:
         return str(chat_id) in self.allowed_status_chats

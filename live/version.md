@@ -1325,3 +1325,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 
 - Add a trade-at-your-own-risk notice to both Telegram `/start` introductions.
 
+## v14.10.66 — separate master admin Telegram menu
+
+- Give the master Telegram chat admin buttons for pending registration requests
+  and source bot status; keep copier `/start` as the registration menu.
+
