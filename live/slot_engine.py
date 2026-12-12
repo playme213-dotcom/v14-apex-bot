@@ -2658,9 +2658,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 elif not (strict or relaxed):
                     available, reason = False, "FUNNEL"
                 else:
-                    gate = self.entry_direction_gate(side, current_price)
-                    if not gate.get("allowed", False):
-                        available, reason = False, "DIRECTION GATE"
+                    # Mirror the base engine's per-level volume gate for the
+                    # readiness label, so READY never promises an entry that
+                    # allocation will reject.
+                    rvol = float(getattr(self, "entry_volume_ratio", 0.0) or 0.0)
+                    profile_lev = float(getattr(profile, "max_lev", 6 - int(getattr(profile, "tier", 5))) or 1.0)
+                    expected_lev = 1 if not strict else min(
+                        5, max(1, int(round(profile_lev))))
+                    thresholds = {1: ENGINE.VOLUME_LEVEL1_MIN_RVOL,
+                                  2: ENGINE.VOLUME_LEVEL2_MIN_RVOL,
+                                  3: ENGINE.VOLUME_LEVEL3_MIN_RVOL,
+                                  4: ENGINE.VOLUME_LEVEL4_MIN_RVOL,
+                                  5: ENGINE.VOLUME_LEVEL5_MIN_RVOL}
+                    if rvol > 0 and rvol < thresholds[expected_lev]:
+                        available, reason = False, "VOLUME"
+                    else:
+                        gate = self.entry_direction_gate(side, current_price)
+                        if not gate.get("allowed", False):
+                            available, reason = False, "DIRECTION GATE"
                 profile.proximity_pct = proximity
                 profile.signal_trigger = trigger
                 profile.signal_side = side

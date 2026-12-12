@@ -256,6 +256,14 @@ TIME_STOP_MINUTES = float(os.getenv("TIME_STOP_MINUTES", "360"))
 EARLY_TIME_STOP_MINUTES = float(os.getenv("EARLY_TIME_STOP_MINUTES", "100000"))
 BLOCK_RELAXED_ENTRIES = os.getenv("BLOCK_RELAXED_ENTRIES", "false").lower() == "true"
 MAX_SL_ATR_MULT = float(os.getenv("MAX_SL_ATR_MULT", "3.0"))
+# Adaptive relative-volume confirmation by effective leverage. Level 1 is a
+# light liquidity floor; larger leverage requires progressively stronger
+# participation so a quiet candle cannot receive full risk.
+VOLUME_LEVEL1_MIN_RVOL = float(os.getenv("VOLUME_LEVEL1_MIN_RVOL", "0.75"))
+VOLUME_LEVEL2_MIN_RVOL = float(os.getenv("VOLUME_LEVEL2_MIN_RVOL", "0.90"))
+VOLUME_LEVEL3_MIN_RVOL = float(os.getenv("VOLUME_LEVEL3_MIN_RVOL", "1.00"))
+VOLUME_LEVEL4_MIN_RVOL = float(os.getenv("VOLUME_LEVEL4_MIN_RVOL", "1.10"))
+VOLUME_LEVEL5_MIN_RVOL = float(os.getenv("VOLUME_LEVEL5_MIN_RVOL", "1.20"))
 # Supertrend regime filter (ported from the offline harness so the live bot
 # matches the backtest). Computed on completed 4H candles.
 SUPERTREND_FILTER_ENABLED = os.getenv("SUPERTREND_FILTER_ENABLED", "true").lower() in ("1", "true", "yes", "on")
@@ -1196,6 +1204,8 @@ class V14MultiSlotPortfolioEngine:
         self.funnel_candle_ok = False
         self.funnel_sweep_ok = False
         self.funnel_volume_ok = False
+        self.entry_volume_ratio = 0.0
+        self.volume_level_reason = "warming"
         self.funnel_m15_ok = False
         self.funnel_pass_strict = False
         self.funnel_pass_relaxed = False
@@ -4546,7 +4556,9 @@ class V14MultiSlotPortfolioEngine:
         self.funnel_sweep_ok = bool(bar_high >= (lookback_high * 0.992) or bar_close >= (lookback_high * 0.990))
 
         vol_ma20 = float(df_1m['volume'].iloc[-22:-2].mean())
-        self.funnel_volume_ok = bool(bar_volume >= 0.85 * vol_ma20)
+        self.entry_volume_ratio = (bar_volume / vol_ma20
+                                   if vol_ma20 > 0 else 0.0)
+        self.funnel_volume_ok = bool(self.entry_volume_ratio >= 0.85)
 
         # -------------------------------------------------------------
         # 2. 15m INTERMEDIATE FLOW CONFLUENCE
@@ -6468,6 +6480,29 @@ class V14MultiSlotPortfolioEngine:
         # The gate ceiling is final: never let a legacy branch exceed it.
         if gate_leverage > 0:
             effective_lev = min(effective_lev, gate_leverage)
+
+        # Per-level volume quality gate. A 1x probe only needs a healthy
+        # liquidity floor; full leverage must show progressively stronger
+        # participation. This prevents dead-volume entries without removing
+        # early discovery at Level 1.
+        volume_thresholds = {
+            1: VOLUME_LEVEL1_MIN_RVOL,
+            2: VOLUME_LEVEL2_MIN_RVOL,
+            3: VOLUME_LEVEL3_MIN_RVOL,
+            4: VOLUME_LEVEL4_MIN_RVOL,
+            5: VOLUME_LEVEL5_MIN_RVOL,
+        }
+        volume_ratio = float(getattr(self, "entry_volume_ratio", 0.0) or 0.0)
+        volume_level = max(1, min(5, int(round(effective_lev))))
+        volume_threshold = volume_thresholds[volume_level]
+        self.volume_level_reason = (
+            f"RVOL {volume_ratio:.2f} / min {volume_threshold:.2f} "
+            f"for {volume_level}x")
+        if volume_ratio < volume_threshold:
+            dash_logger.info(
+                f"🛑 [{strat_key}] Entry blocked: low relative volume "
+                f"({self.volume_level_reason}).")
+            return
 
         # TP-room gate: the visible book must have enough clear liquidity
         # between entry and the strategy target. Use the strategy's own TP1

@@ -1241,3 +1241,9 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Surface raw triggers, ready-to-trigger strategies, side, entry type, S/R, and block reason.
 - Show current phase and READY signal details in the strategy desk.
 
+## v14.10.50 — Adaptive per-level volume confirmation
+
+- Add a light 0.75 RVOL floor for 1x Level 1 probes.
+- Require progressively stronger RVOL for 2x–5x entries: 0.90, 1.00, 1.10, 1.20.
+- Show volume-gate readiness consistently in phase-aware strategy availability.
+
