@@ -1242,6 +1242,13 @@ class Board(App):
             cond_color = "#ef6b6b"
         cond_text = (f"[{cond_color}]{cond_orders}[/]"
                      f"[#738794]/tracked {tracked}[/]")
+        expected = int(broker.get("protection_expected") or 0)
+        protected = int(broker.get("protection_active") or 0)
+        protection_ok = bool(broker.get("protection_ok", expected == protected))
+        safety_reason = _plain(data.get("safety_halt_reason"))
+        protection_color = "#54d18c" if protection_ok else "#ef6b6b"
+        protection_text = (f"[{protection_color}]{protected}/{expected}[/] "
+                           f"{'OK' if protection_ok else 'UNSAFE'}")
         if self.compact:
             lines = [
                 f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/] "
@@ -1253,6 +1260,8 @@ class Board(App):
                 f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/] "
                 f"[#738794]SLOTS[/] {_markup(slots) or 'none'}",
                 f"[#738794]COND ORDERS[/] {cond_text}",
+                f"[#738794]PROTECTION[/] {protection_text}"
+                + (f" [#ef6b6b]{_markup(safety_reason)}[/]" if safety_reason else ""),
                 "[#738794]double-click execution to flatten · X broker[/]",
             ]
             self._query_text("broker-compact", Text.from_markup("\n".join(lines)))
@@ -1273,6 +1282,8 @@ class Board(App):
             f"[#738794]LONG[/] {_money(broker.get('long_upnl'), True)}  "
             f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}",
             f"[#738794]CONDITIONAL ORDERS[/] {cond_text}",
+            f"[#738794]PROTECTION[/] {protection_text}"
+            + (f" [#ef6b6b]{_markup(safety_reason)}[/]" if safety_reason else ""),
             f"[#738794]OPEN SLOTS[/] {_markup(slots) or 'none'}  "
             "[#738794]double-click EXECUTION to flatten all[/]",
         ]

@@ -7674,6 +7674,24 @@ class V14MultiSlotPortfolioEngine:
             "conditional_order_details": sorted(
                 conditional_order_rows, key=lambda row: row["id"])[-100:],
         }
+        active_conditional_rows = [row for row in conditional_order_rows
+                                   if row.get("status") in ("open", "active")]
+        expected_protection = sum(
+            1 for s in occupied if s.occupied and s.size > 0 and not self.is_long_slot(s)
+        )
+        if self.long_bull_active and self.long_bull_size >= 0.1:
+            expected_protection += 1
+        owned_active = sum(
+            1 for row in active_conditional_rows
+            if str(row.get("owner", "")).startswith(("SLOT-", "LONG_BULL", "MASTER"))
+        )
+        broker.update({
+            "protection_expected": expected_protection,
+            "protection_active": owned_active,
+            "protection_missing": max(0, expected_protection - owned_active),
+            "protection_ok": bool(expected_protection == owned_active
+                                   and not getattr(self, "safety_halt", False)),
+        })
 
         strategies = []
         for key, strat in self.strategy_pool.items():
@@ -7731,6 +7749,8 @@ class V14MultiSlotPortfolioEngine:
         rsi = number(getattr(self, "rsi_1h", 50.0), 50.0)
         snapshot = {
             "timestamp": now, "engine_version": str(self.engine_version),
+            "safety_halt": bool(getattr(self, "safety_halt", False)),
+            "safety_halt_reason": str(getattr(self, "safety_halt_reason", "")),
             "market": str(self.market), "dry_run": bool(self.dry_run),
             "build_date": str(getattr(self, "file_date_str", "")),
             "price": price, "equity": equity,

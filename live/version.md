@@ -1,3 +1,7 @@
+## v14.10.56 — Surface protection status in cell view
+
+- Show expected versus active broker stops and safety-halt reason in compact and full broker panels.
+
 ## v14.10.55 — Fail-closed stop protection invariant
 
 - Compare occupied slots with live broker conditional stops.
