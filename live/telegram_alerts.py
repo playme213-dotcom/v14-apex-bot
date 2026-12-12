@@ -10,6 +10,7 @@ import os
 import time
 import urllib.parse
 import urllib.request
+import json
 
 
 class TelegramAlerter:
@@ -18,6 +19,8 @@ class TelegramAlerter:
         self.chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
         self.cooldown = max(0.0, float(os.getenv("TELEGRAM_ALERT_COOLDOWN", "60")))
         self._last: dict[str, float] = {}
+        allowed = os.getenv("TELEGRAM_STATUS_CHAT_IDS", self.chat_id)
+        self.allowed_status_chats = {x.strip() for x in allowed.split(",") if x.strip()}
 
     @property
     def enabled(self) -> bool:
@@ -42,3 +45,23 @@ class TelegramAlerter:
                 return False
 
         return await asyncio.to_thread(_post)
+
+    async def updates(self, offset: int = 0) -> list[dict]:
+        """Read bot updates for read-only status commands."""
+        if not self.enabled:
+            return []
+        query = urllib.parse.urlencode({"offset": offset, "timeout": 1})
+        url = f"https://api.telegram.org/bot{self.token}/getUpdates?{query}"
+
+        def _get() -> list[dict]:
+            try:
+                with urllib.request.urlopen(url, timeout=8) as response:
+                    payload = json.loads(response.read().decode())
+                return list(payload.get("result") or []) if payload.get("ok") else []
+            except Exception:
+                return []
+
+        return await asyncio.to_thread(_get)
+
+    def status_chat_allowed(self, chat_id: object) -> bool:
+        return str(chat_id) in self.allowed_status_chats

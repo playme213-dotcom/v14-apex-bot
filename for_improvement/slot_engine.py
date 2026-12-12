@@ -1227,6 +1227,8 @@ class V14MultiSlotPortfolioEngine:
         self._engine_start_time: float = time.time()
         self.last_market_data_time = 0.0
         self.telegram = TelegramAlerter() if TelegramAlerter else None
+        self.telegram_command_task = None
+        self.telegram_update_offset = 0
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
         self.long_stop_order_id = None
@@ -1299,6 +1301,58 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info("✅ [SAFETY HALT CLEARED] Exchange and slot state reconciled.")
         self.safety_halt = False
         self.safety_halt_reason = ""
+
+    def _telegram_status_text(self) -> str:
+        snap = self.dashboard_snapshot()
+        broker = snap.get("broker") or {}
+        directional = snap.get("directional") or {}
+        slots = snap.get("slots") or []
+        active = [s for s in slots if s.get("occupied")]
+        learning = [s for s in snap.get("strategies", [])
+                    if s.get("live_closed_trades") or s.get("in_position")]
+        slot_lines = [
+            f"SLOT-{int(s.get('slot_no') or 0):02d} {s.get('direction','short').upper()} "
+            f"{float(s.get('size') or 0):.2f} {s.get('strategy') or '—'}"
+            for s in active
+        ] or ["none"]
+        learn_lines = [
+            f"{s.get('key')}: {s.get('live_closed_trades', 0)} trades, "
+            f"{s.get('live_win_trades', 0)} wins"
+            for s in learning[:8]
+        ] or ["no live learning samples yet"]
+        phase = directional.get("state") or "neutral"
+        return (f"📊 V14 STATUS | {self.market}\n"
+                f"Phase: {phase} | State: {snap.get('market_state', 0)}\n"
+                f"Price: {float(snap.get('price') or 0):.2f}\n"
+                f"Slots: {len(active)}/{len(slots)} | Broker qty: {float(broker.get('contracts') or 0):.2f}\n"
+                f"Protection: {broker.get('protection_active', 0)}/{broker.get('protection_expected', 0)}\n"
+                f"Daily PnL: {float((snap.get('totals') or {}).get('daily') or 0):+.2f}\n"
+                f"Safety: {'HALT' if snap.get('safety_halt') else 'CLEAR'}\n\n"
+                f"Active slots:\n- " + "\n- ".join(slot_lines) +
+                "\n\nLearning:\n- " + "\n- ".join(learn_lines))
+
+    async def _telegram_command_loop(self) -> None:
+        """Read-only Telegram commands; no trading actions are accepted."""
+        while True:
+            try:
+                updates = await self.telegram.updates(self.telegram_update_offset)
+                for update in updates:
+                    self.telegram_update_offset = max(
+                        self.telegram_update_offset, int(update.get("update_id", 0)) + 1)
+                    message = update.get("message") or {}
+                    chat_id = (message.get("chat") or {}).get("id")
+                    text = str(message.get("text") or "").strip().split()[0].lower() if message.get("text") else ""
+                    if not self.telegram.status_chat_allowed(chat_id):
+                        continue
+                    if text in ("/status", "/start"):
+                        await self.telegram.send(self._telegram_status_text(), key=f"status:{chat_id}", force=True)
+                    elif text == "/help":
+                        await self.telegram.send("Read-only commands:\n/status — slots, phase, protection, PnL, learning\n/help — this message\n\nTrading commands are disabled.", key=f"help:{chat_id}", force=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f"Telegram status loop: {exc}")
+            await asyncio.sleep(2.0)
 
     async def _position_snapshot(self) -> Dict[str, float]:
         """Return live exchange contracts by hedge side, fail-closed on errors."""
@@ -5321,6 +5375,15 @@ class V14MultiSlotPortfolioEngine:
                 if target_slot:
                     target_slot.conviction_score = chosen_strat.last_conviction_score
                     dash_logger.info(f"🎯 [CONVICTION DISPATCH] [{chosen_strat_key}] -> {chosen_strat.last_conviction} (score {chosen_strat.last_conviction_score:.1f}) -> [SLOT-{target_slot.slot_no:02d} | {target_slot.conviction} {target_slot.max_lev:.0f}x].")
+                    if self.telegram and self.telegram.enabled:
+                        try:
+                            asyncio.create_task(self.telegram.send(
+                                f"🎯 V14 GOVERNOR\n{chosen_strat_key} -> SLOT-{target_slot.slot_no:02d}\n"
+                                f"Conviction: {chosen_strat.last_conviction} | Score: {chosen_strat.last_conviction_score:.1f}\n"
+                                f"Leverage ceiling: {target_slot.max_lev:.1f}x",
+                                key=f"governor:{chosen_strat_key}"))
+                        except RuntimeError:
+                            pass
                     dispatch_candidates.append(
                         (target_slot.slot_no, chosen_strat_key))
             if dispatch_candidates:
@@ -8291,6 +8354,9 @@ class V14MultiSlotPortfolioEngine:
     async def run(self):
         dash_logger.info("Starting Multi-Timeframe WebSocket Feed on Gate.io...")
         self.setup_stdin_listener()
+        if self.telegram and self.telegram.enabled:
+            self.telegram_command_task = asyncio.create_task(self._telegram_command_loop())
+            dash_logger.info("Telegram read-only status channel enabled (/status, /help).")
         last_1m_poll = 0.0
 
         try:
@@ -8358,6 +8424,12 @@ class V14MultiSlotPortfolioEngine:
                     logger.exception(f"Main loop error: {e}")
                     await asyncio.sleep(2.0)
         finally:
+            if self.telegram_command_task:
+                self.telegram_command_task.cancel()
+                try:
+                    await self.telegram_command_task
+                except asyncio.CancelledError:
+                    pass
             self.cleanup_stdin_listener()
             if self.cmd_server:
                 try:

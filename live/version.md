@@ -1,3 +1,12 @@
+## v14.10.60 — Governor Telegram alerts
+
+- Notify Telegram when the governor dispatches a strategy to a slot.
+
+## v14.10.59 — Read-only Telegram status commands
+
+- Add allowlisted `/status`, `/start`, and `/help` commands.
+- Telegram cannot execute trading actions.
+
 ## v14.10.58 — Idempotent entries, stale-data guards, and Telegram alerts
 
 - Block entries on stale market data and suppress duplicate broker intents during timeouts.
