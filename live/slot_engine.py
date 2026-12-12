@@ -190,6 +190,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._governor_last = {}
         self._slot_sr = {}
         self._strat_entry_meta = {}
+        # Latest raw plugin signal plus the current-phase dispatch verdict.
+        # This is refreshed before base-engine hard gates so the dashboard can
+        # explain both "signal present" and "why it is/isn't triggerable".
+        self._strategy_signal_state: Dict[str, Dict[str, Any]] = {}
         mode = "live" if os.getenv("SHADOW_MODE", "").lower() not in (
             "1", "true", "yes") else "shadow"
         self._journal_mode = mode
@@ -1743,6 +1747,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._refresh_tf_sr(df_15m)
         except Exception as exc:
             ENGINE.logger.debug(f"sr refresh failed: {exc}")
+        # Refresh plugin proximity and raw signal availability before the base
+        # engine applies macro/funnel early returns. This keeps the desk honest:
+        # it shows what can trigger in the current phase, even while entries
+        # are temporarily blocked by a funnel or directional gate.
+        try:
+            ref = getattr(self, "cached_df_1h", None)
+            lookback_high = (float(ref["high"].tail(24).max())
+                             if ref is not None and len(ref) else float(self.current_price))
+            self._refresh_plugin_signal_state(
+                df_1m, df_5m, df_15m, float(self.current_price),
+                lookback_high, bool(getattr(self, "funnel_pass_strict", False)),
+                bool(getattr(self, "funnel_pass_relaxed", False)))
+        except Exception as exc:
+            ENGINE.logger.debug(f"plugin proximity refresh failed: {exc}")
         try:
             self._maybe_clean_learning()
         except Exception as exc:
@@ -2237,6 +2255,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             }
         except Exception:
             pass
+        try:
+            phase = self.phase_caps()
+            ready = []
+            raw = []
+            for key, item in self._strategy_signal_state.items():
+                if item.get("trigger"):
+                    raw.append(key)
+                if item.get("available"):
+                    ready.append({
+                        "key": key,
+                        "side": item.get("side", ""),
+                        "entry_type": item.get("entry_type", ""),
+                        "sr_level": item.get("sr_level", ""),
+                        "proximity_pct": float(item.get("proximity_pct", -100.0)),
+                    })
+            snap["signal_availability"] = {
+                "phase": str(phase.get("phase", "")),
+                "bias": str(phase.get("bias", "")),
+                "raw_trigger_keys": sorted(raw),
+                "ready": sorted(ready, key=lambda row: -row["proximity_pct"]),
+                "ready_count": len(ready),
+            }
+        except Exception:
+            snap["signal_availability"] = {"phase": "", "ready": [],
+                                             "ready_count": 0}
         return snap
 
     # ------------------------------------------------------------------
@@ -2530,7 +2573,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "strict": strict,
             "relaxed": relaxed,
             "macro_pass": self.macro_pass,
-            "bull_regime": False,
+            "bull_regime": bool(getattr(self, "bull_regime", False)),
+            "market_state": int(getattr(self, "market_state", 0) or 0),
+            "phase": str((self.phase_caps() or {}).get("phase", "")),
+            "phase_caps": dict(self.phase_caps() or {}),
             "builtin_triggers": set(builtin_triggers),
             "feature_cache": cache,
             "tf_sr": dict(self._slot_sr),
@@ -2571,12 +2617,74 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                  df_15m: pd.DataFrame, current_price: float,
                                  lookback_high: float, strict: bool,
                                  relaxed: bool) -> None:
+        self._refresh_plugin_signal_state(
+            df_1m, df_5m, df_15m, current_price, lookback_high,
+            strict, relaxed)
+
+    def _refresh_plugin_signal_state(self, df_1m, df_5m, df_15m,
+                                     current_price: float,
+                                     lookback_high: float,
+                                     strict: bool, relaxed: bool) -> None:
+        """Evaluate every enabled plugin and classify current-phase readiness."""
+        state: Dict[str, Dict[str, Any]] = {}
+        phase = self.phase_caps()
         for key, plugin in self._enabled_plugins():
             profile = self.strategy_pool[key]
-            ctx = self._plugin_context(df_1m, current_price, lookback_high, strict, relaxed)
+            ctx = self._plugin_context(df_1m, current_price, lookback_high,
+                                       strict, relaxed)
             ctx["profile_proximity"] = float(profile.proximity_pct)
-            signal = plugin.evaluate(df_1m, df_5m, df_15m, ctx)
-            profile.proximity_pct = float(signal.proximity_pct)
+            try:
+                evaluator = getattr(plugin, "evaluate_sr", None) or getattr(plugin, "evaluate")
+                signal = evaluator(df_1m, df_5m, df_15m, ctx)
+                proximity = float(signal.proximity_pct)
+                side = str(getattr(signal, "side", "short") or "short").lower()
+                trigger = bool(getattr(signal, "trigger", False))
+                desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
+                sr_level = str(getattr(signal, "sr_level", "") or "")
+                reason = "READY"
+                available = True
+                if profile.in_position:
+                    available, reason = False, "OPEN"
+                elif not trigger:
+                    available, reason = False, "WAITING"
+                elif desirability <= 0.0:
+                    available, reason = False, "LOW DESIRABILITY"
+                elif not sr_level and os.getenv("BETA_REQUIRE_SR", "true").lower() in ("1", "true", "yes", "on"):
+                    available, reason = False, "NO S/R"
+                elif float(phase.get(f"{side}_max", 0.0) or 0.0) <= 0.0:
+                    available, reason = False, f"{phase.get('phase', 'PHASE')} BLOCK"
+                elif getattr(self, "safety_halt", False):
+                    available, reason = False, "SAFETY HALT"
+                elif not (strict or relaxed):
+                    available, reason = False, "FUNNEL"
+                else:
+                    gate = self.entry_direction_gate(side, current_price)
+                    if not gate.get("allowed", False):
+                        available, reason = False, "DIRECTION GATE"
+                profile.proximity_pct = proximity
+                profile.signal_trigger = trigger
+                profile.signal_side = side
+                profile.signal_entry_type = str(getattr(signal, "entry_type", "") or "")
+                profile.signal_sr_level = sr_level
+                profile.signal_available = available
+                profile.signal_reason = reason
+                profile.signal_phase = str(phase.get("phase", ""))
+                state[key] = {
+                    "trigger": trigger, "available": available,
+                    "reason": reason, "side": side,
+                    "entry_type": profile.signal_entry_type,
+                    "sr_level": sr_level, "proximity_pct": proximity,
+                    "phase": profile.signal_phase,
+                }
+            except Exception as exc:
+                profile.signal_trigger = False
+                profile.signal_available = False
+                profile.signal_reason = "ERROR"
+                state[key] = {"trigger": False, "available": False,
+                               "reason": "ERROR", "error": str(exc)[:160],
+                               "phase": str(phase.get("phase", ""))}
+                ENGINE.logger.debug(f"strategy signal state {key} failed: {exc}")
+        self._strategy_signal_state = state
 
     def _mark_triggered(self, keys: list[str]) -> None:
         """Record the strategies that emitted a fresh, dispatchable trigger."""
@@ -2607,6 +2715,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "max_dd": float(strat.max_dd),
                 "annual_trades": self._annual_trade_count(key),
                 "proximity_pct": float(getattr(strat, "proximity_pct", -100.0)),
+                "phase": str(getattr(strat, "signal_phase", "") or
+                              (self.phase_caps() or {}).get("phase", "")),
+                "signal_trigger": bool(getattr(strat, "signal_trigger", False)),
+                "signal_available": bool(getattr(strat, "signal_available", False)),
+                "signal_reason": str(getattr(strat, "signal_reason", "WAITING") or "WAITING"),
+                "signal_side": str(getattr(strat, "signal_side", "") or ""),
+                "signal_entry_type": str(getattr(strat, "signal_entry_type", "") or ""),
+                "signal_sr_level": str(getattr(strat, "signal_sr_level", "") or ""),
                 "return_pct": self._catalog_metric(key, "return_pct"),
                 "profit_factor": self._catalog_metric(key, "profit_factor"),
                 "slots_5x": self._catalog_metric(key, "slots_5x"),
@@ -3476,6 +3592,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         for key, strat in active_pool:
             if strat.in_position:
                 state = f"{yellow}OPEN{reset}"
+            elif bool(getattr(strat, "signal_available", False)):
+                side = str(getattr(strat, "signal_side", "") or "").upper()
+                etype = str(getattr(strat, "signal_entry_type", "") or "SIG")
+                state = f"{green}READY {side}/{etype}{reset}"
             elif strat.is_paused:
                 state = f"{yellow}PAUSED{reset}"
             elif strat.proximity_pct > 90.0:
@@ -3490,7 +3610,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             strategy_lines.append(
                 f"{key} T{strat.tier} {getattr(strat, 'timeframe', '?')} | "
                 f"Freq: {freq} | WR {strat.win_rate:.1f}% DD {strat.max_dd:.2f}% | "
-                f"R {strat.tp1_r:.1f}/{strat.tp2_r:.1f} | {state}")
+                f"R {strat.tp1_r:.1f}/{strat.tp2_r:.1f} | "
+                f"P {getattr(strat, 'signal_phase', '') or '-'} | {state}")
 
         waiting = []
         if self.waiting_queue:

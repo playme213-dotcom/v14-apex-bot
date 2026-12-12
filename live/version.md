@@ -1234,3 +1234,10 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Centralize UTC daily PnL rollover and apply negative realized PnL consistently.
 - Keep long TP1/runner updates aligned with the same daily accounting path.
 
+## v14.10.49 — Phase-aware strategy availability
+
+- Refresh every enabled strategy's proximity before macro/funnel early returns.
+- Pass current phase, market state, bull regime, and phase leverage caps into plugins.
+- Surface raw triggers, ready-to-trigger strategies, side, entry type, S/R, and block reason.
+- Show current phase and READY signal details in the strategy desk.
+
