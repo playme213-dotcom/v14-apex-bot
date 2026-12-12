@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import ssl
@@ -64,6 +65,19 @@ def issue_enrollment_link(telegram_id: str, public_url: str,
     os.replace(temporary, path)
     os.chmod(path, 0o600)
     return public_url.rstrip("/") + "/setup#token=" + token
+
+
+def enrollment_identity(token: str,
+                       token_path: str | Path | None = None) -> str:
+    """Resolve the Telegram ID bound to a valid enrollment token."""
+    path = Path(token_path or os.getenv(
+        "FOLLOWER_ENROLLMENT_TOKEN_FILE", "follower_enrollment_tokens.json"))
+    records = _read_json(path, {})
+    grant = records.get(hashlib.sha256(str(token).encode()).hexdigest())
+    if (not isinstance(grant, dict) or not str(grant.get("telegram_id", "")).isdigit()
+            or float(grant.get("expires", 0)) < time.time()):
+        raise EnrollmentError("This setup link is invalid or expired. Request a new link from the bot administrator.")
+    return str(grant["telegram_id"])
 
 
 def _gate_request(api_key: str, api_secret: str, path: str,
@@ -127,6 +141,28 @@ def validate_gate_credentials(api_key: str, api_secret: str,
     return available
 
 
+def fetch_futures_margin(api_key: str, api_secret: str,
+                         request: Callable[..., object] = _gate_request) -> dict[str, float]:
+    """Read safe USDT futures margin fields for the admin copier monitor."""
+    account = request(api_key, api_secret, "/futures/usdt/accounts")
+    if not isinstance(account, dict):
+        raise EnrollmentError("Gate did not return futures account margin data.")
+    result = {}
+    for source, target in (("available", "available"),
+                           ("unrealised_pnl", "unrealized_pnl"),
+                           ("order_margin", "order_margin")):
+        try:
+            value = float(account.get(source, 0) or 0)
+        except (TypeError, ValueError) as exc:
+            raise EnrollmentError("Gate returned malformed futures margin data.") from exc
+        if not math.isfinite(value):
+            raise EnrollmentError("Gate returned malformed futures margin data.")
+        result[target] = value
+    if "available" not in account:
+        raise EnrollmentError("Gate did not return available futures margin.")
+    return result
+
+
 def _enroll_once(telegram_id: str, token: str, api_key: str, api_secret: str,
                  registry_path: str | Path | None,
                  token_path: str | Path | None,
@@ -183,7 +219,7 @@ def enroll(telegram_id: str, token: str, api_key: str, api_secret: str,
                             registry_path, token_path, vault, validator)
 
 
-HTML = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Secure copier setup</title></head><body><main><h1>Secure copier setup</h1><p>Enter your Gate API credentials. They are sent only over HTTPS and saved encrypted after permission and futures margin checks.</p><p>Use a dedicated key with futures trading only. Withdrawals and wallet/transfer permissions must be disabled. Never share your key or secret.</p><label>Telegram ID <input id=uid inputmode=numeric autocomplete=off></label><label>Gate API key <input id=key autocomplete=off></label><label>Gate API secret <input id=secret type=password autocomplete=new-password></label><button id=submit>Validate and save</button><p id=result role=status></p></main><script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';history.replaceState(null,'',location.pathname);document.querySelector('#submit').onclick=async()=>{const result=document.querySelector('#result');result.textContent='Validating…';try{const r=await fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,telegram_id:document.querySelector('#uid').value,key:document.querySelector('#key').value,secret:document.querySelector('#secret').value})});const d=await r.json();result.textContent=d.message;document.querySelector('#key').value='';document.querySelector('#secret').value=''}catch(e){result.textContent='Could not reach secure setup. Try again later.'}};</script></body></html>"""
+HTML = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Secure copier setup</title><style>*{box-sizing:border-box}body{margin:0;padding:28px 16px;background:#f2f5fa;color:#172033;font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}main{width:min(100%,620px);margin:5vh auto;padding:28px;background:#fff;border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 8px 28px #17203312}h1{margin:0 0 12px;font-size:25px}h2{margin:0 0 8px;font-size:18px}p{color:#475569}.guide{margin:20px 0;padding:16px 18px;border:1px solid #b9c7d8;border-left:4px solid #2563eb;border-radius:8px;background:#f8fafc}.guide ol{margin:8px 0 0;padding-left:22px}.guide li{margin:8px 0}label{display:block;margin:18px 0 6px;font-weight:600}input{display:block;width:100%;min-height:46px;margin-top:6px;padding:10px 12px;border:1px solid #8794a6;border-radius:7px;background:#fff;color:#172033;font:inherit;outline:none}input:focus{border-color:#2563eb;box-shadow:0 0 0 3px #2563eb24}input[readonly]{background:#f1f5f9;color:#475569}button{width:100%;min-height:46px;margin-top:22px;border:1px solid #1d4ed8;border-radius:7px;background:#2563eb;color:white;font:600 16px system-ui;cursor:pointer}button:disabled{border-color:#94a3b8;background:#94a3b8;cursor:not-allowed}#result{min-height:24px;margin-bottom:0}</style></head><body><main><h1>Secure copier setup</h1><p>Before entering credentials, create a dedicated Gate APIv4 key with the permissions below. Credentials are sent only over HTTPS, checked, and saved encrypted.</p><section class=guide><h2>Gate API key creation guide</h2><ol><li>Sign in to Gate.com. Open your profile menu → <b>API Management</b> (or APIv4 Keys) → create an APIv4 key.</li><li>Name it for this copier bot. Choose <b>Futures / Perpetual contract: Read-Write</b>.</li><li>Set <b>Spot, Margin, Wallet, and Withdrawal to Disabled</b>. Do not enable wallet transfers or withdrawals.</li><li>Enable the IP allowlist and add the bot server IP: <b>45.76.202.148</b>.</li><li>Finish Gate’s security verification, then enter the API key and secret below. Never send them in Telegram or to another person.</li></ol><p>If any permission is wrong, revoke the key in Gate and create a new one before continuing.</p></section><label>Telegram ID <input id=uid readonly autocomplete=off></label><label>Gate API key <input id=key autocomplete=off></label><label>Gate API secret <input id=secret type=password autocomplete=new-password></label><button id=submit disabled>Validate and save</button><p id=result role=status>Checking secure setup link…</p></main><script>const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';history.replaceState(null,'',location.pathname);const result=document.querySelector('#result');(async()=>{try{const r=await fetch('/identity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});const d=await r.json();if(!r.ok)throw Error();document.querySelector('#uid').value=d.telegram_id;document.querySelector('#submit').disabled=false;result.textContent='Telegram account verified. Enter your Gate credentials below.'}catch(e){result.textContent='This setup link is invalid or expired. Request a new one from the bot administrator.'}})();document.querySelector('#submit').onclick=async()=>{result.textContent='Validating…';try{const r=await fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,telegram_id:document.querySelector('#uid').value,key:document.querySelector('#key').value,secret:document.querySelector('#secret').value})});const d=await r.json();result.textContent=d.message;document.querySelector('#key').value='';document.querySelector('#secret').value=''}catch(e){result.textContent='Could not reach secure setup. Try again later.'}};</script></body></html>"""
 
 
 def build_handler(origin: str, enroll_fn: Callable = enroll):
@@ -205,6 +241,11 @@ def build_handler(origin: str, enroll_fn: Callable = enroll):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
 
         def do_GET(self):
+            if self.path.split("?", 1)[0] == "/drive-configure":
+                self._headers(200, "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"Use the local V14Apex Google Drive authorization helper to finish setup.\n")
+                return
             if self.path.split("?", 1)[0] != "/setup":
                 self._headers(404, "text/plain; charset=utf-8")
                 self.end_headers()
@@ -214,6 +255,43 @@ def build_handler(origin: str, enroll_fn: Callable = enroll):
             self.wfile.write(HTML.encode())
 
         def do_POST(self):
+            if self.path == "/identity":
+                if self.headers.get("Origin") != origin:
+                    self._reply(403, {"message": "Request rejected."})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0 or length > MAX_BODY:
+                        raise ValueError
+                    payload = json.loads(self.rfile.read(length))
+                    telegram_id = enrollment_identity(str(payload.get("token", "")))
+                except Exception:
+                    self._reply(400, {"message": "Setup link is invalid or expired."})
+                    return
+                self._reply(200, {"telegram_id": telegram_id})
+                return
+            if self.path == "/drive-configure":
+                if self.headers.get("Origin") != origin:
+                    self._reply(403, {"message": "Request rejected."})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = 0
+                if length <= 0 or length > MAX_BODY:
+                    self._reply(413, {"message": "Request too large."})
+                    return
+                try:
+                    from live.google_drive_backup import configure_from_setup
+                    payload = json.loads(self.rfile.read(length))
+                    config = {key: str(payload.get(key, "")) for key in
+                              ("client_id", "client_secret", "refresh_token", "backup_key")}
+                    configure_from_setup(str(payload.get("token", "")), config)
+                except Exception:
+                    self._reply(400, {"message": "Drive setup failed safely. Request a new setup link and retry."})
+                    return
+                self._reply(200, {"message": "Google Drive connected. The authorization details were encrypted on the server."})
+                return
             if self.path != "/submit" or self.headers.get("Origin") != origin:
                 self._reply(403, {"message": "Request rejected."})
                 return

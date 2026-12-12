@@ -1348,8 +1348,8 @@ class V14MultiSlotPortfolioEngine:
             link = issue_enrollment_link(str(chat_id), origin)
         except Exception:
             return "Secure setup could not be started. No credentials were requested or stored."
-        return ("Complete the required API setup for your copier account. Credentials are entered only on this HTTPS page, checked for permissions and Futures margin, then saved encrypted in your account vault with AES-256-GCM. Never send the key or secret in Telegram. Create your Gate.com account first and use a dedicated futures-only API key; "
-                "withdrawals and wallet/transfer permissions must be disabled. If "
+        return ("Complete the required API setup for your copier account. On Gate.com open Profile → API Management/APIv4 Keys and create a dedicated APIv4 key. Set Futures/Perpetual Contract to Read-Write; set Spot, Margin, Wallet, and Withdrawal to Disabled; enable the IP allowlist and add 45.76.202.148. Create your Gate.com account first. Credentials are entered only on this HTTPS page, checked for permissions and Futures margin, then saved encrypted with AES-256-GCM. Never send the key or secret in Telegram. "
+                "If "
                 "withdrawals are enabled, revoke the key and create a new one. Transfer "
                 "sufficient USDT to Futures manually before copying. This one-time HTTPS "
                 "link expires in 15 minutes:\n" + link)
@@ -1452,6 +1452,7 @@ class V14MultiSlotPortfolioEngine:
         ]
         admin_commands = copier_commands + [
             {"command": "users", "description": "View copier requests and slots"},
+            {"command": "drive_setup", "description": "Connect encrypted wallet backups to Drive"},
             {"command": "approve", "description": "Approve copier access"},
             {"command": "decline", "description": "Decline copier access"},
             {"command": "assign", "description": "Assign slot and rental days"},
@@ -1463,6 +1464,22 @@ class V14MultiSlotPortfolioEngine:
         while True:
             try:
                 now = time.time()
+                drive_config = Path(os.getenv(
+                    "GOOGLE_DRIVE_BACKUP_CONFIG", "state/google_drive_backup.enc.json"))
+                if (drive_config.is_file()
+                        and now - getattr(self, "_last_wallet_backup_at", 0.0) >= 300):
+                    self._last_wallet_backup_at = now
+                    try:
+                        from live.google_drive_backup import backup_wallet
+                        await asyncio.to_thread(backup_wallet)
+                        self._last_wallet_backup_error_at = 0.0
+                    except Exception as exc:
+                        last_error = getattr(self, "_last_wallet_backup_error_at", 0.0)
+                        if self.telegram.admin_chat_id and now - last_error >= 3600:
+                            self._last_wallet_backup_error_at = now
+                            await self.telegram.send(
+                                f"⚠️ Copier wallet Drive backup failed ({type(exc).__name__}). Check server connectivity and /drive_setup.",
+                                key="wallet_backup_error", chat_id=self.telegram.admin_chat_id)
                 if (self.telegram.enabled
                         and now - getattr(self, "_last_copier_billing_check", 0.0) >= 30):
                     self._last_copier_billing_check = now
@@ -1731,6 +1748,19 @@ class V14MultiSlotPortfolioEngine:
                                 result = "Could not save the registry change. No change was confirmed; check server storage and retry."
                             await self.telegram.send(result, key="user_admin", force=True,
                                                      chat_id=chat_id)
+                        continue
+                    if text == "/drive_setup" and is_admin:
+                        try:
+                            from live.google_drive_backup import issue_setup_link
+                            setup_link = issue_setup_link(
+                                chat_id, os.getenv("FOLLOWER_SETUP_ORIGIN", ""))
+                            reply = ("🔐 Google Drive backup setup\n\n"
+                                     "This one-time link expires in 20 minutes. Run the local authorization helper from the bot repository and enter the link when prompted. It requests limited Drive file access, creates an offline recovery key, then sends setup data directly over HTTPS. Do not forward the link.\n\n"
+                                     + setup_link)
+                        except Exception:
+                            reply = "Drive setup is unavailable. Confirm the HTTPS enrollment service is configured."
+                        await self.telegram.send(reply, key=f"drive_setup:{chat_id}",
+                                                 force=True, chat_id=chat_id)
                         continue
                     if text in ("/wallet", "/slot") and not is_admin:
                         wallet_text, wallet_buttons = await self._telegram_wallet_menu(chat_id)

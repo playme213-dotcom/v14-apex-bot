@@ -6,6 +6,10 @@ id_rsa*
 .env
 .env*
 !*.example
+/state/
+/secrets/
+*.sqlite3
+*.enc.json
 
 # Python
 __pycache__/

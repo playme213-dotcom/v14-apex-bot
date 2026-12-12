@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.76"
+VERSION = "v14.10.77"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -58,15 +58,16 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '0201014bfb710863152b8f0736584f224cace1502f886f1bd2b3ee2e39d2a1ae',
+    'VERSION': '12e0e97c3c592a37c8f38aea62d3837b3f0293f1982ce2ce37c96db4b510a833',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': 'a0befba77c06e1a4652b25cc409baa9f849db524384b160adf02602d2ab3d6ee',
+    'for_improvement/slot_engine.py': 'fdf74824b92e1c997724152c51e78a4b809fddb1587d199e392d40dc376e906d',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '77057d4449bddbf6168d1eda5f7acba5743a8cfeafeee939f37f185b4c3e78bc',
     'live/board.tcss': '53cf75b83e9054d5beb57470a405e89e205eea5863600c105848c970c57b1a77',
-    'live/follower_onboarding.py': 'e15944dbdfcefab40942e3ae6d0c718972b157187766405ef96e93b40bb1f70b',
+    'live/follower_onboarding.py': 'e07447761b973c4b90954949d25b38feb0cd3bde894fb6f7fda9f9b74e8739db',
+    'live/google_drive_backup.py': 'd7cd0fecccf5fd91c3f36854b19a2ffc79436260d4a1d4bf4700945eb4de1dce',
     'live/copier_wallet.py': '3d88732a8213ae00193491fdb10f48bc8ce26bb1a17af5915f067a5a62d52984',
     'live/follower_vault.py': '7f18b2460297998b9cfb5366a1e98bd8a1922826dca9dbcfce393922cdc1bd4f',
     'live/governor.py': '7f97fd64eaf08f5f578b505320d5ca1c00ecc628e70f33b6de6a21f3344d76ba',

@@ -8,6 +8,8 @@ from live.follower_onboarding import (
     EnrollmentError,
     create_https_server,
     enroll,
+    enrollment_identity,
+    fetch_futures_margin,
     issue_enrollment_link,
     validate_gate_credentials,
 )
@@ -56,6 +58,21 @@ def test_margin_check_fails_closed():
                                   minimum_margin=10, request=fake_request)
 
 
+def test_admin_margin_query_returns_only_margin_fields():
+    captured = []
+
+    def request(key, secret, path):
+        captured.append((key, secret, path))
+        return {"available": "12.5", "unrealised_pnl": "-1.25",
+                "order_margin": "2"}
+
+    result = fetch_futures_margin("fake-key", "fake-secret", request=request)
+
+    assert result == {"available": 12.5, "unrealized_pnl": -1.25,
+                      "order_margin": 2.0}
+    assert captured == [("fake-key", "fake-secret", "/futures/usdt/accounts")]
+
+
 def test_enrollment_gates_approval_and_encrypts_after_validation(tmp_path):
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"123": {
@@ -64,6 +81,7 @@ def test_enrollment_gates_approval_and_encrypts_after_validation(tmp_path):
     link = issue_enrollment_link("123", "https://copy.example.test",
                                  token_path=token_path)
     token = link.split("#token=", 1)[1]
+    assert enrollment_identity(token, token_path) == "123"
 
     class Vault:
         saved = None
