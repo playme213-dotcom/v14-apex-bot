@@ -26,14 +26,21 @@ class TelegramAlerter:
     def enabled(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    async def send(self, message: str, key: str = "general", force: bool = False) -> bool:
+    async def send(self, message: str, key: str = "general", force: bool = False,
+                   chat_id: object | None = None, buttons: list[list[dict]] | None = None) -> bool:
         if not self.enabled:
             return False
         now = time.time()
         if not force and now - self._last.get(key, 0.0) < self.cooldown:
             return False
         self._last[key] = now
-        payload = urllib.parse.urlencode({"chat_id": self.chat_id, "text": message}).encode()
+        fields: dict[str, str] = {
+            "chat_id": str(chat_id if chat_id is not None else self.chat_id),
+            "text": message,
+        }
+        if buttons:
+            fields["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+        payload = urllib.parse.urlencode(fields).encode()
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
 
         def _post() -> bool:

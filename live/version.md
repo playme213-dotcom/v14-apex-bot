@@ -1,3 +1,7 @@
+## v14.10.62 — Telegram start intro and guide button
+
+- Add a welcome message with an inline Gate API setup guide button.
+
 ## v14.10.61 — Telegram API setup guide
 
 - Add `/api_setup` and `/help` guidance for future client-side encrypted onboarding.

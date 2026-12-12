@@ -1340,12 +1340,23 @@ class V14MultiSlotPortfolioEngine:
                     self.telegram_update_offset = max(
                         self.telegram_update_offset, int(update.get("update_id", 0)) + 1)
                     message = update.get("message") or {}
-                    chat_id = (message.get("chat") or {}).get("id")
+                    callback = update.get("callback_query") or {}
+                    callback_message = callback.get("message") or {}
+                    chat_id = ((message.get("chat") or {}).get("id")
+                               or (callback_message.get("chat") or {}).get("id"))
                     text = str(message.get("text") or "").strip().split()[0].lower() if message.get("text") else ""
                     if not self.telegram.status_chat_allowed(chat_id):
                         continue
-                    if text in ("/status", "/start"):
-                        await self.telegram.send(self._telegram_status_text(), key=f"status:{chat_id}", force=True)
+                    if text == "/start":
+                        await self.telegram.send(
+                            "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
+                            "Use /status to view slots, market phase, protection, PnL, and learning activity.\n"
+                            "API connection is for future setup only. Never send API keys or passwords in Telegram.",
+                            key=f"start:{chat_id}", force=True, chat_id=chat_id,
+                            buttons=[[{"text": "Gate API setup guide", "callback_data": "api_setup"}]],
+                        )
+                    elif text == "/status":
+                        await self.telegram.send(self._telegram_status_text(), key=f"status:{chat_id}", force=True, chat_id=chat_id)
                     elif text == "/help":
                         await self.telegram.send(
                             "Read-only commands:\n/status — slots, phase, protection, PnL, learning\n"
@@ -1354,7 +1365,7 @@ class V14MultiSlotPortfolioEngine:
                             "API onboarding is not enabled yet. Never send your API key, secret, or encryption password in Telegram.\n"
                             "For future setup, create a Gate key with futures trading permission only; disable withdrawals and transfers, and use an IP allowlist when available.\n"
                             "Credentials must be encrypted on your own device before upload, so the service operator cannot read the plaintext. A Telegram password message is not a secure credential channel.",
-                            key=f"help:{chat_id}", force=True)
+                            key=f"help:{chat_id}", force=True, chat_id=chat_id)
                     elif text == "/api_setup":
                         await self.telegram.send(
                             "Gate API setup guide (preparation only):\n"
@@ -1364,7 +1375,20 @@ class V14MultiSlotPortfolioEngine:
                             "4. Keep the key and secret on your device. Do not paste them into Telegram or send them to the operator.\n"
                             "5. Future onboarding will encrypt the credentials on your device using your password before upload. The operator will not receive the password.\n\n"
                             "Secure credential onboarding is not available yet; this command only provides setup guidance.",
-                            key=f"api_setup:{chat_id}", force=True)
+                            key=f"api_setup:{chat_id}", force=True, chat_id=chat_id)
+                    elif callback:
+                        callback_chat = chat_id
+                        if (callback.get("data") == "api_setup"
+                                and self.telegram.status_chat_allowed(callback_chat)):
+                            await self.telegram.send(
+                                "Gate API setup guide (preparation only):\n"
+                                "1. Create a dedicated API key for this bot.\n"
+                                "2. Grant futures trading only; disable withdrawals and transfers.\n"
+                                "3. Restrict the key to the service IP if Gate offers IP allowlisting.\n"
+                                "4. Keep the key and secret on your device. Never paste them into Telegram.\n"
+                                "5. Future onboarding should encrypt credentials on your device before upload; the operator must never receive your password.\n\n"
+                                "Secure credential onboarding is not available yet.",
+                                key=f"api_setup:{callback_chat}", force=True, chat_id=callback_chat)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
