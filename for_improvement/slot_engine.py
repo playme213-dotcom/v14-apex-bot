@@ -1425,6 +1425,9 @@ class V14MultiSlotPortfolioEngine:
             label = "Resume rental" if action == "resume_rental" else "Stop rental"
             buttons.append([{"text": label, "callback_data": action}])
         buttons.append([{"text": "Refresh wallet", "callback_data": "wallet_menu"}])
+        if address:
+            buttons.append([{"text": "📖 GCash / GCrypto top-up guide",
+                             "callback_data": "topup_guide"}])
         buttons.append([{"text": "▶️ Start", "callback_data": "register"},
                         {"text": "↩️ Back", "callback_data": "start_menu"}])
         return text, buttons
@@ -1894,6 +1897,23 @@ class V14MultiSlotPortfolioEngine:
                                            "callback_data": "slot_menu"}],
                                          [{"text": "▶️ Start / register",
                                            "callback_data": "register"}]])
+                        elif callback_data == "topup_guide" and self.telegram.status_chat_allowed(callback_chat):
+                            receiver = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+                            if not receiver:
+                                guide = "TRX top-ups are not configured yet. Contact the administrator."
+                            else:
+                                guide = (
+                                    "📖 Top up with GCash / GCrypto\n\n"
+                                    "1. In GCash, open Top Up → Market, search for TRX, and buy the amount you want.\n"
+                                    "2. Open Portfolio → TRX → Send. Enter the amount and the TRX bot address shown in /wallet.\n"
+                                    "3. Check the confirmation box and review the address and amount, then tap Send TRX. GCrypto sends TRX on the Tron network.\n"
+                                    "4. Check the displayed fee and minimum before sending. Consider a small test transfer first. Crypto transfers cannot be reversed.\n"
+                                    "5. After the transfer is confirmed on-chain, return here and submit /deposit TRANSACTION_HASH. The bot verifies the transaction and credits its TRX value in USDT credits.\n\n"
+                                    "Never share your GCash OTP, wallet recovery phrase, or Gate API credentials."
+                                )
+                            await self.telegram.send(guide, key=f"topup_guide:{callback_chat}",
+                                                     force=True, chat_id=callback_chat,
+                                                     buttons=[[{"text": "↩️ Back to wallet", "callback_data": "wallet_menu"}]])
                         elif callback_data in ("wallet_menu", "slot_menu") and self.telegram.status_chat_allowed(callback_chat):
                             wallet_text, wallet_buttons = await self._telegram_wallet_menu(callback_chat)
                             await self.telegram.send(wallet_text, key=f"wallet:{callback_chat}",
