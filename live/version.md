@@ -1330,3 +1330,7 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Give the master Telegram chat admin buttons for pending registration requests
   and source bot status; keep copier `/start` as the registration menu.
 
+## v14.10.67 — API credential sharing warning
+
+- Warn admins and copiers never to share API keys or secrets.
+

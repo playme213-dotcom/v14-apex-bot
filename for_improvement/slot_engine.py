@@ -1382,6 +1382,7 @@ class V14MultiSlotPortfolioEngine:
                             "To request access, contact the administrator with your Telegram ID: "
                             f"{chat_id}. Access requires approval and an assigned bot slot.\n"
                             "Trading involves risk. Copy trades at your own risk.\n"
+                            "Never share your API key or secret with anyone.\n"
                             "Never send your API key or secret in Telegram. Credentials stored through the secure vault are encrypted at rest with AES-256-GCM; credential setup is not available through Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
                             buttons=[[{"text": "Register / request access",
@@ -1509,7 +1510,7 @@ class V14MultiSlotPortfolioEngine:
                     elif text == "/start":
                         if is_admin:
                             await self.telegram.send(
-                                "🛡️ V14 MASTER ADMIN\n\nManage copy-trading access requests and monitor the shared source bot. Use the admin buttons below or /users and /status.\nTrading involves risk. Copy trades at your own risk.",
+                                "🛡️ V14 MASTER ADMIN\n\nManage copy-trading access requests and monitor the shared source bot. Use the admin buttons below or /users and /status.\nTrading involves risk. Copy trades at your own risk.\nNever share your API key or secret with anyone.",
                                 key=f"admin_start:{chat_id}", force=True,
                                 chat_id=chat_id,
                                 buttons=[[{"text": "Registration requests",
@@ -1521,6 +1522,7 @@ class V14MultiSlotPortfolioEngine:
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
                             "Use /name Your Name to set your display name and /status to view shared slots and PnL.\n"
                             "Trading involves risk. Copy trades at your own risk.\n"
+                            "Never share your API key or secret with anyone.\n"
                             "Follower API credentials stored through the secure vault are encrypted at rest with AES-256-GCM. Never send your API key or secret in Telegram.\n"
                             "API connection is for future setup only. Never send API keys or passwords in Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
