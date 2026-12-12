@@ -3769,6 +3769,21 @@ class V14MultiSlotPortfolioEngine:
         target_sl = round(slot.sl_price, 2)
         target_qty = round(slot.size, 1)
 
+        # Reconcile the native trigger book immediately before creating a new
+        # stop. Saved slot state can legitimately have an empty id after a
+        # restart, while the exchange still retains the old trigger. Keep all
+        # currently owned ids and remove every other trigger first.
+        try:
+            keep_ids = {
+                str(self.master_stop_order_id) if self.master_stop_order_id else "",
+                str(self.long_stop_order_id) if self.long_stop_order_id else "",
+            }
+            keep_ids.update(str(s.stop_order_id) for s in self.slots.values()
+                            if getattr(s, "stop_order_id", None))
+            await self.cancel_all_price_orders(keep_ids=keep_ids)
+        except Exception as e:
+            logger.warning(f"Could not sweep stale triggers before SLOT-{slot.slot_no:02d} stop: {e}")
+
         # Skip if nothing changed (same stop price and qty already armed)
         if slot.stop_order_id and abs(slot.stop_armed_price - target_sl) < 0.02 and abs(slot.stop_armed_size - target_qty) < 0.05:
             return
@@ -3815,6 +3830,16 @@ class V14MultiSlotPortfolioEngine:
             return
         target_sl = round(float(self.long_bull_sl), 2)
         target_qty = round(float(self.long_bull_size), 1)
+        try:
+            keep_ids = {
+                str(self.master_stop_order_id) if self.master_stop_order_id else "",
+                str(self.long_stop_order_id) if self.long_stop_order_id else "",
+            }
+            keep_ids.update(str(s.stop_order_id) for s in self.slots.values()
+                            if getattr(s, "stop_order_id", None))
+            await self.cancel_all_price_orders(keep_ids=keep_ids)
+        except Exception as e:
+            logger.warning(f"Could not sweep stale triggers before long stop: {e}")
         if (self.long_stop_order_id
                 and abs(self.long_stop_armed_price - target_sl) < 0.02
                 and abs(self.long_stop_armed_size - target_qty) < 0.05):

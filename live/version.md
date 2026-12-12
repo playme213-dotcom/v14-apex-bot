@@ -1260,3 +1260,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Persist assigned stop ids so each live trigger maps back to its slot.
 - Refresh conditional-order status on explicit control queries.
 
+## v14.10.53 — Sweep stale triggers before stop creation
+
+- Preserve currently owned stop ids and cancel stale Gate price orders before each new stop.
+- Prevent restart/recovery cycles from recreating duplicate per-slot conditional stops.
+
