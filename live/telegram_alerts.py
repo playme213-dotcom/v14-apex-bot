@@ -103,7 +103,7 @@ class TelegramAlerter:
                     pass
 
     def expire_copier_slots(self, now: float | None = None) -> list[dict]:
-        """Unassign expired seats while keeping user approval intact."""
+        """Release expired seats only after trades and exchange protection are clear."""
         current = time.time() if now is None else float(now)
         registry = self.load_user_registry()
         expired = []
@@ -116,12 +116,32 @@ class TelegramAlerter:
                 continue
             if deadline > current:
                 continue
+            state_known = "open_trade_count" in row and "protective_orders_active" in row
+            try:
+                open_trades = max(0, int(row.get("open_trade_count", 0) or 0))
+            except (TypeError, ValueError):
+                open_trades = 1  # malformed position state fails closed
+            protection_active = bool(row.get("protective_orders_active"))
+            if open_trades or protection_active or not state_known:
+                if row.get("rental_expired_pending"):
+                    continue
+                row["rental_expired_pending"] = True
+                row["new_entries_disabled"] = True
+                expired.append({"user_id": str(user_id), "name": str(row.get("name", "Copier")),
+                                "slot": row.get("slot"), "expired_at": current,
+                                "deferred": True, "open_trades": open_trades,
+                                "protection_active": protection_active,
+                                "state_known": state_known})
+                continue
             expired.append({"user_id": str(user_id), "name": str(row.get("name", "Copier")),
-                            "slot": row.get("slot"), "expired_at": current})
+                            "slot": row.get("slot"), "expired_at": current,
+                            "deferred": False})
             row["last_expired_slot"] = row.get("slot")
             row["slot"] = None
             row["slot_expires_at"] = None
             row["slot_expired_at"] = current
+            row["rental_expired_pending"] = False
+            row["new_entries_disabled"] = True
         if expired and not self.save_user_registry(registry):
             return []
         return expired
@@ -148,9 +168,12 @@ class TelegramAlerter:
         target = registry.get(uid)
         if not isinstance(target, dict):
             return "Unknown user."
+        if target.get("slot") is not None:
+            return (f"User already holds seat {target.get('slot')}. Release that seat safely "
+                    "before assigning another one.")
         if not 1 <= int(days) <= 365:
             return "Rental term must be between 1 and 365 days."
-        if not self.copier_capacity_available(registry, uid):
+        if self.assigned_copier_count(registry) >= self.max_copier_slots:
             count = self.assigned_copier_count(registry)
             return (f"Copier capacity is full ({count}/{self.max_copier_slots}). "
                     "Remove a copier slot before assigning another user.")
@@ -165,6 +188,12 @@ class TelegramAlerter:
         target["slot"] = int(slot_no)
         target["slot_assigned_at"] = assigned_at
         target["slot_expires_at"] = assigned_at + int(days) * 86400
+        target["rental_expired_pending"] = False
+        target["new_entries_disabled"] = False
+        # These must be populated by a real per-copier exchange reconciler.
+        # An assignment cannot prove a copier is flat or has no SL/TP orders.
+        target.pop("open_trade_count", None)
+        target.pop("protective_orders_active", None)
         return None
 
     def extend_copier_slot(self, registry: dict[str, dict], user_id: object,
@@ -181,14 +210,25 @@ class TelegramAlerter:
         except (TypeError, ValueError):
             expiry = current
         target["slot_expires_at"] = max(current, expiry) + int(days) * 86400
+        target["rental_expired_pending"] = False
+        target["new_entries_disabled"] = False
         return None
 
     @staticmethod
     def unassign_copier_slot(registry: dict[str, dict], user_id: object,
-                             now: float | None = None) -> int | None:
+                             now: float | None = None) -> int | str | None:
+        """Refuse to release a seat until position/protection state is reconciled."""
         target = registry.get(str(user_id))
         if not isinstance(target, dict) or target.get("slot") is None:
             return None
+        if ("open_trade_count" not in target or "protective_orders_active" not in target):
+            return "Cannot release this seat until open-trade and SL/TP state are reconciled."
+        try:
+            open_trades = int(target.get("open_trade_count", 0) or 0)
+        except (TypeError, ValueError):
+            open_trades = 1
+        if open_trades > 0 or bool(target.get("protective_orders_active")):
+            return "Seat held: close the open position and confirm SL/TP orders are reconciled before unassigning."
         slot = int(target["slot"])
         target["slot"] = None
         target["slot_expires_at"] = None
@@ -319,5 +359,4 @@ class TelegramAlerter:
         registry = self.load_user_registry()
         row = registry.get(user_id, {})
         return (isinstance(row, dict) and row.get("status") == "approved"
-                and row.get("slot") is not None
                 and self.assigned_copier_count(registry) <= self.max_copier_slots)

@@ -1,6 +1,6 @@
 """HTTPS-only, fail-closed Gate follower credential enrollment.
 
-This service accepts credentials only for an approved, assigned Telegram user.
+This service accepts credentials only for an approved Telegram user.
 It validates the key's own Gate permission record and available futures margin
 before writing anything to the AES-GCM vault. It does not place orders.
 """
@@ -132,15 +132,15 @@ def _enroll_once(telegram_id: str, token: str, api_key: str, api_secret: str,
                  token_path: str | Path | None,
                  vault: FollowerVault | None,
                  validator: Callable[..., float]) -> float:
-    """Consume token, enforce approval/seat, validate, then encrypt and save."""
+    """Consume token, enforce approval, validate, then encrypt and save."""
     registry_file = Path(registry_path or os.getenv(
         "TELEGRAM_USER_REGISTRY_FILE", "telegram_user_registry.json"))
     tokens_file = Path(token_path or os.getenv(
         "FOLLOWER_ENROLLMENT_TOKEN_FILE", "follower_enrollment_tokens.json"))
     registry = _read_json(registry_file, {})
     record = registry.get(str(telegram_id)) if isinstance(registry, dict) else None
-    if not isinstance(record, dict) or record.get("status") != "approved" or record.get("slot") is None:
-        raise EnrollmentError("Your account is not approved with an assigned bot slot.")
+    if not isinstance(record, dict) or record.get("status") != "approved":
+        raise EnrollmentError("Register with the Telegram bot before setting up credentials.")
     try:
         copier_limit = min(5, max(1, int(os.getenv("TELEGRAM_MAX_COPIER_SLOTS", "5"))))
     except (TypeError, ValueError):

@@ -74,7 +74,17 @@ def test_approved_seated_copiers_are_allowed_without_allowlist(tmp_path, monkeyp
     assert not alert.status_chat_allowed("456")
 
 
-def test_expired_slot_is_released_but_approval_is_retained(tmp_path, monkeypatch):
+def test_auto_approved_unseated_copier_can_open_account_menu(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "master")
+    monkeypatch.delenv("TELEGRAM_STATUS_CHAT_IDS", raising=False)
+    monkeypatch.setenv("TELEGRAM_USER_REGISTRY_FILE", str(tmp_path / "registry.json"))
+    alert = TelegramAlerter()
+    alert.save_user_registry({"123": {"status": "approved", "slot": None}})
+
+    assert alert.status_chat_allowed("123")
+
+
+def test_expired_slot_is_held_when_position_state_is_unknown(tmp_path, monkeypatch):
     registry_path = tmp_path / "registry.json"
     monkeypatch.setenv("TELEGRAM_USER_REGISTRY_FILE", str(registry_path))
     alert = TelegramAlerter()
@@ -86,12 +96,13 @@ def test_expired_slot_is_released_but_approval_is_retained(tmp_path, monkeypatch
     expired = alert.expire_copier_slots(now=1000.0)
     row = alert.load_user_registry()["321"]
 
-    assert expired == [{"user_id": "321", "name": "copier",
-                        "slot": 2, "expired_at": 1000.0}]
+    assert len(expired) == 1
+    assert expired[0]["deferred"] is True
+    assert expired[0]["state_known"] is False
     assert row["status"] == "approved"
-    assert row["slot"] is None
-    assert row["slot_expires_at"] is None
-    assert row["last_expired_slot"] == 2
+    assert row["slot"] == 2
+    assert row["rental_expired_pending"] is True
+    assert row["new_entries_disabled"] is True
 
 
 def test_future_slot_expiry_keeps_seat_assigned(tmp_path, monkeypatch):
@@ -119,6 +130,9 @@ def test_assign_extend_and_unassign_time_limited_seat():
     assert alert.extend_copier_slot(registry, "321", 10, now=2000.0) is None
     assert registry["321"]["slot_expires_at"] == old_expiry + 10 * 86400
 
+    assert isinstance(alert.unassign_copier_slot(registry, "321", now=3000.0), str)
+    registry["321"]["open_trade_count"] = 0
+    registry["321"]["protective_orders_active"] = False
     assert alert.unassign_copier_slot(registry, "321", now=3000.0) == 2
     assert registry["321"]["slot"] is None
     assert registry["321"]["status"] == "approved"
@@ -134,6 +148,16 @@ def test_assign_time_limited_seat_enforces_capacity_and_slot_exclusivity():
     assert alert.assign_copier_slot(registry, "6", 6, 30, 7, now=1000.0)
     assert alert.assign_copier_slot(registry, "1", 2, 30, 7, now=1000.0)
     assert alert.assign_copier_slot(registry, "6", 9, 30, 7, now=1000.0)
+
+
+def test_each_copier_user_can_hold_only_one_seat():
+    alert = TelegramAlerter()
+    registry = {"321": {"status": "approved", "slot": 1}}
+
+    error = alert.assign_copier_slot(registry, "321", 2, 30, 5, now=1000.0)
+
+    assert error and "already holds seat 1" in error
+    assert registry["321"]["slot"] == 1
 
 
 def test_copier_capacity_frees_when_slot_is_unassigned(monkeypatch):

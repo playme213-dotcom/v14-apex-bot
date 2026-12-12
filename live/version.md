@@ -1,3 +1,11 @@
+## v14.10.75 — Copier rental wallet and seat onboarding
+
+- Auto-approve Telegram registration, require HTTPS API validation and encrypted credential storage before rental top-up or seat selection.
+- Verify native TRX transaction hashes on a solidified TRON node and credit the confirmed amount at a fresh TRX/USD quote.
+- Charge 0.0082 USDT credits per seat-hour by the minute; show live TRX and PHP equivalents and available seats.
+- Allow one seat per user and pause billing on stop while safety state is unresolved.
+- Hold seats after a user stops billing until open-position and protective-order state can be reconciled.
+
 ## v14.10.62 — Telegram start intro and guide button
 
 - Add a welcome message with an inline Gate API setup guide button.

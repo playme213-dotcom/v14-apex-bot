@@ -56,7 +56,7 @@ def test_margin_check_fails_closed():
                                   minimum_margin=10, request=fake_request)
 
 
-def test_enrollment_gates_approved_slot_and_encrypts_after_validation(tmp_path):
+def test_enrollment_gates_approval_and_encrypts_after_validation(tmp_path):
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"123": {
         "status": "approved", "slot": 2, "name": "copier"}}))
@@ -90,7 +90,28 @@ def test_enrollment_gates_approved_slot_and_encrypts_after_validation(tmp_path):
                vault=vault, validator=validator)
 
 
-def test_unassigned_user_cannot_reach_validator_or_vault(tmp_path):
+def test_approved_unseated_user_can_save_credentials_before_slot_selection(tmp_path):
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"123": {"status": "approved", "slot": None}}))
+    token_path = tmp_path / "tokens.json"
+    link = issue_enrollment_link("123", "https://copy.example.test", token_path=token_path)
+
+    class Vault:
+        saved = None
+
+        def put(self, uid, key, secret):
+            self.saved = (uid, key, secret)
+
+    vault = Vault()
+    result = enroll("123", link.split("#token=", 1)[1], "fake-key", "fake-secret",
+                    registry_path=registry, token_path=token_path, vault=vault,
+                    validator=lambda _key, _secret: 12.0)
+
+    assert result == 12.0
+    assert vault.saved == ("123", "fake-key", "fake-secret")
+
+
+def test_unapproved_user_cannot_reach_validator_or_vault(tmp_path):
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"123": {"status": "pending", "slot": None}}))
     token_path = tmp_path / "tokens.json"
@@ -104,7 +125,7 @@ def test_unassigned_user_cannot_reach_validator_or_vault(tmp_path):
     def validator(*_args):
         pytest.fail("credentials must not be tested for pending users")
 
-    with pytest.raises(EnrollmentError, match="not approved"):
+    with pytest.raises(EnrollmentError, match="Register with the Telegram bot"):
         enroll("123", link.split("#token=", 1)[1], "fake-key", "fake-secret",
                registry_path=registry, token_path=token_path,
                vault=Vault(), validator=validator)

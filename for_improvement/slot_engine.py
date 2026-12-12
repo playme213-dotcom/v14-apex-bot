@@ -1348,11 +1348,86 @@ class V14MultiSlotPortfolioEngine:
             link = issue_enrollment_link(str(chat_id), origin)
         except Exception:
             return "Secure setup could not be started. No credentials were requested or stored."
-        return ("Create your Gate.com account first. Use a dedicated futures-only API key; "
+        return ("Complete the required API setup for your copier account. Credentials are entered only on this HTTPS page, checked for permissions and Futures margin, then saved encrypted in your account vault with AES-256-GCM. Never send the key or secret in Telegram. Create your Gate.com account first and use a dedicated futures-only API key; "
                 "withdrawals and wallet/transfer permissions must be disabled. If "
                 "withdrawals are enabled, revoke the key and create a new one. Transfer "
                 "sufficient USDT to Futures manually before copying. This one-time HTTPS "
                 "link expires in 15 minutes:\n" + link)
+
+    async def _telegram_wallet_menu(self, chat_id: object) -> tuple[str, list[list[dict]] | None]:
+        from live.copier_wallet import CopierWallet, fetch_trx_prices
+        wallet = CopierWallet()
+        registry = self.telegram.load_user_registry()
+        row = registry.get(str(chat_id), {})
+        balance = wallet.balance_units(chat_id) / 1_000_000_000
+        try:
+            from live.follower_vault import FollowerVault
+            credentials_saved = FollowerVault().get(str(chat_id)) is not None
+        except Exception:
+            credentials_saved = False
+        if not credentials_saved:
+            return (
+                "🔐 Complete secure API setup before accessing rental slots or topping up. "
+                "Your key and secret are checked and encrypted in your copier account over HTTPS; "
+                "never send them in Telegram.",
+                [[{"text": "🔐 Secure API setup", "callback_data": "api_setup"}],
+                 [{"text": "↩️ Back", "callback_data": "start_menu"}]],
+            )
+        address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+        seated = {int(item["slot"]) for item in registry.values()
+                  if item.get("status") == "approved" and item.get("slot") is not None}
+        free = [n for n in range(1, self.telegram.max_copier_slots + 1)
+                if n not in seated]
+        assigned = row.get("slot")
+        if assigned is None:
+            seat_text = "No seat assigned."
+        elif row.get("rental_stopped"):
+            seat_text = f"Seat {assigned} held; rental billing is stopped."
+        else:
+            due = float(row.get("billing_next_at") or 0)
+            remaining = max(0, int(due - time.time()))
+            seat_text = (f"Seat {assigned} active; next minute debit in "
+                         f"{remaining}s.")
+        try:
+            trx_usdt, trx_php = await asyncio.to_thread(fetch_trx_prices)
+            trx_per_hour = 0.0082 / trx_usdt
+            php_per_hour = 0.0082 * (trx_php / trx_usdt)
+            price_text = (f"Price: 0.0082 credit/hr = 0.0082 USDT/hr "
+                          f"(≈ {trx_per_hour:.4f} TRX/hr, ₱{php_per_hour:.4f}/hr); "
+                          "deducted each minute.")
+        except Exception:
+            price_text = ("Price: 0.0082 credit/hr = 0.0082 USDT/hr; "
+                          "TRX equivalent unavailable until the live quote is reachable. "
+                          "Deducted each minute.")
+        text = (f"💳 Copier rental wallet\nBalance: {balance:.6f} credits "
+                f"(1 credit = 1 USDT)\n{price_text}\n"
+                f"{seat_text}\nAvailable slots: {len(free)}/{self.telegram.max_copier_slots}"
+                + (f" — {', '.join(map(str, free))}" if free else ""))
+        if not credentials_saved:
+            text += ("\n\nSave your verified API credentials through secure HTTPS before "
+                     "selecting a seat. You can top up rental credit here first.")
+        if address:
+            text += ("\n\nDeposit native TRX on the TRON network to this address:\n" +
+                     address + "\nAfter it confirms, submit /deposit TRANSACTION_HASH. "
+                     "The confirmed TRX amount is converted to USDT credits using a fresh price quote.")
+        else:
+            text += "\n\nTRX deposits are not configured yet."
+        from live.copier_wallet import rental_minute_cost
+        min_start_credit = rental_minute_cost(int(time.time() // 60)) / 1_000_000_000
+        buttons = [[{"text": f"Use seat {n}", "callback_data": f"rent_slot:{n}"}]
+                   for n in free] if (credentials_saved and assigned is None
+                                      and balance >= min_start_credit and free) else []
+        if not credentials_saved:
+            buttons.append([{"text": "🔐 Secure API setup", "callback_data": "api_setup"}])
+        if assigned is not None:
+            action = ("resume_rental" if row.get("rental_stopped")
+                      or row.get("rental_balance_depleted") else "stop_rental")
+            label = "Resume rental" if action == "resume_rental" else "Stop rental"
+            buttons.append([{"text": label, "callback_data": action}])
+        buttons.append([{"text": "Refresh wallet", "callback_data": "wallet_menu"}])
+        buttons.append([{"text": "▶️ Start", "callback_data": "register"},
+                        {"text": "↩️ Back", "callback_data": "start_menu"}])
+        return text, buttons
 
     async def _telegram_command_loop(self) -> None:
         """Read-only Telegram commands; no trading actions are accepted."""
@@ -1364,6 +1439,9 @@ class V14MultiSlotPortfolioEngine:
             logger.error("Follower HTTPS enrollment failed to start: %s", exc)
         copier_commands = [
             {"command": "start", "description": "Register or view copier menu"},
+            {"command": "wallet", "description": "View rental credit and seats"},
+            {"command": "slot", "description": "View and choose an available bot slot"},
+            {"command": "deposit", "description": "Submit confirmed TRX transaction hash"},
             {"command": "status", "description": "View bot and copy slot status"},
             {"command": "name", "description": "Set your display name"},
             {"command": "api_setup", "description": "View secure setup status"},
@@ -1383,18 +1461,79 @@ class V14MultiSlotPortfolioEngine:
             try:
                 now = time.time()
                 if (self.telegram.enabled
+                        and now - getattr(self, "_last_copier_billing_check", 0.0) >= 30):
+                    self._last_copier_billing_check = now
+                    from live.copier_wallet import CopierWallet, rental_minute_cost
+                    wallet = CopierWallet()
+                    registry = self.telegram.load_user_registry()
+                    registry_changed = False
+                    for uid, row in registry.items():
+                        if row.get("rental_initial_charge_pending"):
+                            minute_key = int(row.get("rental_start_minute") or 0)
+                            minute_cost = rental_minute_cost(minute_key)
+                            if wallet.charge_minute(uid, minute_key, minute_cost):
+                                row["rental_initial_charge_pending"] = False
+                                row["billing_next_at"] = max(now, float(
+                                    row.get("rental_started_at") or now)) + 60
+                            else:
+                                row["slot"] = None
+                                row["slot_expires_at"] = None
+                                row["billing_next_at"] = None
+                                row["new_entries_disabled"] = True
+                                row["rental_initial_charge_pending"] = False
+                            registry_changed = True
+                            continue
+                        if (row.get("status") != "approved" or row.get("slot") is None
+                                or row.get("new_entries_disabled") or row.get("rental_stopped")):
+                            continue
+                        due = float(row.get("billing_next_at") or 0)
+                        if due <= 0 or now < due:
+                            continue
+                        minute_key = int(due // 60)
+                        minute_cost = rental_minute_cost(minute_key)
+                        if wallet.charge_minute(uid, minute_key, minute_cost):
+                            row["billing_next_at"] = max(now, due) + 60
+                            balance = wallet.balance_units(uid)
+                            row["wallet_balance_units"] = balance
+                            registry_changed = True
+                            await self.telegram.send(
+                                f"Seat rental is billed per minute at 0.0082 credits per hour. Balance: {balance / 1_000_000_000:.6f} credits.",
+                                key=f"rental_charge:{uid}:{minute_key}", force=True, chat_id=uid)
+                        else:
+                            row["new_entries_disabled"] = True
+                            row["rental_balance_depleted"] = True
+                            row["billing_next_at"] = None
+                            registry_changed = True
+                            await self.telegram.send(
+                                "Rental credit is insufficient for the next minute. New copied entries are disabled; the seat is held until any position and protection status can be reconciled. Add credit with /deposit TXID.",
+                                key=f"rental_depleted:{uid}", force=True, chat_id=uid)
+                    if registry_changed:
+                        self.telegram.save_user_registry(registry)
+                if (self.telegram.enabled
                         and now - getattr(self, "_last_copier_expiry_check", 0.0) >= 30):
                     self._last_copier_expiry_check = now
                     expired_seats = self.telegram.expire_copier_slots(now)
                     for seat in expired_seats:
-                        await self.telegram.send(
-                            f"Your time-limited bot slot {seat['slot']} expired. Your account remains approved but currently has no assigned slot. Contact the administrator to renew access.",
-                            key=f"seat_expired_user:{seat['user_id']}", force=True,
-                            chat_id=seat["user_id"])
-                        await self.telegram.send(
-                            f"Copier slot expired: {seat['name']} (ID {seat['user_id']}); approval retained, seat released.",
-                            key=f"seat_expired_admin:{seat['user_id']}", force=True,
-                            chat_id=self.telegram.admin_chat_id)
+                        if seat.get("deferred"):
+                            await self.telegram.send(
+                                f"Your rental expired while a trade/protective order is still active. No new copied entries are allowed; your seat is held until the position is flat and SL/TP orders are reconciled. Your approval remains active.",
+                                key=f"seat_expiry_deferred_user:{seat['user_id']}", force=True,
+                                chat_id=seat["user_id"])
+                            protection = ("Exchange SL/TP protection is marked active." if seat.get("protection_active")
+                                          else "URGENT: SL/TP protection is not confirmed; verify it before any seat cleanup.")
+                            await self.telegram.send(
+                                f"Rental expired with an open copier position/order: {seat['name']} (ID {seat['user_id']}), slot {seat['slot']}, open trades {seat['open_trades']}. {protection} Seat held and new entries disabled until flat/protection reconciled.",
+                                key=f"seat_expiry_deferred_admin:{seat['user_id']}", force=True,
+                                chat_id=self.telegram.admin_chat_id)
+                        else:
+                            await self.telegram.send(
+                                f"Your time-limited bot slot {seat['slot']} expired. Your account remains approved but currently has no assigned slot. Contact the administrator to renew access.",
+                                key=f"seat_expired_user:{seat['user_id']}", force=True,
+                                chat_id=seat["user_id"])
+                            await self.telegram.send(
+                                f"Copier slot expired: {seat['name']} (ID {seat['user_id']}); approval retained, seat released.",
+                                key=f"seat_expired_admin:{seat['user_id']}", force=True,
+                                chat_id=self.telegram.admin_chat_id)
                 updates = await self.telegram.updates(self.telegram_update_offset)
                 for update in updates:
                     self.telegram_update_offset = max(
@@ -1430,13 +1569,12 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only status and copy-trading access requests.\n\n"
                             "Create your account on Gate.com first, then request copier access here.\n"
-                            "To request access, contact the administrator with your Telegram ID: "
-                            f"{chat_id}. Access requires approval and an assigned bot slot.\n"
+                            "Tap Register to create your account. Registration is automatic; a bot seat is assigned only after your account has rental credit and capacity is available.\n"
                             "Trading involves risk. Copy trades at your own risk.\n"
                             "Never share your API key or secret with anyone.\n"
                             "Never send your API key or secret in Telegram. Credentials stored through the secure vault are encrypted at rest with AES-256-GCM; credential setup is not available through Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
-                            buttons=[[{"text": "Register / request access",
+                            buttons=[[{"text": "Register / view account",
                                        "callback_data": "register"}]])
                         continue
                     callback_data = str(callback.get("data") or "")
@@ -1447,28 +1585,31 @@ class V14MultiSlotPortfolioEngine:
                         if record and record.get("status") == "approved":
                             if record.get("slot") is None:
                                 reply = (f"You are approved as {record.get('name', telegram_identity)}, "
-                                         "but you currently have no assigned bot slot. Your approval remains active; "
-                                         "contact the administrator to renew or assign your seat.")
+                                         "but you currently have no assigned bot seat. Add rental credit; a seat will be assigned automatically when credit and capacity are available.")
                             else:
                                 reply = (f"You are registered as {record.get('name', telegram_identity)}. "
                                          f"Assigned bot slot: {record.get('slot')}.")
                         else:
                             registry[user_id] = {
                                 "name": telegram_identity or f"User {user_id}",
-                                "status": "pending", "slot": None,
+                                "status": "approved", "slot": None,
                             }
                             saved = self.telegram.save_user_registry(registry)
-                            reply = ("Registration request sent. The administrator will review your request and assign a bot slot."
-                                     if saved else "Could not save your request. Please try again later.")
+                            reply = ("Registration complete. Your account is approved, with no seat assigned yet. Rental credit is required for automatic seat assignment."
+                                     if saved else "Could not save your registration. Please try again later.")
                             if saved:
                                 await self.telegram.send(
-                                    f"Copy-trading registration request: {telegram_identity or 'Telegram user'} "
-                                    f"(ID {user_id}) is awaiting your review. Approving still requires assigning a bot slot before API setup.",
+                                    f"New copier registered: {telegram_identity or 'Telegram user'} (ID {user_id}); approved automatically, no seat assigned.",
                                     key=f"registration:{user_id}", force=True,
-                                    chat_id=self.telegram.admin_chat_id,
-                                    buttons=self.telegram.application_review_buttons(user_id))
+                                    chat_id=self.telegram.admin_chat_id)
                         await self.telegram.send(reply, key=f"register_reply:{chat_id}",
-                                                 force=True, chat_id=chat_id)
+                                                 force=True, chat_id=chat_id,
+                                                 buttons=[[{"text": "🔐 Secure API setup",
+                                                            "callback_data": "api_setup"}],
+                                                          [{"text": "🪑 View slots / wallet",
+                                                            "callback_data": "slot_menu"}],
+                                                          [{"text": "↩️ Back",
+                                                            "callback_data": "start_menu"}]])
                         continue
                     if callback and is_admin and callback_data.startswith(("admin_approve:", "admin_decline:")):
                         action, target_id = callback_data.split(":", 1)
@@ -1504,7 +1645,9 @@ class V14MultiSlotPortfolioEngine:
                                                  force=True, chat_id=chat_id)
                         await self.telegram.answer_callback_query(callback.get("id"), callback_answer)
                         continue
-                    if not self.telegram.status_chat_allowed(chat_id) and not is_admin:
+                    if (not self.telegram.status_chat_allowed(chat_id) and not is_admin
+                            and not (callback and callback_data in
+                                     ("register", "start_menu", "slot_menu"))):
                         continue
                     names = self.telegram.load_user_names()
                     display_name = names.get(str(chat_id), "")
@@ -1514,16 +1657,15 @@ class V14MultiSlotPortfolioEngine:
                     if not is_admin and chat_id is not None and str(chat_id) not in registry:
                         registry[str(chat_id)] = {
                             "name": username or f"User {chat_id}",
-                            "status": "pending", "slot": None,
+                            "status": "approved", "slot": None,
                         }
                         saved = self.telegram.save_user_registry(registry)
                         user_record = registry[str(chat_id)]
                         if saved:
                             await self.telegram.send(
-                                f"Copy-trading application from {username or 'Telegram user'} (ID {chat_id}) is awaiting your review. Approve, then assign a slot term with /assign {chat_id} SLOT DAYS.",
+                                f"New copier registered: {username or 'Telegram user'} (ID {chat_id}); approved automatically, no seat assigned.",
                                 key=f"access_request:{chat_id}", force=True,
-                                chat_id=self.telegram.admin_chat_id,
-                                buttons=self.telegram.application_review_buttons(chat_id))
+                                chat_id=self.telegram.admin_chat_id)
                     if text in ("/approve", "/decline", "/assign", "/extend", "/unassign") and is_admin:
                         command_parts = raw_text.split()
                         if len(command_parts) >= 2:
@@ -1535,17 +1677,23 @@ class V14MultiSlotPortfolioEngine:
                                 target["status"] = "approved"
                                 result = f"Approved {target.get('name', target_id)}. Assign a time-limited slot with /assign {target_id} SLOT DAYS."
                             elif text == "/decline":
-                                target["status"] = "declined"
-                                target["slot"] = None
-                                target["slot_expires_at"] = None
-                                result = f"Declined {target.get('name', target_id)}."
-                            elif text == "/unassign":
-                                previous_slot = self.telegram.unassign_copier_slot(
-                                    registry, target_id)
-                                if previous_slot is None:
-                                    result = f"{target.get('name', target_id)} has no assigned slot. Approval status is unchanged."
+                                released = self.telegram.unassign_copier_slot(
+                                    registry, target_id) if target.get("slot") is not None else None
+                                if isinstance(released, str):
+                                    result = released
                                 else:
-                                    result = (f"Released slot {previous_slot} for {target.get('name', target_id)}. "
+                                    target["status"] = "declined"
+                                    target["slot_expires_at"] = None
+                                    result = f"Declined {target.get('name', target_id)}."
+                            elif text == "/unassign":
+                                unassign_result = self.telegram.unassign_copier_slot(
+                                    registry, target_id)
+                                if unassign_result is None:
+                                    result = f"{target.get('name', target_id)} has no assigned slot. Approval status is unchanged."
+                                elif isinstance(unassign_result, str):
+                                    result = unassign_result
+                                else:
+                                    result = (f"Released slot {unassign_result} for {target.get('name', target_id)}. "
                                               "Approval status is unchanged.")
                             elif text == "/extend":
                                 if len(command_parts) < 3 or not command_parts[2].isdigit():
@@ -1581,6 +1729,52 @@ class V14MultiSlotPortfolioEngine:
                             await self.telegram.send(result, key="user_admin", force=True,
                                                      chat_id=chat_id)
                         continue
+                    if text in ("/wallet", "/slot") and not is_admin:
+                        wallet_text, wallet_buttons = await self._telegram_wallet_menu(chat_id)
+                        await self.telegram.send(wallet_text, key=f"wallet:{chat_id}",
+                                                 force=True, chat_id=chat_id,
+                                                 buttons=wallet_buttons)
+                        continue
+                    if text == "/deposit" and not is_admin:
+                        command_parts = raw_text.split()
+                        receiver = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+                        try:
+                            from live.follower_vault import FollowerVault
+                            credentials_saved = FollowerVault().get(str(chat_id)) is not None
+                        except Exception:
+                            credentials_saved = False
+                        if user_record.get("status") != "approved":
+                            result = "Register with /start first."
+                        elif not credentials_saved:
+                            result = "Complete secure API setup before topping up. Use the Secure API setup button; never send credentials in Telegram."
+                        elif not receiver:
+                            result = "TRX deposits are not configured. Contact the administrator."
+                        elif len(command_parts) != 2:
+                            result = "Usage: /deposit TRANSACTION_HASH"
+                        else:
+                            try:
+                                from live.tron_payments import verify_trx_payment
+                                from live.copier_wallet import (CopierWallet,
+                                                                fetch_trx_usdt_price)
+                                payment = await asyncio.to_thread(
+                                    verify_trx_payment, command_parts[1], receiver)
+                                trx_usdt = await asyncio.to_thread(fetch_trx_usdt_price)
+                                wallet = CopierWallet()
+                                credited_units = wallet.credit_deposit(
+                                    chat_id, payment.txid, payment.amount_sun,
+                                    trx_usdt, payment.block_number)
+                                result = (f"Deposit confirmed: {payment.amount_trx:.6f} TRX × "
+                                          f"${trx_usdt:.6f} = {credited_units / 1_000_000_000:.6f} credits. "
+                                          f"Balance: {wallet.balance_units(chat_id) / 1_000_000_000:.6f} credits.")
+                            except Exception as exc:
+                                result = (str(exc) if exc.__class__.__name__ in
+                                          ("PaymentVerificationError", "WalletError") else
+                                          "Could not verify and credit that transaction. Check the hash and retry.")
+                        wallet_text, wallet_buttons = await self._telegram_wallet_menu(chat_id)
+                        await self.telegram.send(result + "\n\n" + wallet_text,
+                                                 key=f"deposit:{chat_id}", force=True,
+                                                 chat_id=chat_id, buttons=wallet_buttons)
+                        continue
                     if not is_admin and user_record.get("status") != "approved":
                         if text == "/name":
                             requested_name = parts[1].strip() if len(parts) > 1 else ""
@@ -1589,14 +1783,14 @@ class V14MultiSlotPortfolioEngine:
                                 user_record["name"] = requested_name[:40]
                                 registry[str(chat_id)] = user_record
                                 self.telegram.save_user_registry(registry)
-                                response = "Display name saved. Your access request is awaiting admin approval."
+                                response = "Display name saved. Your account is approved; rental credit is required before a seat can be assigned."
                             else:
                                 response = "Set your display name with /name Your Name."
                             await self.telegram.send(response, key=f"name:{chat_id}",
                                                      force=True, chat_id=chat_id)
                         elif text == "/start":
                             await self.telegram.send(
-                                "Your access request is pending. Set your name with /name Your Name. The administrator must approve you and assign a bot slot before /api_setup is available.",
+                                "Set your display name with /name Your Name, then add rental credit for automatic seat assignment.",
                                 key=f"pending:{chat_id}", force=True, chat_id=chat_id)
                         continue
                     if text == "/name":
@@ -1640,33 +1834,40 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
                             "Create your account on Gate.com first, then register for copy-trading access.\n"
-                            "Use /name Your Name to set your display name and /status to view shared slots and PnL.\n"
+                            "Use /name Your Name to set your display name, /slot to view and choose a seat, and /status to view shared slots and PnL.\n"
                             "Trading involves risk. Copy trades at your own risk.\n"
                             "Never share your API key or secret with anyone.\n"
                             "Approved copiers can open a one-time HTTPS setup link with /api_setup. Never send API keys, secrets, or passwords in Telegram.",
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
                             buttons=[[{"text": "📊 My bot status", "callback_data": "copier_status"}],
+                                     [{"text": "🪑 Slots & rental wallet", "callback_data": "slot_menu"}],
                                      [{"text": "🔐 Secure API setup", "callback_data": "api_setup"}],
                                      [{"text": "❔ Help", "callback_data": "copier_help"}]],
                         )
                     elif text == "/status":
+                        status_buttons = ([
+                            [{"text": "⏹ Stop rental", "callback_data": "stop_rental"}],
+                            [{"text": "🪑 Slots / wallet", "callback_data": "slot_menu"}],
+                        ] if not is_admin and user_record.get("slot") is not None else [
+                            [{"text": "🪑 Slots / wallet", "callback_data": "slot_menu"}],
+                        ])
                         await self.telegram.send(
                             self._telegram_status_text(chat_id, username),
                             key=f"status:{chat_id}", force=True, chat_id=chat_id,
                             buttons=([[{"text": "📋 Applications / users", "callback_data": "admin_users"},
                                        {"text": "🔄 Refresh status", "callback_data": "admin_status"}]]
-                                     if is_admin else
-                                     [[{"text": "🔐 Secure API setup", "callback_data": "api_setup"},
-                                       {"text": "❔ Help", "callback_data": "copier_help"}]]))
+                                     if is_admin else status_buttons))
                     elif text == "/help":
                         await self.telegram.send(
                             "Read-only commands:\n/status — shared slots, phase, protection, PnL, learning\n"
+                            "/slot — rental credit, price and available seats\n"
+                            "/deposit TRANSACTION_HASH — verify a confirmed native TRX deposit\n"
                             "/name Your Name — set your display name\n/users — admin overview in the main bot chat\n"
                             "/api_setup — open your one-time secure Gate setup link\n"
                             "/assign ID SLOT DAYS, /extend ID DAYS, /unassign ID — admin seat time controls\n"
                             "/help — this message\n\n"
                             "Never send your API key, secret, or password in Telegram. Use a dedicated Gate API key with futures permission only; withdrawals and wallet transfers must be disabled.\n"
-                            "Secure setup requires administrator approval, an assigned bot slot, and the Vultr HTTPS service to be online.",
+                            "Secure setup requires an assigned bot seat and the Vultr HTTPS service to be online. Registration is automatic; seat assignment requires rental credit and capacity.",
                             key=f"help:{chat_id}", force=True, chat_id=chat_id,
                             buttons=([[{"text": "📋 Applications / users", "callback_data": "admin_users"},
                                        {"text": "🔄 Bot status", "callback_data": "admin_status"}]]
@@ -1674,10 +1875,9 @@ class V14MultiSlotPortfolioEngine:
                                      [[{"text": "📊 My bot status", "callback_data": "copier_status"},
                                        {"text": "🔐 Secure API setup", "callback_data": "api_setup"}]]))
                     elif text == "/api_setup":
-                        if not is_admin and (user_record.get("status") != "approved"
-                                             or user_record.get("slot") is None):
+                        if not is_admin and user_record.get("status") != "approved":
                             await self.telegram.send(
-                                "Setup is locked until the administrator assigns you a slot. Ask them to use /assign YOUR_CHAT_ID SLOT.",
+                                "Register with /start before setting up API credentials.",
                                 key=f"setup_locked:{chat_id}", force=True, chat_id=chat_id)
                             continue
                         reply = self._telegram_api_setup_text(chat_id)
@@ -1685,14 +1885,145 @@ class V14MultiSlotPortfolioEngine:
                                                  force=True, chat_id=chat_id)
                     elif callback:
                         callback_chat = chat_id
-                        if (callback.get("data") == "copier_status"
+                        if callback_data == "start_menu":
+                            await self.telegram.send(
+                                "Welcome to V14 APEX Monitor. Register automatically, then add USDT credit via confirmed native TRX to rent one of five copier seats.\nTrade at your own risk. Never share your API key or secret in Telegram.",
+                                key=f"start_menu:{callback_chat}", force=True,
+                                chat_id=callback_chat,
+                                buttons=[[{"text": "🪑 Slots / rental wallet",
+                                           "callback_data": "slot_menu"}],
+                                         [{"text": "▶️ Start / register",
+                                           "callback_data": "register"}]])
+                        elif callback_data in ("wallet_menu", "slot_menu") and self.telegram.status_chat_allowed(callback_chat):
+                            wallet_text, wallet_buttons = await self._telegram_wallet_menu(callback_chat)
+                            await self.telegram.send(wallet_text, key=f"wallet:{callback_chat}",
+                                                     force=True, chat_id=callback_chat,
+                                                     buttons=wallet_buttons)
+                        elif callback_data.startswith("rent_slot:") and self.telegram.status_chat_allowed(callback_chat):
+                            try:
+                                from live.copier_wallet import CopierWallet, rental_minute_cost
+                                from live.follower_vault import FollowerVault
+                                requested_seat = int(callback_data.split(":", 1)[1])
+                                now = time.time()
+                                minute_key = int(now // 60)
+                                minute_cost = rental_minute_cost(minute_key)
+                                wallet = CopierWallet()
+                                registry = self.telegram.load_user_registry()
+                                row = registry.get(str(callback_chat), {})
+                                error = None
+                                if row.get("status") != "approved":
+                                    error = "Register first with /start."
+                                elif not FollowerVault().get(str(callback_chat)):
+                                    error = "Complete secure API setup before selecting a rental seat."
+                                elif row.get("slot") is not None:
+                                    error = "You already have a seat assigned."
+                                elif wallet.balance_units(callback_chat) < minute_cost:
+                                    error = "Add rental credit first with /deposit TRANSACTION_HASH."
+                                else:
+                                    error = self.telegram.assign_copier_slot(
+                                        registry, callback_chat, requested_seat, 3650,
+                                        self.telegram.max_copier_slots, now=now)
+                                if error:
+                                    result = error
+                                else:
+                                    row = registry[str(callback_chat)]
+                                    row["slot_expires_at"] = None
+                                    row["rental_started_at"] = now
+                                    row["rental_start_minute"] = minute_key
+                                    row["rental_initial_charge_pending"] = True
+                                    row["billing_next_at"] = now + 60
+                                    row["rental_stopped"] = False
+                                    if not self.telegram.save_user_registry(registry):
+                                        row["slot"] = None
+                                        result = "Could not save the seat assignment. No rental was started."
+                                    elif wallet.charge_minute(callback_chat, minute_key, minute_cost):
+                                        row["rental_initial_charge_pending"] = False
+                                        row["wallet_balance_units"] = wallet.balance_units(callback_chat)
+                                        result = f"Seat {requested_seat} assigned. Rental is active at 0.0082 credits per hour, charged by the minute."
+                                        if not self.telegram.save_user_registry(registry):
+                                            result += " Registry update is pending recovery; contact support if status does not refresh."
+                                    else:
+                                        row["slot"] = None
+                                        row["slot_expires_at"] = None
+                                        row["billing_next_at"] = None
+                                        row["rental_initial_charge_pending"] = False
+                                        self.telegram.save_user_registry(registry)
+                                        result = "Could not debit the initial minute. Seat assignment was canceled."
+                            except (ValueError, TypeError):
+                                result = "Invalid seat selection. Refresh /wallet."
+                            wallet_text, wallet_buttons = await self._telegram_wallet_menu(callback_chat)
+                            await self.telegram.send(result + "\n\n" + wallet_text,
+                                                     key=f"rent_slot:{callback_chat}", force=True,
+                                                     chat_id=callback_chat, buttons=wallet_buttons)
+                        elif callback_data == "resume_rental" and self.telegram.status_chat_allowed(callback_chat):
+                            from live.copier_wallet import CopierWallet, rental_minute_cost
+                            wallet = CopierWallet()
+                            registry = self.telegram.load_user_registry()
+                            row = registry.get(str(callback_chat), {})
+                            now = time.time()
+                            minute_key = int(now // 60)
+                            minute_cost = rental_minute_cost(minute_key)
+                            if row.get("slot") is None:
+                                result = "No held seat is available to resume."
+                            elif wallet.balance_units(callback_chat) < minute_cost:
+                                result = "Add rental credit first with /deposit TRANSACTION_HASH."
+                            else:
+                                row["rental_start_minute"] = minute_key
+                                row["rental_started_at"] = now
+                                row["rental_initial_charge_pending"] = True
+                                row["billing_next_at"] = now + 60
+                                row["rental_stopped"] = False
+                                row["rental_balance_depleted"] = False
+                                row["new_entries_disabled"] = False
+                                result = ("Rental resumed. Billing is 0.0082 credits per hour, "
+                                          "deducted by the minute.")
+                                if not self.telegram.save_user_registry(registry):
+                                    result = "Could not save the resume request. Retry in a moment."
+                                elif wallet.charge_minute(callback_chat, minute_key, minute_cost):
+                                    row["rental_initial_charge_pending"] = False
+                                    row["wallet_balance_units"] = wallet.balance_units(callback_chat)
+                                    self.telegram.save_user_registry(registry)
+                                else:
+                                    row["rental_stopped"] = True
+                                    row["new_entries_disabled"] = True
+                                    row["billing_next_at"] = None
+                                    row["rental_initial_charge_pending"] = False
+                                    self.telegram.save_user_registry(registry)
+                                    result = "Could not debit the first minute; rental remains stopped."
+                            wallet_text, wallet_buttons = await self._telegram_wallet_menu(callback_chat)
+                            await self.telegram.send(result + "\n\n" + wallet_text,
+                                                     key=f"resume_rental:{callback_chat}", force=True,
+                                                     chat_id=callback_chat, buttons=wallet_buttons)
+                        elif callback_data == "stop_rental" and self.telegram.status_chat_allowed(callback_chat):
+                            registry = self.telegram.load_user_registry()
+                            row = registry.get(str(callback_chat), {})
+                            if row.get("slot") is None:
+                                result = "No active seat rental was found."
+                            else:
+                                row["rental_stopped"] = True
+                                row["new_entries_disabled"] = True
+                                row["billing_next_at"] = None
+                                result = ("Rental billing stopped now and new entries are disabled. "
+                                          "The seat remains reserved until open positions and protective orders can be reconciled safely.")
+                            if not self.telegram.save_user_registry(registry):
+                                result = "Could not save the stop request. Please retry."
+                            wallet_text, wallet_buttons = await self._telegram_wallet_menu(callback_chat)
+                            await self.telegram.send(result + "\n\n" + wallet_text,
+                                                     key=f"stop_rental:{callback_chat}", force=True,
+                                                     chat_id=callback_chat, buttons=wallet_buttons)
+                        elif (callback.get("data") == "copier_status"
                                 and self.telegram.status_chat_allowed(callback_chat)):
+                            status_buttons = ([
+                                [{"text": "⏹ Stop rental", "callback_data": "stop_rental"}],
+                                [{"text": "🪑 Slots / wallet", "callback_data": "slot_menu"}],
+                            ] if user_record.get("slot") is not None else [
+                                [{"text": "🪑 Slots / wallet", "callback_data": "slot_menu"}],
+                            ])
                             await self.telegram.send(
                                 self._telegram_status_text(callback_chat, username),
                                 key=f"status:{callback_chat}", force=True,
                                 chat_id=callback_chat,
-                                buttons=[[{"text": "🔐 Secure API setup", "callback_data": "api_setup"},
-                                          {"text": "❔ Help", "callback_data": "copier_help"}]])
+                                buttons=status_buttons)
                         elif (callback.get("data") == "copier_help"
                               and self.telegram.status_chat_allowed(callback_chat)):
                             await self.telegram.send(
@@ -1754,10 +2085,9 @@ class V14MultiSlotPortfolioEngine:
                                 chat_id=callback_chat)
                         elif (callback.get("data") == "api_setup"
                                 and self.telegram.status_chat_allowed(callback_chat)):
-                            if not is_admin and (user_record.get("status") != "approved"
-                                                 or user_record.get("slot") is None):
+                            if not is_admin and user_record.get("status") != "approved":
                                 await self.telegram.send(
-                                    "Setup is locked. The administrator must approve you and assign a bot slot first.",
+                                    "Register with /start before setting up API credentials.",
                                     key=f"setup_locked:{callback_chat}", force=True,
                                     chat_id=callback_chat)
                                 continue
