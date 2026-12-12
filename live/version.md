@@ -1265,3 +1265,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Preserve currently owned stop ids and cancel stale Gate price orders before each new stop.
 - Prevent restart/recovery cycles from recreating duplicate per-slot conditional stops.
 
+## v14.10.54 — Normalize Gate conditional-order contract ids
+
+- Use the native Gate contract id for conditional-order listing.
+- Keep the ledger and safety sweeps aligned with the exchange's price-order book.
+

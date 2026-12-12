@@ -3918,9 +3918,17 @@ class V14MultiSlotPortfolioEngine:
             return []
         self.conditional_order_last_error = ""
         try:
+            # Gate's native price-order endpoint expects the contract id
+            # (e.g. ``SOL_USDT``), while CCXT uses ``SOL/USDT:USDT``.
+            try:
+                contract = str(self.exchange.market(self.market).get("id") or "")
+            except Exception:
+                contract = ""
+            if not contract:
+                contract = self.market.replace("/", "_").replace(":USDT", "")
             resp = await self.exchange.privateFuturesGetSettlePriceOrders({
                 "settle": self.settle,
-                "contract": self.market,
+                "contract": contract,
                 "status": "open",
             })
             return list(resp or [])
