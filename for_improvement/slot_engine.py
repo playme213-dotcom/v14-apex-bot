@@ -1366,7 +1366,33 @@ class V14MultiSlotPortfolioEngine:
                             "To request access, contact the administrator with your Telegram ID: "
                             f"{chat_id}. Access requires approval and an assigned bot slot.\n"
                             "Never send your API key or secret in Telegram. Credentials stored through the secure vault are encrypted at rest with AES-256-GCM; credential setup is not available through Telegram.",
-                            key=f"start:{chat_id}", force=True, chat_id=chat_id)
+                            key=f"start:{chat_id}", force=True, chat_id=chat_id,
+                            buttons=[[{"text": "Register / request access",
+                                       "callback_data": "register"}]])
+                        continue
+                    if callback and callback.get("data") == "register":
+                        registry = self.telegram.load_user_registry()
+                        user_id = str(chat_id)
+                        record = registry.get(user_id)
+                        if record and record.get("status") == "approved":
+                            reply = (f"You are registered as {record.get('name', telegram_identity)}. "
+                                     f"Assigned bot slot: {record.get('slot') or 'not assigned yet'}.")
+                        else:
+                            registry[user_id] = {
+                                "name": telegram_identity or f"User {user_id}",
+                                "status": "pending", "slot": None,
+                            }
+                            saved = self.telegram.save_user_registry(registry)
+                            reply = ("Registration request sent. The administrator will review your request and assign a bot slot."
+                                     if saved else "Could not save your request. Please try again later.")
+                            if saved:
+                                await self.telegram.send(
+                                    f"Copy-trading registration request: {telegram_identity or 'Telegram user'} "
+                                    f"(ID {user_id}). Review with /approve {user_id} SLOT or /decline {user_id}.",
+                                    key=f"registration:{user_id}", force=True,
+                                    chat_id=self.telegram.admin_chat_id)
+                        await self.telegram.send(reply, key=f"register_reply:{chat_id}",
+                                                 force=True, chat_id=chat_id)
                         continue
                     if not self.telegram.status_chat_allowed(chat_id):
                         continue

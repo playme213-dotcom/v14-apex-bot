@@ -1316,3 +1316,8 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Return the welcome and access request instructions to new Telegram chats.
 - Keep status and setup commands restricted to authorized chat IDs.
 
+## v14.10.64 — Telegram registration request button
+
+- Add a `/start` button that records a pending copy-trading access request.
+- Notify the main Telegram chat when a new user requests registration.
+
