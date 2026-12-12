@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.60"
+VERSION = "v14.10.61"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,11 +57,11 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '47444d25ae444cd79a7c95588ca30503aca4a1c33dd14024381fb5fd6544461c',
+    'VERSION': '0f3eede073e0fb54318d3ac67374248fa1e249385774379d23f658e67e7a4259',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': '23072f96c356fcbccf298cb71f593e8b1d8cd16060198a624ac90a50f86483dd',
+    'for_improvement/slot_engine.py': 'b1c296257b17d98289994c4c944818f0b1ad7c7c1d66dbe8c83348563d5ec487',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '77057d4449bddbf6168d1eda5f7acba5743a8cfeafeee939f37f185b4c3e78bc',
     'live/board.tcss': '53cf75b83e9054d5beb57470a405e89e205eea5863600c105848c970c57b1a77',
@@ -103,7 +103,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': 'b831c2b4335032fe876c6e21d0258c2559e61571aa086c8179abd35e1f203e88',
     'live/tui/board.tcss': 'd0bf12df0063cd2a826d8030e6d683b900e9860728b995b30bf153fb7ebc88b4',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': 'd34e3593cac56f1d9afeab3b53ab1aa2c6c07155020baf981998ba9a8bfecefc',
+    'live/version.md': 'ea2bad20809907051acfbe5c28e64cfde3ed2b855af450a9ff3be11f35980b5f',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

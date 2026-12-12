@@ -1,3 +1,8 @@
+## v14.10.61 — Telegram API setup guide
+
+- Add `/api_setup` and `/help` guidance for future client-side encrypted onboarding.
+- Explicitly warn users not to transmit credentials or passwords through Telegram.
+
 ## v14.10.60 — Governor Telegram alerts
 
 - Notify Telegram when the governor dispatches a strategy to a slot.

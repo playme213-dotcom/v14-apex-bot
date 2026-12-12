@@ -1347,7 +1347,24 @@ class V14MultiSlotPortfolioEngine:
                     if text in ("/status", "/start"):
                         await self.telegram.send(self._telegram_status_text(), key=f"status:{chat_id}", force=True)
                     elif text == "/help":
-                        await self.telegram.send("Read-only commands:\n/status — slots, phase, protection, PnL, learning\n/help — this message\n\nTrading commands are disabled.", key=f"help:{chat_id}", force=True)
+                        await self.telegram.send(
+                            "Read-only commands:\n/status — slots, phase, protection, PnL, learning\n"
+                            "/api_setup — prepare a Gate API key for future connection\n"
+                            "/help — this message\n\n"
+                            "API onboarding is not enabled yet. Never send your API key, secret, or encryption password in Telegram.\n"
+                            "For future setup, create a Gate key with futures trading permission only; disable withdrawals and transfers, and use an IP allowlist when available.\n"
+                            "Credentials must be encrypted on your own device before upload, so the service operator cannot read the plaintext. A Telegram password message is not a secure credential channel.",
+                            key=f"help:{chat_id}", force=True)
+                    elif text == "/api_setup":
+                        await self.telegram.send(
+                            "Gate API setup guide (preparation only):\n"
+                            "1. Create a dedicated API key for this bot.\n"
+                            "2. Grant futures trading only; disable withdrawals and transfers.\n"
+                            "3. Restrict the key to the service IP if Gate offers IP allowlisting.\n"
+                            "4. Keep the key and secret on your device. Do not paste them into Telegram or send them to the operator.\n"
+                            "5. Future onboarding will encrypt the credentials on your device using your password before upload. The operator will not receive the password.\n\n"
+                            "Secure credential onboarding is not available yet; this command only provides setup guidance.",
+                            key=f"api_setup:{chat_id}", force=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
