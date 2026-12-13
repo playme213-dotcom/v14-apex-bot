@@ -534,7 +534,7 @@ def test_every_strategy_header_sorts_both_directions() -> None:
             "WEIGHT": ["DELTA", "ALPHA", "CHARLIE", "BRAVO"],
             "LIVE": ["DELTA", "ALPHA", "CHARLIE", "BRAVO"],
             "LIVE PNL": ["ALPHA", "DELTA", "CHARLIE", "BRAVO"],
-            "NOTE": ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
+            "STATUS": ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
         }
         try:
             table = app.query_one("#strategy-table", textual.widgets.DataTable)

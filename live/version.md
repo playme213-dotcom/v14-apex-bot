@@ -1,3 +1,12 @@
+## v14.10.86 — start sub-market sniping when the main market is only weak bearish
+
+- Require a genuinely strong bearish setup before the main market blocks or closes sub-market sleeves. A score of 55 from a stale Supertrend/ADX no longer counts as main priority.
+- Let AUTO-SNIPE open slots 11-15 while the main market is weak bearish, consolidating, or bullish; strong bearish main still wins and releases the sleeves.
+- Add an EXIT PROBE toggle. When enabled, an all-probe main book may be released for a clearly stronger sub-market candidate.
+- Show two phase panels: MAIN PHASE for the trained market and SUB PHASE for the picked/open sub-market, including score, RSI, Supertrend, ADX and 10-bar drop.
+- Expose main/picked phase and score through the engine snapshot for the board.
+- Rename the Strategy Desk NOTE column to STATUS and widen it so full gating messages are visible.
+
 ## v14.10.85 — stable consolidated view and 5+5 slot ledger
 
 - Fix the Board exiting when switching to Consolidated: sub-market mode is now rendered as plain text instead of an invalid Rich color style.

@@ -77,6 +77,19 @@ def _kv(label: str, value: str) -> str:
     return f"[#738794]{label:<7}[/] {value}"
 
 
+def _sub_slot_label(slot_no: Any) -> str:
+    """Display the five sub sleeves as SUB-01..SUB-05.
+
+    Internally they stay at 11-15 so they never collide with the main slots
+    1-5; the board and logs show the operator-facing 1-5 numbering.
+    """
+    try:
+        number = int(slot_no)
+    except (TypeError, ValueError):
+        return str(slot_no)
+    return f"SUB-{number - 10 if number >= 11 else number:02d}"
+
+
 def _align(label: str, width: int, align: str) -> str:
     """Pad a table cell with a visible left gutter inside its fixed width."""
     width = max(1, int(width))
@@ -231,7 +244,7 @@ STRATEGY_COLUMNS = (
     ("DD", 7, "right"), ("FREQ", 6, "right"), ("GOV", 8, "center"),
     ("R", 10, "center"),
     ("PROX", 10, "right"), ("STATE", 9, "center"), ("WEIGHT", 6, "right"),
-    ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("NOTE", 16, "left"),
+    ("LIVE", 6, "right"), ("LIVE PNL", 12, "right"), ("STATUS", 56, "left"),
 )
 
 # The Vultr console is commonly an 80-column tmux pane. At that width only the
@@ -290,7 +303,7 @@ def _timeframe_minutes(value: Any) -> float:
     return 1e9 if factor is None else amount * factor
 
 
-def _strategy_note(row: dict[str, Any]) -> str:
+def _strategy_status(row: dict[str, Any]) -> str:
     return _plain(row.get("margin_reject")) or (
         "reduced" if row.get("reduced") else "")
 
@@ -499,7 +512,7 @@ def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
         "WEIGHT": str(row.get("weight", "")),
         "LIVE": str(row.get("live_closed_trades", 0)),
         "LIVE PNL": _money(row.get("live_realized_pnl"), True),
-        "NOTE": _strategy_note(row),
+        "STATUS": _strategy_status(row),
     }
 
 
@@ -807,6 +820,11 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if self.sub_market_config.get("enabled") else "0",
                              id="sub-snipe-enable")
+            with Horizontal(classes="gov-row"):
+                yield Static("EXIT PROBE")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if self.sub_market_config.get("exit_probe") else "0",
+                             id="sub-exit-probe")
             sm_choices = [("auto", "auto")]
             for m in self.market_options:
                 if m not in [c[0] for c in sm_choices]:
@@ -874,6 +892,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
         try:
             sub_config["enabled"] = str(
                 self.query_one("#sub-snipe-enable", Select).value) == "1"
+            sub_config["exit_probe"] = str(
+                self.query_one("#sub-exit-probe", Select).value) == "1"
             main = str(self.query_one("#sub-main-market", Select).value or "auto")
             if main == "auto":
                 sub_config["main_market"] = "auto"
@@ -1100,7 +1120,9 @@ class Board(App):
                                 yield Static("", id="book-depth-text")
                             with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
-                        yield Panel("◈ CURRENT PHASE", id="phase")
+                        with Vertical(id="phase-stack"):
+                            yield Panel("◈ MAIN PHASE", id="phase")
+                            yield Panel("◈ SUB PHASE", id="phase-sub")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -1191,7 +1213,7 @@ class Board(App):
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart",
                          "chart-compact", "broker", "broker-compact",
-                         "phase"):
+                         "phase", "phase-sub"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
         for panel_id in ("gates-compact", "status-compact", "events-compact"):
@@ -1493,10 +1515,11 @@ class Board(App):
                     pnl = float(sv.get("unrealized_pnl", 0.0) or 0.0)
                     pnl_col = "#5aa9ff" if pnl >= 0 else "#ef6b6b"
                     slot_lines.append(
-                        f"[#738794]S{sn}[/] {mkt} [{pnl_col}]{pnl:+.2f}[/]")
+                        f"[#738794]{_sub_slot_label(sn)}[/] {mkt} "
+                        f"[{pnl_col}]{pnl:+.2f}[/]")
                 lines.append("[#738794]SUB SLOTS[/] " + "  ".join(slot_lines))
             elif sm.get("slots_open_count", 0) == 0 and sm.get("slots"):
-                lines.append("[#738794]SUB SLOTS[/] all empty (11-15)")
+                lines.append("[#738794]SUB SLOTS[/] all empty (SUB-01..SUB-05)")
         lines.extend(self._chart_lines(data))
         self._query_text("market", Text.from_markup("\n".join(lines)))
 
@@ -1960,7 +1983,7 @@ class Board(App):
                                  state, pnl_text)
 
         # The ledger shows the full book: five trained MAIN sleeves plus the
-        # five shared-margin SUB sleeves (11-15) that the sniper manages.
+        # five shared-margin SUB sleeves (SUB-01..SUB-05) that the sniper manages.
         sm = data.get("sub_market") or {}
         auto_snipe = bool(sm.get("auto_snipe"))
         now = time.time()
@@ -1987,7 +2010,7 @@ class Board(App):
                 entry = sl = tp1 = "—"
                 pnl_text = age = "—"
             values = {
-                "SLOT": f"SUB-{slot_no:02d}",
+                "SLOT": _sub_slot_label(slot_no),
                 "CLASS": "SHORT" if occupied else "—",
                 "BUDGET": "shared", "STATE": state,
                 "STRATEGY": "SNIPER",
@@ -2013,7 +2036,8 @@ class Board(App):
         """Current trading phase derived from all gates and filters.
 
         Mirrors the engine ticker verdict so the board shows the same final
-        decision: Short Probe / Short Full / Neutral / Long+Short Probe(4/4).
+        decision for the trained main market, plus a separate phase read for
+        the currently picked/open sub-market sleeve.
         """
         ticker = data.get("ticker") or {}
         text = str(ticker.get("text", "") or "")
@@ -2032,8 +2056,44 @@ class Board(App):
                 tail = sep.strip() + tail if sep == "(" else tail
                 break
         body = (f"\n[#738794]{tail.strip()}[/]" if tail.strip() else "")
+        sm = data.get("sub_market") or {}
+        main_market = str(sm.get("main_market") or data.get("market") or "—")
+        main_phase = str(sm.get("main_phase") or _phase_context(data)[0])
+        main_score = float(sm.get("main_score", 0.0) or 0.0)
+        main_line = (f"[#738794]MAIN[/] {main_market}  "
+                     f"[#738794]SCAN[/] {main_phase} {main_score:.0f}")
         self._query_text("phase", Text.from_markup(
-            f"[bold {color}]{head.strip()}[/]{body}"))
+            f"[bold {color}]{head.strip()}[/]{body}\n{main_line}"))
+
+        picked = str(sm.get("picked_market") or "")
+        sub_phase = str(sm.get("picked_phase") or "NEUTRAL")
+        sub_score = float(sm.get("picked_score", 0.0) or 0.0)
+        sub_color = {"BEAR": STATUS_BLUE, "WEAK BEAR": STATUS_WHITE,
+                     "BULL": STATUS_RED}.get(sub_phase, STATUS_WHITE)
+        if not picked:
+            sub_text = (f"[bold {STATUS_WHITE}]WAITING[/]\n"
+                        "[#738794]No sub-market picked yet.[/]\n"
+                        "[#738794]Enable AUTO-SNIPE in Parameters.[/]")
+        else:
+            info = ((sm.get("scan") or {}).get(picked) or {})
+            info = info if isinstance(info, dict) else {}
+            rsi = float(info.get("rsi", 0.0) or 0.0)
+            st = int(float(info.get("supertrend", 0) or 0))
+            adx = float(info.get("adx", 0.0) or 0.0)
+            drop = float(info.get("drop_pct", 0.0) or 0.0)
+            snipe = "AUTO" if sm.get("auto_snipe") else "MANUAL"
+            sub_text = (
+                f"[bold {sub_color}]{sub_phase}[/]  "
+                f"[#738794]score[/] {sub_score:.1f}\n"
+                f"[#738794]PICKED[/] {picked}\n"
+                f"[#738794]RSI[/] {rsi:.0f}  "
+                f"[#738794]ST[/] {st:+d}  "
+                f"[#738794]ADX[/] {adx:.0f}  "
+                f"[#738794]10b[/] {drop:+.1f}%\n"
+                f"[#738794]MODE[/] {snipe}  "
+                f"[#738794]MIN[/] {float(sm.get('min_score', 0.0) or 0):.0f}"
+            )
+        self._query_text("phase-sub", Text.from_markup(sub_text))
 
     def _render_governor(self, data: dict[str, Any]) -> None:
         """Read-only summary of the pooled signal-type cells.
@@ -2301,8 +2361,8 @@ class Board(App):
                              _number(gov.get("indicator_level"), -1))
                 elif sort_key == "NAME":
                     value = _plain(row.get("name")).casefold()
-                elif sort_key == "NOTE":
-                    value = _strategy_note(row).casefold()
+                elif sort_key == "STATUS":
+                    value = _strategy_status(row).casefold()
                 elif sort_key == "KEY":
                     value = _plain(row.get("key")).casefold()
                 else:

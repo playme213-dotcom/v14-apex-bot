@@ -84,7 +84,8 @@ def test_autopilot_opens_sub_market_only_when_main_is_not_bearish(tmp_path, monk
 def test_autopilot_closes_sleeves_when_main_turns_bearish(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     ranked = {
-        MAIN: {"score": 80.0, "price": 100.0},
+        MAIN: {"score": 80.0, "price": 100.0, "supertrend": -1,
+               "ema_bearish": True, "rsi": 35.0, "drop_pct": 3.0},
         "ETH/USDT:USDT": {"score": 70.0, "price": 50.0},
     }
     engine = FakeSleeveEngine(ranked, _cfg())
@@ -94,6 +95,30 @@ def test_autopilot_closes_sleeves_when_main_turns_bearish(tmp_path, monkeypatch)
     assert engine.closed == [(11, "MAIN_BEARISH_PRIORITY")]
     assert engine.opened == []
     assert engine.market == MAIN
+
+
+def test_weak_bearish_main_does_not_block_sniping(tmp_path, monkeypatch):
+    """A stale Supertrend/ADX score must not count as strong main priority."""
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        MAIN: {"score": 55.0, "price": 100.0, "supertrend": -1,
+               "ema_bearish": False, "rsi": 58.0, "drop_pct": -1.1},
+        "ETH/USDT:USDT": {"score": 75.0, "price": 50.0, "supertrend": -1,
+                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0},
+    }
+    engine = FakeSleeveEngine(ranked, _cfg())
+    asyncio.run(engine._sub_market_autopilot_tick())
+    assert engine.opened == ["ETH/USDT:USDT"]
+    assert engine.closed == []
+
+
+def test_scan_phase_classifies_weak_and_strong_bearish():
+    weak = {"score": 55.0, "supertrend": -1, "ema_bearish": False,
+            "rsi": 58.0, "drop_pct": -1.1}
+    strong = {"score": 80.0, "supertrend": -1, "ema_bearish": True,
+              "rsi": 35.0, "drop_pct": 3.0}
+    assert slot_engine.PluginSlotEngine._scan_phase(weak, 45.0)[0] == "WEAK BEAR"
+    assert slot_engine.PluginSlotEngine._scan_phase(strong, 45.0)[0] == "BEAR"
 
 
 def test_auto_main_market_follows_engine_market(tmp_path, monkeypatch):

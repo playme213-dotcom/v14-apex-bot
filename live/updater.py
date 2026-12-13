@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.85"
+VERSION = "v14.10.86"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -58,14 +58,14 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'abffa3338e55f1cb126005309472da994ce2203b980efc871d829ce6812cb9e4',
+    'VERSION': '7ad53a467a24a5bc32367062d44f5d789e00bdbf118ead59f3b9b9ea504baa9d',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
     'for_improvement/slot_engine.py': '46f143168f3f6a413a9428d3fd63516bb0813badf2a1ca68a12658c54638084d',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '77057d4449bddbf6168d1eda5f7acba5743a8cfeafeee939f37f185b4c3e78bc',
-    'live/board.tcss': '53cf75b83e9054d5beb57470a405e89e205eea5863600c105848c970c57b1a77',
+    'live/board.tcss': '17ad50bd6807fd06d6356dadccc8230aec1ee43cd634fa8408dec4621fbf9f47',
     'live/copier_exit.py': '32c1dfe225477665a99c1a1a2f9b7c7b2961f73990636e3de038f5f22df4cd52',
     'live/copier_trading.py': '0f1549e9efe6bcd71434c32fd843dd52a207ecc387a23967d71b75fb963526dd',
     'live/copier_wallet.py': '8add42214fa80b4a53b580c588b8ef5cea77e63e05109d73317534b44f618c1a',
@@ -77,7 +77,7 @@ FILES: dict[str, str] = {
     'live/paths.py': '3a978b25dd6b66038704183f5f06e28323bc6bc1a6ce8958eee0a3f489f7dfa6',
     'live/pool/catalog.json': 'c3bd116de6701226d876bd9e42878d01637004e1c728d61609f862b253eeec27',
     'live/pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',
-    'live/slot_engine.py': '097dc10924fc0c20b970a0de3a33530bdb42113b0bb1b64435374cd0f24b7025',
+    'live/slot_engine.py': '3b18a9a2aaa6143fad7f60ca14fe403898243b4fe6ab55c6be5efa1d98865ffc',
     'live/sr_levels.py': '0003335076fede02773e00bb814d117a37ff73efcea2ff3486be090b3b9d80f5',
     'live/start.py': 'ed617d0f7ebd930f85d4c028a735bb88c3a7d4472ab9e5ebe757475ca594fdc6',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
@@ -109,10 +109,10 @@ FILES: dict[str, str] = {
     'live/telegram_bot.py': '39561cca10b1a54f1c14177ab2d804e35b094ce4274c0b9763d32e7da3bfe89c',
     'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '12a242bffa464fb114e831937e510c39ed9b06f16481cb4034bf71f22afe4b59',
-    'live/tui/board.tcss': 'd0bf12df0063cd2a826d8030e6d683b900e9860728b995b30bf153fb7ebc88b4',
+    'live/tui/app.py': '43cce97f373de1a18600355b69bd8421dffd318be67ada2b03c3936d5f1b7c4d',
+    'live/tui/board.tcss': 'd1d7b3b0b2f1cf571f4bc0890dd07791150310cbb2d15f8506114460e9123079',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '022053104426ea66fef6e5e6fced4cdc1b7895be08398d7b54b7b290cdbafe7a',
+    'live/version.md': '11e5a69fbfb4e1f81ab31556ce2603feaad231fe1c0a37b02637a2933d3d9efe',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

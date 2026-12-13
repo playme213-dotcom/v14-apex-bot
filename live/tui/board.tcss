@@ -98,13 +98,20 @@ Header {
     min-height: 0;
     max-height: 20;
 }
-#phase {
+#phase-stack {
+    width: 1fr;
+    height: 1fr;
+    min-height: 8;
+    max-height: 1fr;
+    layout: vertical;
+}
+#phase, #phase-sub {
     width: 1fr;
     height: 1fr;
     min-height: 4;
     max-height: 1fr;
 }
-#phase-text {
+#phase-text, #phase-sub-text {
     width: 1fr;
     height: 1fr;
     content-align: center middle;

@@ -204,6 +204,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     # Sub-market dedicated slots (5 slots, shared remaining margin)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _sub_slot_name(slot_no: int) -> str:
+        """Operator-facing sleeve name: internal 11-15 -> SUB-01..SUB-05."""
+        number = int(slot_no)
+        return f"SUB-{number - 10 if number >= 11 else number:02d}"
+
     def _init_sub_market_slots(self) -> None:
         for slot_no in range(11, 16):
             self.sub_market_slots[slot_no] = {
@@ -400,9 +406,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         score = rsi_score + st_score + ema_score + adx_score + drop_score
         return round(min(score, 100.0), 2), breakdown
 
+    @staticmethod
+    def _scan_phase(info: dict | None, min_score: float = 45.0) -> tuple[str, str]:
+        """Classify a scan row into a trading phase.
+
+        The raw bearish score alone is too eager: a stale Supertrend plus ADX
+        can put a market in the 50s while price is still above the EMA and RSI
+        is bullish.  Main-market priority therefore needs a genuinely strong
+        bearish setup, not just ``score >= min_score``.
+        """
+        info = info if isinstance(info, dict) else {}
+        score = float(info.get("score", 0.0) or 0.0)
+        st = int(float(info.get("supertrend", 0) or 0))
+        ema_bearish = bool(info.get("ema_bearish", False))
+        rsi = float(info.get("rsi", 50.0) or 50.0)
+        drop = float(info.get("drop_pct", 0.0) or 0.0)
+        strong_floor = max(float(min_score), 70.0)
+        if (score >= strong_floor and (st < 0 or ema_bearish)
+                and rsi <= 50.0 and drop >= 0.0):
+            return "BEAR", "BEARISH"
+        if score >= float(min_score) and (st < 0 or ema_bearish):
+            return "WEAK BEAR", "BEARISH"
+        if not ema_bearish and rsi >= 55.0 and drop <= 0.0:
+            return "BULL", "BULLISH"
+        return "NEUTRAL", "NEUTRAL"
+
     async def _scan_all_markets(self, max_markets: int = 40,
                                 symbols: list[str] | None = None,
-                                must_include: list[str] | None = None) -> dict[str, dict]:
+                                must_include: list[str] | None = None,
+                                min_score: float = 45.0) -> dict[str, dict]:
         """Fetch 1h OHLCV for every active USDT swap and rank by bearish score.
         When ``symbols`` is provided, only those markets are scanned. Markets in
         ``must_include`` are always scanned even when the scan list is capped."""
@@ -437,7 +469,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     df = df.drop_duplicates(subset="ts").sort_values("ts")
                     score, breakdown = self._bearish_score(df)
                     price = float(df["close"].astype(float).iloc[-1])
-                    results[sym] = {
+                    info = {
                         "score": score,
                         "price": round(price, 6),
                         "rsi": breakdown["rsi"],
@@ -446,6 +478,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "adx": breakdown["adx"],
                         "drop_pct": breakdown["drop"],
                     }
+                    info["phase"], info["bias"] = self._scan_phase(
+                        info, min_score)
+                    results[sym] = info
                 except Exception:
                     return
 
@@ -562,13 +597,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             scan_symbols = list(cfg["sub_markets"])
         ranked = await self._scan_all_markets(
             max_markets=int(cfg["max_markets"]), symbols=scan_symbols,
-            must_include=[main, str(self.market), *open_markets])
+            must_include=[main, str(self.market), *open_markets],
+            min_score=float(cfg["min_score"]))
         if not ranked:
             return
 
         main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
-        main_score = float(main_info.get("score", 0.0) or 0.0)
-        main_is_bearish = main_score >= float(cfg["min_score"])
+        main_phase, _ = self._scan_phase(main_info, float(cfg["min_score"]))
+        main_is_bearish = main_phase == "BEAR"
 
         # Strong bearish main market gets priority: release the sub sleeves so
         # their shared margin is available to the trained main engine again.
@@ -585,6 +621,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         await self._manage_sub_market_slots(ranked, cfg)
         if not enabled or main_is_bearish:
             return
+
+        # The operator may allow a probe-only main book to be released when a
+        # clearly stronger sub-market appears.  Full/stage-2 main positions are
+        # never touched: the trained market keeps priority until it is flat or
+        # genuinely strong bearish again.
+        best_sym, best_info = next(iter(ranked.items()), ("", {}))
+        best_score = float((best_info or {}).get("score", 0.0) or 0.0)
+        if (bool(cfg.get("exit_probe")) and best_sym and best_sym != main
+                and best_sym != str(self.market)
+                and best_score >= float(cfg["min_score"]) + float(cfg["switch_score_gap"])):
+            released = await self._close_probe_exposure()
+            if released:
+                await self._manage_sub_market_slots(ranked, cfg)
 
         now = time.time()
         existing = {str(slot.get("market", "")) for slot in self.sub_market_slots.values()
@@ -813,7 +862,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "message": "Protective stop failed; position retained for re-arming."}
         self._save_sub_market_slots()
         dash_logger.info(
-            f"🎯 [SUB-SLOT {slot_no}] SHORT {market} @ ${entry_price:.6g} "
+            f"🎯 [{self._sub_slot_name(slot_no)}] SHORT {market} @ ${entry_price:.6g} "
             f"size {filled:g} SL ${sl_price:.6g} TP ${tp_price:.6g}")
         return {"status": "ok", "slot": slot_no, "market": market}
 
@@ -858,7 +907,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_last_exit[market] = time.time()
         self.sub_market_slot_clear(slot_no)
         dash_logger.info(
-            f"🚪 [SUB-SLOT {slot_no}] CLOSED {market} reason {reason} "
+            f"🚪 [{self._sub_slot_name(slot_no)}] CLOSED {market} reason {reason} "
             f"PnL ${pnl:+.2f} (entry ${entry:.6g} exit ${float(exit_price):.6g})")
         return True
 
@@ -3147,16 +3196,44 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # the active market (main vs sniped sub-market) and sniper status.
         try:
             sm_cfg = self._sub_market_config()
+            sm_main = str(getattr(self, "sub_market_main_market",
+                                  sm_cfg.get("main_market", DEFAULT_MARKET)))
+            sm_scan = self.sub_market_scan or {}
+            main_info = sm_scan.get(sm_main) if isinstance(sm_scan.get(sm_main), dict) else {}
+            main_phase, main_bias = self._scan_phase(
+                main_info, float(sm_cfg.get("min_score", 45)))
+            picked_market = ""
+            for slot_no, slot in sorted(self.sub_market_slots.items()):
+                if slot.get("status") == "open" and slot.get("market"):
+                    picked_market = str(slot.get("market"))
+                    break
+            if not picked_market:
+                for sym, info in sm_scan.items():
+                    if sym in (sm_main, str(self.market)):
+                        continue
+                    if isinstance(info, dict):
+                        picked_market = str(sym)
+                        break
+            sub_info = sm_scan.get(picked_market) if picked_market else {}
+            sub_info = sub_info if isinstance(sub_info, dict) else {}
+            sub_phase, sub_bias = self._scan_phase(
+                sub_info, float(sm_cfg.get("min_score", 45)))
             snap["sub_market"] = {
                 "active_market": str(self.market),
-                "main_market": str(getattr(self, "sub_market_main_market",
-                                           sm_cfg.get("main_market", DEFAULT_MARKET))),
+                "main_market": sm_main,
                 "auto_snipe": bool(getattr(self, "sub_market_auto_snipe", False)
                                    or sm_cfg.get("enabled", False)),
                 "mode": str(sm_cfg.get("sub_markets_mode", "auto")),
                 "sub_markets": list(sm_cfg.get("sub_markets", [])),
                 "min_score": float(sm_cfg.get("min_score", 45)),
-                "scan": self.sub_market_scan,
+                "main_phase": main_phase,
+                "main_bias": main_bias,
+                "main_score": float(main_info.get("score", 0.0) or 0.0),
+                "picked_market": picked_market,
+                "picked_phase": sub_phase,
+                "picked_bias": sub_bias,
+                "picked_score": float(sub_info.get("score", 0.0) or 0.0),
+                "scan": sm_scan,
                 "scan_ts": self.sub_market_scan_ts,
                 "slots": {str(slot_no): dict(slot) for slot_no, slot
                           in sorted(self.sub_market_slots.items())},
