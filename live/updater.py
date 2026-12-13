@@ -110,7 +110,7 @@ FILES: dict[str, str] = {
     'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     'live/tui/app.py': '43cce97f373de1a18600355b69bd8421dffd318be67ada2b03c3936d5f1b7c4d',
-    'live/tui/board.tcss': 'fd1369067fa842558dd72920e0dc368f8cf3f213c0bd3c52773f821385948f96',
+    'live/tui/board.tcss': 'eb299380baf57b545066631b20093c00095c123b170d62da50fd4ec74d715303',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
     'live/version.md': 'ba5b48471b395594d415f21f15b3cb093002bf315c8b44f9e511c7c20efe20e8',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
