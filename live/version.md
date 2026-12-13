@@ -1,3 +1,10 @@
+## v14.10.101 — shared SUB budget and quality-first sniper ranking
+
+- Allocate the five SUB sleeves from one shared margin budget (`SUB BUDGET %`, default 60% of free margin) with a per-sleeve cap (`SUB SLOT MARGIN %`, default 20%) and deduct margin already used by open sleeves.
+- Expose both controls in Sub-Market Parameters and show live SUB margin used versus budget in the market panel.
+- Rank bearish candidates by actionable quality (phase, Supertrend, EMA, ADX) instead of raw oversold score; exhaustion-vetoed markets sort last and are skipped before expensive strategy evaluations.
+- Record entry margin, budget percentage, and slot cap on each SUB sleeve for auditability.
+
 ## v14.10.100 — rolling SUB identifiers and bear-exhaustion lookout
 
 - Assign every new sub-market sleeve a rolling trade identifier (`R0001`, `R0002`, ...) and restore the counter after restart; expose active/picked SUB slot, roll ID, market, and exhaustion state in the snapshot.

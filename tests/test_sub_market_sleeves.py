@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 
 import live.slot_engine as slot_engine
 
@@ -59,6 +60,8 @@ def _cfg(**overrides):
         "sl_pct": 2.0,
         "tp_pct": 4.0,
         "risk_pct": 1.0,
+        "budget_pct": 60.0,
+        "slot_margin_pct": 20.0,
         "leverage": 3,
         "scan_interval_sec": 60,
         "cooldown_sec": 300,
@@ -190,6 +193,8 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     assert cfg["volatility_guard"] is True
     assert cfg["max_atr_pct"] == 2.5
     assert cfg["atr_sl_mult"] == 1.5
+    assert cfg["budget_pct"] == 60
+    assert cfg["slot_margin_pct"] == 20
     assert cfg["exhaustion_guard"] is True
     assert cfg["exhaustion_score"] == 60
 
@@ -294,6 +299,56 @@ def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
         "SOL/USDT:USDT", {"price": 100.0, "atr_pct": 0.03}, _cfg()))
     assert blocked["status"] == "error"
     assert "Volatility too high" in blocked["message"]
+
+
+def test_sub_market_shared_budget_caps_all_sleeves(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    cfg = _cfg(budget_pct=20.0, slot_margin_pct=20.0)
+
+    first = asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
+    second = asyncio.run(engine._open_sub_market_slot(
+        "ETH/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
+    blocked = asyncio.run(engine._open_sub_market_slot(
+        "XRP/USDT:USDT", {"price": 1.0, "score": 80.0}, cfg))
+
+    assert first["status"] == "ok"
+    assert second["status"] == "ok"
+    assert engine.sub_market_slots[11]["notional"] == 500.0
+    assert engine.sub_market_slots[12]["notional"] == pytest.approx(100.0)
+    assert engine.sub_market_margin_used() == pytest.approx(200.0)
+    assert blocked["status"] == "error"
+    assert "Shared SUB budget exhausted" in blocked["message"]
+
+
+def test_autopilot_skips_exhausted_market_for_clean_candidate(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    strategy = {"strategy": "CARTER_SQZ", "side": "short"}
+    ranked = {
+        MAIN: {"score": 30.0, "price": 100.0},
+        "HOT/USDT:USDT": {
+            "score": 98.0, "price": 10.0, "supertrend": -1,
+            "ema_bearish": True, "rsi": 8.0, "drop_pct": 30.0,
+            "adx": 38.0, "exhaustion": 80.0, "exhausted": True,
+            "strategy_signal": strategy,
+        },
+        "CLEAN/USDT:USDT": {
+            "score": 68.0, "price": 50.0, "supertrend": -1,
+            "ema_bearish": True, "rsi": 38.0, "drop_pct": 5.0,
+            "adx": 28.0, "exhaustion": 15.0, "exhausted": False,
+            "strategy_signal": strategy,
+        },
+    }
+    engine = FakeSleeveEngine(ranked, _cfg())
+
+    hot_priority = engine._sub_market_quality_score(ranked["HOT/USDT:USDT"], _cfg())
+    clean_priority = engine._sub_market_quality_score(ranked["CLEAN/USDT:USDT"], _cfg())
+    asyncio.run(engine._sub_market_autopilot_tick())
+
+    assert clean_priority > hot_priority
+    assert engine.opened == ["CLEAN/USDT:USDT"]
 
 
 class _SignalPlugin:

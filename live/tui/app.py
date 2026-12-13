@@ -1069,6 +1069,14 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(value=str(self.sub_market_config.get("max_atr_pct", 2.5)),
                             id="sub-max-atr", placeholder="2.5")
             with Horizontal(classes="gov-row"):
+                yield Static("SUB BUDGET %")
+                yield Input(value=str(self.sub_market_config.get("budget_pct", 60)),
+                            id="sub-budget-pct", placeholder="60")
+            with Horizontal(classes="gov-row"):
+                yield Static("SUB SLOT MARGIN %")
+                yield Input(value=str(self.sub_market_config.get("slot_margin_pct", 20)),
+                            id="sub-slot-margin-pct", placeholder="20")
+            with Horizontal(classes="gov-row"):
                 yield Static("EXH SCORE")
                 yield Input(value=str(self.sub_market_config.get("exhaustion_score", 60)),
                             id="sub-exhaustion-score", placeholder="60")
@@ -1157,6 +1165,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-exhaustion-guard", Select).value) == "1"
             sub_config["max_atr_pct"] = float(
                 self.query_one("#sub-max-atr", Input).value.strip() or 2.5)
+            sub_config["budget_pct"] = float(
+                self.query_one("#sub-budget-pct", Input).value.strip() or 60)
+            sub_config["slot_margin_pct"] = float(
+                self.query_one("#sub-slot-margin-pct", Input).value.strip() or 20)
             sub_config["exhaustion_score"] = float(
                 self.query_one("#sub-exhaustion-score", Input).value.strip() or 60)
             sub_config["atr_sl_mult"] = float(
@@ -1178,6 +1190,12 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-min-score", Input).value.strip() or 45)
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
+            return
+        if not 5.0 <= sub_config["budget_pct"] <= 100.0:
+            self.notify("SUB budget must be between 5 and 100%", severity="error")
+            return
+        if not 1.0 <= sub_config["slot_margin_pct"] <= 100.0:
+            self.notify("SUB slot margin must be between 1 and 100%", severity="error")
             return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
@@ -1767,6 +1785,13 @@ class Board(App):
                 f"[#738794]SUB MAIN[/] {main}   "
                 f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [#738794]{_markup(mode)}[/]"
             )
+            used_margin = float(sm.get("margin_used", 0.0) or 0.0)
+            margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
+            if margin_budget > 0:
+                lines.append(
+                    f"[#738794]SUB BUDGET[/] ${used_margin:,.2f} / "
+                    f"${margin_budget:,.2f} ({float(sm.get('budget_pct', 0)):.0f}%)"
+                    f"   [#738794]SLOT CAP[/] {float(sm.get('slot_margin_pct', 0)):.0f}%")
             top = list((sm.get("scan") or {}).items())[:3]
             if top:
                 top_str = "  ".join(

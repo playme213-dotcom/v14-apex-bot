@@ -231,6 +231,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'signal_proximity': 0.0,
                 'entry_timing': '', 'timing_reason': '',
                 'initial_sl_price': 0.0, 'risk_per_unit': 0.0,
+                'entry_margin': 0.0, 'budget_pct': 0.0,
+                'slot_margin_pct': 0.0,
                 'entry_atr_pct': 0.0, 'entry_rsi': 0.0,
                 'entry_supertrend': 0.0, 'entry_volume_ratio': 0.0,
                 'governor_cell': '', 'governor_level': 0,
@@ -347,6 +349,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          'strategy': '', 'signal': '', 'entry_type': '',
                          'signal_proximity': 0.0,
                          'entry_timing': '', 'timing_reason': '',
+                         'entry_margin': 0.0, 'budget_pct': 0.0,
+                         'slot_margin_pct': 0.0,
                          'paper': False, 'exit_reason': '', 'roll_id': ''})
             self._save_sub_market_slots()
 
@@ -356,6 +360,48 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if slot.get('status') == 'open':
                 total += float(slot.get('notional', 0.0))
         return total
+
+    def sub_market_margin_used(self) -> float:
+        """Return isolated margin currently occupied by open SUB sleeves."""
+        used = 0.0
+        for slot in self.sub_market_slots.values():
+            if slot.get('status') != 'open':
+                continue
+            notional = float(slot.get('notional', 0.0) or 0.0)
+            leverage = max(1.0, float(slot.get('leverage', 1) or 1))
+            used += notional / leverage
+        return used
+
+    def sub_market_budget_state(self, free_margin: float, leverage: int,
+                                cfg: dict) -> dict:
+        """Size a new SUB sleeve against the shared five-sleeve budget.
+
+        ``budget_pct`` caps the total margin consumed by all SUB sleeves, while
+        ``slot_margin_pct`` keeps one market from consuming the whole budget.
+        Margin already committed by open sleeves is deducted before sizing.
+        """
+        free = max(0.0, float(free_margin or 0.0))
+        lev = max(1, int(leverage or 1))
+        budget_pct = max(5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
+        slot_pct = max(1.0, min(100.0, float(
+            cfg.get("slot_margin_pct", 20.0) or 20.0)))
+        total_budget = free * budget_pct / 100.0
+        slot_budget = free * slot_pct / 100.0
+        used = self.sub_market_margin_used()
+        remaining = max(0.0, total_budget - used)
+        allowed_margin = min(slot_budget, remaining)
+        return {
+            "free_margin": free,
+            "total_budget": total_budget,
+            "slot_budget": slot_budget,
+            "used_margin": used,
+            "remaining_margin": remaining,
+            "allowed_margin": allowed_margin,
+            "notional_cap": allowed_margin * lev,
+            "budget_pct": budget_pct,
+            "slot_margin_pct": slot_pct,
+            "leverage": lev,
+        }
 
     def sub_market_open_count(self):
         return sum(1 for s in self.sub_market_slots.values()
@@ -573,6 +619,42 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return "BULL", "BULLISH"
         return "NEUTRAL", "NEUTRAL"
 
+    @staticmethod
+    def _sub_market_quality_score(info: dict, cfg: dict | None = None) -> float:
+        """Rank actionable bearish setups, not just the most oversold market.
+
+        Raw bearish score can peak at the end of a move. This priority favors
+        confirmed bearish trend/ADX while heavily demoting exhaustion-vetoed
+        candidates so they cannot consume the limited strategy-check budget.
+        """
+        info = info if isinstance(info, dict) else {}
+        cfg = cfg or {}
+        score = float(info.get("score", 0.0) or 0.0)
+        phase = str(info.get("phase", "NEUTRAL") or "NEUTRAL").upper()
+        bias = str(info.get("bias", "NEUTRAL") or "NEUTRAL").upper()
+        adx = max(0.0, float(info.get("adx", 0.0) or 0.0))
+        exhaustion = max(0.0, float(info.get("exhaustion", 0.0) or 0.0))
+        veto = max(0.0, float(cfg.get("exhaustion_score", 60.0) or 60.0))
+        priority = score
+        priority += {"BEAR": 12.0, "WEAK BEAR": 4.0}.get(phase, -12.0)
+        if bias != "BEARISH":
+            priority -= 10.0
+        priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) < 0 else -5.0
+        priority += 3.0 if bool(info.get("ema_bearish", False)) else -3.0
+        priority += min(adx, 40.0) * 0.20
+        if exhaustion >= veto:
+            priority -= 1000.0 + exhaustion
+        elif exhaustion > max(0.0, veto - 25.0):
+            priority -= (exhaustion - max(0.0, veto - 25.0)) * 1.5
+        return round(priority, 2)
+
+    @classmethod
+    def _sub_market_quality_key(cls, info: dict,
+                                cfg: dict | None = None) -> tuple:
+        """Sort key: actionable candidates first, then quality."""
+        return (-cls._sub_market_quality_score(info, cfg),
+                -float((info or {}).get("score", 0.0) or 0.0))
+
     async def _scan_all_markets(self, max_markets: int = 40,
                                 symbols: list[str] | None = None,
                                 must_include: list[str] | None = None,
@@ -634,8 +716,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     return
 
         await asyncio.gather(*(scan_one(sym) for sym in symbols))
-        ranked = dict(
-            sorted(results.items(), key=lambda kv: kv[1]["score"], reverse=True))
+        for info in results.values():
+            info["rank_score"] = self._sub_market_quality_score(info)
+        ranked = dict(sorted(
+            results.items(),
+            key=lambda kv: (bool(kv[1].get("exhausted", False)),
+                            -float(kv[1].get("rank_score", 0.0) or 0.0),
+                            -float(kv[1].get("score", 0.0) or 0.0))))
         for slot in self.sub_market_slots.values():
             if slot.get("status") != "open":
                 continue
@@ -1205,6 +1292,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "strategy_checks": int(
                 os.getenv("SUB_MARKET_STRATEGY_CHECKS", "12") or 12),
             "risk_pct": float(os.getenv("SUB_MARKET_RISK_PCT", "1.0") or 1.0),
+            "budget_pct": float(os.getenv("SUB_MARKET_BUDGET_PCT", "60") or 60),
+            "slot_margin_pct": float(
+                os.getenv("SUB_MARKET_SLOT_MARGIN_PCT", "20") or 20),
             "sl_pct": float(os.getenv("SUB_MARKET_SL_PCT", "2.0") or 2.0),
             "tp_pct": float(os.getenv("SUB_MARKET_TP_PCT", "4.0") or 4.0),
             "exit_score": float(os.getenv("SUB_MARKET_EXIT_SCORE", "25") or 25),
@@ -1254,6 +1344,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             raw = []
         cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()]
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
+        cfg["budget_pct"] = max(
+            5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
+        cfg["slot_margin_pct"] = max(
+            1.0, min(100.0, float(cfg.get("slot_margin_pct", 20.0) or 20.0)))
         cfg["sl_pct"] = max(0.25, min(10.0, float(cfg.get("sl_pct", 2.0) or 2.0)))
         cfg["tp_pct"] = max(0.5, min(25.0, float(cfg.get("tp_pct", 4.0) or 4.0)))
         cfg["exit_score"] = max(0.0, min(100.0, float(cfg.get("exit_score", 25) or 25)))
@@ -1398,7 +1492,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # never touched: the trained market keeps priority until it is flat or
         # genuinely strong bearish again. The replacement must also pass the
         # same bearish-phase + SHORT strategy confirmation as a normal snipe.
-        best_sym, best_info = next(iter(ranked.items()), ("", {}))
+        ordered = sorted(ranked.items(),
+                         key=lambda item: self._sub_market_quality_key(item[1], cfg))
+        best_sym, best_info = next(iter(ordered), ("", {}))
         best_score = float((best_info or {}).get("score", 0.0) or 0.0)
         if (bool(cfg.get("exit_probe")) and best_sym and best_sym != main
                 and best_sym != str(self.market)
@@ -1409,7 +1505,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if released:
                     await self._manage_sub_market_slots(ranked, cfg)
 
-        for sym, info in ranked.items():
+        for sym, info in ordered:
             if self.sub_market_slot_available() is None:
                 break
             if strategy_checks >= int(cfg.get("strategy_checks", 12) or 12):
@@ -1419,6 +1515,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if not isinstance(info, dict):
                 continue
             if float(info.get("score", 0.0) or 0.0) < float(cfg["min_score"]):
+                continue
+            if (bool(cfg.get("exhaustion_guard", True))
+                    and float(info.get("exhaustion", 0.0) or 0.0)
+                    >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
                 continue
             last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
             if now - last_exit < float(cfg["cooldown_sec"]):
@@ -1606,6 +1706,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             0.5, min(1.5, float(info.get("governor_size_mult", 1.0) or 1.0)))
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
         free = float(getattr(self, "free_margin", 0.0) or 0.0)
+        budget = self.sub_market_budget_state(free, leverage, cfg)
+        if budget["notional_cap"] <= 0:
+            return {
+                "status": "error",
+                "message": (
+                    "Shared SUB budget exhausted: "
+                    f"${budget['used_margin']:.2f} used of "
+                    f"${budget['total_budget']:.2f} "
+                    f"({budget['budget_pct']:.0f}% of free margin)."),
+            }
         signal_fields = {
             "strategy": str(info.get("strategy", "") or ""),
             "signal": str(info.get("strategy", "") or ""),
@@ -1644,7 +1754,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             risk_usd = max(
                 0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
             notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
-                           max(0.0, free) * 0.2 * leverage)
+                           budget["notional_cap"])
             if notional <= 0:
                 return {"status": "error", "message": "No paper margin budget."}
             size = notional / price
@@ -1659,6 +1769,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          "be_price": price, "be_active": False,
                          "initial_sl_price": sl_price,
                          "risk_per_unit": abs(sl_price - price),
+                         "entry_margin": round(notional / max(leverage, 1), 4),
+                         "budget_pct": budget["budget_pct"],
+                         "slot_margin_pct": budget["slot_margin_pct"],
                          "status": "open", **signal_fields})
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
@@ -1686,7 +1799,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         risk_usd = max(
             0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
         notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
-                       free * 0.2 * leverage)
+                       budget["notional_cap"])
         raw_amount = notional / max(price * contract_size, 1e-9)
         try:
             size = float(self.exchange.amount_to_precision(market, raw_amount))
@@ -1697,8 +1810,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if size <= 0 or not math.isfinite(size):
             return {"status": "error", "message": "Contract size is invalid."}
         notional = size * price * contract_size
-        if notional > free * 0.2 * leverage * 1.01:
-            return {"status": "error", "message": "Minimum order exceeds the shared margin cap."}
+        if notional > budget["notional_cap"] * 1.01:
+            return {"status": "error",
+                    "message": "Minimum order exceeds the shared SUB margin cap."}
 
         try:
             await self.exchange.set_leverage(leverage, market,
@@ -1733,6 +1847,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      "be_price": entry_price, "be_active": False,
                      "initial_sl_price": sl_price,
                      "risk_per_unit": abs(sl_price - entry_price),
+                     "entry_margin": round(notional / max(leverage, 1), 4),
+                     "budget_pct": budget["budget_pct"],
+                     "slot_margin_pct": budget["slot_margin_pct"],
                      "status": "open", **signal_fields})
         if not await self._arm_sub_market_stop(slot_no):
             closed_ok = False
@@ -4148,6 +4265,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "mode": str(sm_cfg.get("sub_markets_mode", "auto")),
                 "sub_markets": list(sm_cfg.get("sub_markets", [])),
                 "min_score": float(sm_cfg.get("min_score", 45)),
+                "budget_pct": float(sm_cfg.get("budget_pct", 60)),
+                "slot_margin_pct": float(sm_cfg.get("slot_margin_pct", 20)),
+                "margin_used": round(self.sub_market_margin_used(), 4),
+                "margin_budget": round(
+                    max(0.0, float(getattr(self, "free_margin", 0.0) or 0.0))
+                    * float(sm_cfg.get("budget_pct", 60)) / 100.0, 4),
                 "main_phase": main_phase,
                 "main_bias": main_bias,
                 "main_score": float(main_info.get("score", 0.0) or 0.0),
