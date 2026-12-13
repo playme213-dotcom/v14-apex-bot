@@ -305,8 +305,90 @@ def _timeframe_minutes(value: Any) -> float:
 
 
 def _strategy_status(row: dict[str, Any]) -> str:
-    return _plain(row.get("margin_reject")) or (
-        "reduced" if row.get("reduced") else "")
+    """Describe the live signal state, gate reason, and Governor context."""
+    reject = _plain(row.get("margin_reject"))
+    if reject:
+        return f"REJECT {reject}"
+    if not row.get("enabled"):
+        return "OFF"
+    state = _strategy_state(row)
+    side = _plain(row.get("signal_side")).upper()
+    entry = _plain(row.get("signal_entry_type")).upper()
+    reason = _plain(row.get("signal_reason")).upper() or "WAITING"
+    sr_level = _plain(row.get("signal_sr_level"))
+    proximity = _proximity_value(row)
+    if state == "PAUSED":
+        head = "PAUSED"
+    elif row.get("in_position"):
+        head = f"OPEN {side or '—'} {entry or '—'}"
+    elif state == "TRIGGERED" or row.get("signal_available"):
+        head = f"READY {side or '—'} {entry or '—'}"
+    elif reason not in ("WAITING", "READY", "OPEN"):
+        head = f"BLOCK {reason}"
+    elif proximity is not None:
+        head = f"WAIT {proximity:+.0f}% {side or '—'} {entry or '—'}"
+    else:
+        head = f"WAIT {side or '—'} {entry or '—'}"
+    parts = [head]
+    if sr_level and state != "OFF":
+        parts.append(f"S/R {sr_level}")
+    if reason not in ("WAITING", "READY", "OPEN") and reason not in head:
+        parts.append(reason)
+    conviction = _plain(row.get("conviction"))
+    if conviction and row.get("in_position"):
+        parts.append(f"C {conviction}")
+    gov = row.get("governor") or {}
+    if gov and str(gov.get("source") or "") != "EMPTY":
+        parts.append(
+            f"G L{int(_number(gov.get('level'), 0))}"
+            f"/F{int(_number(gov.get('indicator_level'), 0))} "
+            f"n{int(_number(gov.get('trades'), 0))} "
+            f"WR{_number(gov.get('wr')):.0f}%")
+    if row.get("reduced"):
+        parts.append("REDUCED")
+    return " · ".join(parts)
+
+
+def _strategy_state_compact(row: dict[str, Any]) -> str:
+    """Nine-column signal state for the compact Strategy Desk."""
+    state = _strategy_state(row)
+    if state == "OFF":
+        return "OFF"
+    side_raw = _plain(row.get("signal_side")).lower()
+    side = "S" if side_raw.startswith("s") else "L" if side_raw.startswith("l") else "—"
+    entry = (_plain(row.get("signal_entry_type")).upper() or "—")[:2]
+    reason = _plain(row.get("signal_reason")).upper()
+    if state == "PAUSED":
+        return "PAUSED"
+    if state == "OPEN":
+        return f"OPEN {side}"
+    if state == "TRIGGERED" or row.get("signal_available"):
+        return f"RDY {side}/{entry}"
+    if reason not in ("", "WAITING", "READY", "OPEN"):
+        return f"{side}/{reason[:5]}"
+    proximity = _proximity_value(row)
+    if proximity is None:
+        return f"WAIT {side}"
+    return f"{state[:4]} {proximity:+.0f}%"
+
+
+def _signal_summary_line(data: dict[str, Any]) -> str:
+    """One-line summary of ready signals versus raw triggers."""
+    availability = data.get("signal_availability") or {}
+    ready = list(availability.get("ready") or [])
+    raw = list(availability.get("raw_trigger_keys") or [])
+    phase = _plain(availability.get("phase")) or "—"
+    if ready:
+        top = ready[0]
+        side = _plain(top.get("side")).upper() or "—"
+        entry = _plain(top.get("entry_type")).upper() or "—"
+        proximity = _number(top.get("proximity_pct"), -100.0)
+        return (f"[#738794]SIGNAL[/] [{STATUS_BLUE}]READY {len(ready)}[/] "
+                f"{_plain(top.get('key'))} {side} {entry} "
+                f"{proximity:+.1f}% [#738794]raw[/] {len(raw)} "
+                f"[#738794]phase[/] {phase}")
+    return (f"[#738794]SIGNAL[/] [{STATUS_WHITE}]WAIT[/] ready 0 "
+            f"[#738794]raw[/] {len(raw)} [#738794]phase[/] {phase}")
 
 
 def _governor_value(row: dict[str, Any]) -> str:
@@ -493,7 +575,7 @@ def _strategy_state(row: dict[str, Any]) -> str:
     return "OFF"
 
 
-def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
+def _strategy_values(row: dict[str, Any], compact: bool = False) -> dict[str, str]:
     """Build display values shared by initial rows and in-place updates."""
     proximity = _proximity_value(row)
     freq = row.get("annual_trades")
@@ -509,7 +591,8 @@ def _strategy_values(row: dict[str, Any]) -> dict[str, str]:
         "GOV": _governor_value(row),
         "R": f"{float(row.get('tp1_r') or 0):.1f}/{float(row.get('tp2_r') or 0):.1f}",
         "PROX": "—" if proximity is None else f"{proximity:+.1f}%",
-        "STATE": _strategy_state(row),
+        "STATE": (_strategy_state_compact(row) if compact
+                  else _strategy_state(row)),
         "WEIGHT": str(row.get("weight", "")),
         "LIVE": str(row.get("live_closed_trades", 0)),
         "LIVE PNL": _money(row.get("live_realized_pnl"), True),
@@ -1760,6 +1843,7 @@ class Board(App):
                 " ".join(f"{label}{'✓' if funnel.get(key) else '·'}"
                          for label, key in (("C", "candle"), ("S", "sweep"),
                                             ("V", "volume"), ("15m", "m15"))),
+                _signal_summary_line(data),
                 (lambda sh: f"[#738794]SHADOW[/] L={int(sh.get('long') or 0)} "
                  f"S={int(sh.get('short') or 0)} Total={int(sh.get('active') or 0)}"
                  f"/{int(sh.get('max') or 0)}")(data.get("shadow") or {}),
@@ -1787,6 +1871,7 @@ class Board(App):
             _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +
             _kv("ENTRY", f"[{gate}]{'🟢 PASS' if gate_ok else '🔴 BLOCK'}[/]") + "  " +
             _kv("FUNNEL", f"🧭 {score}/4 {steps}"),
+            _signal_summary_line(data),
             shadow_line,
             data_line,
             *_gov_dashboard_lines(data),
@@ -2451,7 +2536,8 @@ class Board(App):
             if existing != ordered_keys:
                 table.clear()
                 for row in strategies:
-                    values = _strategy_values(row)
+                    values = _strategy_values(
+                        row, compact=table.id == "strategy-table-compact")
                     table.add_row(*(_cell(values[column], width, align)
                                     for column, width, align in columns),
                                   key=_plain(row.get("key")))
@@ -2459,7 +2545,8 @@ class Board(App):
                 key = _plain(row.get("key"))
                 if key not in table.rows:
                     continue
-                values = _strategy_values(row)
+                values = _strategy_values(
+                    row, compact=table.id == "strategy-table-compact")
                 for column, width, align in columns:
                     cell = _cell(values[column], width, align)
                     try:

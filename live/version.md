@@ -1,3 +1,10 @@
+## v14.10.95 — detailed strategy signal status
+
+- Expand the Strategy Desk STATUS column with the live signal state: READY, BLOCK gate reason, WAIT with proximity, or OPEN with side and entry type.
+- Include S/R level, signal phase context, position conviction, and Governor evidence (`Lx/Fy`, sample count, and win rate) in the same row.
+- Summarize the compact Strategy Desk state as `RDY S/BO`, `OPEN S`, or the active block reason instead of a generic ARM/IDLE label.
+- Add a SIGNAL line to the status panel showing ready count, top ready strategy, raw trigger count, and current phase.
+
 ## v14.10.94 — per-market SUB Governor and volatility guard
 
 - Grade every new SUB signal with a market-local Governor ledger; seed it from SOL's embedded and live evidence, then switch to that market's own data after five local trades.
