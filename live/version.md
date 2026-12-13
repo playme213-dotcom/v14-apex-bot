@@ -1,3 +1,7 @@
+## v14.10.84 — compact footer fits active market
+
+- Keep `MAIN <market> · SNIPE` visible within 80 columns by trimming nonessential compact-footer telemetry.
+
 ## v14.10.83 — active market in compact board footer
 
 - Surface the active main market and sub-market snipe state in the always-visible compact Textual footer, matching the consolidated status line.

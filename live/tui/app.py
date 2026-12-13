@@ -2402,10 +2402,6 @@ class Board(App):
         copier_limit = max(1, int(data.get("copier_limit") or 5))
         copier_text = f"COPIERS {copiers}/{copier_limit} · {max(0, copier_limit - copiers)} free"
         if self.compact:
-            sh = data.get("shadow") or {}
-            sh_txt = (f" 👻 L{int(sh.get('long') or 0)} "
-                      f"S{int(sh.get('short') or 0)} "
-                      f"T{int(sh.get('active') or 0)}")
             sm = data.get("sub_market") or {}
             active = str(sm.get("active_market") or data.get("market") or "?")
             snipe = "ON" if sm.get("auto_snipe") else "OFF"
@@ -2413,10 +2409,8 @@ class Board(App):
                 f"[#738794]{stamp:%H:%M} UTC[/] [#5aa9ff]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'}"
-                f" [#738794]UP {uptime} · {copier_text}[/]"
-                f"[#738794]{sh_txt}[/] "
-                f"[#738794]MAIN[/] [bold]{_markup(active)}[/] "
-                f"[#738794]SNIPE {snipe} · G/C/A/L/D[/]"))
+                f"[#738794] · MAIN[/] [bold]{_markup(active)}[/]"
+                f"[#738794] · CP {copiers}/{copier_limit} · SNIPE {snipe}[/]"))
             return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#5aa9ff]● live[/]  "
