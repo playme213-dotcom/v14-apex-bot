@@ -332,6 +332,11 @@ def _strategy_status(row: dict[str, Any]) -> str:
     parts = [head]
     if sr_level and state != "OFF":
         parts.append(f"S/R {sr_level}")
+    if proximity is not None and "%" not in head:
+        parts.append(f"{proximity:+.0f}%")
+    phase = _plain(row.get("signal_phase"))
+    if phase and state != "OFF":
+        parts.append(f"PH {phase}")
     if reason not in ("WAITING", "READY", "OPEN") and reason not in head:
         parts.append(reason)
     conviction = _plain(row.get("conviction"))
@@ -339,14 +344,89 @@ def _strategy_status(row: dict[str, Any]) -> str:
         parts.append(f"C {conviction}")
     gov = row.get("governor") or {}
     if gov and str(gov.get("source") or "") != "EMPTY":
-        parts.append(
-            f"G L{int(_number(gov.get('level'), 0))}"
-            f"/F{int(_number(gov.get('indicator_level'), 0))} "
-            f"n{int(_number(gov.get('trades'), 0))} "
-            f"WR{_number(gov.get('wr')):.0f}%")
+        gov_text = (f"G L{int(_number(gov.get('level'), 0))}"
+                    f"/F{int(_number(gov.get('indicator_level'), 0))}")
+        if int(_number(gov.get("trades"), 0)):
+            gov_text += f" n{int(_number(gov.get('trades'), 0))}"
+        gov_text += f" WR{_number(gov.get('wr')):.0f}%"
+        if _number(gov.get("leverage"), 0) > 0:
+            gov_text += f" {_number(gov.get('leverage')):.1f}x"
+        parts.append(gov_text)
+    triggered_at = float(row.get("triggered_at") or 0.0)
+    if triggered_at > 0 and state == "TRIGGERED":
+        parts.append(f"TRIG {_duration_short(max(0.0, time.time() - triggered_at))} ago")
+    reentry = float(row.get("reentry_remaining_secs") or 0.0)
+    if reentry > 0:
+        parts.append(f"CD {_duration_short(reentry)}")
+    live_closed = int(_number(row.get("live_closed_trades"), 0))
+    if live_closed > 0:
+        live_wins = int(_number(row.get("live_win_trades"), 0))
+        parts.append(f"LIVE {live_wins}/{live_closed}")
+    if row.get("in_position") and _number(row.get("time_stop_min"), 0) > 0:
+        parts.append(f"TS {_duration_short(_number(row.get('time_stop_min')) * 60)}")
     if row.get("reduced"):
         parts.append("REDUCED")
     return " · ".join(parts)
+
+
+def _duration_short(seconds: Any) -> str:
+    """Compact duration label for cooldowns, ages, and time stops."""
+    value = max(0, int(_number(seconds, 0)))
+    if value >= 3600:
+        return f"{value // 3600}h{(value % 3600) // 60:02d}"
+    if value >= 60:
+        return f"{value // 60}m"
+    return f"{value}s"
+
+
+def _governor_detail(gov: dict[str, Any]) -> str:
+    """Full Governor context for the strategy-info modal."""
+    if not gov or str(gov.get("source") or "") == "EMPTY":
+        return "none"
+    parts = [
+        f"cell {_plain(gov.get('cell')) or '—'}",
+        f"source {_plain(gov.get('source')) or '—'}",
+        f"level L{int(_number(gov.get('level'), 0))}/F{int(_number(gov.get('indicator_level'), 0))}",
+        f"lev {_number(gov.get('leverage')):.2f}x",
+        f"sample {int(_number(gov.get('trades'), 0))}",
+        f"WR {_number(gov.get('wr')):.1f}%",
+        f"ATR {_number(gov.get('avg_atr')):.4f}",
+        f"RSI {_number(gov.get('avg_rsi')):.1f}",
+        f"ST {_number(gov.get('avg_st')):+.2f}",
+        f"VOL {_number(gov.get('avg_vol')):.2f}",
+    ]
+    filters = [str(item) for item in (gov.get("filters") or []) if str(item)]
+    if filters:
+        parts.append(f"filters {', '.join(filters)}")
+    return " · ".join(parts)
+
+
+def _strategy_detail_lines(row: dict[str, Any]) -> list[str]:
+    """Readable multi-line status block for the strategy-info modal."""
+    key = _plain(row.get("key")) or "?"
+    name = _plain(row.get("name")) or "—"
+    side = _plain(row.get("signal_side")).upper() or "—"
+    entry = _plain(row.get("signal_entry_type")).upper() or "—"
+    reason = _plain(row.get("signal_reason")).upper() or "WAITING"
+    sr_level = _plain(row.get("signal_sr_level")) or "—"
+    phase = _plain(row.get("signal_phase")).upper() or "—"
+    proximity = _proximity_value(row)
+    prox_text = "—" if proximity is None else f"{proximity:+.1f}%"
+    live_closed = int(_number(row.get("live_closed_trades"), 0))
+    live_wins = int(_number(row.get("live_win_trades"), 0))
+    live_wr = (live_wins / live_closed * 100.0) if live_closed else 0.0
+    return [
+        f"{key} · {name}",
+        f"STATUS     {_strategy_status(row)}",
+        f"SIGNAL     {side} {entry} · reason {reason} · available {bool(row.get('signal_available'))} · trigger {bool(row.get('signal_trigger'))}",
+        f"LOCATION   S/R {sr_level} · proximity {prox_text} · phase {phase} · TF {_plain(row.get('timeframe')) or '—'} · tier T{row.get('tier', '?')}",
+        f"GOVERNOR   {_governor_detail(row.get('governor') or {})}",
+        f"PERFORMANCE WR {_number(row.get('win_rate')):.1f}% · DD {_number(row.get('max_dd')):.2f}% · freq {row.get('annual_trades', '—')} · R {_number(row.get('tp1_r')):.1f}/{_number(row.get('tp2_r')):.1f} · weight {row.get('weight', '—')}",
+        f"LIVE       closed {live_closed} · wins {live_wins} · WR {live_wr:.1f}% · realized {_money(row.get('live_realized_pnl'), True)}",
+        f"CONTROL    enabled {bool(row.get('enabled'))} · paused {bool(row.get('paused'))} · in-position {bool(row.get('in_position'))} · reduced {bool(row.get('reduced'))} · conviction {_plain(row.get('conviction')) or '—'}",
+        f"TIMING     trigger age {_duration_short(max(0.0, time.time() - float(row.get('triggered_at') or 0.0))) if float(row.get('triggered_at') or 0.0) > 0 else '—'} · reentry {_duration_short(row.get('reentry_remaining_secs'))} · time-stop {_duration_short(_number(row.get('time_stop_min')) * 60)}",
+        f"EXIT       last {_plain(row.get('last_exit_reason')) or '—'} · reject {_plain(row.get('margin_reject')) or 'none'}",
+    ]
 
 
 def _strategy_state_compact(row: dict[str, Any]) -> str:
@@ -854,6 +934,37 @@ class ClearStatsScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class StrategyInfoScreen(ModalScreen[None]):
+    """Full read-only status for one Strategy Desk row."""
+
+    CSS = """
+    StrategyInfoScreen { align: center middle; background: #0b0f14 70%; }
+    #strategy-info-dialog {
+        width: 118; height: auto; max-height: 32;
+        padding: 1 2; border: thick #2b6f92; background: #0e151c;
+    }
+    #strategy-info-title { color: #8fd7ff; text-style: bold; }
+    #strategy-info-body { color: #d6e2ea; height: auto; }
+    #strategy-info-hint { color: #738794; height: 1; margin-top: 1; }
+    """
+
+    BINDINGS = [("escape", "close", "Close"), ("i", "close", "Close")]
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        super().__init__()
+        self.row = row
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="strategy-info-dialog"):
+            yield Static("STRATEGY STATUS", id="strategy-info-title")
+            yield Static("\n".join(_strategy_detail_lines(self.row)),
+                         id="strategy-info-body", markup=False)
+            yield Static("Esc / I close", id="strategy-info-hint")
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
 class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
     """Edit the Governor's per-level win-rate and sample requirements."""
 
@@ -1205,6 +1316,7 @@ class Board(App):
         ("m", "run_mode", "Live/Dry"),
         ("z", "copier_testnet_mode", "Testnet signal test"),
         ("t", "toggle_strategy", "Toggle strategy"),
+        ("i", "strategy_info", "Strategy info"),
         ("p", "open_parameters", "Parameters"),
         ("x", "close_broker", "Close all"),
         ("1", "close_slot(1)", "Slot 1"),
@@ -2675,14 +2787,14 @@ class Board(App):
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'}"
                 f"[#738794] · MAIN[/] [bold]{_markup(active)}[/]"
-                f"[#738794] · CP {copiers}/{copier_limit} · SNIPE {snipe}[/]"))
+                f"[#738794] · CP {copiers}/{copier_limit} · SNIPE {snipe} · I info[/]"))
             return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#5aa9ff]● live[/]  "
             f"[bold]{_markup(data.get('engine_version'))}[/]  "
             f"[#738794]{'DRY RUN' if data.get('dry_run') else 'LIVE'} · {_markup(data.get('market'))}[/]  "
             f"[#738794]UP {uptime} · {copier_text}[/]  "
-            "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  X broker  [/]"))
+            "[#738794]G grid  C cell  A ansi  L live  D dry  T strategy  I info  X broker  [/]"))
 
     def action_refresh(self) -> None:
         self.refresh_snapshot()
@@ -2705,6 +2817,25 @@ class Board(App):
             return
         if key:
             self.run_worker(self._toggle_strategy(key), exclusive=True)
+
+    def _selected_strategy_key(self) -> str:
+        """Return the row key under the Strategy Desk cursor, if any."""
+        table = self._active_strategy_table()
+        if table is None or table.row_count == 0:
+            return ""
+        try:
+            cell = table.coordinate_to_cell_key(table.cursor_coordinate)
+            return str(getattr(cell.row_key, "value", ""))
+        except Exception:
+            return ""
+
+    def action_strategy_info(self) -> None:
+        """Open the full signal/strategy status for the selected row."""
+        row = self._strategy_row(self._selected_strategy_key())
+        if not row:
+            self.notify("Select a Strategy Desk row first", severity="warning")
+            return
+        self.push_screen(StrategyInfoScreen(row))
 
     def action_run_mode(self) -> None:
         if not self.last_snapshot:

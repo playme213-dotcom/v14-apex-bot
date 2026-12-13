@@ -1,3 +1,9 @@
+## v14.10.99 — expanded strategy status and info modal
+
+- Expand each Strategy Desk STATUS with phase, proximity, Governor level/filter/sample/WR/leverage, trigger age, reentry cooldown, live win/loss sample, time stop, and reduced-risk state.
+- Add an `I` Strategy Info modal showing the full multi-line breakdown: signal head and gate reason, S/R/phase/TF/tier, Governor cell/source/filters/averages, performance, live stats, controls, timing, and last exit.
+- Show `I info` in both Cell and Consolidated footers.
+
 ## v14.10.98 — readable compact signal state
 
 - Widen the Cell Strategy Desk STATE column and shorten gate names (`DIR GATE`, `VOLUME`, `LOW DES`, `NO S/R`) so the current block reason is readable without opening the full view.

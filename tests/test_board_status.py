@@ -3,8 +3,8 @@
 from types import SimpleNamespace
 
 from live.slot_engine import PluginSlotEngine
-from live.tui.app import (_signal_summary_line, _strategy_state_compact,
-                          _strategy_status)
+from live.tui.app import (_signal_summary_line, _strategy_detail_lines,
+                          _strategy_state_compact, _strategy_status)
 
 
 def _row(**overrides):
@@ -99,3 +99,31 @@ def test_dashboard_rows_receive_live_signal_state():
     assert rows[0]["signal_side"] == "short"
     assert rows[0]["signal_sr_level"] == "57.16"
     assert rows[0]["proximity_pct"] == 71.5
+
+
+def test_status_expands_phase_governor_leverage_cooldown_and_live_sample():
+    row = _row(signal_phase="BEAR", reentry_remaining_secs=180,
+               live_closed_trades=5, live_win_trades=3)
+    row["governor"]["leverage"] = 2.5
+
+    status = _strategy_status(row)
+
+    assert "PH BEAR" in status
+    assert "2.5x" in status
+    assert "CD 3m" in status
+    assert "LIVE 3/5" in status
+
+
+def test_strategy_detail_lines_cover_signal_governor_live_and_control():
+    row = _row(signal_phase="BEAR", last_exit_reason="TP1")
+    row["governor"].update({"leverage": 2.5, "avg_atr": 0.005,
+                            "avg_rsi": 40.0, "avg_st": -0.2,
+                            "avg_vol": 1300.0, "filters": ["ATR", "RSI"]})
+
+    text = "\n".join(_strategy_detail_lines(row))
+
+    assert "STATUS" in text and "READY SHORT BOUNCE" in text
+    assert "SIGNAL" in text and "available True" in text
+    assert "GOVERNOR" in text and "filters ATR, RSI" in text
+    assert "PERFORMANCE" in text and "LIVE" in text
+    assert "CONTROL" in text and "last TP1" in text
