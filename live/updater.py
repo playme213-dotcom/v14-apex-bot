@@ -58,7 +58,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'e4f18c571655d841deface90f8aa8004adab408f238922f432241d17a48cf68c',
+    'VERSION': '1ece841be7fa7d0811bff03808c54b2f2cfbddc9baf643768b839f7052c85d09',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -109,10 +109,10 @@ FILES: dict[str, str] = {
     'live/telegram_bot.py': '39561cca10b1a54f1c14177ab2d804e35b094ce4274c0b9763d32e7da3bfe89c',
     'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': 'f4b97e53a6c863da5220e194fdc40c6438deb2710567a1dcba62e5edf683b518',
+    'live/tui/app.py': 'bb1414d3da47ff7f01d146b20b9259e807edfe385d340d7b16ed5670965508e2',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': 'a220caafa69a0da494fc78b8113f83ddf791f41d4e0ee649a06220ec391a55ca',
+    'live/version.md': 'a7ae24a2f1c9643af1b3dd4e1c6fb1c8d1ba43b3696c715b1bf81d86bb2ffbb9',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

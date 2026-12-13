@@ -1,3 +1,8 @@
+## v14.10.92 — show SUB trade details in the compact Cell view
+
+- Add PAIR, TP2, LEV, and BE to the compact slot summary so SUB sleeves expose their traded pair and full exit/risk state without switching to Consolidated.
+- Keep the compact table inside the 80-column width budget; the consolidated ledger remains the full-detail view.
+
 ## v14.10.91 — short-only strategy confirmation for sub-market snipes
 
 - Keep the full strategy pool active for sub-markets, but require a fresh SHORT trigger before a sleeve opens. Long, neutral, and bearish-without-signal candidates are skipped.

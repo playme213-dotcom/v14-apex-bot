@@ -261,9 +261,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 9, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("STATE", 6, "center"), ("STRATEGY", 10, "left"),
-    ("SIG", 8, "center"), ("BUDGET", 9, "right"), ("SIZE", 8, "right"),
-    ("PNL", 11, "right"), ("R", 6, "right"),
+    ("SLOT", 7, "left"), ("PAIR", 17, "left"), ("STATE", 5, "center"),
+    ("STRATEGY", 10, "left"), ("SIG", 6, "center"), ("TP2", 8, "right"),
+    ("LEV", 5, "right"), ("BE", 4, "center"), ("PNL", 11, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
