@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import live.slot_engine as slot_engine
+import live.copier_trading as copier_trading
 
 
 MAIN = "SOL/USDT:USDT"
@@ -182,6 +183,7 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     monkeypatch.setattr(slot_engine, "SUB_MARKET_CONFIG_FILE", config_file)
     monkeypatch.delenv("SUB_MARKET_ENTRY_TIMING", raising=False)
     monkeypatch.delenv("SUB_MARKET_BOUNCE_REJECT", raising=False)
+    monkeypatch.delenv("SUB_MARKET_LEVERAGE", raising=False)
     engine = FakeSleeveEngine({}, _cfg())
 
     cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
@@ -195,6 +197,7 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     assert cfg["atr_sl_mult"] == 1.5
     assert cfg["budget_pct"] == 60
     assert cfg["slot_margin_pct"] == 20
+    assert cfg["leverage"] == 5
     assert cfg["exhaustion_guard"] is True
     assert cfg["exhaustion_score"] == 60
 
@@ -216,6 +219,31 @@ class SleeveOpenEngine(slot_engine.PluginSlotEngine):
         self.free_margin = 1000.0
         self.settle = "USDT"
         self.sub_market_last_exit = {}
+
+
+class LiveSleeveExchange:
+    def __init__(self):
+        self.markets = {"BTC/USDT:USDT": {
+            "active": True, "swap": True, "settle": "USDT",
+            "contractSize": 1.0, "limits": {"amount": {"min": 0.001}},
+        }}
+        self.orders = []
+
+    def amount_to_precision(self, market, amount):
+        return f"{float(amount):.3f}"
+
+    def price_to_precision(self, market, price):
+        return f"{float(price):.6f}"
+
+    async def fetch_balance(self, params=None):
+        return {"USDT": {"free": 1000.0, "total": 1000.0}}
+
+    async def create_order(self, market, kind, side, amount, price=None, params=None):
+        order_id = f"order-{len(self.orders) + 1}"
+        self.orders.append((market, kind, side, amount, price, params, order_id))
+        if side == "sell":
+            return {"id": order_id, "average": 100.0, "filled": amount}
+        return {"id": order_id}
 
 
 def test_sub_market_governor_uses_sol_prior_until_market_learns(tmp_path, monkeypatch):
@@ -280,6 +308,28 @@ def test_sub_market_open_applies_governor_leverage_and_size(tmp_path, monkeypatc
     assert slot["governor_level"] == 2
     assert slot["notional"] == 250.0
     assert slot["risk_per_unit"] == 2.0
+
+
+def test_sub_market_live_entry_runs_full_account_preflight(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    calls = []
+
+    async def fake_prepare(exchange, market, leverage, *, require_flat=True):
+        calls.append((exchange, market, leverage, require_flat))
+
+    monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.trade_setup_ready = True
+    engine.exchange = LiveSleeveExchange()
+
+    result = asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, _cfg()))
+
+    assert result["status"] == "ok"
+    assert calls == [(engine.exchange, "BTC/USDT:USDT", 3, False)]
+    assert engine.sub_market_slots[11]["order_id"] == "order-1"
 
 
 def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(

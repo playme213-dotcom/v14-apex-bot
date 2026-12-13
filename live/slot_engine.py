@@ -1298,7 +1298,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sl_pct": float(os.getenv("SUB_MARKET_SL_PCT", "2.0") or 2.0),
             "tp_pct": float(os.getenv("SUB_MARKET_TP_PCT", "4.0") or 4.0),
             "exit_score": float(os.getenv("SUB_MARKET_EXIT_SCORE", "25") or 25),
-            "leverage": int(os.getenv("SUB_MARKET_LEVERAGE", "3") or 3),
+            "leverage": int(os.getenv("SUB_MARKET_LEVERAGE", "5") or 5),
             "exit_probe": os.getenv("SUB_MARKET_EXIT_PROBE", "0").strip().lower()
                           in ("1", "true", "yes", "on"),
             "entry_timing": os.getenv("SUB_MARKET_ENTRY_TIMING", "1").strip().lower()
@@ -1351,7 +1351,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["sl_pct"] = max(0.25, min(10.0, float(cfg.get("sl_pct", 2.0) or 2.0)))
         cfg["tp_pct"] = max(0.5, min(25.0, float(cfg.get("tp_pct", 4.0) or 4.0)))
         cfg["exit_score"] = max(0.0, min(100.0, float(cfg.get("exit_score", 25) or 25)))
-        cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 3) or 3)))
+        cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
         cfg["strategy_checks"] = max(
             1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
         cfg["entry_timing"] = str(cfg.get("entry_timing", True)).strip().lower() not in (
@@ -1815,10 +1815,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "message": "Minimum order exceeds the shared SUB margin cap."}
 
         try:
-            await self.exchange.set_leverage(leverage, market,
-                                             {"marginMode": "isolated"})
+            # Configure the destination market before the entry: Hedge Mode,
+            # isolated margin, and the sleeve's leverage (5x by default).
+            from live.copier_trading import prepare_copier_account
+            await prepare_copier_account(
+                self.exchange, market, leverage, require_flat=False)
         except Exception as exc:
-            return {"status": "error", "message": f"Leverage setup failed: {exc}"}
+            return {"status": "error",
+                    "message": f"Market setup failed: {exc}"}
 
         order = None
         try:
@@ -4027,6 +4031,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Extend the read-only snapshot with the rule-free shadow book."""
         snap = super().dashboard_snapshot()
+        setup_ready = bool(getattr(self, "trade_setup_ready", False))
+        snap["account_setup"] = {
+            "market": str(self.market),
+            "position_mode": "hedge",
+            "margin_mode": "isolated",
+            "leverage": 5,
+            "ready": setup_ready,
+            "state": ("DRY" if self.dry_run else
+                      ("READY" if setup_ready else "BLOCKED")),
+        }
         # Strategy WR/DD/frequency come from the outcomes the engine actually
         # recorded, so the desk keeps updating itself as new trades land.
         try:

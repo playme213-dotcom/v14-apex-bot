@@ -1,3 +1,10 @@
+## v14.10.102 — mandatory market preflight before SUB entries
+
+- Run the full Gate account preflight before every live SUB entry: Hedge Mode, isolated margin, and the sleeve leverage.
+- Default SUB leverage is now 5x; the Governor may still reduce the active sleeve cap based on evidence.
+- Add a SUB LEVERAGE control to Sub-Market Parameters.
+- Expose `ACCOUNT HEDGE · 5x · ISOLATED · READY/DRY/BLOCKED` in the phase panel from the dashboard snapshot.
+
 ## v14.10.101 — shared SUB budget and quality-first sniper ranking
 
 - Allocate the five SUB sleeves from one shared margin budget (`SUB BUDGET %`, default 60% of free margin) with a per-sleeve cap (`SUB SLOT MARGIN %`, default 20%) and deduct margin already used by open sleeves.

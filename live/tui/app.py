@@ -1077,6 +1077,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(value=str(self.sub_market_config.get("slot_margin_pct", 20)),
                             id="sub-slot-margin-pct", placeholder="20")
             with Horizontal(classes="gov-row"):
+                yield Static("SUB LEVERAGE")
+                yield Input(value=str(self.sub_market_config.get("leverage", 5)),
+                            id="sub-leverage", placeholder="5")
+            with Horizontal(classes="gov-row"):
                 yield Static("EXH SCORE")
                 yield Input(value=str(self.sub_market_config.get("exhaustion_score", 60)),
                             id="sub-exhaustion-score", placeholder="60")
@@ -1169,6 +1173,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-budget-pct", Input).value.strip() or 60)
             sub_config["slot_margin_pct"] = float(
                 self.query_one("#sub-slot-margin-pct", Input).value.strip() or 20)
+            sub_config["leverage"] = int(float(
+                self.query_one("#sub-leverage", Input).value.strip() or 5))
             sub_config["exhaustion_score"] = float(
                 self.query_one("#sub-exhaustion-score", Input).value.strip() or 60)
             sub_config["atr_sl_mult"] = float(
@@ -1196,6 +1202,9 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             return
         if not 1.0 <= sub_config["slot_margin_pct"] <= 100.0:
             self.notify("SUB slot margin must be between 1 and 100%", severity="error")
+            return
+        if not 1 <= sub_config["leverage"] <= 20:
+            self.notify("SUB leverage must be between 1x and 20x", severity="error")
             return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
@@ -2373,8 +2382,18 @@ class Board(App):
         main_score = float(sm.get("main_score", 0.0) or 0.0)
         main_line = (f"[#738794]MAIN[/] {main_market}  "
                      f"[#738794]SCAN[/] {main_phase} {main_score:.0f}")
+        setup = data.get("account_setup") or {}
+        setup_line = ""
+        if setup:
+            setup_state = str(setup.get("state") or "BLOCKED")
+            setup_col = (STATUS_RED if setup_state == "BLOCKED"
+                         else STATUS_WHITE)
+            setup_line = (
+                f"\n[#738794]ACCOUNT[/] HEDGE · "
+                f"{float(setup.get('leverage', 5) or 5):.0f}x · ISOLATED · "
+                f"[{setup_col}]{setup_state}[/]")
         self._query_text("phase", Text.from_markup(
-            f"[bold {color}]{head.strip()}[/]{body}\n{main_line}"))
+            f"[bold {color}]{head.strip()}[/]{body}\n{main_line}{setup_line}"))
 
         picked = str(sm.get("picked_market") or "")
         sub_phase = str(sm.get("picked_phase") or "NEUTRAL")
