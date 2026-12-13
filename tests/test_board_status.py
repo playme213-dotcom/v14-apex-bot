@@ -53,6 +53,15 @@ def test_open_status_includes_conviction_and_compact_state_is_short():
     assert _strategy_state_compact(_row(in_position=True)) == "OPEN S"
 
 
+def test_compact_state_uses_readable_gate_names():
+    assert _strategy_state_compact(_row(
+        signal_available=False, signal_reason="DIRECTION GATE")) == "S/DIR GATE"
+    assert _strategy_state_compact(_row(
+        signal_available=False, signal_reason="VOLUME")) == "S/VOLUME"
+    assert _strategy_state_compact(_row(
+        signal_available=False, signal_reason="LOW DESIRABILITY")) == "S/LOW DES"
+
+
 def test_signal_summary_reports_ready_and_waiting_states():
     ready = _signal_summary_line({"signal_availability": {
         "phase": "BEAR", "raw_trigger_keys": ["A", "B"],

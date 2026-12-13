@@ -256,9 +256,9 @@ MAX_STRATEGY_DESK_ROWS = 15
 STRATEGY_DESK_CHROME = 3  # panel border/title + DataTable header
 COMPACT_STRATEGY_COLUMNS = (
     ("ON", 4, "center"), ("KEY", 16, "left"), ("TF", 4, "center"),
-    ("WR", 7, "right"), ("DD", 6, "right"), ("FREQ", 6, "right"),
-    ("GOV", 7, "center"),
-    ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 9, "center"),
+    ("WR", 7, "right"), ("DD", 5, "right"), ("FREQ", 5, "right"),
+    ("GOV", 6, "center"),
+    ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 12, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
     ("SLOT", 7, "left"), ("PAIR", 17, "left"), ("STATE", 5, "center"),
@@ -350,7 +350,7 @@ def _strategy_status(row: dict[str, Any]) -> str:
 
 
 def _strategy_state_compact(row: dict[str, Any]) -> str:
-    """Nine-column signal state for the compact Strategy Desk."""
+    """Narrow signal state for the compact Strategy Desk."""
     state = _strategy_state(row)
     if state == "OFF":
         return "OFF"
@@ -365,7 +365,15 @@ def _strategy_state_compact(row: dict[str, Any]) -> str:
     if state == "TRIGGERED" or row.get("signal_available"):
         return f"RDY {side}/{entry}"
     if reason not in ("", "WAITING", "READY", "OPEN"):
-        return f"{side}/{reason[:5]}"
+        if reason.endswith(" BLOCK"):
+            reason = reason[:-6]
+        reason = {
+            "DIRECTION GATE": "DIR GATE",
+            "LOW DESIRABILITY": "LOW DES",
+            "SAFETY HALT": "HALT",
+            "NO S/R": "NO S/R",
+        }.get(reason, reason)
+        return f"{side}/{reason[:10]}"
     proximity = _proximity_value(row)
     if proximity is None:
         return f"WAIT {side}"

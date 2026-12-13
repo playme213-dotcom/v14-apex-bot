@@ -1,3 +1,8 @@
+## v14.10.98 — readable compact signal state
+
+- Widen the Cell Strategy Desk STATE column and shorten gate names (`DIR GATE`, `VOLUME`, `LOW DES`, `NO S/R`) so the current block reason is readable without opening the full view.
+- Keep the eight-slot compact ledger within the 80-column budget by trimming redundant column width.
+
 ## v14.10.97 — mount the compact Strategy Desk table
 
 - Fix the Cell view showing an empty Strategy Desk: the compact strategy table was created but never mounted into its panel.
