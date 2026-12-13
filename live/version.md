@@ -1,3 +1,9 @@
+## v14.10.85 — stable consolidated view and 5+5 slot ledger
+
+- Fix the Board exiting when switching to Consolidated: sub-market mode is now rendered as plain text instead of an invalid Rich color style.
+- Show the complete book in the slot ledger: `MAIN-01..05` plus `SUB-11..15`, including open sub-market market, entry, SL/TP, PnL and age.
+- Close sub-market rows through the exchange-safe reduce-only path; failed closes keep bookkeeping and re-arm the protective stop.
+
 ## v14.10.84 — compact footer fits active market
 
 - Keep `MAIN <market> · SNIPE` visible within 80 columns by trimming nonessential compact-footer telemetry.

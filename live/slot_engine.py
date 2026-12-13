@@ -4929,12 +4929,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             exit_price = float(action_data.get('exit_price', 0) or 0)
             if slot_no not in range(11, 16):
                 return {"status": "error", "message": "Invalid sub-market slot number."}
-            closed = self.sub_market_close_slot(slot_no, exit_price)
-            if closed is None:
+            slot = self.sub_market_slots.get(slot_no) or {}
+            if slot.get("status") != "open":
                 return {"status": "error", "message": f"Slot {slot_no} is not open."}
-            self.sub_market_slot_clear(slot_no)
+            # Use the exchange-safe close path so a manual board close cancels
+            # the protective stop and submits a reduce-only order. If that
+            # fails the sleeve stays bookkept and its stop is re-armed.
+            closed = await self._close_sub_market_slot(
+                slot_no, "MANUAL", exit_price or None)
+            if not closed:
+                return {"status": "error",
+                        "message": f"Close failed for slot {slot_no}; stop re-armed."}
             return {"status": "ok", "message": f"Closed sub-market slot {slot_no}.",
-                    "slot": slot_no, "unrealized_pnl": closed.get('unrealized_pnl', 0.0)}
+                    "slot": slot_no}
         return await super().process_control_action(action_data)
 
 

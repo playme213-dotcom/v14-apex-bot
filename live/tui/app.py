@@ -1474,7 +1474,7 @@ class Board(App):
             lines.append(
                 f"[#738794]MAIN ACTIVE[/] [{price_col}]{active}[/]   "
                 f"[#738794]SUB MAIN[/] {main}   "
-                f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [{mode}]"
+                f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [#738794]{_markup(mode)}[/]"
             )
             top = list((sm.get("scan") or {}).items())[:3]
             if top:
@@ -1875,6 +1875,29 @@ class Board(App):
                 _markup(reason) for reason in invalidation[:2]))
         self._query_text("gates", Text.from_markup("\n".join(lines)))
 
+    def _write_slot_row(self, tables: list[DataTable], values: dict[str, Any],
+                        slot_no: int, occupied: bool, pnl_pct: float,
+                        state: str, pnl_text: str) -> None:
+        """Append one ledger row to every visible slot table."""
+        for table in tables:
+            slots_columns = (SLOT_COLUMNS if table.id == "slot-table"
+                             else COMPACT_SLOT_COLUMNS)
+            table.add_row(*(_cell(values[key], width, align)
+                            for key, width, align in slots_columns),
+                          key=str(slot_no))
+            try:
+                row_key = table.last_row_key
+                if occupied:
+                    state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
+                    table.update_cell(row_key, "STATE", Text(
+                        _cell(state, state_width, "center"), style="bold #e6edf3"))
+                    pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
+                    pnl_style = "#5aa9ff" if pnl_pct >= 0 else "#ef6b6b"
+                    table.update_cell(row_key, "PNL", Text(
+                        _cell(pnl_text, pnl_width, "right"), style=pnl_style))
+            except Exception:
+                pass
+
     def _render_slots(self, data: dict[str, Any]) -> None:
         tables = []
         for widget_id in ("#slot-table", "#slot-table-compact",
@@ -1886,7 +1909,6 @@ class Board(App):
         views = {table.id: _capture_table_view(table) for table in tables}
         for table in tables:
             table.clear()
-        price = float(data.get("price") or 0.0)
         for slot in data.get("slots") or []:
             occupied = bool(slot.get("occupied"))
             long_slot = bool(slot.get("long"))
@@ -1896,8 +1918,6 @@ class Board(App):
                 pnl = float(slot.get("pnl_pct") or 0.0)
                 r_mult = float(slot.get("r_mult") or 0.0)
                 pnl_text = f"{_pct(pnl)} {_money(slot.get('pnl_usd'), True)}"
-                if long_slot:
-                    pnl_text = f"{_pct(pnl)} {_money(slot.get('pnl_usd'), True)}"
                 r_text = f"{r_mult:+.2f}R" if not long_slot else "—"
                 entry = _money(slot.get("entry"))
                 sl = _money(slot.get("sl"))
@@ -1925,8 +1945,8 @@ class Board(App):
                 lev = (1.0 if int(slot.get("stage") or 2) == 1
                        else float(slot.get("max_lev") or 0.0))
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
-            slots_values = {
-                "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
+            values = {
+                "SLOT": f"MAIN-{int(slot.get('slot_no') or 0):02d}",
                 "CLASS": class_name, "BUDGET": budget_text,
                 "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
@@ -1934,24 +1954,51 @@ class Board(App):
                 "TP2": tp2, "AGE": age, "LEV": stage, "BE": be,
                 "T1": "YES" if slot.get("tp1_hit") else "no",
             }
-            for table in tables:
-                slots_columns = (SLOT_COLUMNS if table.id == "slot-table"
-                                 else COMPACT_SLOT_COLUMNS)
-                table.add_row(*(_cell(slots_values[key], width, align)
-                                for key, width, align in slots_columns),
-                              key=str(int(slot.get("slot_no") or 0)))
-                try:
-                    row_key = table.last_row_key
-                    if occupied:
-                        state_width = dict((k, w) for k, w, _ in slots_columns)["STATE"]
-                        table.update_cell(row_key, "STATE", Text(
-                            _cell(state, state_width, "center"), style="bold #e6edf3"))
-                        pnl_width = dict((k, w) for k, w, _ in slots_columns)["PNL"]
-                        pnl_style = "#5aa9ff" if float(slot.get("pnl_pct") or 0.0) >= 0 else "#ef6b6b"
-                        table.update_cell(row_key, "PNL", Text(
-                            _cell(pnl_text, pnl_width, "right"), style=pnl_style))
-                except Exception:
-                    pass
+            self._write_slot_row(tables, values,
+                                 int(slot.get("slot_no") or 0), occupied,
+                                 float(slot.get("pnl_pct") or 0.0),
+                                 state, pnl_text)
+
+        # The ledger shows the full book: five trained MAIN sleeves plus the
+        # five shared-margin SUB sleeves (11-15) that the sniper manages.
+        sm = data.get("sub_market") or {}
+        auto_snipe = bool(sm.get("auto_snipe"))
+        now = time.time()
+        for raw_no, slot in sorted((sm.get("slots") or {}).items(),
+                                   key=lambda item: int(item[0])):
+            if not isinstance(slot, dict):
+                continue
+            slot_no = int(raw_no)
+            status = str(slot.get("status") or "empty").lower()
+            occupied = status == "open"
+            state = ("OPEN" if occupied else
+                     "CLOSING" if status == "closing" else "LIQUID")
+            notional = float(slot.get("notional") or 0.0)
+            pnl_usd = float(slot.get("unrealized_pnl") or 0.0)
+            pnl_pct = (pnl_usd / notional * 100.0) if notional > 0 else 0.0
+            if occupied:
+                entry = _money(slot.get("entry_price"))
+                sl = _money(slot.get("sl_price"))
+                tp1 = _money(slot.get("tp_price"))
+                pnl_text = f"{_pct(pnl_pct)} {_money(pnl_usd, True)}"
+                opened = float(slot.get("opened_at") or 0.0)
+                age = f"{max(0.0, now - opened) / 60.0:.0f}m" if opened else "—"
+            else:
+                entry = sl = tp1 = "—"
+                pnl_text = age = "—"
+            values = {
+                "SLOT": f"SUB-{slot_no:02d}",
+                "CLASS": "SHORT" if occupied else "—",
+                "BUDGET": "shared", "STATE": state,
+                "STRATEGY": "SNIPER",
+                "SIG": "AUTO" if auto_snipe else "MANUAL",
+                "SIZE": f"{float(slot.get('size') or 0):.2f}",
+                "ENTRY": entry, "PNL": pnl_text, "R": "—", "SL": sl,
+                "TP1": tp1, "TP2": "—", "AGE": age, "LEV": "—",
+                "BE": "—", "T1": "no",
+            }
+            self._write_slot_row(tables, values, slot_no, occupied,
+                                 pnl_pct, state, pnl_text)
         for table in tables:
             _restore_table_view(table, views.get(table.id))
 
@@ -2509,6 +2556,17 @@ class Board(App):
         try:
             slot_no = int(row_key)
         except (TypeError, ValueError):
+            return
+        if 11 <= slot_no <= 15:
+            sub_slots = ((self.last_snapshot.get("sub_market") or {}).get("slots")
+                         or {})
+            slot = sub_slots.get(str(slot_no)) or {}
+            if slot.get("status") != "open":
+                self.notify(f"Sub slot {slot_no} is already empty",
+                            severity="information")
+                return
+            self.run_worker(self._close_action("sub_market_slots_close",
+                                               slot_no=slot_no), exclusive=True)
             return
         slot = next((item for item in (self.last_snapshot.get("slots") or [])
                      if int(item.get("slot_no") or 0) == slot_no), None)
