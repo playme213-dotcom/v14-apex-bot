@@ -1,3 +1,8 @@
+## v14.10.105 — train selected SUB markets even when sniping is off
+
+- Keep training operator-selected custom SUB markets in the background even while AUTO-SNIPE is OFF, one market at a time.
+- Restore queued training after restart so every selected market eventually receives its full one-month Governor evidence.
+
 ## v14.10.104 — full-month SUB training when 1m history is capped
 
 - Gate rejects 1m candles older than 10,000 points. Fall back to paged 5m/15m/1h candles, reconstruct a causal 1m clock that resamples back to the source OHLCV, and splice the newest real 1m tail on top.

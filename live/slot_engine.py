@@ -1700,6 +1700,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 cfg = self._sub_market_config()
                 self.sub_market_auto_snipe = bool(cfg["enabled"])
                 self.sub_market_main_market = str(cfg["main_market"])
+                # Operator-selected custom markets get their month of data
+                # even while auto-snipe is off; one market trains at a time.
+                if (bool(cfg.get("train_enabled", False))
+                        and str(cfg.get("sub_markets_mode", "auto")) == "custom"):
+                    for target in self._sub_market_training_targets({}, cfg):
+                        if self._schedule_sub_market_training(target, cfg):
+                            break
                 if self.sub_market_auto_snipe:
                     await asyncio.sleep(self.sub_market_scan_interval)
                     await self._sub_market_autopilot_tick()
