@@ -1,6 +1,6 @@
 ## v14.10.87 — show all five SUB sleeves in the consolidated ledger
 
-- Raise the consolidated slot ledger from 11 to 13 rows so all five MAIN and all five SUB sleeves are visible without clipping.
+- Raise the consolidated slot ledger from 11 to 14 rows so all five MAIN and all five SUB sleeves are visible without clipping.
 - Keep the right-side phase column aligned with the taller ledger.
 - Operator-facing SUB sleeves remain SUB-01 through SUB-05.
 
