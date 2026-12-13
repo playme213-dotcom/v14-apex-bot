@@ -4,6 +4,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pandas as pd
+
 import live.slot_engine as slot_engine
 
 
@@ -34,7 +36,7 @@ class FakeSleeveEngine(slot_engine.PluginSlotEngine):
         self.opened.append(market)
         return {"status": "ok", "slot": 11}
 
-    async def _sub_market_short_strategy_signal(self, market, info):
+    async def _sub_market_short_strategy_signal(self, market, info, cfg=None):
         signal = info.get("strategy_signal")
         if not isinstance(signal, dict):
             return None
@@ -172,6 +174,27 @@ def test_auto_main_market_follows_engine_market(tmp_path, monkeypatch):
     assert cfg["main_market"] == "AVAX/USDT:USDT"
 
 
+def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkeypatch):
+    config_file = tmp_path / "cfg.json"
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_CONFIG_FILE", config_file)
+    monkeypatch.delenv("SUB_MARKET_ENTRY_TIMING", raising=False)
+    monkeypatch.delenv("SUB_MARKET_BOUNCE_REJECT", raising=False)
+    engine = FakeSleeveEngine({}, _cfg())
+
+    cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
+    assert cfg["entry_timing"] is True
+    assert cfg["bounce_reject"] is True
+    assert cfg["max_chase_atr"] == 1.8
+
+    config_file.write_text(json.dumps({
+        "entry_timing": False, "bounce_reject": "0", "max_chase_atr": 2.4,
+    }), encoding="utf-8")
+    cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
+    assert cfg["entry_timing"] is False
+    assert cfg["bounce_reject"] is False
+    assert cfg["max_chase_atr"] == 2.4
+
+
 class SleeveOpenEngine(slot_engine.PluginSlotEngine):
     def __init__(self):
         self.sub_market_slots = {}
@@ -230,6 +253,118 @@ def test_strategy_filter_rejects_long_only_pool(tmp_path, monkeypatch):
         {}, {"market": "ETH/USDT:USDT", "phase": "BEAR", "bias": "BEARISH"})
 
     assert picked is None
+
+
+def _timing_frame(last_bars, spike_index=None):
+    rows = []
+    for i in range(20):
+        close = 100.0 - i * 0.25
+        rows.append({"open": close + 0.05, "high": close + 0.55,
+                     "low": close - 0.45, "close": close, "volume": 100.0})
+    for i in range(20):
+        close = 95.0 - i * 0.25
+        rows.append({"open": close + 0.05, "high": close + 0.55,
+                     "low": close - 0.45, "close": close, "volume": 100.0})
+    for i in range(20):
+        close = 90.0 + (0.2 if i % 2 else -0.2)
+        rows.append({"open": close + 0.05, "high": close + 0.55,
+                     "low": close - 0.45, "close": close, "volume": 100.0})
+    if spike_index is not None:
+        rows[spike_index]["high"] = 110.0
+    rows.extend(last_bars)
+    forming = dict(rows[-1])
+    forming["open"] = forming["close"]
+    forming["high"] = forming["close"] + 0.05
+    forming["low"] = forming["close"] - 0.05
+    rows.append(forming)
+    return pd.DataFrame(rows)
+
+
+def _timing_frames(last_bars, spike_index=None):
+    five = _timing_frame([
+        {"open": 90.2, "high": 90.8, "low": 89.2, "close": 89.5, "volume": 100.0},
+    ], spike_index=spike_index)
+    return {"1m": _timing_frame(last_bars, spike_index=spike_index), "5m": five}
+
+
+def _bounce_signal(entry_type="BOUNCE"):
+    return {"strategy": "SR_EMA_1H", "side": "short", "entry_type": entry_type}
+
+
+def test_entry_timing_blocks_active_bounce():
+    frames = _timing_frames([
+        {"open": 91.5, "high": 92.0, "low": 90.9, "close": 91.4, "volume": 100.0},
+        {"open": 90.8, "high": 92.0, "low": 90.7, "close": 91.9, "volume": 100.0},
+    ])
+
+    timing = slot_engine.PluginSlotEngine._sub_market_entry_timing(
+        frames, {"market": "ETH/USDT:USDT"}, _bounce_signal(), _cfg())
+
+    assert timing["ok"] is False
+    assert "bounce still rising" in timing["reason"]
+
+
+def test_entry_timing_accepts_confirmed_bounce_down():
+    frames = _timing_frames([
+        {"open": 90.4, "high": 90.9, "low": 89.9, "close": 90.5, "volume": 100.0},
+        {"open": 90.6, "high": 91.4, "low": 90.2, "close": 91.2, "volume": 100.0},
+        {"open": 91.3, "high": 91.9, "low": 91.0, "close": 91.8, "volume": 100.0},
+        {"open": 91.9, "high": 92.4, "low": 91.5, "close": 92.2, "volume": 100.0},
+        {"open": 92.0, "high": 92.3, "low": 90.5, "close": 90.7, "volume": 100.0},
+    ])
+
+    timing = slot_engine.PluginSlotEngine._sub_market_entry_timing(
+        frames, {"market": "ETH/USDT:USDT"}, _bounce_signal(), _cfg())
+
+    assert timing["ok"] is True
+    assert timing["meta"]["entry_timing"] == "BOUNCE_DOWN"
+    assert timing["meta"]["timing_chase_atr"] <= 1.8
+
+
+def test_entry_timing_bounce_requires_rejection_candle():
+    frames = _timing_frames([
+        {"open": 90.4, "high": 90.9, "low": 89.9, "close": 90.5, "volume": 100.0},
+        {"open": 90.6, "high": 91.4, "low": 90.2, "close": 91.2, "volume": 100.0},
+        {"open": 91.3, "high": 91.9, "low": 91.0, "close": 91.8, "volume": 100.0},
+        {"open": 91.9, "high": 92.4, "low": 91.5, "close": 92.2, "volume": 100.0},
+        {"open": 91.2, "high": 92.1, "low": 90.5, "close": 91.6, "volume": 100.0},
+        {"open": 91.4, "high": 91.5, "low": 90.6, "close": 90.8, "volume": 100.0},
+    ])
+
+    timing = slot_engine.PluginSlotEngine._sub_market_entry_timing(
+        frames, {"market": "ETH/USDT:USDT"}, _bounce_signal(), _cfg())
+
+    assert timing["ok"] is False
+    assert "rejection" in timing["reason"]
+
+
+def test_entry_timing_blocks_chasing_below_bounce_high():
+    frames = _timing_frames([
+        {"open": 90.4, "high": 90.9, "low": 89.9, "close": 90.5, "volume": 100.0},
+        {"open": 90.6, "high": 91.4, "low": 90.2, "close": 91.2, "volume": 100.0},
+        {"open": 91.3, "high": 91.9, "low": 91.0, "close": 91.8, "volume": 100.0},
+        {"open": 91.9, "high": 92.4, "low": 91.5, "close": 92.2, "volume": 100.0},
+        {"open": 92.0, "high": 92.3, "low": 90.5, "close": 90.7, "volume": 100.0},
+    ], spike_index=58)
+
+    timing = slot_engine.PluginSlotEngine._sub_market_entry_timing(
+        frames, {"market": "ETH/USDT:USDT"}, _bounce_signal("BREAKOUT"), _cfg())
+
+    assert timing["ok"] is False
+    assert "ATR below bounce high" in timing["reason"]
+
+
+def test_entry_timing_can_be_disabled():
+    frames = _timing_frames([
+        {"open": 91.5, "high": 92.0, "low": 90.9, "close": 91.4, "volume": 100.0},
+        {"open": 90.8, "high": 92.0, "low": 90.7, "close": 91.9, "volume": 100.0},
+    ])
+
+    timing = slot_engine.PluginSlotEngine._sub_market_entry_timing(
+        frames, {"market": "ETH/USDT:USDT"}, _bounce_signal(),
+        _cfg(entry_timing=False))
+
+    assert timing["ok"] is True
 
 
 def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeypatch):

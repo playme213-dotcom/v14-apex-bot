@@ -226,6 +226,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
                 'strategy': '', 'signal': '', 'entry_type': '',
                 'signal_proximity': 0.0,
+                'entry_timing': '', 'timing_reason': '',
                 'paper': False, 'exit_reason': '',
             }
         self._load_sub_market_slots()
@@ -326,6 +327,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
                          'strategy': '', 'signal': '', 'entry_type': '',
                          'signal_proximity': 0.0,
+                         'entry_timing': '', 'timing_reason': '',
                          'paper': False, 'exit_reason': ''})
             self._save_sub_market_slots()
 
@@ -676,13 +678,163 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             row["desirability"], row["signal_proximity"],
             row["weight"], -row["tier"]))
 
+    @staticmethod
+    def _sub_market_entry_timing(
+            frames: dict[str, pd.DataFrame], info: dict,
+            signal: dict, cfg: dict | None = None) -> dict:
+        """Confirm a SHORT has rolled back down before it is opened.
+
+        The strategy may arm on a completed 1h/4h candle. That is the setup,
+        not necessarily the entry. For a bounce-down short we want the lower
+        timeframe tape to have turned first: the last completed 1m candle must
+        be bearish, close below its EMA9, and make a lower high/lower close or
+        break the prior low. The 5m tape must not still be bouncing, and price
+        must not already be extended far below the bounce high.
+
+        BOUNCE entries get one extra rejection check: the 1m candle needs an
+        upper wick (or a prior-low break) and a close in the lower half of its
+        range. This prevents opening on the way up into resistance.
+        """
+        cfg = cfg or {}
+        timing_enabled = str(cfg.get("entry_timing", True)).strip().lower() not in (
+            "0", "false", "no", "off", "")
+        if not timing_enabled:
+            return {"ok": True, "reason": "entry timing off", "meta": {}}
+        frames = frames if isinstance(frames, dict) else {}
+        df_1m = frames.get("1m")
+        df_5m = frames.get("5m")
+        if df_1m is None or len(df_1m) < 25:
+            return {"ok": False, "reason": "1m timing data missing", "meta": {}}
+        # Use completed candles only, matching the strategy contract.
+        d1 = df_1m.iloc[:-1].copy()
+        if len(d1) < 20:
+            return {"ok": False, "reason": "1m timing warmup", "meta": {}}
+        o1 = d1["open"].astype(float)
+        h1 = d1["high"].astype(float)
+        l1 = d1["low"].astype(float)
+        c1 = d1["close"].astype(float)
+        ema9_1 = c1.ewm(span=9, adjust=False).mean()
+        tr1 = pd.concat([
+            h1 - l1,
+            (h1 - c1.shift(1)).abs(),
+            (l1 - c1.shift(1)).abs(),
+        ], axis=1).max(axis=1)
+        atr1 = float(tr1.rolling(14, min_periods=14).mean().iloc[-1])
+        atr1 = atr1 if math.isfinite(atr1) and atr1 > 0 else 0.0
+
+        last_open = float(o1.iloc[-1])
+        last_high = float(h1.iloc[-1])
+        last_low = float(l1.iloc[-1])
+        last_close = float(c1.iloc[-1])
+        prev_close = float(c1.iloc[-2])
+        prev_high = float(h1.iloc[-2])
+        prev_low = float(l1.iloc[-2])
+        ema9_now = float(ema9_1.iloc[-1])
+
+        bearish_1m = last_close < last_open
+        below_ema = last_close < ema9_now
+        lower_high = last_high <= prev_high + 1e-12
+        lower_close = last_close < prev_close
+        broke_prev_low = last_close < prev_low
+        rolled_over = (lower_high and lower_close) or broke_prev_low
+        if not (bearish_1m and below_ema and rolled_over):
+            return {
+                "ok": False,
+                "reason": "1m bounce still rising",
+                "meta": {
+                    "timing_reason": "1m bounce still rising",
+                    "timing_close": last_close,
+                    "timing_ema9": ema9_now,
+                },
+            }
+
+        rsi5_now = rsi5_prev = 50.0
+        if df_5m is not None and len(df_5m) >= 25:
+            d5 = df_5m.iloc[:-1].copy()
+            if len(d5) >= 20:
+                o5 = d5["open"].astype(float)
+                c5 = d5["close"].astype(float)
+                ema9_5 = c5.ewm(span=9, adjust=False).mean()
+                delta5 = c5.diff()
+                gain5 = delta5.clip(lower=0.0).rolling(14, min_periods=14).mean()
+                loss5 = (-delta5).clip(lower=0.0).rolling(14, min_periods=14).mean()
+                rs5 = gain5 / loss5.replace(0.0, np.nan)
+                rsi5 = 100.0 - 100.0 / (1.0 + rs5)
+                rsi5_now = float(rsi5.iloc[-1]) if pd.notna(rsi5.iloc[-1]) else 50.0
+                rsi5_prev = float(rsi5.iloc[-2]) if pd.notna(rsi5.iloc[-2]) else 50.0
+                five_bullish = (float(c5.iloc[-1]) > float(o5.iloc[-1])
+                                 and float(c5.iloc[-1]) > float(ema9_5.iloc[-1]))
+                if five_bullish:
+                    return {
+                        "ok": False,
+                        "reason": "5m bounce still bullish",
+                        "meta": {"timing_reason": "5m bounce still bullish"},
+                    }
+                if rsi5_now > rsi5_prev + 0.5:
+                    return {
+                        "ok": False,
+                        "reason": "5m RSI still rising",
+                        "meta": {"timing_reason": "5m RSI still rising",
+                                 "timing_rsi5": rsi5_now},
+                    }
+
+        entry_type = str((signal or {}).get("entry_type", "") or "").upper()
+        bounce_reject = str(cfg.get("bounce_reject", True)).strip().lower() not in (
+            "0", "false", "no", "off", "")
+        if entry_type == "BOUNCE" and bounce_reject:
+            bar_range = max(last_high - last_low, 1e-12)
+            upper_wick = last_high - max(last_open, last_close)
+            lower_half = last_close <= last_low + bar_range * 0.6
+            rejection = upper_wick >= bar_range * 0.25
+            if not ((rejection or broke_prev_low) and lower_half):
+                return {
+                    "ok": False,
+                    "reason": "1m bounce rejection not confirmed",
+                    "meta": {"timing_reason": "1m bounce rejection not confirmed"},
+                }
+
+        recent_high = float(h1.tail(20).max())
+        chase = max(0.0, recent_high - last_close)
+        max_chase = float(cfg.get("max_chase_atr", 1.8) or 1.8)
+        chase_atr = (chase / atr1) if atr1 > 0 else 0.0
+        if atr1 > 0 and chase_atr > max_chase:
+            return {
+                "ok": False,
+                "reason": f"price already {chase_atr:.1f} ATR below bounce high",
+                "meta": {"timing_reason": "already extended below bounce high",
+                         "timing_chase_atr": round(chase_atr, 3)},
+            }
+
+        return {
+            "ok": True,
+            "reason": "1m/5m bounce-down confirmed",
+            "meta": {
+                "entry_timing": "BOUNCE_DOWN",
+                "timing_reason": "1m/5m bounce-down confirmed",
+                "timing_atr": round(atr1, 8),
+                "timing_ema9": round(ema9_now, 8),
+                "timing_rsi5": round(rsi5_now, 2),
+                "timing_chase_atr": round(chase_atr, 3),
+            },
+        }
+
     async def _sub_market_short_strategy_signal(
-            self, market: str, info: dict) -> dict | None:
-        """Fetch sub-market frames and require a fresh SHORT strategy signal."""
+            self, market: str, info: dict, cfg: dict | None = None) -> dict | None:
+        """Fetch sub-market frames and require a fresh, well-timed SHORT."""
         frames = await self._fetch_sub_market_frames(market)
         candidate = dict(info or {})
         candidate["market"] = market
-        return self._evaluate_sub_market_strategy_frames(frames, candidate)
+        signal = self._evaluate_sub_market_strategy_frames(frames, candidate)
+        if not signal:
+            return None
+        timing = self._sub_market_entry_timing(frames, candidate, signal, cfg)
+        if not timing.get("ok"):
+            logger.debug(
+                "Sub-market %s entry delayed: %s", market, timing.get("reason"))
+            return None
+        signal.update(timing.get("meta") or {})
+        signal["timing_reason"] = str(timing.get("reason") or "")
+        return signal
 
     # ------------------------------------------------------------------
     # Sub-market auto-sniper (multi-market bearish trend rotation)
@@ -707,6 +859,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "leverage": int(os.getenv("SUB_MARKET_LEVERAGE", "3") or 3),
             "exit_probe": os.getenv("SUB_MARKET_EXIT_PROBE", "0").strip().lower()
                           in ("1", "true", "yes", "on"),
+            "entry_timing": os.getenv("SUB_MARKET_ENTRY_TIMING", "1").strip().lower()
+                            in ("1", "true", "yes", "on"),
+            "bounce_reject": os.getenv("SUB_MARKET_BOUNCE_REJECT", "1").strip().lower()
+                             in ("1", "true", "yes", "on"),
+            "max_chase_atr": float(
+                os.getenv("SUB_MARKET_MAX_CHASE_ATR", "1.8") or 1.8),
         }
         try:
             if SUB_MARKET_CONFIG_FILE.is_file():
@@ -736,6 +894,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 3) or 3)))
         cfg["strategy_checks"] = max(
             1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
+        cfg["entry_timing"] = str(cfg.get("entry_timing", True)).strip().lower() not in (
+            "0", "false", "no", "off", "")
+        cfg["bounce_reject"] = str(cfg.get("bounce_reject", True)).strip().lower() not in (
+            "0", "false", "no", "off", "")
+        cfg["max_chase_atr"] = max(
+            0.5, min(6.0, float(cfg.get("max_chase_atr", 1.8) or 1.8)))
         return cfg
 
     async def _sub_market_sniper_loop(self) -> None:
@@ -829,7 +993,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             info["bias"] = bias
             if bias != "BEARISH":
                 return None
-            signal = await self._sub_market_short_strategy_signal(sym, info)
+            signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
             if not signal:
                 return None
             info.update(signal)
@@ -1024,6 +1188,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "entry_type": str(info.get("entry_type", "") or ""),
             "signal_proximity": float(
                 info.get("signal_proximity", 0.0) or 0.0),
+            "entry_timing": str(info.get("entry_timing", "") or ""),
+            "timing_reason": str(info.get("timing_reason", "") or ""),
         }
         strategy_key = signal_fields["strategy"]
         profile = (getattr(self, "strategy_pool", {}) or {}).get(strategy_key)

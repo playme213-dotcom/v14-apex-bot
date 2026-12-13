@@ -827,6 +827,20 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if self.sub_market_config.get("exit_probe") else "0",
                              id="sub-exit-probe")
+            with Horizontal(classes="gov-row"):
+                yield Static("ENTRY TIMING")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "entry_timing", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-entry-timing")
+            with Horizontal(classes="gov-row"):
+                yield Static("BOUNCE REJECT")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "bounce_reject", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-bounce-reject")
             sm_choices = [("auto", "auto")]
             for m in self.market_options:
                 if m not in [c[0] for c in sm_choices]:
@@ -896,6 +910,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-snipe-enable", Select).value) == "1"
             sub_config["exit_probe"] = str(
                 self.query_one("#sub-exit-probe", Select).value) == "1"
+            sub_config["entry_timing"] = str(
+                self.query_one("#sub-entry-timing", Select).value) == "1"
+            sub_config["bounce_reject"] = str(
+                self.query_one("#sub-bounce-reject", Select).value) == "1"
             main = str(self.query_one("#sub-main-market", Select).value or "auto")
             if main == "auto":
                 sub_config["main_market"] = "auto"

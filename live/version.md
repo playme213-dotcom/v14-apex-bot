@@ -1,3 +1,10 @@
+## v14.10.93 — confirm bounce-down timing on sub-market shorts
+
+- Add a 1m/5m rollover gate before SUB entries: the last completed 1m candle must be bearish, below EMA9, and make a lower high/lower close or break the prior low; 5m must not still be bouncing or have rising RSI.
+- Require BOUNCE shorts to show a 1m rejection wick (or prior-low break) and close in the lower half of the range, so entries happen after the bounce fails instead of on the way up.
+- Block entries already extended more than 1.8 ATR below the bounce high, so the bot waits for the pullback instead of chasing the drop.
+- Add ENTRY TIMING and BOUNCE REJECT toggles to the Sub-Market Parameters panel.
+
 ## v14.10.92 — show SUB trade details in the compact Cell view
 
 - Add PAIR, TP2, LEV, and BE to the compact slot summary so SUB sleeves expose their traded pair and full exit/risk state without switching to Consolidated.
