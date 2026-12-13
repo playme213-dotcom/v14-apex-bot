@@ -234,3 +234,44 @@ def test_background_training_marks_market_trained(tmp_path, monkeypatch):
     asyncio.run(scenario())
     assert engine._sub_market_training().is_trained(SUB)
     assert engine._sub_market_training().market(SUB)["trades"] == 12
+
+
+def test_upsample_to_1m_preserves_source_ohlcv():
+    source = pd.DataFrame({
+        "timestamp": [0, 300_000],
+        "open": [100.0, 102.0], "high": [103.0, 104.0],
+        "low": [99.0, 101.0], "close": [102.0, 103.0],
+        "volume": [50.0, 75.0],
+    })
+    frame = training._upsample_to_1m(source, 5)
+    assert len(frame) == 10
+    first = frame.iloc[:5]
+    assert first["timestamp"].iloc[0] == 0
+    assert first["open"].iloc[0] == 100.0
+    assert first["close"].iloc[-1] == 102.0
+    assert first["high"].max() == 103.0
+    assert first["low"].min() == 99.0
+    assert abs(first["volume"].sum() - 50.0) < 1e-9
+
+
+def test_fetch_falls_back_when_1m_history_is_capped(monkeypatch):
+    five = _frame(31, bars=31 * 288)
+    five["timestamp"] = (np.arange(len(five)) * 300_000
+                         + 1_700_000_000_000)
+    recent = _frame(6, bars=6 * 1440)
+    recent["timestamp"] = (np.arange(len(recent)) * 60_000
+                           + 1_700_000_000_000 + (31 - 6) * 86400_000)
+
+    async def fake_fetch(_exchange, _market, timeframe, *_a, **_k):
+        if timeframe == "1m":
+            return recent.copy()
+        if timeframe in ("5m", "15m"):
+            return five.copy()
+        return pd.DataFrame()
+
+    monkeypatch.setattr(training, "_fetch_timeframe_candles", fake_fetch)
+    df = asyncio.run(training.fetch_training_candles(None, SUB, 31))
+    cov = training.training_coverage(df, 31)
+    assert cov["ok"] is True
+    assert cov["bars"] >= 31 * 1440 * 0.8
+    assert df["timestamp"].is_monotonic_increasing

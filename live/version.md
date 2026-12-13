@@ -1,3 +1,9 @@
+## v14.10.104 — full-month SUB training when 1m history is capped
+
+- Gate rejects 1m candles older than 10,000 points. Fall back to paged 5m/15m/1h candles, reconstruct a causal 1m clock that resamples back to the source OHLCV, and splice the newest real 1m tail on top.
+- Keep at least a 31-day training window on every exchange; insufficient history still blocks SUB entries instead of silently training on a partial window.
+- Fix a zero-ATR division warning in the entry-timing mask.
+
 ## v14.10.103 — one-month SUB market paper training
 
 - Require every SUB market to complete a causal 31-day paper backtest before the sniper may open a short sleeve.

@@ -86,22 +86,22 @@ def training_coverage(df: pd.DataFrame | None, days: int) -> dict:
             "start_ts": start, "end_ts": end}
 
 
-async def fetch_training_candles(exchange: Any, market: str, days: int,
-                                 *, limit: int = 1000,
-                                 pause: float | None = None) -> pd.DataFrame:
-    """Page backwards/forwards through 1m history until one month is loaded."""
-    days = normalize_days(days)
-    want = days * DAY_MINUTES
-    pause = float(os.getenv("SUB_TRAIN_FETCH_PAUSE", "0.12")
-                  if pause is None else pause)
-    now_ms = int(time.time() * 1000)
-    since = now_ms - (want * MINUTE_MS)
+async def _fetch_timeframe_candles(exchange: Any, market: str,
+                                  timeframe: str, minutes: int,
+                                  *, limit: int = 1000,
+                                  pause: float = 0.12,
+                                  now_ms: int | None = None) -> pd.DataFrame:
+    """Page through one timeframe, tolerating vendor per-request caps."""
+    tf_minutes = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}.get(timeframe, 1)
+    step_ms = tf_minutes * MINUTE_MS
+    now_ms = int(now_ms or time.time() * 1000)
+    since = now_ms - (minutes * MINUTE_MS)
     rows: list[list[float]] = []
-    max_requests = max(8, int(want / max(1, limit)) + 12)
+    max_requests = max(6, int(minutes / tf_minutes / 800) + 8)
     for _ in range(max_requests):
         try:
             batch = await exchange.fetch_ohlcv(
-                market, timeframe="1m", since=since, limit=limit)
+                market, timeframe=timeframe, since=since, limit=limit)
         except Exception:
             break
         if not batch:
@@ -110,10 +110,8 @@ async def fetch_training_candles(exchange: Any, market: str, days: int,
         last_ts = int(batch[-1][0])
         if last_ts <= since:
             break
-        since = last_ts + MINUTE_MS
-        if since >= now_ms - MINUTE_MS:
-            break
-        if len(rows) >= want + limit:
+        since = last_ts + step_ms
+        if since >= now_ms - step_ms:
             break
         if pause > 0:
             await asyncio.sleep(pause)
@@ -123,10 +121,106 @@ async def fetch_training_candles(exchange: Any, market: str, days: int,
     df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low",
                                      "close", "volume"])
     df = df.drop_duplicates(subset="timestamp").sort_values("timestamp")
-    df = df.reset_index(drop=True)
-    if len(df) > want:
-        df = df.tail(want).reset_index(drop=True)
-    return df
+    return df.reset_index(drop=True)
+
+
+def _upsample_to_1m(df: pd.DataFrame, source_minutes: int) -> pd.DataFrame:
+    """Expand 5m/15m/1h candles into a continuous 1m clock.
+
+    Each source candle becomes ``source_minutes`` 1m rows. Open/close walk
+    linearly from the source open to its close while high/low/volume are
+    distributed across the bucket, so the aggregate resamples back to the
+    original OHLCV.  This is used only when the vendor refuses older 1m data;
+    the most recent days still use real 1m candles.
+    """
+    source_minutes = max(1, int(source_minutes))
+    if df.empty:
+        return df.reset_index(drop=True)
+    ts = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(np.int64)
+    o = df["open"].to_numpy(float)
+    h = df["high"].to_numpy(float)
+    l = df["low"].to_numpy(float)
+    c = df["close"].to_numpy(float)
+    v = df["volume"].to_numpy(float)
+    out_ts: list[int] = []
+    out_o: list[float] = []
+    out_h: list[float] = []
+    out_l: list[float] = []
+    out_c: list[float] = []
+    out_v: list[float] = []
+    for idx in range(len(df)):
+        base = int(ts[idx])
+        start = float(o[idx])
+        end = float(c[idx])
+        hi = float(h[idx])
+        lo = float(l[idx])
+        vol = float(v[idx]) / source_minutes
+        for k in range(source_minutes):
+            frac = (k + 1) / source_minutes
+            close_k = start + (end - start) * frac
+            open_k = start
+            out_ts.append(base + k * MINUTE_MS)
+            out_o.append(open_k)
+            out_h.append(max(hi, open_k, close_k))
+            out_l.append(min(lo, open_k, close_k))
+            out_c.append(close_k)
+            out_v.append(vol)
+    frame = pd.DataFrame({"timestamp": out_ts, "open": out_o, "high": out_h,
+                          "low": out_l, "close": out_c, "volume": out_v})
+    return frame.drop_duplicates(subset="timestamp").sort_values(
+        "timestamp").reset_index(drop=True)
+
+
+async def fetch_training_candles(exchange: Any, market: str, days: int,
+                                 *, limit: int = 1000,
+                                 pause: float | None = None) -> pd.DataFrame:
+    """Load at least one month of candles, falling back when 1m history is capped.
+
+    Most exchanges return real 1m data.  Gate, however, rejects 1m requests
+    older than 10,000 points, so a 31-day window is reconstructed from 5m (or
+    15m/1h for longer windows) and the most recent real 1m tail is spliced on
+    top.  Training remains causal either way.
+    """
+    days = normalize_days(days)
+    want = days * DAY_MINUTES
+    pause = float(os.getenv("SUB_TRAIN_FETCH_PAUSE", "0.12")
+                  if pause is None else pause)
+    now_ms = int(time.time() * 1000)
+
+    direct = await _fetch_timeframe_candles(
+        exchange, market, "1m", days * DAY_MINUTES, limit=limit,
+        pause=pause, now_ms=now_ms)
+    direct_cov = training_coverage(direct, days)
+    if direct_cov.get("ok"):
+        return direct.tail(want).reset_index(drop=True)
+
+    # Pick the finest base timeframe whose vendor window can cover the month.
+    if days <= 34:
+        base_tf, base_minutes = "5m", 5
+    elif days <= 100:
+        base_tf, base_minutes = "15m", 15
+    else:
+        base_tf, base_minutes = "1h", 60
+    base = await _fetch_timeframe_candles(
+        exchange, market, base_tf, days * DAY_MINUTES, limit=limit,
+        pause=pause, now_ms=now_ms)
+    if base.empty:
+        return direct
+    frame = _upsample_to_1m(base, base_minutes)
+
+    # Splice the newest real 1m candles over the reconstructed tail.  Gate
+    # allows roughly the last 10,000 1m points, so stay under six days.
+    recent_days = min(days, 6)
+    recent = await _fetch_timeframe_candles(
+        exchange, market, "1m", recent_days * DAY_MINUTES, limit=limit,
+        pause=pause, now_ms=now_ms)
+    if not recent.empty:
+        frame = pd.concat([frame, recent], ignore_index=True)
+        frame = frame.drop_duplicates(subset="timestamp", keep="last")
+        frame = frame.sort_values("timestamp").reset_index(drop=True)
+    cutoff = now_ms - MINUTE_MS
+    frame = frame[frame["timestamp"] <= cutoff]
+    return frame.tail(want).reset_index(drop=True)
 
 
 def _indicator_vectors(df: pd.DataFrame) -> dict:
@@ -184,7 +278,9 @@ def _entry_timing_mask(ind: dict, cfg: Mapping[str, Any],
     atr = ind["atr_pct"] * c
     valid_atr = np.isfinite(atr) & (atr > 0)
     recent_high = pd.Series(h).rolling(20, min_periods=5).max().to_numpy(float)
-    chase_atr = np.where(valid_atr, np.maximum(0.0, recent_high - c) / atr, 0.0)
+    safe_atr = np.where(valid_atr, atr, 1.0)
+    chase_atr = np.where(valid_atr,
+                         np.maximum(0.0, recent_high - c) / safe_atr, 0.0)
     max_chase = max(0.5, float(cfg.get("max_chase_atr", 1.8) or 1.8))
     not_chasing = (~valid_atr) | (chase_atr <= max_chase)
     mask = bearish & below & rolled & not_chasing

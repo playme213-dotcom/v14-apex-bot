@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.103"
+VERSION = "v14.10.104"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -58,7 +58,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'd33155a8c19047d45d3eb2d468be04a1de0e5b273f5ff90d6f0b07b826d80faa',
+    'VERSION': '5bd16a4b4486220609fc8dae0549bf935da25261b1918f78ea55276aa1a22353',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -112,7 +112,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '3614abd73e425a4e08a85bc57686c62ed9247ef94d1032e7ed71a61c07f3b7ac',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '5d4363be2b3696d364578f0911a0fba4ce513c3fa497f66b7b6aa8c078935d18',
+    'live/version.md': '58018fafbab71c766ae42f99297a2cca7551ef00bb7e0c9ba7825d11a7b6e99b',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',
@@ -121,7 +121,7 @@ FILES: dict[str, str] = {
     'strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
     'v14_board.py': 'd0938a83d786132236b986d7823c1585daabfff3e1eeb2d30c29b3eada7b546d',
-    'live/sub_market_training.py': '6da366cbfd7b9f52bde637239aa6bb069662ca2c5e6fe07abedfd7dc1e31cd75',
+    'live/sub_market_training.py': '127826c13ef1863b608665dc336bd7fd80c287857fd245e5255c7ac9a88f839c',
 }
 
 
