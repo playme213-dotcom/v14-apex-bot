@@ -210,6 +210,27 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     assert cfg["max_chase_atr"] == 2.4
 
 
+def test_sub_market_config_migrates_legacy_3x_default_to_5x(
+        tmp_path, monkeypatch):
+    config_file = tmp_path / "cfg.json"
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_CONFIG_FILE", config_file)
+    monkeypatch.delenv("SUB_MARKET_LEVERAGE", raising=False)
+    config_file.write_text(json.dumps({"leverage": 3}), encoding="utf-8")
+    engine = FakeSleeveEngine({}, _cfg())
+
+    cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+
+    assert cfg["leverage"] == 5
+    assert saved["leverage"] == 5
+    assert saved["schema"] == "vultr.sub-market-config.v2"
+
+    saved["leverage"] = 3
+    config_file.write_text(json.dumps(saved), encoding="utf-8")
+    cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
+    assert cfg["leverage"] == 3
+
+
 class SleeveOpenEngine(slot_engine.PluginSlotEngine):
     def __init__(self):
         self.sub_market_slots = {}

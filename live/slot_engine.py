@@ -1280,7 +1280,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     def _sub_market_config(self) -> dict:
         """Read auto-sniper configuration: persisted JSON overrides env."""
+        config_schema = "vultr.sub-market-config.v2"
         cfg = {
+            "schema": config_schema,
             "enabled": os.getenv("SUB_MARKET_AUTO_SNIPE", "0").strip().lower()
                        in ("1", "true", "yes", "on"),
             "main_market": os.getenv("SUB_MARKET_MAIN", DEFAULT_MARKET),
@@ -1326,7 +1328,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if SUB_MARKET_CONFIG_FILE.is_file():
                 saved = json.loads(SUB_MARKET_CONFIG_FILE.read_text(encoding="utf-8"))
                 if isinstance(saved, dict):
+                    migrated = False
+                    if (not saved.get("schema")
+                            and int(saved.get("leverage", 5) or 5) == 3):
+                        saved["leverage"] = 5
+                        saved["schema"] = config_schema
+                        migrated = True
                     cfg.update(saved)
+                    if migrated:
+                        tmp = SUB_MARKET_CONFIG_FILE.with_suffix(".json.tmp")
+                        tmp.write_text(json.dumps(saved, indent=2) + "\n",
+                                       encoding="utf-8")
+                        os.chmod(tmp, 0o600)
+                        os.replace(tmp, SUB_MARKET_CONFIG_FILE)
         except (OSError, ValueError):
             pass
         # "auto" follows the trained engine market so the two selectors stay
@@ -4279,6 +4293,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "mode": str(sm_cfg.get("sub_markets_mode", "auto")),
                 "sub_markets": list(sm_cfg.get("sub_markets", [])),
                 "min_score": float(sm_cfg.get("min_score", 45)),
+                "leverage": int(sm_cfg.get("leverage", 5) or 5),
                 "budget_pct": float(sm_cfg.get("budget_pct", 60)),
                 "slot_margin_pct": float(sm_cfg.get("slot_margin_pct", 20)),
                 "margin_used": round(self.sub_market_margin_used(), 4),
