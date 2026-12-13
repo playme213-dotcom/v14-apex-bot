@@ -190,6 +190,8 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     assert cfg["volatility_guard"] is True
     assert cfg["max_atr_pct"] == 2.5
     assert cfg["atr_sl_mult"] == 1.5
+    assert cfg["exhaustion_guard"] is True
+    assert cfg["exhaustion_score"] == 60
 
     config_file.write_text(json.dumps({
         "entry_timing": False, "bounce_reject": "0", "max_chase_atr": 2.4,
@@ -473,6 +475,42 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
     assert slot["be_price"] == 100.0
     assert slot["be_active"] is False
     assert slot["market"] == "BTC/USDT:USDT"
+
+
+def test_bear_exhaustion_flags_stretched_oversold_leg():
+    rows = []
+    price = 100.0
+    for _ in range(70):
+        close = price * 0.985
+        rows.append({"open": price, "high": price * 1.002,
+                     "low": close * 0.997, "close": close,
+                     "volume": 100.0})
+        price = close
+    rows[-1]["low"] = rows[-1]["close"] * 0.97
+    rows[-1]["volume"] = 300.0
+    rows.append({"open": price, "high": price, "low": price,
+                 "close": price, "volume": 100.0})
+    frame = pd.DataFrame(rows)
+
+    score, breakdown = slot_engine.PluginSlotEngine._bearish_score(frame)
+    exhaustion = slot_engine.PluginSlotEngine._bear_exhaustion(frame, breakdown)
+
+    assert score >= 60
+    assert exhaustion["exhausted"] is True
+    assert exhaustion["score"] >= 60
+    assert any(reason.startswith("STRETCH") or reason.startswith("RSI")
+               for reason in exhaustion["reasons"])
+
+
+def test_sub_market_open_assigns_rolling_identifier(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = FakeSleeveEngine({}, _cfg())
+
+    assert engine.sub_market_open_slot(11, "BTC/USDT:USDT", 100.0, 1.0, 102.0)
+    assert engine.sub_market_open_slot(12, "ETH/USDT:USDT", 50.0, 1.0, 51.0)
+
+    assert engine.sub_market_slots[11]["roll_id"] == "R0001"
+    assert engine.sub_market_slots[12]["roll_id"] == "R0002"
 
 
 def test_restored_sub_market_state_is_forced_to_short(tmp_path, monkeypatch):

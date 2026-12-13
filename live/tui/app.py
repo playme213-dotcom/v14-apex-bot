@@ -1058,9 +1058,20 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                              ("0", "false", "no", "off", "") else "0",
                              id="sub-volatility-guard")
             with Horizontal(classes="gov-row"):
+                yield Static("BEAR EXHAUSTION")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "exhaustion_guard", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-exhaustion-guard")
+            with Horizontal(classes="gov-row"):
                 yield Static("MAX 1m ATR %")
                 yield Input(value=str(self.sub_market_config.get("max_atr_pct", 2.5)),
                             id="sub-max-atr", placeholder="2.5")
+            with Horizontal(classes="gov-row"):
+                yield Static("EXH SCORE")
+                yield Input(value=str(self.sub_market_config.get("exhaustion_score", 60)),
+                            id="sub-exhaustion-score", placeholder="60")
             with Horizontal(classes="gov-row"):
                 yield Static("ATR STOP MULT")
                 yield Input(value=str(self.sub_market_config.get("atr_sl_mult", 1.5)),
@@ -1142,8 +1153,12 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-governor-sizing", Select).value) == "1"
             sub_config["volatility_guard"] = str(
                 self.query_one("#sub-volatility-guard", Select).value) == "1"
+            sub_config["exhaustion_guard"] = str(
+                self.query_one("#sub-exhaustion-guard", Select).value) == "1"
             sub_config["max_atr_pct"] = float(
                 self.query_one("#sub-max-atr", Input).value.strip() or 2.5)
+            sub_config["exhaustion_score"] = float(
+                self.query_one("#sub-exhaustion-score", Input).value.strip() or 60)
             sub_config["atr_sl_mult"] = float(
                 self.query_one("#sub-atr-sl-mult", Input).value.strip() or 1.5)
             main = str(self.query_one("#sub-main-market", Select).value or "auto")
@@ -1756,8 +1771,21 @@ class Board(App):
             if top:
                 top_str = "  ".join(
                     f"{sym}:{info.get('score', 0):.0f}"
+                    f"{'!' if info.get('exhausted') else ''}"
                     for sym, info in top if isinstance(info, dict))
                 lines.append(f"[#738794]TOP BEARISH[/] {top_str}")
+            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
+            roll_id = str(sm.get("active_roll_id") or "—")
+            sub_market = str(sm.get("active_sub_market") or sm.get("picked_market") or "waiting")
+            exh = float(sm.get("picked_exhaustion", 0.0) or 0.0)
+            exhausted = bool(sm.get("picked_exhausted"))
+            exh_col = STATUS_RED if exhausted else STATUS_WHITE
+            exh_reasons = ", ".join(str(x) for x in (sm.get("picked_exhaust_reasons") or []))
+            lines.append(
+                f"[#738794]SUB ROLL[/] [{price_col}]{sub_id}[/] {roll_id}  "
+                f"{sub_market}  [#738794]EXH[/] [{exh_col}]{exh:.0f}"
+                f"{' ⚠' if exhausted else ''}[/]"
+                f"{(' ' + exh_reasons) if exh_reasons else ''}")
             slots = sm.get("slots") or {}
             open_slots = {k: v for k, v in slots.items()
                           if v.get("status") == "open"}
@@ -2348,10 +2376,20 @@ class Board(App):
             drop = float(info.get("drop_pct", 0.0) or 0.0)
             snipe = "AUTO" if sm.get("auto_snipe") else "MANUAL"
             signal = str(sm.get("picked_strategy") or "WAIT")[:18]
+            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
+            roll_id = str(sm.get("active_roll_id") or "—")
+            exh = float(sm.get("picked_exhaustion", info.get("exhaustion", 0.0)) or 0.0)
+            exhausted = bool(sm.get("picked_exhausted") or info.get("exhausted"))
+            exh_col = STATUS_RED if exhausted else STATUS_WHITE
+            exh_reasons = ", ".join(str(x) for x in (sm.get("picked_exhaust_reasons") or []))
             sub_text = (
                 f"[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
+                f"[#738794]SLOT[/] {sub_id} {roll_id}  "
                 f"[#738794]PICKED[/] {picked}\n"
+                f"[#738794]EXH[/] [{exh_col}]{exh:.0f}"
+                f"{' ⚠' if exhausted else ''}[/]"
+                f"{(' ' + exh_reasons) if exh_reasons else ''}\n"
                 f"[#738794]RSI[/] {rsi:.0f}  "
                 f"[#738794]ST[/] {st:+d}  "
                 f"[#738794]ADX[/] {adx:.0f}  "
@@ -2782,11 +2820,17 @@ class Board(App):
             sm = data.get("sub_market") or {}
             active = str(sm.get("active_market") or data.get("market") or "?")
             snipe = "ON" if sm.get("auto_snipe") else "OFF"
+            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
+            roll_id = str(sm.get("active_roll_id") or "")
+            exh = float(sm.get("picked_exhaustion", 0.0) or 0.0)
+            exh_flag = "⚠" if sm.get("picked_exhausted") else ""
             self._query_text("footerbar", Text.from_markup(
                 f"[#738794]{stamp:%H:%M} UTC[/] [#5aa9ff]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'}"
                 f"[#738794] · MAIN[/] [bold]{_markup(active)}[/]"
+                f"[#738794] · SUB[/] {sub_id} {roll_id}"
+                f"[#738794] · EXH[/] {exh:.0f}{exh_flag}"
                 f"[#738794] · CP {copiers}/{copier_limit} · SNIPE {snipe} · I info[/]"))
             return
         self._query_text("footerbar", Text.from_markup(

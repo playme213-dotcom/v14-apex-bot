@@ -199,6 +199,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._sub_market_governors: dict[str, Governor] = {}
         # Sub-market dedicated slots (5 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
+        self.sub_market_roll_seq = 0
         self._init_sub_market_slots()
         try:
             self._record_data_counts()
@@ -236,7 +237,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'governor_leverage': 0, 'governor_size_mult': 1.0,
                 'governor_wr': 0.0, 'governor_trades': 0,
                 'governor_source': '', 'governor_market': '',
-                'paper': False, 'exit_reason': '',
+                'paper': False, 'exit_reason': '', 'roll_id': '',
             }
         self._load_sub_market_slots()
 
@@ -261,6 +262,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 # Sub-market sleeves are hard-locked to SHORT. Normalize any
                 # older persisted state before it can influence the manager.
                 slot['side'] = SUB_MARKET_SIDE
+            highest = 0
+            for slot in self.sub_market_slots.values():
+                roll_id = str(slot.get("roll_id") or "")
+                if roll_id.startswith("R") and roll_id[1:].isdigit():
+                    highest = max(highest, int(roll_id[1:]))
+            self.sub_market_roll_seq = max(
+                int(getattr(self, "sub_market_roll_seq", 0) or 0), highest)
         except (OSError, ValueError):
             logger.warning("Could not restore sub-market sleeve state")
 
@@ -301,6 +309,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot['unrealized_pnl'] = 0.0
         slot['status'] = 'open'
         slot['opened_at'] = time.time()
+        slot['roll_id'] = f"R{int(getattr(self, 'sub_market_roll_seq', 0) or 0) + 1:04d}"
+        self.sub_market_roll_seq = int(getattr(self, "sub_market_roll_seq", 0) or 0) + 1
         slot['sl_price'] = float(sl_price)
         slot['tp2_price'] = float(tp2_price or 0.0)
         slot['leverage'] = int(leverage or 0)
@@ -337,7 +347,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          'strategy': '', 'signal': '', 'entry_type': '',
                          'signal_proximity': 0.0,
                          'entry_timing': '', 'timing_reason': '',
-                         'paper': False, 'exit_reason': ''})
+                         'paper': False, 'exit_reason': '', 'roll_id': ''})
             self._save_sub_market_slots()
 
     def sub_market_total_notional(self):
@@ -437,6 +447,108 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return round(min(score, 100.0), 2), breakdown
 
     @staticmethod
+    def _bear_exhaustion(df: pd.DataFrame, breakdown: dict | None = None) -> dict:
+        """Detect a stretched, tired bear leg that is risky to short.
+
+        A high bearish score and an exhausted bearish move can coexist. Short
+        entries are dangerous when RSI is deeply oversold, price is stretched
+        far below EMA20, ADX is already fading, a lower wick rejects the low,
+        volume climaxes, or the 10-bar drop is extreme. The score is a warning
+        and, when the guard is enabled, an entry veto.
+        """
+        result = {
+            "score": 0.0, "exhausted": False, "reasons": [],
+            "rsi": 0.0, "stretch_pct": 0.0, "adx_delta": 0.0,
+            "vol_ratio": 0.0, "lower_wick_pct": 0.0, "close_pos": 0.5,
+        }
+        if df is None or len(df) < 30:
+            return result
+        d = df.iloc[:-1]
+        if len(d) < 25:
+            return result
+        try:
+            o = d["open"].astype(float)
+            h = d["high"].astype(float)
+            l = d["low"].astype(float)
+            c = d["close"].astype(float)
+            v = (d["volume"].astype(float) if "volume" in d
+                 else pd.Series(0.0, index=d.index))
+            ema20 = c.ewm(span=20, adjust=False).mean()
+            close = float(c.iloc[-1])
+            ema = float(ema20.iloc[-1])
+            stretch = max(0.0, (ema - close) / ema * 100.0) if ema > 0 else 0.0
+            tr = pd.concat([
+                h - l,
+                (h - c.shift(1)).abs(),
+                (l - c.shift(1)).abs(),
+            ], axis=1).max(axis=1)
+            atr = float(tr.rolling(14, min_periods=14).mean().iloc[-1])
+            atr_pct = (atr / close * 100.0) if close > 0 and atr > 0 else 0.0
+            # Recompute ADX's last two readings to see whether trend strength
+            # is fading rather than merely high.
+            up = h.diff()
+            down = l.diff().abs()
+            plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=d.index)
+            minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=d.index)
+            tr14 = tr.rolling(14, min_periods=14).sum()
+            plus_di = 100 * (plus_dm.rolling(14, min_periods=14).sum()
+                             / tr14.replace(0, np.nan))
+            minus_di = 100 * (minus_dm.rolling(14, min_periods=14).sum()
+                              / tr14.replace(0, np.nan))
+            dx = 100 * ((plus_di - minus_di).abs()
+                        / (plus_di + minus_di).replace(0, np.nan))
+            adx = dx.rolling(14, min_periods=14).mean()
+            adx_now = float(adx.iloc[-1]) if pd.notna(adx.iloc[-1]) else 0.0
+            adx_prev = float(adx.iloc[-2]) if len(adx) >= 2 and pd.notna(adx.iloc[-2]) else adx_now
+            adx_delta = adx_now - adx_prev
+            vol_avg = float(v.tail(20).mean()) if len(v) else 0.0
+            vol_ratio = (float(v.iloc[-1]) / vol_avg) if vol_avg > 0 else 0.0
+            bar_range = max(float(h.iloc[-1]) - float(l.iloc[-1]), 1e-12)
+            body = abs(float(c.iloc[-1]) - float(o.iloc[-1]))
+            lower_wick = min(float(o.iloc[-1]), float(c.iloc[-1])) - float(l.iloc[-1])
+            lower_wick_pct = lower_wick / bar_range * 100.0
+            close_pos = (float(c.iloc[-1]) - float(l.iloc[-1])) / bar_range
+            rsi_raw = (breakdown or {}).get("rsi", 50.0)
+            rsi = 50.0 if rsi_raw is None else float(rsi_raw)
+            drop_raw = (breakdown or {}).get("drop", 0.0)
+            drop = 0.0 if drop_raw is None else float(drop_raw)
+            reasons: list[str] = []
+            score = 0.0
+            if rsi <= 22.0:
+                score += 30.0
+                reasons.append(f"RSI {rsi:.0f}")
+            if stretch >= 6.0:
+                score += 20.0
+                reasons.append(f"STRETCH {stretch:.1f}%")
+            if adx_now >= 30.0 and adx_delta <= -1.5:
+                score += 20.0
+                reasons.append(f"ADX FADE {adx_delta:+.1f}")
+            if (lower_wick_pct >= 45.0 and close_pos >= 0.5
+                    and lower_wick >= body * 1.5 and atr_pct > 0):
+                score += 15.0
+                reasons.append("LOW REJECT")
+            if drop >= 18.0:
+                score += 20.0
+                reasons.append(f"DROP {drop:.0f}%")
+            if vol_ratio >= 2.0 and float(c.iloc[-1]) < float(o.iloc[-1]):
+                score += 10.0
+                reasons.append(f"VOL {vol_ratio:.1f}x")
+            result.update({
+                "score": round(min(score, 100.0), 1),
+                "exhausted": score >= 60.0,
+                "reasons": reasons,
+                "rsi": round(rsi, 1),
+                "stretch_pct": round(stretch, 2),
+                "adx_delta": round(adx_delta, 2),
+                "vol_ratio": round(vol_ratio, 2),
+                "lower_wick_pct": round(lower_wick_pct, 1),
+                "close_pos": round(close_pos, 2),
+            })
+        except Exception:
+            return result
+        return result
+
+    @staticmethod
     def _scan_phase(info: dict | None, min_score: float = 45.0) -> tuple[str, str]:
         """Classify a scan row into a trading phase.
 
@@ -499,6 +611,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     df = df.drop_duplicates(subset="ts").sort_values("ts")
                     score, breakdown = self._bearish_score(df)
                     price = float(df["close"].astype(float).iloc[-1])
+                    exhaustion = self._bear_exhaustion(df, breakdown)
                     info = {
                         "score": score,
                         "price": round(price, 6),
@@ -507,6 +620,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "ema_bearish": bool(breakdown["ema"]),
                         "adx": breakdown["adx"],
                         "drop_pct": breakdown["drop"],
+                        "exhaustion": exhaustion["score"],
+                        "exhausted": bool(exhaustion["exhausted"]),
+                        "exhaust_reasons": list(exhaustion["reasons"]),
+                        "exhaust_stretch_pct": exhaustion["stretch_pct"],
+                        "exhaust_adx_delta": exhaustion["adx_delta"],
+                        "exhaust_vol_ratio": exhaustion["vol_ratio"],
                     }
                     info["phase"], info["bias"] = self._scan_phase(
                         info, min_score)
@@ -1107,6 +1226,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
                 os.getenv("SUB_MARKET_MAX_CHASE_ATR", "1.8") or 1.8),
+            "exhaustion_guard": os.getenv(
+                "SUB_MARKET_EXHAUSTION_GUARD", "1").strip().lower()
+                in ("1", "true", "yes", "on"),
+            "exhaustion_score": float(
+                os.getenv("SUB_MARKET_EXHAUSTION_SCORE", "60") or 60),
         }
         try:
             if SUB_MARKET_CONFIG_FILE.is_file():
@@ -1156,6 +1280,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             0.5, min(20.0, float(cfg.get("max_sl_pct", 6.0) or 6.0)))
         cfg["max_chase_atr"] = max(
             0.5, min(6.0, float(cfg.get("max_chase_atr", 1.8) or 1.8)))
+        cfg["exhaustion_guard"] = str(
+            cfg.get("exhaustion_guard", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["exhaustion_score"] = max(
+            0.0, min(100.0, float(cfg.get("exhaustion_score", 60) or 60)))
         return cfg
 
     async def _sub_market_sniper_loop(self) -> None:
@@ -1248,6 +1377,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             info["phase"] = phase
             info["bias"] = bias
             if bias != "BEARISH":
+                return None
+            if (bool(cfg.get("exhaustion_guard", True))
+                    and float(info.get("exhaustion", 0.0) or 0.0)
+                    >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
+                info["candidate_block"] = "BEAR EXHAUSTION"
                 return None
             signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
             if not signal:
@@ -1375,6 +1509,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 slot["unrealized_pnl"] = round(
                     (entry - price) * size * contract_size, 4)
                 slot["last_score"] = score
+            # A stretched bear leg that has flipped Supertrend is no longer a
+            # safe short. Exit an existing sleeve before exhaustion becomes a
+            # reversal loss.
+            if (info and price > 0
+                    and float(info.get("exhaustion", 0.0) or 0.0)
+                    >= min(100.0, float(cfg.get("exhaustion_score", 60.0) or 60.0) + 15.0)
+                    and int(float(info.get("supertrend", -1) or -1)) >= 0):
+                await self._close_sub_market_slot(slot_no, "BEAR_EXHAUSTION", price)
+                continue
             if slot.get("paper"):
                 if not info:
                     continue
@@ -3962,11 +4105,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             picked_market = ""
             picked_strategy = ""
             picked_entry_type = ""
+            picked_slot_no = None
+            active_roll_id = ""
             for slot_no, slot in sorted(self.sub_market_slots.items()):
                 if slot.get("status") == "open" and slot.get("market"):
                     picked_market = str(slot.get("market"))
                     picked_strategy = str(slot.get("strategy", "") or "")
                     picked_entry_type = str(slot.get("entry_type", "") or "")
+                    picked_slot_no = int(slot_no)
+                    active_roll_id = str(slot.get("roll_id", "") or "")
                     break
             if not picked_market:
                 for sym, info in sm_scan.items():
@@ -3982,8 +4129,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if not picked_strategy:
                 picked_strategy = str(sub_info.get("strategy", "") or "")
                 picked_entry_type = str(sub_info.get("entry_type", "") or "")
+            active_sub_id = (self._sub_slot_name(picked_slot_no)
+                             if picked_slot_no is not None else "")
+            next_slot = self.sub_market_slot_available()
+            picked_sub_id = (active_sub_id if active_sub_id else
+                             (self._sub_slot_name(next_slot)
+                              if next_slot is not None else ""))
             snap["sub_market"] = {
                 "active_market": str(self.market),
+                "active_sub_id": active_sub_id,
+                "active_roll_id": active_roll_id,
+                "active_sub_market": picked_market if picked_slot_no is not None else "",
+                "picked_sub_id": picked_sub_id,
+                "roll_seq": int(getattr(self, "sub_market_roll_seq", 0) or 0),
                 "main_market": sm_main,
                 "auto_snipe": bool(getattr(self, "sub_market_auto_snipe", False)
                                    or sm_cfg.get("enabled", False)),
@@ -3999,6 +4157,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "picked_score": float(sub_info.get("score", 0.0) or 0.0),
                 "picked_strategy": picked_strategy,
                 "picked_entry_type": picked_entry_type,
+                "picked_exhaustion": float(sub_info.get("exhaustion", 0.0) or 0.0),
+                "picked_exhausted": bool(sub_info.get("exhausted", False)),
+                "picked_exhaust_reasons": list(sub_info.get("exhaust_reasons") or []),
+                "exhaustion_guard": bool(sm_cfg.get("exhaustion_guard", True)),
+                "exhaustion_score": float(sm_cfg.get("exhaustion_score", 60.0) or 60.0),
                 "strategy_side": SUB_MARKET_SIDE,
                 "scan": sm_scan,
                 "scan_ts": self.sub_market_scan_ts,

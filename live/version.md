@@ -1,3 +1,10 @@
+## v14.10.100 — rolling SUB identifiers and bear-exhaustion lookout
+
+- Assign every new sub-market sleeve a rolling trade identifier (`R0001`, `R0002`, ...) and restore the counter after restart; expose active/picked SUB slot, roll ID, market, and exhaustion state in the snapshot.
+- Score bear exhaustion from deep-oversold RSI, EMA20 stretch, fading ADX, lower-wick rejection, 10-bar drop, and volume climax.
+- Block new SUB short snipes at or above the exhaustion threshold, and exit an open SUB short when exhaustion is extreme and Supertrend has flipped bullish (`BEAR_EXHAUSTION`).
+- Add BEAR EXHAUSTION and EXH SCORE controls to Sub-Market Parameters; show `EXH` score/reasons and `⚠` warnings in the market, sub-phase, and footer status.
+
 ## v14.10.99 — expanded strategy status and info modal
 
 - Expand each Strategy Desk STATUS with phase, proximity, Governor level/filter/sample/WR/leverage, trigger age, reentry cooldown, live win/loss sample, time stop, and reduced-risk state.
