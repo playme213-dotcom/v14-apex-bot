@@ -108,8 +108,7 @@ Header {
 #phase, #phase-sub {
     width: 1fr;
     height: 1fr;
-    min-height: 4;
-    max-height: 1fr;
+    min-height: 6;
 }
 #phase-text, #phase-sub-text {
     width: 1fr;

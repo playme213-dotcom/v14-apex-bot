@@ -1,3 +1,8 @@
+## v14.10.88 — keep the SUB PHASE panel visible in the consolidated board
+
+- Stop the MAIN and SUB phase panels from each claiming the full phase column height, which pushed SUB PHASE below the visible board.
+- Keep both phase panels at a readable minimum height so the picked market, phase, score and indicators remain on screen.
+
 ## v14.10.87 — show all five SUB sleeves in the consolidated ledger
 
 - Raise the consolidated slot ledger from 11 to 14 rows so all five MAIN and all five SUB sleeves are visible without clipping.
