@@ -1383,6 +1383,7 @@ class Board(App):
                                                cell_padding=0)
         for label, width, align in COMPACT_STRATEGY_COLUMNS:
             strategy_compact_table.add_column(_align(label, width, align), key=label, width=width)
+        strategies_compact.mount(strategy_compact_table)
         self.set_interval(1.0, self._update_clock)
 
     def _update_clock(self) -> None:

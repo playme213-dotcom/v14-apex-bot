@@ -1,3 +1,8 @@
+## v14.10.97 — mount the compact Strategy Desk table
+
+- Fix the Cell view showing an empty Strategy Desk: the compact strategy table was created but never mounted into its panel.
+- Keep the live signal STATUS rendering visible in the default short-terminal Cell layout.
+
 ## v14.10.96 — wire signal detail into the live snapshot
 
 - Send each strategy's latest evaluated signal state (side, entry type, S/R level, gate reason, proximity, phase) through the dashboard snapshot so the Board displays real detail instead of placeholder `WAIT — —` rows.
