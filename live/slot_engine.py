@@ -49,6 +49,7 @@ MARKET_SETTINGS_FILE = PKG_DIR / "strategy_pool" / "market_settings.json"
 SUB_MARKET_CONFIG_FILE = PKG_DIR / "strategy_pool" / "sub_market_config.json"
 SUB_MARKET_STATE_FILE = PKG_DIR / "strategy_pool" / "sub_market_slots.json"
 SUB_MARKET_GOVERNOR_DIR = PKG_DIR / "strategy_pool" / "sub_market_governors"
+SUB_MARKET_TRAINING_FILE = PKG_DIR / "strategy_pool" / "sub_market_training.json"
 SUB_MARKET_SIDE = "short"
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
@@ -114,6 +115,7 @@ from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
 from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
+from live import sub_market_training as sub_training  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
                            rebuild_governor, journal_path_for,
                            fair_sample_rows)
@@ -197,6 +199,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan_ts: float = 0.0
         self.sub_market_last_exit: dict[str, float] = {}
         self._sub_market_governors: dict[str, Governor] = {}
+        self._sub_training_store = None
+        self._sub_training_tasks: dict[str, asyncio.Task] = {}
         # Sub-market dedicated slots (5 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
         self.sub_market_roll_seq = 0
@@ -1232,9 +1236,277 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x "
             f"size x{verdict.size_mult:.2f}")
 
+    def _sub_market_training_snapshot(self, cfg: dict,
+                                      picked_market: str = "",
+                                      main_info: dict | None = None) -> dict:
+        """Compact TRAINED / TRAINING / MISSING view for the board."""
+        cfg = cfg or {}
+        markets: list[str] = []
+        for sym in cfg.get("sub_markets", []) or []:
+            markets.append(str(sym).upper())
+        markets.extend(str(slot.get("market", "")).upper()
+                       for slot in self.sub_market_slots.values()
+                       if slot.get("status") == "open" and slot.get("market"))
+        if picked_market:
+            markets.append(str(picked_market).upper())
+        active = self._sub_market_training_active()
+        markets.extend(active)
+        ordered: list[str] = []
+        for key in markets:
+            if key and key not in ordered:
+                ordered.append(key)
+        statuses: dict[str, dict] = {}
+        try:
+            store = self._sub_market_training()
+            for key in ordered:
+                row = store.market(key)
+                statuses[key] = {
+                    "status": str(row.get("status") or "untrained"),
+                    "days": int(row.get("days", 0) or 0),
+                    "bars": int(row.get("bars", 0) or 0),
+                    "trades": int(row.get("trades", 0) or 0),
+                    "wr": float(row.get("wr", 0.0) or 0.0),
+                    "avg_r": float(row.get("avg_r", 0.0) or 0.0),
+                    "trained_at": float(row.get("trained_at", 0.0) or 0.0),
+                    "reason": str(row.get("reason", "") or ""),
+                }
+        except Exception:
+            statuses = {}
+        trained = sum(1 for row in statuses.values()
+                      if row.get("status") == "trained")
+        return {
+            "enabled": bool(cfg.get("train_enabled", True)),
+            "require": bool(cfg.get("train_require", True)),
+            "days": int(cfg.get("train_days", 31) or 31),
+            "active": active,
+            "trained_count": trained,
+            "markets": statuses,
+        }
+
+    def _sub_market_training(self) -> sub_training.TrainingStore:
+        store = getattr(self, "_sub_training_store", None)
+        if store is None:
+            store = sub_training.TrainingStore(SUB_MARKET_TRAINING_FILE)
+            store.load()
+            self._sub_training_store = store
+        return store
+
+    def _sub_market_training_gate(self, market: str,
+                                  cfg: dict | None) -> tuple[bool, str]:
+        """Return whether a SUB market may open a sleeve yet."""
+        cfg = cfg or {}
+        if not bool(cfg.get("train_enabled", False)):
+            return True, "disabled"
+        if not bool(cfg.get("train_require", False)):
+            return True, "gate-off"
+        try:
+            store = self._sub_market_training()
+        except Exception:
+            return True, "store-unavailable"
+        key = str(market or "").upper()
+        if store.is_trained(key):
+            return True, "trained"
+        return False, store.status(key)
+
+    def _sub_market_training_status(self, market: str) -> dict:
+        try:
+            return self._sub_market_training().market(market)
+        except Exception:
+            return {}
+
+    def _sub_market_training_active(self) -> list[str]:
+        tasks = getattr(self, "_sub_training_tasks", None) or {}
+        active = []
+        for market, task in list(tasks.items()):
+            if task is None or task.done():
+                tasks.pop(market, None)
+            else:
+                active.append(str(market))
+        self._sub_training_tasks = tasks
+        return active
+
+    def _schedule_sub_market_training(self, market: str,
+                                      cfg: dict | None) -> bool:
+        """Start one background month-training job for ``market``.
+
+        CPU work runs in a worker thread; fetching is awaited on the loop.
+        At most one market trains at a time so the sniper keeps its cadence.
+        """
+        cfg = cfg or {}
+        if not bool(cfg.get("train_enabled", False)):
+            return False
+        key = str(market or "").upper()
+        main = str(getattr(self, "market", "") or "").upper()
+        if not key or key == main:
+            return False
+        active = self._sub_market_training_active()
+        if key in active:
+            return False
+        if active:
+            return False
+        try:
+            store = self._sub_market_training()
+        except Exception:
+            return False
+        if store.is_trained(key):
+            return False
+        loop = store.next_loop()
+        store.mark_training(key, int(cfg.get("train_days", 31) or 31), loop)
+        task = asyncio.create_task(self._train_sub_market_background(
+            key, cfg, loop))
+        tasks = getattr(self, "_sub_training_tasks", None)
+        if tasks is None:
+            tasks = {}
+            self._sub_training_tasks = tasks
+        tasks[key] = task
+        dash_logger.info(
+            f"🎓 [SUB TRAIN] {key} started loop {loop} "
+            f"({int(cfg.get('train_days', 31) or 31)}d paper window)")
+        return True
+
+    async def _train_sub_market_background(self, market: str,
+                                           cfg: dict, loop: int) -> None:
+        try:
+            summary = await self._train_sub_market_month(market, cfg)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            try:
+                self._sub_market_training().mark_failed(
+                    market, str(exc), loop)
+            except Exception:
+                pass
+            logger.warning("Sub-market training failed for %s: %s", market, exc)
+            return
+        try:
+            self._sub_market_training().mark_trained(market, summary, loop)
+        except Exception:
+            pass
+        dash_logger.info(
+            f"✅ [SUB TRAIN] {market} loop {loop}: "
+            f"{summary.get('trades', 0)} paper shorts, "
+            f"WR {summary.get('wr', 0.0):.1f}%, "
+            f"avgR {summary.get('avg_r', 0.0):+.2f}")
+
+    async def _train_sub_market_month(self, market: str,
+                                      cfg: dict) -> dict:
+        """Backtest one causal month and write evidence to the local Governor."""
+        key = str(market or "").upper()
+        main = str(getattr(self, "market", "") or "").upper()
+        if not key or key == main:
+            raise RuntimeError("MAIN market cannot be trained as a SUB market")
+        days = sub_training.normalize_days(cfg.get("train_days", 31), 31)
+        df = await sub_training.fetch_training_candles(
+            self.exchange, key, days)
+        coverage = sub_training.training_coverage(df, days)
+        if not coverage.get("ok"):
+            raise RuntimeError(coverage.get("reason") or "insufficient history")
+        plugins: dict[str, dict] = {}
+        try:
+            for strategy_key, _plugin in self._enabled_plugins():
+                profile = (getattr(self, "strategy_pool", {}) or {}).get(
+                    strategy_key)
+                plugins[str(strategy_key)] = {
+                    "timeframe": str(getattr(profile, "timeframe", "1h") or "1h"),
+                }
+        except Exception:
+            plugins = {}
+        if not plugins:
+            raise RuntimeError("no enabled strategies for training")
+        from sim.feature_cache import build_feature_cache
+        work = df.reset_index(drop=True)
+        cache = await asyncio.to_thread(build_feature_cache, work)
+        records = await asyncio.to_thread(
+            sub_training.simulate_short_training, work, dict(cfg), plugins, cache)
+        governor = self._sub_market_governor(key)
+        if governor is None:
+            raise RuntimeError("market Governor unavailable")
+        wins = 0
+        reward_sum = 0.0
+        by_strategy: dict[str, int] = {}
+        for rec in records:
+            entry = float(rec.get("price", 0.0) or 0.0)
+            atr_pct = float(rec.get("atr_pct", 0.0) or 0.0)
+            governor.record(
+                SUB_MARKET_SIDE, str(rec.get("timeframe", "1h") or "1h"),
+                str(rec.get("entry_type", "") or ""),
+                float(rec.get("reward_r", 0.0) or 0.0),
+                atr=atr_pct * entry if entry > 0 else 0.0,
+                rsi=float(rec.get("rsi", 0.0) or 0.0),
+                supertrend=float(rec.get("supertrend", 0.0) or 0.0),
+                volume=float(rec.get("volume_ratio", 0.0) or 0.0),
+                price=entry)
+            wins += 1 if float(rec.get("reward_r", 0.0) or 0.0) > 0 else 0
+            reward_sum += float(rec.get("reward_r", 0.0) or 0.0)
+            strategy = str(rec.get("strategy", "") or "")
+            by_strategy[strategy] = by_strategy.get(strategy, 0) + 1
+        self._save_sub_market_governor(key)
+        trades = len(records)
+        return {
+            "days": days,
+            "bars": int(coverage.get("bars", len(work))),
+            "span_days": float(coverage.get("span_days", 0.0)),
+            "coverage_pct": float(coverage.get("coverage_pct", 0.0)),
+            "start_ts": int(coverage.get("start_ts", 0) or 0),
+            "end_ts": int(coverage.get("end_ts", 0) or 0),
+            "trades": trades,
+            "wins": wins,
+            "wr": round(100.0 * wins / trades, 2) if trades else 0.0,
+            "avg_r": round(reward_sum / trades, 4) if trades else 0.0,
+            "strategies": dict(sorted(by_strategy.items())),
+        }
+
+    def _sub_market_training_targets(self, ranked: dict[str, dict],
+                                     cfg: dict) -> list[str]:
+        """Choose which un-trained markets deserve a training slot next."""
+        if not bool(cfg.get("train_enabled", False)):
+            return []
+        main = str(getattr(self, "market", "") or "").upper()
+        targets: list[str] = []
+        if str(cfg.get("sub_markets_mode", "auto")) == "custom":
+            for sym in cfg.get("sub_markets", []) or []:
+                key = str(sym).upper()
+                if key and key != main:
+                    targets.append(key)
+        else:
+            ordered = sorted(
+                (ranked or {}).items(),
+                key=lambda item: self._sub_market_quality_key(item[1], cfg))
+            for sym, info in ordered:
+                key = str(sym).upper()
+                if not key or key == main or not isinstance(info, dict):
+                    continue
+                if float(info.get("score", 0.0) or 0.0) < float(cfg.get("min_score", 45)):
+                    continue
+                phase, _bias = self._scan_phase(info, float(cfg.get("min_score", 45)))
+                if phase not in ("BEAR", "WEAK BEAR"):
+                    continue
+                if (bool(cfg.get("exhaustion_guard", True))
+                        and float(info.get("exhaustion", 0.0) or 0.0)
+                        >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
+                    continue
+                targets.append(key)
+        try:
+            store = self._sub_market_training()
+        except Exception:
+            return []
+        active = set(self._sub_market_training_active())
+        out: list[str] = []
+        for key in targets:
+            if key in active or store.is_trained(key):
+                continue
+            if key not in out:
+                out.append(key)
+        return out[:int(cfg.get("train_markets_per_loop", 1) or 1)]
+
     async def _sub_market_short_strategy_signal(
             self, market: str, info: dict, cfg: dict | None = None) -> dict | None:
         """Fetch sub-market frames and require a fresh, well-timed SHORT."""
+        allowed, _status = self._sub_market_training_gate(market, cfg)
+        if not allowed:
+            logger.debug("Sub-market %s waiting for training (%s)",
+                         market, _status)
+            return None
         frames = await self._fetch_sub_market_frames(market)
         candidate = dict(info or {})
         candidate["market"] = market
@@ -1323,6 +1595,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 in ("1", "true", "yes", "on"),
             "exhaustion_score": float(
                 os.getenv("SUB_MARKET_EXHAUSTION_SCORE", "60") or 60),
+            "train_enabled": os.getenv(
+                "SUB_TRAIN_ENABLED", "1").strip().lower()
+                in ("1", "true", "yes", "on"),
+            "train_require": os.getenv(
+                "SUB_TRAIN_REQUIRE", "1").strip().lower()
+                in ("1", "true", "yes", "on"),
+            "train_days": sub_training.normalize_days(
+                os.getenv("SUB_TRAIN_DAYS", "31"), 31),
+            "train_markets_per_loop": int(
+                os.getenv("SUB_TRAIN_MARKETS_PER_LOOP", "1") or 1),
         }
         try:
             if SUB_MARKET_CONFIG_FILE.is_file():
@@ -1393,6 +1675,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "0", "false", "no", "off", "")
         cfg["exhaustion_score"] = max(
             0.0, min(100.0, float(cfg.get("exhaustion_score", 60) or 60)))
+        cfg["train_enabled"] = str(
+            cfg.get("train_enabled", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["train_require"] = str(
+            cfg.get("train_require", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["train_days"] = sub_training.normalize_days(
+            cfg.get("train_days", 31), 31)
+        cfg["train_markets_per_loop"] = max(
+            1, min(5, int(cfg.get("train_markets_per_loop", 1) or 1)))
         return cfg
 
     async def _sub_market_sniper_loop(self) -> None:
@@ -1445,6 +1737,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             min_score=float(cfg["min_score"]))
         if not ranked:
             return
+
+        # Train missing SUB markets from their own month of paper candles.
+        # This runs in the background and never blocks the scan/manager tick.
+        if cfg.get("train_enabled", False):
+            for target in self._sub_market_training_targets(ranked, cfg):
+                if self._schedule_sub_market_training(target, cfg):
+                    break
 
         main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
         main_phase, _ = self._scan_phase(main_info, float(cfg["min_score"]))
@@ -1536,6 +1835,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
             if now - last_exit < float(cfg["cooldown_sec"]):
+                continue
+            train_ok, _train_status = self._sub_market_training_gate(sym, cfg)
+            if not train_ok:
+                self._schedule_sub_market_training(sym, cfg)
                 continue
             strategy_checks += 1
             candidate = await candidate_for(sym, info)
@@ -4314,6 +4617,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "picked_exhaust_reasons": list(sub_info.get("exhaust_reasons") or []),
                 "exhaustion_guard": bool(sm_cfg.get("exhaustion_guard", True)),
                 "exhaustion_score": float(sm_cfg.get("exhaustion_score", 60.0) or 60.0),
+                "training": self._sub_market_training_snapshot(
+                    sm_cfg, picked_market, main_info),
                 "strategy_side": SUB_MARKET_SIDE,
                 "scan": sm_scan,
                 "scan_ts": self.sub_market_scan_ts,
@@ -6077,9 +6382,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if main_market.strip().lower() == "auto":
                     main_market = str(self.market)
                 self.sub_market_main_market = main_market
+                # Selected SUB markets start their 1-month paper training
+                # immediately, even before the next scanner tick.
+                saved_cfg = self._sub_market_config()
+                if (bool(saved_cfg.get("train_enabled", True))
+                        and str(saved_cfg.get("sub_markets_mode")) == "custom"):
+                    for sym in (saved_cfg.get("sub_markets") or [])[
+                            :int(saved_cfg.get("train_markets_per_loop", 1) or 1)]:
+                        if self._schedule_sub_market_training(sym, saved_cfg):
+                            break
                 return {"status": "ok",
                         "message": "Sub-market auto-sniper config saved.",
-                        "config": self._sub_market_config()}
+                        "config": saved_cfg}
             except OSError as exc:
                 return {"status": "error",
                         "message": f"Could not save sub-market config: {exc}"}

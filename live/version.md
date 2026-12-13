@@ -1,3 +1,10 @@
+## v14.10.103 — one-month SUB market paper training
+
+- Require every SUB market to complete a causal 31-day paper backtest before the sniper may open a short sleeve.
+- Train in the background from the market's own 1m candles with the enabled short strategies, ATR-widened SL/TP geometry, entry timing, and cooldown; write evidence only to that market's Governor.
+- Selected custom markets start training immediately; AUTO mode trains bearish candidates one at a time.
+- Add MONTH TRAIN / TRAIN GATE / TRAIN DAYS parameters and show TRAINED / TRAINING / MISSING status on the board.
+
 ## v14.10.102 — mandatory market preflight before SUB entries
 
 - Run the full Gate account preflight before every live SUB entry: Hedge Mode, isolated margin, and the sleeve leverage.

@@ -90,6 +90,37 @@ def _sub_slot_label(slot_no: Any) -> str:
     return f"SUB-{number - 10 if number >= 11 else number:02d}"
 
 
+def _sub_training_line(sm: dict[str, Any]) -> str:
+    """One-line TRAINED / TRAINING / MISSING summary for SUB markets."""
+    train = sm.get("training") or {}
+    if not train or not train.get("enabled"):
+        return ""
+    days = int(train.get("days", 31) or 31)
+    gate = "ON" if train.get("require") else "OFF"
+    statuses = train.get("markets") or {}
+    badges = []
+    for market, row in statuses.items():
+        status = str((row or {}).get("status") or "untrained")
+        short = str(market).split("/")[0]
+        if status == "trained":
+            badges.append(f"[{STATUS_BLUE}]{short} ✓[/]")
+        elif status == "training":
+            badges.append(f"[{STATUS_WHITE}]{short} …[/]")
+        elif status in ("failed", "interrupted"):
+            badges.append(f"[{STATUS_RED}]{short} ![/]")
+        else:
+            badges.append(f"[#738794]{short} ·[/]")
+    active = [str(item).split("/")[0] for item in (train.get("active") or [])]
+    head = f"[#738794]TRAIN[/] {days}d [#738794]GATE[/] {gate}"
+    if active:
+        head += f"  [{STATUS_WHITE}]TRAINING {', '.join(active)}[/]"
+    if badges:
+        head += "  " + "  ".join(badges)
+    else:
+        head += "  [#738794]no SUB market selected[/]"
+    return head
+
+
 def _align(label: str, width: int, align: str) -> str:
     """Pad a table cell with a visible left gutter inside its fixed width."""
     width = max(1, int(width))
@@ -1065,6 +1096,24 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                              ("0", "false", "no", "off", "") else "0",
                              id="sub-exhaustion-guard")
             with Horizontal(classes="gov-row"):
+                yield Static("MONTH TRAIN")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "train_enabled", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-train-enable")
+            with Horizontal(classes="gov-row"):
+                yield Static("TRAIN GATE")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "train_require", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-train-require")
+            with Horizontal(classes="gov-row"):
+                yield Static("TRAIN DAYS")
+                yield Input(value=str(self.sub_market_config.get("train_days", 31)),
+                            id="sub-train-days", placeholder="31")
+            with Horizontal(classes="gov-row"):
                 yield Static("MAX 1m ATR %")
                 yield Input(value=str(self.sub_market_config.get("max_atr_pct", 2.5)),
                             id="sub-max-atr", placeholder="2.5")
@@ -1167,6 +1216,12 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-volatility-guard", Select).value) == "1"
             sub_config["exhaustion_guard"] = str(
                 self.query_one("#sub-exhaustion-guard", Select).value) == "1"
+            sub_config["train_enabled"] = str(
+                self.query_one("#sub-train-enable", Select).value) == "1"
+            sub_config["train_require"] = str(
+                self.query_one("#sub-train-require", Select).value) == "1"
+            sub_config["train_days"] = int(float(
+                self.query_one("#sub-train-days", Input).value.strip() or 31))
             sub_config["max_atr_pct"] = float(
                 self.query_one("#sub-max-atr", Input).value.strip() or 2.5)
             sub_config["budget_pct"] = float(
@@ -1205,6 +1260,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             return
         if not 1 <= sub_config["leverage"] <= 20:
             self.notify("SUB leverage must be between 1x and 20x", severity="error")
+            return
+        if not 20 <= sub_config["train_days"] <= 120:
+            self.notify("SUB training window must be 20-120 days",
+                        severity="error")
             return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
@@ -1813,6 +1872,9 @@ class Board(App):
                 f"{sub_market}  [#738794]EXH[/] [{exh_col}]{exh:.0f}"
                 f"{' ⚠' if exhausted else ''}[/]"
                 f"{(' ' + exh_reasons) if exh_reasons else ''}")
+            train_line = _sub_training_line(sm)
+            if train_line:
+                lines.append(train_line)
             slots = sm.get("slots") or {}
             open_slots = {k: v for k, v in slots.items()
                           if v.get("status") == "open"}
@@ -2441,6 +2503,9 @@ class Board(App):
                 f"[#738794]LOCK[/] SHORT ONLY  "
                 f"[#738794]SIG[/] {signal}"
             )
+            train_line = _sub_training_line(sm)
+            if train_line:
+                sub_text += "\n" + train_line
         self._query_text("phase-sub", Text.from_markup(sub_text))
 
     def _render_governor(self, data: dict[str, Any]) -> None:

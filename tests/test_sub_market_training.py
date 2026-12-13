@@ -1,0 +1,236 @@
+"""One-month causal paper training for SUB markets."""
+
+import asyncio
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+
+import live.slot_engine as slot_engine
+import live.sub_market_training as training
+from live.governor import Governor
+
+
+MAIN = "SOL/USDT:USDT"
+SUB = "ETH/USDT:USDT"
+
+
+def _frame(days=31, bars=None):
+    n = int(bars if bars is not None else days * 1440)
+    ts = np.arange(n, dtype=np.int64) * 60_000 + 1_700_000_000_000
+    drift = np.linspace(0.0, -3.0, n)
+    noise = np.sin(np.arange(n) / 17.0) * 0.25
+    close = 100.0 + drift + noise
+    open_ = np.r_[close[0], close[:-1]]
+    high = np.maximum(open_, close) + 0.15
+    low = np.minimum(open_, close) - 0.15
+    volume = 100.0 + (np.arange(n) % 20)
+    return pd.DataFrame({"timestamp": ts, "open": open_, "high": high,
+                         "low": low, "close": close, "volume": volume})
+
+
+def _fake_cache(n, trigger_index=100):
+    trig = np.zeros(n, dtype=bool)
+    trig[trigger_index] = True
+    st = np.full(n, -1.0)
+    return {
+        "triggers": {"TREND_KST": trig},
+        "prox": {"TREND_KST": np.where(trig, 90.0, -100.0)},
+        "sides": {"TREND_KST": np.where(trig, -1, 0).astype(np.int8)},
+        "entry_types": {"TREND_KST": np.where(trig, 1, 0).astype(np.int8)},
+        "tf_1h_st": st,
+    }
+
+
+def _cfg(**overrides):
+    cfg = {
+        "entry_timing": False,
+        "bounce_reject": False,
+        "sl_pct": 2.0,
+        "tp_pct": 4.0,
+        "atr_sl_mult": 1.5,
+        "max_sl_pct": 6.0,
+        "max_atr_pct": 5.0,
+        "volatility_guard": False,
+        "cooldown_sec": 0,
+        "train_enabled": True,
+        "train_require": True,
+        "train_days": 31,
+        "train_markets_per_loop": 1,
+    }
+    cfg.update(overrides)
+    return cfg
+
+
+def test_coverage_requires_a_full_month():
+    month = training.training_coverage(_frame(31), 31)
+    assert month["ok"] is True
+    assert month["bars"] == 31 * 1440
+    assert month["span_days"] >= 30.0
+
+    short = training.training_coverage(_frame(10), 31)
+    assert short["ok"] is False
+    assert "need 31d" in short["reason"]
+
+
+def test_simulator_enters_next_bar_and_records_short_reward():
+    df = _frame(2, bars=240)
+    entry = float(df["open"].iloc[51])
+    df.loc[60, "close"] = entry * 0.94
+    df.loc[60, "low"] = entry * 0.94
+    df.loc[60, "high"] = entry * 0.96
+    cache = _fake_cache(len(df), trigger_index=50)
+    records = training.simulate_short_training(
+        df, _cfg(), {"TREND_KST": {"timeframe": "5m"}}, cache=cache)
+
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["side"] == "short"
+    assert rec["entry_type"] == "BOUNCE"
+    assert rec["price"] == round(float(df["open"].iloc[51]), 10)
+    assert rec["reward_r"] == 2.0
+    assert rec["exit"] == "TP"
+
+
+def test_simulator_respects_short_only_side_vector():
+    df = _frame(2, bars=240)
+    cache = _fake_cache(len(df), trigger_index=50)
+    cache["sides"]["TREND_KST"] = np.ones(len(df), dtype=np.int8)
+    records = training.simulate_short_training(
+        df, _cfg(), {"TREND_KST": {"timeframe": "5m"}}, cache=cache)
+    assert records == []
+
+
+def test_training_store_roundtrip_and_restart_recovery(tmp_path):
+    path = tmp_path / "training.json"
+    store = training.TrainingStore(path)
+    store.load()
+    loop = store.next_loop()
+    store.mark_training(SUB, 31, loop)
+    assert store.status(SUB) == "training"
+
+    restored = training.TrainingStore(path)
+    restored.load()
+    assert restored.status(SUB) == "interrupted"
+
+    restored.mark_trained(SUB, {"days": 31, "bars": 44640, "trades": 12,
+                                "wr": 58.3, "avg_r": 0.42}, loop)
+    again = training.TrainingStore(path)
+    again.load()
+    assert again.is_trained(SUB)
+    assert again.market(SUB)["trades"] == 12
+
+
+class TrainingEngine(slot_engine.PluginSlotEngine):
+    def __init__(self):
+        self.market = MAIN
+        self.exchange = SimpleNamespace()
+        self.governor = Governor()
+        self.governor.buckets["SHORT|BOUNCE"] = slot_engine.governor_mod.Bucket(
+            trades=10, wins=7, reward_r=6.0)
+        self._sub_market_governors = {}
+        self._sub_training_store = None
+        self._sub_training_tasks = {}
+        self.strategy_pool = {
+            "TREND_KST": SimpleNamespace(enabled=True, timeframe="5m")}
+        self.plugin_strategies = {"TREND_KST": SimpleNamespace()}
+        self.sub_market_slots = {}
+        self.sub_market_roll_seq = 0
+
+    def _enabled_plugins(self):
+        for key, plugin in self.plugin_strategies.items():
+            if self.strategy_pool[key].enabled:
+                yield key, plugin
+
+
+def test_month_training_writes_only_the_sub_market_governor(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR",
+                        tmp_path / "gov")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_TRAINING_FILE",
+                        tmp_path / "training.json")
+    df = _frame(31)
+    record = {
+        "strategy": "TREND_KST", "timeframe": "5m", "entry_type": "BOUNCE",
+        "side": "short", "price": 100.0, "atr_pct": 0.01, "rsi": 62.0,
+        "supertrend": -1.0, "volume_ratio": 1.2, "reward_r": 2.0,
+    }
+
+    async def fake_fetch(*_args, **_kwargs):
+        return df
+
+    monkeypatch.setattr(training, "fetch_training_candles", fake_fetch)
+    monkeypatch.setattr(training, "simulate_short_training",
+                        lambda *_a, **_k: [record, dict(record, reward_r=-1.0)])
+
+    engine = TrainingEngine()
+    summary = asyncio.run(engine._train_sub_market_month(SUB, _cfg()))
+
+    assert summary["trades"] == 2
+    assert summary["wr"] == 50.0
+    local = engine._sub_market_governors[SUB]
+    assert local.buckets["SHORT|BOUNCE"].trades == 2
+    assert engine.governor.buckets["SHORT|BOUNCE"].trades == 10
+    assert engine._sub_market_governor_path(SUB).is_file()
+
+
+def test_gate_blocks_until_month_training_completes(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR",
+                        tmp_path / "gov")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_TRAINING_FILE",
+                        tmp_path / "training.json")
+    engine = TrainingEngine()
+    cfg = _cfg()
+    allowed, status = engine._sub_market_training_gate(SUB, cfg)
+    assert allowed is False
+    assert status == "untrained"
+
+    summary = {"days": 31, "bars": 44640, "span_days": 31.0,
+               "coverage_pct": 100.0, "trades": 12, "wins": 7,
+               "wr": 58.3, "avg_r": 0.42, "strategies": {"TREND_KST": 12}}
+    store = engine._sub_market_training()
+    loop = store.next_loop()
+    store.mark_training(SUB, 31, loop)
+    store.mark_trained(SUB, summary, loop)
+
+    allowed, status = engine._sub_market_training_gate(SUB, cfg)
+    assert allowed is True
+    assert status == "trained"
+    snap = engine._sub_market_training_snapshot(cfg, SUB)
+    assert snap["trained_count"] == 1
+    assert snap["markets"][SUB]["status"] == "trained"
+
+    # MAIN can never be trained as a SUB market.
+    try:
+        asyncio.run(engine._train_sub_market_month(MAIN, cfg))
+    except RuntimeError as exc:
+        assert "MAIN" in str(exc)
+    else:
+        raise AssertionError("MAIN training should be rejected")
+
+
+def test_background_training_marks_market_trained(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR",
+                        tmp_path / "gov")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_TRAINING_FILE",
+                        tmp_path / "training.json")
+    engine = TrainingEngine()
+    cfg = _cfg()
+    summary = {"days": 31, "bars": 44640, "span_days": 31.0,
+               "coverage_pct": 100.0, "trades": 12, "wins": 7,
+               "wr": 58.3, "avg_r": 0.42, "strategies": {"TREND_KST": 12}}
+
+    async def fake_month(_market, _cfg):
+        return dict(summary)
+
+    engine._train_sub_market_month = fake_month
+
+    async def scenario():
+        assert engine._schedule_sub_market_training(SUB, cfg) is True
+        tasks = list(engine._sub_training_tasks.values())
+        assert tasks
+        await asyncio.gather(*tasks)
+
+    asyncio.run(scenario())
+    assert engine._sub_market_training().is_trained(SUB)
+    assert engine._sub_market_training().market(SUB)["trades"] == 12
