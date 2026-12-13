@@ -185,6 +185,11 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     assert cfg["entry_timing"] is True
     assert cfg["bounce_reject"] is True
     assert cfg["max_chase_atr"] == 1.8
+    assert cfg["governor_sizing"] is True
+    assert cfg["governor_min_own_trades"] == 5
+    assert cfg["volatility_guard"] is True
+    assert cfg["max_atr_pct"] == 2.5
+    assert cfg["atr_sl_mult"] == 1.5
 
     config_file.write_text(json.dumps({
         "entry_timing": False, "bounce_reject": "0", "max_chase_atr": 2.4,
@@ -203,6 +208,90 @@ class SleeveOpenEngine(slot_engine.PluginSlotEngine):
         self.account_equity = 1000.0
         self.free_margin = 1000.0
         self.settle = "USDT"
+        self.sub_market_last_exit = {}
+
+
+def test_sub_market_governor_uses_sol_prior_until_market_learns(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR", tmp_path / "gov")
+    engine = SleeveOpenEngine()
+    engine.market = MAIN
+    engine.governor = slot_engine.Governor()
+    engine.governor.buckets["SHORT|BOUNCE"] = slot_engine.governor_mod.Bucket(
+        trades=10, wins=7, reward_r=6.0)
+    engine.strategy_pool = {"SR_EMA_1H": SimpleNamespace(timeframe="1h")}
+
+    verdict = engine._sub_market_governor_verdict(
+        "ETH/USDT:USDT", "SR_EMA_1H", "BOUNCE", _cfg(),
+        {"atr_pct": 0.01, "rsi": 62.0, "supertrend": -1.0,
+         "volume_ratio": 1.2})
+
+    assert verdict.trades == 10
+    assert verdict.source == "PRIOR"
+    assert verdict.leverage == 3
+    assert "eth_usdt_usdt.json" in str(
+        engine._sub_market_governor_path("ETH/USDT:USDT"))
+
+
+def test_sub_market_governor_learns_market_locally_not_main(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR", tmp_path / "gov")
+    engine = SleeveOpenEngine()
+    engine.market = MAIN
+    engine.governor = slot_engine.Governor()
+    engine.governor.buckets["SHORT|BOUNCE"] = slot_engine.governor_mod.Bucket(
+        trades=10, wins=7, reward_r=6.0)
+    engine.strategy_pool = {"SR_EMA_1H": SimpleNamespace(timeframe="1h")}
+    engine.sub_market_open_slot(11, "ETH/USDT:USDT", 100.0, 1.0, 102.0)
+    engine.sub_market_slots[11].update({
+        "paper": True, "strategy": "SR_EMA_1H", "entry_type": "BOUNCE",
+        "risk_per_unit": 2.0, "entry_atr_pct": 0.01,
+        "entry_rsi": 62.0, "entry_supertrend": -1.0,
+        "entry_volume_ratio": 1.2,
+    })
+
+    asyncio.run(engine._close_sub_market_slot(11, "TP", 90.0))
+
+    local = engine._sub_market_governors["ETH/USDT:USDT"]
+    assert local.buckets["SHORT|BOUNCE"].trades == 1
+    assert engine.governor.buckets["SHORT|BOUNCE"].trades == 10
+    assert engine._sub_market_governor_path("ETH/USDT:USDT").is_file()
+
+
+def test_sub_market_open_applies_governor_leverage_and_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+
+    result = asyncio.run(engine._open_sub_market_slot(
+        "ETH/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "governor_leverage": 2,
+         "governor_size_mult": 0.5, "governor_level": 2},
+        _cfg()))
+
+    assert result["status"] == "ok"
+    slot = engine.sub_market_slots[11]
+    assert slot["leverage"] == 2
+    assert slot["governor_level"] == 2
+    assert slot["notional"] == 250.0
+    assert slot["risk_per_unit"] == 2.0
+
+
+def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+
+    result = asyncio.run(engine._open_sub_market_slot(
+        "ETH/USDT:USDT", {"price": 100.0, "atr_pct": 0.02}, _cfg()))
+    assert result["status"] == "ok"
+    slot = engine.sub_market_slots[11]
+    assert slot["sl_pct"] == 3.0
+    assert slot["sl_price"] == 103.0
+    assert slot["tp_price"] == 94.0
+
+    blocked = asyncio.run(engine._open_sub_market_slot(
+        "SOL/USDT:USDT", {"price": 100.0, "atr_pct": 0.03}, _cfg()))
+    assert blocked["status"] == "error"
+    assert "Volatility too high" in blocked["message"]
 
 
 class _SignalPlugin:

@@ -1,3 +1,11 @@
+## v14.10.94 — per-market SUB Governor and volatility guard
+
+- Grade every new SUB signal with a market-local Governor ledger; seed it from SOL's embedded and live evidence, then switch to that market's own data after five local trades.
+- Keep SUB learning isolated by market so one volatile pair cannot poison another pair or the trained main book.
+- Size SUB leverage and position risk from the Governor verdict, with a 1x floor and no size boost before the minimum evidence sample.
+- Add an ATR volatility ceiling and ATR-widened stop. Size shrinks automatically when the stop widens, and the configured reward:risk ratio is preserved.
+- Add GOVERNOR SIZING, VOLATILITY GUARD, MAX 1m ATR %, and ATR STOP MULT controls to the Sub-Market Parameters panel; show `LEV Gx` on SUB ledger rows.
+
 ## v14.10.93 — confirm bounce-down timing on sub-market shorts
 
 - Add a 1m/5m rollover gate before SUB entries: the last completed 1m candle must be bearish, below EMA9, and make a lower high/lower close or break the prior low; 5m must not still be bouncing or have rising RSI.

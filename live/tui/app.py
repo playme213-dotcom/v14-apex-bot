@@ -841,6 +841,28 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                                  "bounce_reject", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
                              id="sub-bounce-reject")
+            with Horizontal(classes="gov-row"):
+                yield Static("GOVERNOR SIZING")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "governor_sizing", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-governor-sizing")
+            with Horizontal(classes="gov-row"):
+                yield Static("VOLATILITY GUARD")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if str(self.sub_market_config.get(
+                                 "volatility_guard", True)).strip().lower() not in
+                             ("0", "false", "no", "off", "") else "0",
+                             id="sub-volatility-guard")
+            with Horizontal(classes="gov-row"):
+                yield Static("MAX 1m ATR %")
+                yield Input(value=str(self.sub_market_config.get("max_atr_pct", 2.5)),
+                            id="sub-max-atr", placeholder="2.5")
+            with Horizontal(classes="gov-row"):
+                yield Static("ATR STOP MULT")
+                yield Input(value=str(self.sub_market_config.get("atr_sl_mult", 1.5)),
+                            id="sub-atr-sl-mult", placeholder="1.5")
             sm_choices = [("auto", "auto")]
             for m in self.market_options:
                 if m not in [c[0] for c in sm_choices]:
@@ -914,6 +936,14 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-entry-timing", Select).value) == "1"
             sub_config["bounce_reject"] = str(
                 self.query_one("#sub-bounce-reject", Select).value) == "1"
+            sub_config["governor_sizing"] = str(
+                self.query_one("#sub-governor-sizing", Select).value) == "1"
+            sub_config["volatility_guard"] = str(
+                self.query_one("#sub-volatility-guard", Select).value) == "1"
+            sub_config["max_atr_pct"] = float(
+                self.query_one("#sub-max-atr", Input).value.strip() or 2.5)
+            sub_config["atr_sl_mult"] = float(
+                self.query_one("#sub-atr-sl-mult", Input).value.strip() or 1.5)
             main = str(self.query_one("#sub-main-market", Select).value or "auto")
             if main == "auto":
                 sub_config["main_market"] = "auto"
@@ -2026,7 +2056,9 @@ class Board(App):
                 tp1 = _money(slot.get("tp_price"))
                 tp2 = _money(slot.get("tp2_price")) if slot.get("tp2_price") else "—"
                 lev = float(slot.get("leverage") or 0.0)
-                lev_text = f"{lev:.1f}x" if lev > 0 else "—"
+                gov_level = int(slot.get("governor_level") or 0)
+                lev_text = ((f"{lev:.0f}xG{gov_level}" if gov_level else
+                             f"{lev:.0f}x") if lev > 0 else "—")
                 be = "YES" if slot.get("be_active") else "no"
                 pnl_text = f"{_pct(pnl_pct)} {_money(pnl_usd, True)}"
                 opened = float(slot.get("opened_at") or 0.0)

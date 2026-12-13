@@ -48,6 +48,7 @@ DEFAULT_MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 MARKET_SETTINGS_FILE = PKG_DIR / "strategy_pool" / "market_settings.json"
 SUB_MARKET_CONFIG_FILE = PKG_DIR / "strategy_pool" / "sub_market_config.json"
 SUB_MARKET_STATE_FILE = PKG_DIR / "strategy_pool" / "sub_market_slots.json"
+SUB_MARKET_GOVERNOR_DIR = PKG_DIR / "strategy_pool" / "sub_market_governors"
 SUB_MARKET_SIDE = "short"
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
@@ -195,6 +196,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan: dict[str, dict] = {}
         self.sub_market_scan_ts: float = 0.0
         self.sub_market_last_exit: dict[str, float] = {}
+        self._sub_market_governors: dict[str, Governor] = {}
         # Sub-market dedicated slots (5 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
         self._init_sub_market_slots()
@@ -227,6 +229,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'strategy': '', 'signal': '', 'entry_type': '',
                 'signal_proximity': 0.0,
                 'entry_timing': '', 'timing_reason': '',
+                'initial_sl_price': 0.0, 'risk_per_unit': 0.0,
+                'entry_atr_pct': 0.0, 'entry_rsi': 0.0,
+                'entry_supertrend': 0.0, 'entry_volume_ratio': 0.0,
+                'governor_cell': '', 'governor_level': 0,
+                'governor_leverage': 0, 'governor_size_mult': 1.0,
+                'governor_wr': 0.0, 'governor_trades': 0,
+                'governor_source': '', 'governor_market': '',
                 'paper': False, 'exit_reason': '',
             }
         self._load_sub_market_slots()
@@ -818,6 +827,205 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             },
         }
 
+    @staticmethod
+    def _sub_market_indicator_snapshot(
+            frames: dict[str, pd.DataFrame], info: dict) -> dict:
+        """Return completed-candle indicators used by the Governor cell."""
+        snap = {
+            "atr_pct": 0.0, "rsi": 0.0,
+            "supertrend": float((info or {}).get("supertrend", 0.0) or 0.0),
+            "volume_ratio": 0.0,
+        }
+        df = (frames or {}).get("1m")
+        if df is None or len(df) < 20:
+            return snap
+        try:
+            d = df.iloc[:-1]
+            high = d["high"].astype(float)
+            low = d["low"].astype(float)
+            close = d["close"].astype(float)
+            volume = d["volume"].astype(float)
+            tr = pd.concat([
+                high - low,
+                (high - close.shift(1)).abs(),
+                (low - close.shift(1)).abs(),
+            ], axis=1).max(axis=1)
+            atr = float(tr.rolling(14, min_periods=14).mean().iloc[-1])
+            price = float(close.iloc[-1])
+            if math.isfinite(atr) and atr > 0 and price > 0:
+                snap["atr_pct"] = atr / price
+            delta = close.diff()
+            gain = delta.clip(lower=0.0).rolling(14, min_periods=14).mean()
+            loss = (-delta).clip(lower=0.0).rolling(14, min_periods=14).mean()
+            rs = gain / loss.replace(0.0, np.nan)
+            rsi = 100.0 - 100.0 / (1.0 + rs)
+            value = float(rsi.iloc[-1])
+            if math.isfinite(value):
+                snap["rsi"] = value
+            base = float(volume.tail(20).mean())
+            if base > 0 and math.isfinite(base):
+                snap["volume_ratio"] = min(
+                    VOLUME_RATIO_CAP, float(volume.iloc[-1]) / base)
+        except (KeyError, TypeError, ValueError, IndexError):
+            return snap
+        return snap
+
+    def _main_governor_priors(self) -> dict[str, tuple[int, float]]:
+        """SOL evidence used as the starting prior for a new SUB market."""
+        priors: dict[str, tuple[int, float]] = {}
+        governor = getattr(self, "governor", None)
+        if governor is None:
+            return priors
+        priors.update(getattr(governor, "priors", {}) or {})
+        for cell, bucket in (getattr(governor, "buckets", {}) or {}).items():
+            trades = int(getattr(bucket, "trades", 0) or 0)
+            if trades > 0:
+                priors[str(cell)] = (trades, float(getattr(bucket, "wr", 0.0)))
+        return priors
+
+    @staticmethod
+    def _sub_market_governor_path(market: str) -> Path:
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", str(market)).strip("_").lower()
+        return SUB_MARKET_GOVERNOR_DIR / f"{slug or 'market'}.json"
+
+    def _sub_market_governor(self, market: str) -> Governor | None:
+        """Load a market-local Governor seeded with SOL priors."""
+        key = str(market or "").upper()
+        if not key:
+            return None
+        cache = getattr(self, "_sub_market_governors", None)
+        if cache is None:
+            cache = {}
+            self._sub_market_governors = cache
+        main_market = str(getattr(self, "market", "") or "").upper()
+        main_governor = getattr(self, "governor", None)
+        if main_governor is not None and key == main_market:
+            cache[key] = main_governor
+            return main_governor
+        governor = cache.get(key)
+        if governor is None:
+            governor = Governor()
+            governor.priors.update(self._main_governor_priors())
+            path = self._sub_market_governor_path(key)
+            if path.is_file():
+                governor.load(path)
+            cache[key] = governor
+        else:
+            # SOL keeps learning while a SUB market is cached. Refresh the
+            # fallback priors, but never overwrite the market's own buckets.
+            governor.priors.update(self._main_governor_priors())
+        return governor
+
+    def _save_sub_market_governor(self, market: str) -> None:
+        governor = (getattr(self, "_sub_market_governors", {}) or {}).get(
+            str(market or "").upper())
+        if governor is None:
+            return
+        try:
+            path = self._sub_market_governor_path(market)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            governor.save(tmp)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _sub_market_governor_verdict(
+            self, market: str, strategy_key: str, entry_type: str,
+            cfg: dict | None, signal: dict | None = None) -> Any:
+        """Grade a SUB signal with that market's Governor, capped by config."""
+        cfg = cfg or {}
+        if str(cfg.get("governor_sizing", True)).strip().lower() in (
+                "0", "false", "no", "off", ""):
+            return None
+        governor = self._sub_market_governor(market)
+        if governor is None:
+            return None
+        profile = (getattr(self, "strategy_pool", {}) or {}).get(strategy_key)
+        timeframe = str(getattr(profile, "timeframe", "") or "1h")
+        cap = max(1.0, min(5.0, float(cfg.get("leverage", 3) or 3)))
+        payload = signal or {}
+        kwargs: dict[str, float] = {}
+        atr_pct = float(payload.get("atr_pct", 0.0) or 0.0)
+        rsi = float(payload.get("rsi", 0.0) or 0.0)
+        supertrend = float(payload.get("supertrend", 0.0) or 0.0)
+        volume = float(payload.get("volume_ratio", 0.0) or 0.0)
+        if atr_pct > 0:
+            kwargs["atr_pct"] = atr_pct
+        if 0.0 < rsi <= 100.0:
+            kwargs["rsi"] = rsi
+        if supertrend != 0.0:
+            kwargs["supertrend"] = supertrend
+        if volume > 0:
+            kwargs["volume"] = volume
+        verdict = governor.evaluate(
+            SUB_MARKET_SIDE, timeframe, str(entry_type or ""),
+            max_leverage=cap, **kwargs)
+        min_own = int(cfg.get("governor_min_own_trades", 5) or 5)
+        main_governor = getattr(self, "governor", None)
+        if (main_governor is not None
+                and str(market or "").upper()
+                != str(getattr(self, "market", "") or "").upper()
+                and int(getattr(verdict, "trades", 0) or 0) < min_own):
+            # Until the market has its own sample, SOL evidence is the safer
+            # fallback. Local buckets take over automatically at min_own.
+            fallback = main_governor.evaluate(
+                SUB_MARKET_SIDE, timeframe, str(entry_type or ""),
+                max_leverage=cap, **kwargs)
+            if int(getattr(fallback, "trades", 0) or 0) > int(
+                    getattr(verdict, "trades", 0) or 0):
+                fallback.source = "SOL_PRIOR"
+                verdict = fallback
+        if int(getattr(verdict, "trades", 0) or 0) < 5:
+            # Do not boost a cell before it has the minimum evidence sample.
+            verdict.size_mult = min(1.0, float(verdict.size_mult))
+        return verdict
+
+    def _sub_market_governor_record(
+            self, slot: dict, exit_price: float) -> None:
+        """Learn from a closed SUB trade in that market's own ledger."""
+        market = str((slot or {}).get("market", "") or "").upper()
+        strategy_key = str((slot or {}).get("strategy", "") or "")
+        entry = float((slot or {}).get("entry_price", 0.0) or 0.0)
+        if not market or not strategy_key or entry <= 0 or exit_price <= 0:
+            return
+        risk = float((slot or {}).get("risk_per_unit", 0.0) or 0.0)
+        if risk <= 0:
+            initial_sl = float((slot or {}).get("initial_sl_price", 0.0) or 0.0)
+            risk = abs(initial_sl - entry) if initial_sl > 0 else 0.0
+        if risk <= 0:
+            sl_pct = float((slot or {}).get("sl_pct", 0.0) or 0.0)
+            risk = entry * sl_pct / 100.0 if sl_pct > 0 else 0.0
+        if risk <= 0:
+            return
+        reward_r = (entry - float(exit_price)) / risk
+        if not math.isfinite(reward_r):
+            return
+        governor = self._sub_market_governor(market)
+        if governor is None:
+            return
+        profile = (getattr(self, "strategy_pool", {}) or {}).get(strategy_key)
+        timeframe = str(getattr(profile, "timeframe", "") or "1h")
+        atr_pct = float((slot or {}).get("entry_atr_pct", 0.0) or 0.0)
+        verdict = governor.record(
+            SUB_MARKET_SIDE, timeframe,
+            str((slot or {}).get("entry_type", "") or ""),
+            reward_r, atr=atr_pct * entry if atr_pct > 0 else 0.0,
+            rsi=float((slot or {}).get("entry_rsi", 0.0) or 0.0),
+            supertrend=float((slot or {}).get("entry_supertrend", 0.0) or 0.0),
+            volume=float((slot or {}).get("entry_volume_ratio", 0.0) or 0.0),
+            price=entry)
+        if market == str(getattr(self, "market", "") or "").upper():
+            self._governor_persist()
+        else:
+            self._save_sub_market_governor(market)
+        dash_logger.info(
+            f"🧭 [SUB GOVERNOR] {market} {verdict.cell} n={verdict.trades} "
+            f"WR={verdict.wr:.1f}% avgR={verdict.avg_r:+.2f} "
+            f"-> L{verdict.level} cap {verdict.leverage:.0f}x "
+            f"size x{verdict.size_mult:.2f}")
+
     async def _sub_market_short_strategy_signal(
             self, market: str, info: dict, cfg: dict | None = None) -> dict | None:
         """Fetch sub-market frames and require a fresh, well-timed SHORT."""
@@ -834,6 +1042,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return None
         signal.update(timing.get("meta") or {})
         signal["timing_reason"] = str(timing.get("reason") or "")
+        snapshot = self._sub_market_indicator_snapshot(frames, candidate)
+        signal.update(snapshot)
+        cfg = cfg or {}
+        if (bool(cfg.get("volatility_guard", True))
+                and float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
+                > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
+            logger.info(
+                "Sub-market %s skipped: 1m ATR %.2f%% > %.2f%%",
+                market, float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0,
+                float(cfg.get("max_atr_pct", 2.5) or 2.5))
+            return None
+        verdict = self._sub_market_governor_verdict(
+            market, str(signal.get("strategy", "") or ""),
+            str(signal.get("entry_type", "") or ""), cfg, signal)
+        if verdict is not None:
+            signal.update({
+                "governor_cell": str(verdict.cell),
+                "governor_level": int(verdict.level),
+                "governor_leverage": float(verdict.leverage),
+                "governor_size_mult": float(verdict.size_mult),
+                "governor_wr": float(verdict.wr),
+                "governor_trades": int(verdict.trades),
+                "governor_source": str(verdict.source),
+                "governor_market": str(market).upper(),
+            })
         return signal
 
     # ------------------------------------------------------------------
@@ -863,6 +1096,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             in ("1", "true", "yes", "on"),
             "bounce_reject": os.getenv("SUB_MARKET_BOUNCE_REJECT", "1").strip().lower()
                              in ("1", "true", "yes", "on"),
+            "governor_sizing": os.getenv("SUB_MARKET_GOVERNOR_SIZING", "1").strip().lower()
+                               in ("1", "true", "yes", "on"),
+            "governor_min_own_trades": int(
+                os.getenv("SUB_MARKET_GOVERNOR_MIN_OWN_TRADES", "5") or 5),
+            "volatility_guard": os.getenv("SUB_MARKET_VOLATILITY_GUARD", "1").strip().lower()
+                                in ("1", "true", "yes", "on"),
+            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "2.5") or 2.5),
+            "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
+            "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
                 os.getenv("SUB_MARKET_MAX_CHASE_ATR", "1.8") or 1.8),
         }
@@ -898,6 +1140,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "0", "false", "no", "off", "")
         cfg["bounce_reject"] = str(cfg.get("bounce_reject", True)).strip().lower() not in (
             "0", "false", "no", "off", "")
+        cfg["governor_sizing"] = str(
+            cfg.get("governor_sizing", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["governor_min_own_trades"] = max(
+            1, min(50, int(cfg.get("governor_min_own_trades", 5) or 5)))
+        cfg["volatility_guard"] = str(
+            cfg.get("volatility_guard", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["max_atr_pct"] = max(
+            0.1, min(20.0, float(cfg.get("max_atr_pct", 2.5) or 2.5)))
+        cfg["atr_sl_mult"] = max(
+            0.5, min(5.0, float(cfg.get("atr_sl_mult", 1.5) or 1.5)))
+        cfg["max_sl_pct"] = max(
+            0.5, min(20.0, float(cfg.get("max_sl_pct", 6.0) or 6.0)))
         cfg["max_chase_atr"] = max(
             0.5, min(6.0, float(cfg.get("max_chase_atr", 1.8) or 1.8)))
         return cfg
@@ -1092,7 +1348,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 sl_price = float(slot.get("sl_price", 0.0) or 0.0)
                 tp_price = float(slot.get("tp_price", 0.0) or 0.0)
                 healed = False
-                if sl_price <= entry:
+                if sl_price < entry:
                     slot["sl_price"] = round(entry * (1.0 + sl_pct / 100.0), 8)
                     healed = True
                 if not (0.0 < tp_price < entry):
@@ -1111,7 +1367,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     slot["tp2_price"] = round(
                         entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
                     healed = True
-                slot["be_active"] = bool(sl_price >= entry > 0)
+                slot["be_active"] = bool(
+                    float(slot.get("sl_price", 0.0) or 0.0) >= entry > 0)
                 if healed:
                     self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
@@ -1172,14 +1429,38 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         price = float(info.get("price", 0.0) or 0.0)
         if price <= 0:
             return {"status": "error", "message": "No valid market price."}
-        sl_pct = float(cfg["sl_pct"])
-        tp_pct = float(cfg["tp_pct"])
+        base_sl_pct = float(cfg["sl_pct"])
+        base_tp_pct = float(cfg["tp_pct"])
+        atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
+        if (bool(cfg.get("volatility_guard", True))
+                and atr_pct * 100.0 > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
+            return {"status": "error",
+                    "message": (f"Volatility too high: 1m ATR {atr_pct*100:.2f}% "
+                                f"> {float(cfg.get('max_atr_pct', 2.5)):.2f}%")}
+        sl_pct = base_sl_pct
+        if bool(cfg.get("volatility_guard", True)) and atr_pct > 0:
+            sl_pct = max(
+                sl_pct,
+                atr_pct * float(cfg.get("atr_sl_mult", 1.5) or 1.5) * 100.0)
+        sl_pct = min(float(cfg.get("max_sl_pct", 6.0) or 6.0), sl_pct)
+        # Preserve the configured reward:risk ratio after an ATR-widened stop.
+        tp_pct = sl_pct * (base_tp_pct / max(base_sl_pct, 1e-9))
         # Sub-market sleeves are short-only: the buy stop is above entry and
         # the take-profit is below. Using long-style prices makes Gate reject
         # the protective trigger and leaves the position unprotected.
         sl_price = price * (1.0 + sl_pct / 100.0)
         tp_price = price * (1.0 - tp_pct / 100.0)
-        leverage = int(cfg["leverage"])
+        requested_leverage = int(cfg["leverage"])
+        governor_leverage = int(info.get("governor_leverage", 0) or 0)
+        governor_active = ("governor_level" in info
+                           or bool(str(info.get("governor_source", "") or "")))
+        if governor_active:
+            leverage = (max(1, min(requested_leverage, governor_leverage))
+                        if governor_leverage > 0 else 1)
+        else:
+            leverage = requested_leverage
+        governor_mult = max(
+            0.5, min(1.5, float(info.get("governor_size_mult", 1.0) or 1.0)))
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
         free = float(getattr(self, "free_margin", 0.0) or 0.0)
         signal_fields = {
@@ -1190,6 +1471,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 info.get("signal_proximity", 0.0) or 0.0),
             "entry_timing": str(info.get("entry_timing", "") or ""),
             "timing_reason": str(info.get("timing_reason", "") or ""),
+            "entry_atr_pct": atr_pct,
+            "entry_rsi": float(info.get("rsi", 0.0) or 0.0),
+            "entry_supertrend": float(info.get("supertrend", 0.0) or 0.0),
+            "entry_volume_ratio": float(info.get("volume_ratio", 0.0) or 0.0),
+            "governor_cell": str(info.get("governor_cell", "") or ""),
+            "governor_level": int(info.get("governor_level", 0) or 0),
+            "governor_leverage": leverage,
+            "governor_size_mult": governor_mult,
+            "governor_wr": float(info.get("governor_wr", 0.0) or 0.0),
+            "governor_trades": int(info.get("governor_trades", 0) or 0),
+            "governor_source": str(info.get("governor_source", "") or ""),
+            "governor_market": str(info.get("governor_market", market) or market).upper(),
         }
         strategy_key = signal_fields["strategy"]
         profile = (getattr(self, "strategy_pool", {}) or {}).get(strategy_key)
@@ -1205,7 +1498,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return round(entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
 
         if self.dry_run:
-            risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+            risk_usd = max(
+                0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
             notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
                            max(0.0, free) * 0.2 * leverage)
             if notional <= 0:
@@ -1220,6 +1514,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          "sl_pct": sl_pct, "last_score": float(info.get("score", 0.0) or 0.0),
                          "tp2_price": tp2_for(price), "leverage": leverage,
                          "be_price": price, "be_active": False,
+                         "initial_sl_price": sl_price,
+                         "risk_per_unit": abs(sl_price - price),
                          "status": "open", **signal_fields})
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
@@ -1244,7 +1540,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         contract_size = float(market_spec.get("contractSize") or 1.0)
         limits = ((market_spec.get("limits") or {}).get("amount") or {})
         min_amount = float(limits.get("min") or 0.0)
-        risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+        risk_usd = max(
+            0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
         notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
                        free * 0.2 * leverage)
         raw_amount = notional / max(price * contract_size, 1e-9)
@@ -1291,6 +1588,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      "last_score": float(info.get("score", 0.0) or 0.0),
                      "tp2_price": tp2_price, "leverage": leverage,
                      "be_price": entry_price, "be_active": False,
+                     "initial_sl_price": sl_price,
+                     "risk_per_unit": abs(sl_price - entry_price),
                      "status": "open", **signal_fields})
         if not await self._arm_sub_market_stop(slot_no):
             closed_ok = False
@@ -1354,6 +1653,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             exit_price = entry
         closed = self.sub_market_close_slot(slot_no, float(exit_price))
         pnl = float((closed or {}).get("unrealized_pnl", 0.0) or 0.0)
+        self._sub_market_governor_record(dict(slot), float(exit_price))
         self.sub_market_last_exit[market] = time.time()
         self.sub_market_slot_clear(slot_no)
         dash_logger.info(
