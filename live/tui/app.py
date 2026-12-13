@@ -2406,13 +2406,17 @@ class Board(App):
             sh_txt = (f" 👻 L{int(sh.get('long') or 0)} "
                       f"S{int(sh.get('short') or 0)} "
                       f"T{int(sh.get('active') or 0)}")
+            sm = data.get("sub_market") or {}
+            active = str(sm.get("active_market") or data.get("market") or "?")
+            snipe = "ON" if sm.get("auto_snipe") else "OFF"
             self._query_text("footerbar", Text.from_markup(
                 f"[#738794]{stamp:%H:%M} UTC[/] [#5aa9ff]●[/] "
                 f"{_markup(data.get('engine_version'))} "
                 f"{'DRY' if data.get('dry_run') else 'LIVE'}"
                 f" [#738794]UP {uptime} · {copier_text}[/]"
                 f"[#738794]{sh_txt}[/] "
-                f"[#738794]G grid  C cell  A ansi  L live  D dry  [/]"))
+                f"[#738794]MAIN[/] [bold]{_markup(active)}[/] "
+                f"[#738794]SNIPE {snipe} · G/C/A/L/D[/]"))
             return
         self._query_text("footerbar", Text.from_markup(
             f"[#738794]{stamp:%H:%M:%S} UTC[/]  [#5aa9ff]● live[/]  "

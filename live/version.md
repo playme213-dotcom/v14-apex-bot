@@ -1,3 +1,7 @@
+## v14.10.83 — active market in compact board footer
+
+- Surface the active main market and sub-market snipe state in the always-visible compact Textual footer, matching the consolidated status line.
+
 ## v14.10.82 — safer Telegram rental gating and sub-market sleeves
 
 - Require saved encrypted API credentials before the friendly bot rents, extends, or tops up a copier seat, matching the engine's rental rules.
