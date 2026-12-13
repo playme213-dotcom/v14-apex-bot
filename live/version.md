@@ -1,3 +1,9 @@
+## v14.10.89 — recover live setup without a restart
+
+- Retry a failed Gate or copier account setup once a minute during reconciliation instead of latching until the process restarts.
+- Clear the setup safety halt only after a retry passes, then clear stale "Trading blocked: required account setup" strategy rows from the board.
+- Keep plain paper runs from attempting any live exchange setup.
+
 ## v14.10.88 — keep the SUB PHASE panel visible in the consolidated board
 
 - Stop the MAIN and SUB phase panels from each claiming the full phase column height, which pushed SUB PHASE below the visible board.

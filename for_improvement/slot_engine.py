@@ -1311,6 +1311,49 @@ class V14MultiSlotPortfolioEngine:
         self.safety_halt = False
         self.safety_halt_reason = ""
 
+    def _clear_setup_reject_messages(self) -> None:
+        """Drop stale "required setup" rows once Gate setup has passed."""
+        prefix = "Trading blocked: required account setup"
+        for strat in self.strategy_pool.values():
+            message = str(getattr(strat, "last_margin_reject_msg", "") or "")
+            if message.startswith(prefix):
+                strat.last_margin_reject_msg = ""
+                strat.last_margin_reject_time = 0.0
+
+    async def _retry_live_setup(self) -> None:
+        """Re-run Gate account setup after an initial failure.
+
+        A setup failure used to latch until the next process restart, leaving
+        the bot unable to trade even after the exchange account was flattened.
+        Retry no more than once a minute so an unresolved account state cannot
+        hammer the exchange, and clear the halt only when the retry passes.
+        """
+        # A plain paper run never performs live setup, so there is nothing to
+        # retry. A paper-source copier run does need its copiers configured.
+        if self.dry_run and not self.copy_paper_signals:
+            return
+        now = time.time()
+        if now - float(getattr(self, "_last_setup_retry_at", 0.0) or 0.0) < 60.0:
+            return
+        self._last_setup_retry_at = now
+        try:
+            if self.dry_run:
+                await self._prepare_active_copiers_for_signals()
+            else:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(self.exchange, self.market, 5)
+        except Exception as exc:
+            logger.warning(f"Live setup retry still blocked: {exc}")
+            return
+        self.trade_setup_ready = True
+        reason = str(getattr(self, "safety_halt_reason", "") or "")
+        if reason.startswith(("Required Gate futures setup failed",
+                              "Required copier futures setup failed")):
+            self._clear_safety_halt()
+        self._clear_setup_reject_messages()
+        dash_logger.info(
+            "✅ [SETUP RETRY] Gate account setup passed; live entries re-enabled.")
+
     @staticmethod
     def _telegram_offset_path() -> Path:
         return Path(os.getenv("TELEGRAM_UPDATE_OFFSET_FILE",
@@ -4421,6 +4464,7 @@ class V14MultiSlotPortfolioEngine:
                 await prepare_copier_account(
                     self.exchange, self.market, 5)
                 self.trade_setup_ready = True
+                self._clear_setup_reject_messages()
                 dash_logger.info(
                     f"🔧 Gate setup verified: Hedge Mode, isolated margin, "
                     f"5x on {self.market}.")
@@ -5605,6 +5649,9 @@ class V14MultiSlotPortfolioEngine:
         # 3. Position Reconciliation (every 15 seconds)
         if (now - self.last_reconcile_time) >= POSITION_RECONCILE_SECS:
             self.last_reconcile_time = now
+            if (not getattr(self, "trade_setup_ready", False)
+                    and (not self.dry_run or self.copy_paper_signals)):
+                await self._retry_live_setup()
             conditional_protection_ok = True
             try:
                 await self.sync_conditional_order_ledger()
