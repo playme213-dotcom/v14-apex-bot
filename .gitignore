@@ -48,4 +48,9 @@ v14.19/
 
 # v14.10 live-bundle runtime mirror (generated; canonical is beta/trade_data.csv)
 live/trade_data.csv
+live/market_data/
+live/strategy_pool/market_settings.json
 .venv-tui/
+live/strategy_pool/sub_market_config.json
+.agents/
+skills-lock.json

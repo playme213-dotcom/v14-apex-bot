@@ -22,7 +22,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Header, Input, Static,
-                             TabbedContent, TabPane)
+                             Select, TabbedContent, TabPane)
 
 from .client import DEFAULT_SOCKET, mode_request, request, snapshot
 
@@ -770,9 +770,15 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
 
     BINDINGS = [("escape", "cancel", "Cancel")]
 
-    def __init__(self, config: dict[str, Any]) -> None:
+    def __init__(self, config: dict[str, Any], market_options: list[str] | None = None,
+                 current_market: str = "",
+                 sub_market_config: dict[str, Any] | None = None) -> None:
         super().__init__()
         self.config = config or {}
+        self.market_options = sorted(set(str(item) for item in (market_options or [])
+                                         if str(item)))
+        self.current_market = str(current_market or "")
+        self.sub_market_config = dict(sub_market_config or {})
 
     def _level_value(self, level: int, field: str, default: float) -> str:
         levels = self.config.get("levels") or {}
@@ -786,6 +792,48 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 "Each tier is also its leverage cap. A cell must have at "
                 "least the sample count and win rate shown here.",
                 id="gov-copy", markup=False)
+            choices = [(market, market) for market in self.market_options]
+            if self.current_market and self.current_market not in self.market_options:
+                choices.insert(0, (self.current_market, self.current_market))
+            if not choices:
+                choices = [("SOL/USDT:USDT", "SOL/USDT:USDT")]
+                self.current_market = "SOL/USDT:USDT"
+            yield Static("BOT MARKET · shared by every active copier")
+            yield Select(choices, value=self.current_market or choices[0][0],
+                         allow_blank=False, id="market-select")
+            yield Static("SUB-MARKET AUTO-SNIPER (bearish-trend rotation)", id="gov-copy2", markup=False)
+            with Horizontal(classes="gov-row"):
+                yield Static("AUTO-SNIPE")
+                yield Select([("OFF", "0"), ("ON", "1")],
+                             value="1" if self.sub_market_config.get("enabled") else "0",
+                             id="sub-snipe-enable")
+            sm_choices = [("auto", "auto")]
+            for m in self.market_options:
+                if m not in [c[0] for c in sm_choices]:
+                    sm_choices.append((m, m))
+            sm_current = str(self.sub_market_config.get("main_market", "auto") or "auto")
+            if sm_current not in [c[0] for c in sm_choices]:
+                sm_choices.append((sm_current, sm_current))
+            mode_value = str(self.sub_market_config.get("sub_markets_mode", "auto") or "auto")
+            if mode_value not in ("auto", "custom"):
+                mode_value = "auto"
+            with Horizontal(classes="gov-row"):
+                yield Static("MAIN MARKET")
+                yield Select(sm_choices, value=sm_current,
+                             allow_blank=False, id="sub-main-market")
+            with Horizontal(classes="gov-row"):
+                yield Static("SUB MARKETS MODE")
+                yield Select([("AUTO · scan all", "auto"),
+                              ("CUSTOM · pick markets", "custom")],
+                             value=mode_value, id="sub-markets-mode")
+            with Horizontal(classes="gov-row"):
+                yield Static("SUB MARKETS (comma-separated)")
+                yield Input(value=", ".join(self.sub_market_config.get("sub_markets", [])),
+                            id="sub-markets-list", placeholder="BTC/USDT:USDT, ETH/USDT:USDT")
+            with Horizontal(classes="gov-row"):
+                yield Static("MIN SCORE")
+                yield Input(value=str(self.sub_market_config.get("min_score", 45)),
+                            id="sub-min-score", placeholder="45")
             yield Static("TIER      MIN WR %      MIN TRADES", id="gov-head")
             defaults = {1: 50.0, 2: 55.0, 3: 60.0, 4: 65.0, 5: 70.0}
             for level in range(1, 6):
@@ -822,9 +870,34 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
             return
+        sub_config: dict[str, Any] = {}
+        try:
+            sub_config["enabled"] = str(
+                self.query_one("#sub-snipe-enable", Select).value) == "1"
+            main = str(self.query_one("#sub-main-market", Select).value or "auto")
+            chosen_market = str(self.query_one("#market-select", Select).value or "")
+            if main == "auto":
+                sub_config["main_market"] = chosen_market or self.current_market or "SOL/USDT:USDT"
+            else:
+                sub_config["main_market"] = main
+            sub_config["sub_markets_mode"] = str(
+                self.query_one("#sub-markets-mode", Select).value)
+            raw_list = str(self.query_one("#sub-markets-list", Input).value.strip())
+            if raw_list:
+                sub_config["sub_markets"] = [s.strip().upper()
+                                             for s in raw_list.split(",") if s.strip()]
+            else:
+                sub_config["sub_markets"] = []
+            sub_config["min_score"] = float(
+                self.query_one("#sub-min-score", Input).value.strip() or 45)
+        except (TypeError, ValueError) as exc:
+            self.notify(str(exc), severity="error")
+            return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
-                      "levels": levels})
+                      "levels": levels,
+                      "market": str(self.query_one("#market-select", Select).value),
+                      "sub_market": sub_config})
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -970,6 +1043,7 @@ class Board(App):
         ("L", "set_live", "Live"),
         ("D", "set_dry", "Dry"),
         ("m", "run_mode", "Live/Dry"),
+        ("z", "copier_testnet_mode", "Testnet signal test"),
         ("t", "toggle_strategy", "Toggle strategy"),
         ("p", "open_parameters", "Parameters"),
         ("x", "close_broker", "Close all"),
@@ -1391,6 +1465,39 @@ class Board(App):
                        f"{_markup(data.get('rsi_reason')) or 'no override'}"),
             _kv("BUILD", _markup(data.get('build_date')) or "—"),
         ]
+        sm = data.get("sub_market") or {}
+        if sm:
+            active = str(sm.get("active_market") or data.get("market") or "?")
+            main = str(sm.get("main_market") or "—")
+            snipe = "ON" if sm.get("auto_snipe") else "OFF"
+            snipe_col = "#5aa9ff" if sm.get("auto_snipe") else "#738794"
+            mode = str(sm.get("mode") or "auto")
+            lines.append(
+                f"[#738794]ACTIVE[/] [{price_col}]{active}[/]   "
+                f"[#738794]MAIN[/] {main}   "
+                f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [{mode}]"
+            )
+            top = list((sm.get("scan") or {}).items())[:3]
+            if top:
+                top_str = "  ".join(
+                    f"{sym}:{info.get('score', 0):.0f}"
+                    for sym, info in top if isinstance(info, dict))
+                lines.append(f"[#738794]TOP BEARISH[/] {top_str}")
+            slots = sm.get("slots") or {}
+            open_slots = {k: v for k, v in slots.items()
+                          if v.get("status") == "open"}
+            if open_slots:
+                slot_lines = []
+                for sn in sorted(open_slots, key=int):
+                    sv = open_slots[sn]
+                    mkt = str(sv.get("market", "-"))
+                    pnl = float(sv.get("unrealized_pnl", 0.0) or 0.0)
+                    pnl_col = "#5aa9ff" if pnl >= 0 else "#ef6b6b"
+                    slot_lines.append(
+                        f"[#738794]S{sn}[/] {mkt} [{pnl_col}]{pnl:+.2f}[/]")
+                lines.append("[#738794]SUB SLOTS[/] " + "  ".join(slot_lines))
+            elif sm.get("slots_open_count", 0) == 0 and sm.get("slots"):
+                lines.append("[#738794]SUB SLOTS[/] all empty (11-15)")
         lines.extend(self._chart_lines(data))
         self._query_text("market", Text.from_markup("\n".join(lines)))
 
@@ -2345,6 +2452,19 @@ class Board(App):
         current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
         self.push_screen(ModeScreen(current), self._mode_selected)
 
+    def action_copier_testnet_mode(self) -> None:
+        enabled = not bool(self.last_snapshot.get("copier_shadow_test_mode"))
+        self.run_worker(self._set_copier_testnet_mode(enabled), exclusive=True)
+
+    async def _set_copier_testnet_mode(self, enabled: bool) -> None:
+        response = await asyncio.to_thread(
+            request, "copier_shadow_test_mode", self.sock_path,
+            timeout=30.0, enabled=enabled)
+        message = str(response.get("message") or response.get("status") or "No response")
+        self.notify(message,
+                    severity="information" if response.get("status") == "ok"
+                    else "warning", timeout=12)
+
     def action_set_live(self) -> None:
         self._open_mode("live")
 
@@ -2459,14 +2579,37 @@ class Board(App):
         }
 
     def action_open_parameters(self) -> None:
-        self.push_screen(GovernorSettingsScreen(self._load_governor_config()),
-                         self._governor_config_selected)
+        self.run_worker(self._open_parameters(), exclusive=True)
+
+    async def _open_parameters(self) -> None:
+        response = await asyncio.to_thread(
+            request, "market_options", sock_path=self.sock_path, timeout=8.0)
+        markets = response.get("markets") if response.get("status") == "ok" else []
+        current = str(response.get("market") or
+                      (self.last_snapshot or {}).get("market") or "")
+        sm_resp = await asyncio.to_thread(
+            request, "sub_market_config_get", sock_path=self.sock_path, timeout=8.0)
+        sub_market_config = sm_resp.get("config") if sm_resp.get("status") == "ok" else {}
+        self.push_screen(GovernorSettingsScreen(
+            self._load_governor_config(), list(markets or []), current,
+            sub_market_config),
+            self._governor_config_selected)
 
     def _governor_config_selected(self, config: dict[str, Any] | None) -> None:
         if config:
             self.run_worker(self._save_governor_config(config), exclusive=True)
 
     async def _save_governor_config(self, config: dict[str, Any]) -> None:
+        selected_market = str(config.pop("market", "") or "").strip()
+        sub_market = config.pop("sub_market", None)
+        if isinstance(sub_market, dict):
+            sm_resp = await asyncio.to_thread(
+                request, "sub_market_config_save", sock_path=self.sock_path,
+                timeout=6.0, config=sub_market)
+            if sm_resp.get("status") != "ok":
+                self.notify(str(sm_resp.get("message",
+                                          "sub-market config save failed")),
+                            severity="warning")
         response = await asyncio.to_thread(
             request, "governor_config_save", sock_path=self.sock_path,
             timeout=6.0, config=config)
@@ -2485,6 +2628,14 @@ class Board(App):
                 return
         self.notify(str(response.get("message", "Governor thresholds saved")),
                     severity="information")
+        current_market = str((self.last_snapshot or {}).get("market") or "")
+        if selected_market and selected_market != current_market:
+            changed = await asyncio.to_thread(
+                request, "market_set", sock_path=self.sock_path,
+                timeout=30.0, market=selected_market)
+            self.notify(str(changed.get("message", changed.get("status"))),
+                        severity="information" if changed.get("status") == "ok"
+                        else "warning")
 
     def _clear_stats_selected(self, confirmed: bool | None) -> None:
         if confirmed:

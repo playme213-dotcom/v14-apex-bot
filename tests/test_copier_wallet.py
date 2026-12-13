@@ -3,6 +3,7 @@ import json
 import pytest
 
 from live.copier_wallet import (CopierWallet, WalletError,
+                                credit_amount_units,
                                 fetch_trx_prices, fetch_trx_usdt_price,
                                 rental_minute_cost)
 
@@ -34,6 +35,63 @@ def test_database_file_permissions_are_private(tmp_path):
     path = tmp_path / "wallet.db"
     CopierWallet(path)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_copier_position_ledger_updates_open_trade_and_protection_ids(tmp_path):
+    wallet = CopierWallet(tmp_path / "wallet.db")
+    wallet.record_copier_position("u1", "trade-1", "SOL/USDT:USDT",
+                                  "long", 1.5, ["sl-1", {"id": "tp-1"}])
+    assert wallet.open_copier_positions("u1") == [{
+        "trade_id": "trade-1", "market": "SOL/USDT:USDT", "side": "long",
+        "contracts": 1.5, "protective_orders": ["sl-1", "tp-1"],
+    }]
+
+    wallet.record_copier_position("u1", "trade-1", "SOL/USDT:USDT",
+                                  "short", 0.75, ["sl-2"])
+    assert wallet.open_copier_positions("u1")[0]["side"] == "short"
+    assert wallet.open_copier_positions("u1")[0]["contracts"] == 0.75
+    assert wallet.open_copier_positions("u1")[0]["protective_orders"] == ["sl-2"]
+
+    wallet.mark_copier_positions_closed("u1", ["trade-1"])
+    assert wallet.open_copier_positions("u1") == []
+
+
+@pytest.mark.parametrize("contracts", [0, -1, float("nan"), "bad"])
+def test_copier_position_ledger_rejects_invalid_contract_amount(tmp_path, contracts):
+    wallet = CopierWallet(tmp_path / "wallet.db")
+    with pytest.raises(WalletError, match="invalid tracked copier position"):
+        wallet.record_copier_position("u1", "trade-1", "SOL/USDT:USDT",
+                                      "long", contracts)
+
+
+def test_copier_position_ledger_rejects_unknown_protection_id(tmp_path):
+    wallet = CopierWallet(tmp_path / "wallet.db")
+    with pytest.raises(WalletError, match="invalid tracked protective order"):
+        wallet.record_copier_position("u1", "trade-1", "SOL/USDT:USDT",
+                                      "long", 1.0, [{"other": "value"}])
+
+
+def test_admin_credit_is_atomic_and_audited(tmp_path):
+    wallet = CopierWallet(tmp_path / "wallet.db")
+    amount = credit_amount_units("12.345678901")
+
+    assert amount == 12_345_678_901
+    assert wallet.admin_credit("admin-1", "user-1", amount) == amount
+    assert wallet.admin_credit("admin-1", "user-1", 1_000_000_000) == 13_345_678_901
+
+    with wallet._connect() as db:
+        rows = db.execute("SELECT admin_id,user_id,amount_units FROM admin_credits "
+                          "ORDER BY adjustment_id").fetchall()
+    assert [tuple(row) for row in rows] == [
+        ("admin-1", "user-1", amount),
+        ("admin-1", "user-1", 1_000_000_000),
+    ]
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "0.0000000001"])
+def test_credit_amount_parser_rejects_invalid_precision_or_value(amount):
+    with pytest.raises(WalletError):
+        credit_amount_units(amount)
 
 
 class Response:

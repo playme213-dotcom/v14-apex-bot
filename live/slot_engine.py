@@ -43,6 +43,17 @@ else:
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
 BASE_ENGINE = find_base_engine()
+DEFAULT_MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
+MARKET_SETTINGS_FILE = PKG_DIR / "strategy_pool" / "market_settings.json"
+SUB_MARKET_CONFIG_FILE = PKG_DIR / "strategy_pool" / "sub_market_config.json"
+if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
+    try:
+        saved_market = str(json.loads(MARKET_SETTINGS_FILE.read_text(
+            encoding="utf-8")).get("market") or "").strip()
+        if saved_market:
+            os.environ["MARKET"] = saved_market
+    except (OSError, ValueError, AttributeError):
+        pass
 # This plugin is a true hedge book: long and short slots may coexist. Set the
 # base safety mode before importing it so it cannot place a single wrong-side
 # aggregate stop for both directions.
@@ -167,21 +178,380 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._init_shared_slots()
         self._init_beta_exits()
         self._init_shadow_book()
+        self.copier_shadow_test_mode = False
+        self._copier_test_previous_sandbox = None
+        self._shadow_test_copy_id = None
+        self._shadow_test_copy_open = False
         self._init_telemetry()
+        # Sub-market scanner / sniper state.
+        self.sub_market_scan: dict[str, dict] = {}
+        self.sub_market_scan_ts: float = 0.0
+        # Sub-market dedicated slots (5 slots, shared remaining margin with main).
+        self.sub_market_slots: dict[int, dict] = {}
+        self._init_sub_market_slots()
         try:
             self._record_data_counts()
         except Exception:
             pass
 
+
+    # ------------------------------------------------------------------
+    # Sub-market dedicated slots (5 slots, shared remaining margin)
+    # ------------------------------------------------------------------
+    def _init_sub_market_slots(self) -> None:
+        for slot_no in range(11, 16):
+            self.sub_market_slots[slot_no] = {
+                'slot_no': slot_no, 'market': '', 'side': 'short',
+                'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
+                'unrealized_pnl': 0.0, 'status': 'empty',
+                'opened_at': 0.0, 'sl_price': 0.0,
+            }
+
+    def sub_market_slot_available(self):
+        for slot_no in range(11, 16):
+            slot = self.sub_market_slots.get(slot_no, {})
+            if slot.get('status') == 'empty':
+                return slot_no
+        return None
+
+    def sub_market_open_slot(self, slot_no, market, entry_price, size, sl_price):
+        slot = self.sub_market_slots.get(slot_no)
+        if not slot or slot.get('status') != 'empty':
+            return False
+        slot['market'] = str(market).upper()
+        slot['side'] = 'short'
+        slot['entry_price'] = float(entry_price)
+        slot['size'] = float(size)
+        slot['notional'] = round(float(entry_price) * float(size), 4)
+        slot['unrealized_pnl'] = 0.0
+        slot['status'] = 'open'
+        slot['opened_at'] = time.time()
+        slot['sl_price'] = float(sl_price)
+        return True
+
+    def sub_market_close_slot(self, slot_no, exit_price):
+        slot = self.sub_market_slots.get(slot_no)
+        if not slot or slot.get('status') != 'open':
+            return None
+        entry = float(slot.get('entry_price', 0.0))
+        size = float(slot.get('size', 0.0))
+        if entry > 0 and size > 0:
+            slot['unrealized_pnl'] = round((entry - float(exit_price)) * size, 4)
+        slot['status'] = 'closing'
+        return dict(slot)
+
+    def sub_market_slot_clear(self, slot_no):
+        slot = self.sub_market_slots.get(slot_no)
+        if slot:
+            slot.update({'market': '', 'side': 'short', 'entry_price': 0.0,
+                         'size': 0.0, 'notional': 0.0, 'unrealized_pnl': 0.0,
+                         'status': 'empty', 'opened_at': 0.0, 'sl_price': 0.0})
+
+    def sub_market_total_notional(self):
+        total = 0.0
+        for slot in self.sub_market_slots.values():
+            if slot.get('status') == 'open':
+                total += float(slot.get('notional', 0.0))
+        return total
+
+    def sub_market_open_count(self):
+        return sum(1 for s in self.sub_market_slots.values()
+                   if s.get('status') == 'open')
+
+    # ------------------------------------------------------------------
+    # Sub-market scanner / bearish-trend sniper
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _bearish_score(df: pd.DataFrame) -> tuple[float, dict]:
+        """Score a 1h dataframe for bearish-trend strength (0-100, higher = more bearish)."""
+        breakdown: dict = {"rsi": 0.0, "st": 0, "ema": 0, "adx": 0.0, "drop": 0.0}
+        if df is None or len(df) < 30:
+            return 0.0, breakdown
+        d = df.iloc[:-1]
+        c = d["close"].astype(float)
+        h = d["high"].astype(float)
+        l = d["low"].astype(float)
+        n = len(c)
+        # RSI(14)
+        delta = c.diff()
+        gain = delta.clip(lower=0.0)
+        loss = (-delta).clip(lower=0.0)
+        avg_gain = gain.rolling(14, min_periods=14).mean()
+        avg_loss = loss.rolling(14, min_periods=14).mean()
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        rsi = 100 - (100 / (1 + rs))
+        rsi_val = float(rsi.iloc[-1]) if n >= 15 and pd.notna(rsi.iloc[-1]) else 50.0
+        breakdown["rsi"] = round(rsi_val, 2)
+        rsi_score = 0.0
+        if rsi_val < 50:
+            rsi_score = (50 - rsi_val) / 50 * 30
+        # Supertrend direction
+        hl2 = (h + l) / 2.0
+        tr = pd.Series(np.maximum(np.maximum(h - l,
+                            np.abs(h - np.r_[np.nan, c[:-1]])),
+                            np.abs(l - np.r_[np.nan, c[:-1]])), index=d.index)
+        atr_s = tr.rolling(14, min_periods=14).mean()
+        mult = 3.0
+        basic_upper = hl2 + mult * atr_s
+        basic_lower = hl2 - mult * atr_s
+        fu = pd.Series(np.nan, index=d.index)
+        fl = pd.Series(np.nan, index=d.index)
+        direction = pd.Series(1, index=d.index, dtype=float)
+        for i in range(14, n):
+            prev_fu = fu.iloc[i - 1] if pd.notna(fu.iloc[i - 1]) else basic_upper.iloc[i - 1]
+            prev_fl = fl.iloc[i - 1] if pd.notna(fl.iloc[i - 1]) else basic_lower.iloc[i - 1]
+            prev_c = c.iloc[i - 1]
+            if basic_upper.iloc[i] < prev_fu or prev_c > prev_fu:
+                fu.iloc[i] = basic_upper.iloc[i]
+            else:
+                fu.iloc[i] = prev_fu
+            if basic_lower.iloc[i] > prev_fl or prev_c < prev_fl:
+                fl.iloc[i] = basic_lower.iloc[i]
+            else:
+                fl.iloc[i] = prev_fl
+            if direction.iloc[i - 1] == 1:
+                direction.iloc[i] = -1 if c.iloc[i] < fl.iloc[i] else 1
+            else:
+                direction.iloc[i] = 1 if c.iloc[i] > fu.iloc[i] else -1
+        st_dir = float(direction.iloc[-1]) if n > 14 else 1.0
+        breakdown["st"] = int(st_dir)
+        st_score = 25.0 if st_dir < 0 else 0.0
+        # EMA(20) trend
+        ema = c.ewm(span=20, adjust=False).mean()
+        ema_val = float(ema.iloc[-1]) if n >= 20 and pd.notna(ema.iloc[-1]) else float(c.iloc[-1])
+        breakdown["ema"] = 1 if float(c.iloc[-1]) < ema_val else 0
+        ema_score = 15.0 if float(c.iloc[-1]) < ema_val else 0.0
+        # ADX(14) trend strength
+        up = h.diff()
+        down = l.diff().abs()
+        plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=d.index)
+        minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=d.index)
+        tr14 = tr.rolling(14, min_periods=14).sum()
+        plus_di = 100 * (plus_dm.rolling(14, min_periods=14).sum() / tr14.replace(0, np.nan))
+        minus_di = 100 * (minus_dm.rolling(14, min_periods=14).sum() / tr14.replace(0, np.nan))
+        dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan))
+        adx = dx.rolling(14, min_periods=14).mean()
+        adx_val = float(adx.iloc[-1]) if n >= 28 and pd.notna(adx.iloc[-1]) else 0.0
+        breakdown["adx"] = round(adx_val, 2)
+        adx_score = min(adx_val, 30.0) if adx_val >= 20 else 0.0
+        # Recent close-to-close drop (10 bars)
+        drop_pct = 0.0
+        if n >= 11:
+            drop_pct = (float(c.iloc[-11]) - float(c.iloc[-1])) / float(c.iloc[-11]) * 100.0
+        breakdown["drop"] = round(drop_pct, 3)
+        drop_score = min(max(drop_pct, 0.0), 10.0)
+        score = rsi_score + st_score + ema_score + adx_score + drop_score
+        return round(min(score, 100.0), 2), breakdown
+
+    async def _scan_all_markets(self, max_markets: int = 40,
+                                symbols: list[str] | None = None,
+                                must_include: list[str] | None = None) -> dict[str, dict]:
+        """Fetch 1h OHLCV for every active USDT swap and rank by bearish score.
+        When ``symbols`` is provided, only those markets are scanned. Markets in
+        ``must_include`` are always scanned even when the scan list is capped."""
+        markets = getattr(self.exchange, "markets", {}) or {}
+        if symbols is not None:
+            symbols = [str(s) for s in symbols]
+        else:
+            symbols = [
+                str(sym) for sym, spec in markets.items()
+                if spec.get("active", True) and spec.get("swap")
+                and str(spec.get("settle", "")).lower() == str(self.settle).lower()
+            ]
+        ordered = sorted(set(symbols))
+        required = [str(s) for s in (must_include or []) if str(s)]
+        selected = ordered[:max_markets]
+        for sym in required:
+            if sym not in selected:
+                selected.append(sym)
+        symbols = selected
+        results: dict[str, dict] = {}
+        sem = asyncio.Semaphore(4)
+
+        async def scan_one(sym: str) -> None:
+            async with sem:
+                try:
+                    rows = await self.exchange.fetch_ohlcv(
+                        sym, timeframe="1h", limit=120)
+                    if not rows or len(rows) < 40:
+                        return
+                    df = pd.DataFrame(
+                        rows, columns=["ts", "open", "high", "low", "close", "volume"])
+                    df = df.drop_duplicates(subset="ts").sort_values("ts")
+                    score, breakdown = self._bearish_score(df)
+                    price = float(df["close"].astype(float).iloc[-1])
+                    results[sym] = {
+                        "score": score,
+                        "price": round(price, 6),
+                        "rsi": breakdown["rsi"],
+                        "supertrend": breakdown["st"],
+                        "ema_bearish": bool(breakdown["ema"]),
+                        "adx": breakdown["adx"],
+                        "drop_pct": breakdown["drop"],
+                    }
+                except Exception:
+                    return
+
+        await asyncio.gather(*(scan_one(sym) for sym in symbols))
+        ranked = dict(
+            sorted(results.items(), key=lambda kv: kv[1]["score"], reverse=True))
+        for slot in self.sub_market_slots.values():
+            if slot.get("status") != "open":
+                continue
+            info = results.get(str(slot.get("market", "")))
+            entry = float(slot.get("entry_price", 0.0) or 0.0)
+            size = float(slot.get("size", 0.0) or 0.0)
+            if info and entry > 0 and size > 0:
+                slot["unrealized_pnl"] = round(
+                    (entry - float(info.get("price", 0.0))) * size, 4)
+        self.sub_market_scan = ranked
+        self.sub_market_scan_ts = time.time()
+        return ranked
+
+    # ------------------------------------------------------------------
+    # Sub-market auto-sniper (multi-market bearish trend rotation)
+    # ------------------------------------------------------------------
+    def _sub_market_config(self) -> dict:
+        """Read auto-sniper configuration: persisted JSON overrides env."""
+        cfg = {
+            "enabled": os.getenv("SUB_MARKET_AUTO_SNIPE", "0").strip().lower()
+                       in ("1", "true", "yes", "on"),
+            "main_market": os.getenv("SUB_MARKET_MAIN", DEFAULT_MARKET),
+            "min_score": float(os.getenv("SUB_MARKET_MIN_SCORE", "45") or 45),
+            "switch_score_gap": float(os.getenv("SUB_MARKET_SWITCH_GAP", "12") or 12),
+            "scan_interval_sec": int(os.getenv("SUB_MARKET_SCAN_INTERVAL", "60") or 60),
+            "cooldown_sec": int(os.getenv("SUB_MARKET_COOLDOWN", "300") or 300),
+            "max_markets": int(os.getenv("SUB_MARKET_MAX_MARKETS", "60") or 60),
+            "exit_probe": os.getenv("SUB_MARKET_EXIT_PROBE", "0").strip().lower()
+                          in ("1", "true", "yes", "on"),
+        }
+        try:
+            if SUB_MARKET_CONFIG_FILE.is_file():
+                saved = json.loads(SUB_MARKET_CONFIG_FILE.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    cfg.update(saved)
+        except (OSError, ValueError):
+            pass
+        # "auto" resolves to the configured default market.
+        if str(cfg.get("main_market", "")).strip().lower() == "auto":
+            cfg["main_market"] = DEFAULT_MARKET
+        # Normalize sub-market selection.
+        cfg["sub_markets_mode"] = str(cfg.get("sub_markets_mode", "auto")).strip().lower()
+        if cfg["sub_markets_mode"] not in ("auto", "custom"):
+            cfg["sub_markets_mode"] = "auto"
+        raw = cfg.get("sub_markets", [])
+        if isinstance(raw, str):
+            raw = [x.strip() for x in raw.split(",") if x.strip()]
+        elif not isinstance(raw, list):
+            raw = []
+        cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()]
+        return cfg
+
+    async def _sub_market_sniper_loop(self) -> None:
+        """Background task: periodically scan sub-markets and auto-rotate to
+        the strongest bearish opportunity. Only acts on a flat account unless
+        SUB_MARKET_EXIT_PROBE is enabled (then a probe-size open position may
+        be closed before switching)."""
+        cfg = self._sub_market_config()
+        self.sub_market_auto_snipe = bool(cfg["enabled"])
+        self.sub_market_main_market = str(cfg["main_market"])
+        self.sub_market_snipe_cooldown = 0.0
+        self.sub_market_scan_interval = max(30, int(cfg["scan_interval_sec"]))
+        while True:
+            try:
+                if self.sub_market_auto_snipe:
+                    await asyncio.sleep(self.sub_market_scan_interval)
+                    await self._sub_market_autopilot_tick()
+                else:
+                    await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("sub-market sniper loop error")
+                await asyncio.sleep(5.0)
+
+    async def _sub_market_autopilot_tick(self) -> None:
+        """One autopilot evaluation: scan, score, and possibly switch market."""
+        now = time.time()
+        cfg = self._sub_market_config()
+        if self.sub_market_snipe_cooldown and now - self.sub_market_snipe_cooldown < cfg["cooldown_sec"]:
+            return
+        if bool(getattr(self, "_shadow_positions", {})):
+            return
+        has_exposure = self._has_open_exposure()
+        if has_exposure and not cfg["exit_probe"]:
+            return
+        scan_symbols: list[str] | None = None
+        if cfg["sub_markets_mode"] == "custom" and cfg["sub_markets"]:
+            scan_symbols = list(cfg["sub_markets"])
+        main = self.sub_market_main_market or DEFAULT_MARKET
+        ranked = await self._scan_all_markets(max_markets=int(cfg["max_markets"]),
+                                              symbols=scan_symbols,
+                                              must_include=[main, str(self.market)])
+        if not ranked:
+            return
+        best_sym, best = next(iter(ranked.items()))
+        current = str(self.market)
+        cur_score = float(ranked.get(current, {}).get("score", 0.0))
+        main_score = float(ranked.get(main, {}).get("score", 0.0))
+
+        # Switch back to main when the main market is no longer a good short.
+        # `phase_caps()` describes the market currently being traded (the
+        # sub-market after a snipe), so the main market is judged from its own
+        # scan score instead. A failed main fetch scores 0 and safely returns
+        # control to the main market.
+        main_not_bearish = main_score < cfg["min_score"]
+        target: str | None = None
+        if current != main and main_not_bearish:
+            target = main
+        elif (best_sym != current
+              and float(best.get("score", 0.0)) >= cfg["min_score"]
+              and float(best.get("score", 0.0)) >= cur_score + cfg["switch_score_gap"]):
+            # Snipe the best bearish market when it beats the current one by a gap.
+            target = best_sym
+        if target is None:
+            return
+        if has_exposure and not await self._close_probe_exposure():
+            return
+        result = await self.set_market(target)
+        if str(result.get("status")) == "ok":
+            self.sub_market_snipe_cooldown = now
+        else:
+            logger.warning("sub-market switch to %s failed: %s", target,
+                           result.get("message", result.get("status")))
+
+    async def _close_probe_exposure(self) -> bool:
+        """Close an all-probe book so the autopilot may rotate markets.
+
+        Returns False without touching anything when any position is a full
+        (non-probe) entry; the market must then be changed manually.
+        """
+        if bool(getattr(self, "long_bull_active", False)):
+            return False
+        occupied = [slot for slot in self.slots.values()
+                    if getattr(slot, "occupied", False)]
+        if not occupied:
+            return not self._has_open_exposure()
+        if any(not bool(getattr(slot, "reduced", False)) for slot in occupied):
+            return False
+        for slot in occupied:
+            await self.close_slot(slot, reason="PROBE_SWITCH")
+        return not self._has_open_exposure()
+
     # ------------------------------------------------------------------
     # Governor (v14.10 beta): per-cell evidence, leverage ladder, auditor
     # ------------------------------------------------------------------
     def _init_governor(self) -> None:
-        priors = PKG_DIR / "strategy_pool" / "governor_priors.json"
+        self._market_data_dir = self._market_data_directory(self.market)
+        self._market_data_dir.mkdir(parents=True, exist_ok=True)
+        default_market = str(self.market) == DEFAULT_MARKET
+        priors = (PKG_DIR / "strategy_pool" / "governor_priors.json"
+                  if default_market else None)
         self.governor = Governor.from_priors(priors)
-        self.governor_file = str(
-            os.getenv("V14_GOVERNOR_STATE_PATH")
-            or (PKG_DIR / "strategy_pool" / "governor_state.json"))
+        legacy_state = PKG_DIR / "strategy_pool" / "governor_state.json"
+        state_path = (legacy_state if default_market else
+                      self._market_data_dir / "governor_state.json")
+        self.governor_file = str(os.getenv("V14_GOVERNOR_STATE_PATH") or state_path)
         self.governor_config_file = str(
             PKG_DIR / "strategy_pool" / "governor_config.json")
         self.governor.load(self.governor_file)
@@ -221,6 +591,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Cap trade_data.csv size; when full, lowest-quality rows are evicted
         # to make room for newer (potentially higher-quality) evidence.
         self.MAX_TRADE_DATA_ROWS = int(os.getenv("MAX_TRADE_DATA_ROWS", "10000"))
+
+    @staticmethod
+    def _market_slug(market: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]+", "_", str(market)).strip("_").lower()
+
+    def _market_data_directory(self, market: str) -> Path:
+        return PKG_DIR / "market_data" / self._market_slug(market)
+
+    def _root_trade_data_path(self) -> Path:
+        if str(getattr(self, "market", "")) == DEFAULT_MARKET:
+            return Path(os.getenv("V14_TRADE_DATA_PATH")
+                        or (PKG_DIR / "trade_data.csv"))
+        return self._market_data_directory(self.market) / "trade_data.csv"
 
     def _reload_governor_config(self, force: bool = False) -> dict:
         """Reload operator-edited WR tiers when the config file changes."""
@@ -595,7 +978,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _journal_obj(self, mode: Optional[str] = None) -> TradeJournal:
         """Journal placed beside the run's stats file (isolated per replay)."""
         mode = str(mode or self._journal_mode)
-        path = journal_path_for(getattr(self, "stats_file", None), mode)
+        journal_stats = (self._market_data_directory(self.market) / "stats.json"
+                         if str(getattr(self, "market", "")) != DEFAULT_MARKET
+                         else getattr(self, "stats_file", None))
+        path = journal_path_for(journal_stats, mode)
         if (self._journal_path is None or str(path) != self._journal_path
                 or getattr(self, "_journal_mode_cached", None) != mode):
             self._journal_path = str(path)
@@ -724,8 +1110,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _append_root_trade_csv(self, record: TradeRecord,
                                slot_no: Optional[int]) -> None:
         import csv as _csv
-        root_csv = Path(os.getenv("V14_TRADE_DATA_PATH")
-                        or (Path(__file__).resolve().parent / "trade_data.csv"))
+        root_csv = self._root_trade_data_path()
         run_id = str(os.getenv("V14_RUN_ID", "") or "")
         sig = (run_id, str(record.mode), str(record.strategy),
                int(float(record.entry_ts)), str(slot_no or ""))
@@ -829,8 +1214,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         (which only knows one journal) can run unchanged.
         """
         journal = self._journal_obj()
-        root_csv = Path(os.getenv("V14_TRADE_DATA_PATH")
-                        or (Path(__file__).resolve().parent / "trade_data.csv"))
+        root_csv = self._root_trade_data_path()
         if not root_csv.exists():
             return journal
         try:
@@ -913,8 +1297,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _record_data_counts(self) -> None:
         """Refresh on-disk trade-data counts for the board."""
         import csv as _csv
-        root_csv = Path(os.getenv("V14_TRADE_DATA_PATH")
-                        or (Path(__file__).resolve().parent / "trade_data.csv"))
+        root_csv = self._root_trade_data_path()
         total = live = shadow = 0
         if root_csv.exists():
             try:
@@ -1395,6 +1778,142 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             atr_ref = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
         return atr_ref
 
+    async def set_copier_shadow_test_mode(self, enabled: bool) -> dict:
+        """Route one shadow signal at a time to testnet without changing live mode."""
+        enabled = bool(enabled)
+        if enabled == bool(self.copier_shadow_test_mode):
+            state = "enabled" if enabled else "disabled"
+            return {"status": "ok", "message": f"Testnet shadow copier is already {state}."}
+        if not enabled:
+            if self._shadow_test_copy_id is not None:
+                return {"status": "error",
+                        "message": "Wait for the copied testnet shadow trade to close before disabling test mode."}
+            previous = self._copier_test_previous_sandbox
+            if previous is None:
+                os.environ.pop("COPIER_TESTNET", None)
+            else:
+                os.environ["COPIER_TESTNET"] = previous
+            self._copier_test_previous_sandbox = None
+            self.copier_shadow_test_mode = False
+            getattr(self, "_copier_setup_ready_users", set()).clear()
+            return {"status": "ok", "message": "Testnet shadow copier disabled; live positions remain managed."}
+
+        if not self.telegram or not self.telegram.enabled:
+            return {"status": "error", "message": "Telegram copier registry is unavailable."}
+        previous = os.getenv("COPIER_TESTNET")
+        self._copier_test_previous_sandbox = previous
+        os.environ["COPIER_TESTNET"] = "1"
+        self.copier_shadow_test_mode = True
+        getattr(self, "_copier_setup_ready_users", set()).clear()
+        try:
+            count = await self._prepare_active_copiers_for_signals()
+            if count < 1:
+                raise RuntimeError("no active copier seats with saved API keys")
+        except Exception as exc:
+            self.copier_shadow_test_mode = False
+            if previous is None:
+                os.environ.pop("COPIER_TESTNET", None)
+            else:
+                os.environ["COPIER_TESTNET"] = previous
+            self._copier_test_previous_sandbox = None
+            getattr(self, "_copier_setup_ready_users", set()).clear()
+            return {"status": "error",
+                    "message": f"Testnet copier preflight failed: {exc}"}
+        self.copier_shadow_test_mode = True
+        return {"status": "ok",
+                "message": (f"Testnet shadow signal copy armed for {count} copier(s); "
+                            f"one raw shadow signal at a time (may differ from live-entry "
+                            f"filters), max "
+                            f"{ENGINE.COPIER_SHADOW_TEST_CAP_USDT:g} USDT per entry. "
+                            "Existing live positions remain managed; new live entries "
+                            "and scale-ins are paused until test mode is disabled.")}
+
+    def _queue_shadow_test_copy(self, pos: dict) -> None:
+        if (not self.copier_shadow_test_mode
+                or self._shadow_test_copy_id is not None):
+            return
+        self._shadow_test_copy_id = int(pos["id"])
+        try:
+            self._shadow_test_copy_task = asyncio.create_task(
+                self._open_shadow_test_copy(pos))
+        except RuntimeError:
+            self._shadow_test_copy_id = None
+
+    async def _open_shadow_test_copy(self, pos: dict) -> None:
+        trade_id = f"shadow:{self.market}:{int(pos['id'])}"
+        entry_side = "buy" if pos["side"] == "long" else "sell"
+        stop_side = "sell" if pos["side"] == "long" else "buy"
+        try:
+            entry_id = f"shadow-entry-{int(pos['id'])}"
+            await self._mirror_master_order(
+                self.market, "market", entry_side, float(pos["size"]), None,
+                {"reduceOnly": False},
+                {"id": entry_id, "price": float(pos["entry"])},
+                source_trade_id=trade_id)
+            stop_id = f"shadow-stop-{int(pos['id'])}"
+            await self._mirror_master_order(
+                self.market, "market", stop_side, float(pos["size"]), None,
+                {"reduceOnly": True, "stopLossPrice": float(pos["sl"])},
+                {"id": stop_id, "price": float(pos["entry"])},
+                source_trade_id=trade_id)
+            from live.copier_wallet import CopierWallet
+            open_count = sum(
+                1 for user_id in self.telegram.load_user_registry()
+                if any(row.get("trade_id") == trade_id
+                       for row in CopierWallet().open_copier_positions(user_id)))
+            if not open_count:
+                raise RuntimeError("no testnet copier position was recorded")
+            pos["testnet_copy_stop_id"] = stop_id
+            self._shadow_test_copy_open = True
+            ENGINE.dash_logger.info(
+                f"🧪 [TESTNET COPY OPEN] shadow #{pos['id']} {pos['side']} "
+                f"{pos['strategy']} at ${pos['entry']:.4f}; entry cap "
+                f"${ENGINE.COPIER_SHADOW_TEST_CAP_USDT:g} USDT")
+        except Exception as exc:
+            self._shadow_test_copy_id = None
+            self._shadow_test_copy_open = False
+            ENGINE.logger.error("Testnet shadow copier entry failed: %s", exc)
+
+    def _queue_shadow_test_exit(self, pos: dict, exit_price: float,
+                                reason: str) -> None:
+        if (not self.copier_shadow_test_mode or not self._shadow_test_copy_open
+                or int(pos.get("id", -1)) != self._shadow_test_copy_id):
+            return
+        try:
+            asyncio.create_task(self._close_shadow_test_copy(
+                pos, float(exit_price), str(reason)))
+        except RuntimeError:
+            ENGINE.logger.error("No event loop for testnet shadow copier exit")
+
+    async def _close_shadow_test_copy(self, pos: dict, exit_price: float,
+                                      reason: str) -> None:
+        trade_id = f"shadow:{self.market}:{int(pos['id'])}"
+        try:
+            stop_id = pos.get("testnet_copy_stop_id")
+            if stop_id:
+                await self._mirror_master_cancel(
+                    str(stop_id), self.market, {"trigger": True})
+            exit_side = "sell" if pos["side"] == "long" else "buy"
+            await self._mirror_master_order(
+                self.market, "market", exit_side, float(pos["size"]), None,
+                {"reduceOnly": True},
+                {"id": f"shadow-exit-{int(pos['id'])}-{time.time_ns()}",
+                 "price": exit_price}, source_trade_id=trade_id)
+            from live.copier_wallet import CopierWallet
+            open_trades = [
+                row for user_id in self.telegram.load_user_registry()
+                for row in CopierWallet().open_copier_positions(user_id)
+                if row.get("trade_id") == trade_id]
+            if open_trades:
+                raise RuntimeError("copier exit did not verify flat")
+            ENGINE.dash_logger.info(
+                f"🧪 [TESTNET COPY CLOSE] shadow #{pos['id']} {reason} "
+                f"at ${exit_price:.4f}")
+            self._shadow_test_copy_open = False
+            self._shadow_test_copy_id = None
+        except Exception as exc:
+            ENGINE.logger.error("Testnet shadow copier exit failed: %s", exc)
+
     def _try_open_shadow(self, strat_key: str, side: str, sr_level: str,
                          tp1_r: float, tp2_r: float, price: float,
                          entry_type: str = "") -> None:
@@ -1449,6 +1968,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "fng": int(fng_value or 0), "liquidation": str(liq_value or ""),
             "mfe_r": 0.0, "mae_r": 0.0,
         }
+        self._queue_shadow_test_copy(self._shadow_positions[self._shadow_seq])
         self._shadow_last_entry[strat_key] = now
         try:
             self._telemetry_open(
@@ -1469,6 +1989,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"{len(self._shadow_positions)}")
 
     def _close_shadow(self, pos: dict, exit_price: float, reason: str) -> None:
+        self._queue_shadow_test_exit(pos, exit_price, reason)
         entry = float(pos["entry"])
         size = float(pos["size"])
         dist = float(pos["sl_dist"])
@@ -2280,6 +2801,28 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except Exception:
             snap["signal_availability"] = {"phase": "", "ready": [],
                                              "ready_count": 0}
+        # Expose sub-market auto-sniper state so the Textual board can show
+        # the active market (main vs sniped sub-market) and sniper status.
+        try:
+            sm_cfg = self._sub_market_config()
+            snap["sub_market"] = {
+                "active_market": str(self.market),
+                "main_market": str(getattr(self, "sub_market_main_market",
+                                           sm_cfg.get("main_market", DEFAULT_MARKET))),
+                "auto_snipe": bool(getattr(self, "sub_market_auto_snipe", False)
+                                   or sm_cfg.get("enabled", False)),
+                "mode": str(sm_cfg.get("sub_markets_mode", "auto")),
+                "sub_markets": list(sm_cfg.get("sub_markets", [])),
+                "min_score": float(sm_cfg.get("min_score", 45)),
+                "scan": self.sub_market_scan,
+                "scan_ts": self.sub_market_scan_ts,
+                "slots": {str(slot_no): dict(slot) for slot_no, slot
+                          in sorted(self.sub_market_slots.items())},
+                "slots_open_count": self.sub_market_open_count(),
+                "slots_total_notional": self.sub_market_total_notional(),
+            }
+        except Exception:
+            snap["sub_market"] = {}
         return snap
 
     # ------------------------------------------------------------------
@@ -2299,6 +2842,128 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             pass
         for slot_no in self.slots:
             self.slot_enabled[int(slot_no)] = str(int(slot_no)) not in disabled
+
+    async def set_market(self, market: str) -> dict:
+        """Switch the bot market only after every account is flat and configured."""
+        selected = str(market or "").strip()
+        markets = getattr(self.exchange, "markets", {}) or {}
+        spec = markets.get(selected)
+        if (not spec or not spec.get("active", True) or not spec.get("swap")
+                or str(spec.get("settle", "")).lower() != str(self.settle).lower()):
+            return {"status": "error", "message": "Select an active USDT perpetual market."}
+        if selected == self.market:
+            return {"status": "ok", "message": f"Bot market is already {selected}."}
+        if (self._has_open_exposure()
+                or bool(getattr(self, "_shadow_positions", {}))):
+            return {"status": "error",
+                    "message": "Close all live and shadow trades before changing market."}
+        if getattr(self, "waiting_queue", None):
+            self.waiting_queue.clear()
+
+        from live.copier_trading import prepare_copier_account
+        from live.copier_wallet import CopierWallet
+        from live.follower_vault import FollowerVault
+        wallet = CopierWallet()
+        if self.telegram and self.telegram.enabled:
+            registry = self.telegram.load_user_registry()
+            vault = FollowerVault()
+            for user_id, row in registry.items():
+                if (not isinstance(row, dict) or row.get("status") != "approved"
+                        or row.get("slot") is None):
+                    continue
+                if wallet.open_copier_positions(user_id) or wallet.open_copier_order_ids(user_id):
+                    return {"status": "error",
+                            "message": f"Copier {user_id} has open exposure or protection."}
+                keys = vault.get(user_id)
+                if not keys:
+                    return {"status": "error",
+                            "message": f"Copier {user_id} has no saved API credentials."}
+                follower = None
+                try:
+                    follower = ENGINE.ccxtpro.gate({
+                        "apiKey": keys["api_key"], "secret": keys["api_secret"],
+                        "enableRateLimit": True, "options": {"defaultType": "swap"},
+                    })
+                    testnet = os.getenv("COPIER_TESTNET", "0").strip().lower() in (
+                        "1", "true", "yes", "on")
+                    if testnet:
+                        follower.set_sandbox_mode(True)
+                        if "testnet" not in str(follower.urls.get("api", "")).lower():
+                            raise RuntimeError("copier API did not switch to Gate testnet")
+                    await follower.load_markets()
+                    await prepare_copier_account(follower, selected, 5)
+                except Exception as exc:
+                    return {"status": "error",
+                            "message": f"Copier {user_id} setup failed; market unchanged ({type(exc).__name__})."}
+                finally:
+                    if follower is not None:
+                        try:
+                            await follower.close()
+                        except Exception:
+                            pass
+
+        if not self.dry_run:
+            try:
+                positions = await self.exchange.fetch_positions()
+                if any(abs(float(row.get("contracts", row.get("size", 0)) or 0)) > 1e-12
+                       for row in positions or []):
+                    return {"status": "error",
+                            "message": "Master account has an open futures position; market unchanged."}
+                regular = await self.exchange.fetch_open_orders()
+                native = getattr(self.exchange, "privateFuturesGetSettlePriceOrders", None)
+                triggers = (await native({"settle": self.settle, "status": "open"})
+                            if native else await self.exchange.fetch_open_orders(
+                                None, params={"trigger": True}))
+                if regular or triggers:
+                    return {"status": "error",
+                            "message": "Master account has open orders; market unchanged."}
+                await prepare_copier_account(self.exchange, selected, 5)
+            except Exception as exc:
+                return {"status": "error",
+                        "message": f"Master API setup failed; market unchanged ({type(exc).__name__})."}
+
+        data_dir = self._market_data_directory(selected)
+        has_history = ((data_dir / "governor_state.json").is_file()
+                       or (data_dir / "trade_data.csv").is_file())
+        data_dir.mkdir(parents=True, exist_ok=True)
+        settings = {"schema": "vultr.market-settings.v1", "market": selected}
+        temporary = MARKET_SETTINGS_FILE.with_suffix(".json.tmp")
+        try:
+            MARKET_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(settings, indent=2) + "\n",
+                                 encoding="utf-8")
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, MARKET_SETTINGS_FILE)
+        except OSError as exc:
+            return {"status": "error", "message": f"Could not save market setting: {exc}"}
+
+        self.market = selected
+        ENGINE.MARKET = selected
+        self._market_data_dir = data_dir
+        self.governor_file = str(data_dir / "governor_state.json")
+        self.governor = Governor()
+        if has_history:
+            self.governor.load(self.governor_file)
+        self._journal_path = None
+        self._journal_mode_cached = None
+        self._root_csv_sig_cache = None
+        self._csv_stats_sig = None
+        self._csv_stats_cache = {}
+        self._strategy_signal_state = {}
+        self._init_shadow_book()
+        self.current_price = 0.0
+        self.last_market_data_time = 0.0
+        self.market_state = 0
+        self._journal_mode = "shadow"
+        # A market with no history starts in paper mode; live trading must be
+        # explicitly re-enabled after its own shadow evidence is accumulated.
+        self.dry_run = True
+        os.environ["DRY_RUN"] = "true"
+        self._persist_run_mode(False)
+        self._record_data_counts()
+        return {"status": "ok",
+                "message": f"Bot market set to {selected}; new market starts in shadow/paper mode.",
+                "market": selected, "market_history": bool(has_history)}
 
     def _persist_slot_switches(self) -> None:
         try:
@@ -2778,8 +3443,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         read the table it is actually producing. Results are cached until the
         file changes (or ``max_age`` elapses) to keep snapshot rendering cheap.
         """
-        path = Path(os.getenv("V14_TRADE_DATA_PATH")
-                    or (PKG_DIR / "trade_data.csv"))
+        path = self._root_trade_data_path()
         try:
             stat = path.stat()
             signature = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
@@ -3815,6 +4479,111 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "ok",
                     "message": f"Governor thresholds saved · {levels}",
                     "config": applied}
+        if action == "market_scan":
+            max_markets = int(action_data.get("max_markets", 40) or 40)
+            ranked = await self._scan_all_markets(max_markets=max_markets)
+            return {
+                "status": "ok",
+                "message": f"Scanned {len(ranked)} markets",
+                "scanned_at": self.sub_market_scan_ts,
+                "markets": ranked,
+                "top": list(ranked.items())[:5],
+            }
+        if action == "market_snipe":
+            if self._has_open_exposure() or bool(getattr(self, "_shadow_positions", {})):
+                return {"status": "error",
+                        "message": "Close all live and shadow trades before snipe."}
+            min_score = float(action_data.get("min_score", 45) or 45)
+            ranked = await self._scan_all_markets(max_markets=60)
+            if not ranked:
+                return {"status": "error", "message": "No market data returned."}
+            best_sym, best = next(iter(ranked.items()))
+            if best.get("score", 0) < min_score:
+                return {
+                    "status": "error",
+                    "message": f"No bearish market meets min_score {min_score} (best {best_sym} score {best.get('score')}).",
+                    "markets": ranked,
+                }
+            return await self.set_market(best_sym)
+        if action == "sub_market_config_get":
+            return {"status": "ok",
+                    "config": self._sub_market_config(),
+                    "auto_snipe": bool(getattr(self, "sub_market_auto_snipe", False)),
+                    "main_market": str(getattr(self, "sub_market_main_market",
+                                               self._sub_market_config().get("main_market", DEFAULT_MARKET))),
+                    "scan": self.sub_market_scan,
+                    "scan_ts": self.sub_market_scan_ts,
+                    "current_market": str(self.market)}
+        if action == "sub_market_config_save":
+            config = action_data.get("config")
+            if not isinstance(config, dict):
+                return {"status": "error", "message": "config object required"}
+            try:
+                merged = self._sub_market_config()
+                merged.update(config)
+                SUB_MARKET_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                tmp = SUB_MARKET_CONFIG_FILE.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(merged, indent=2) + "\n",
+                               encoding="utf-8")
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, SUB_MARKET_CONFIG_FILE)
+                # Apply enabled immediately without restart.
+                enabled = bool(merged.get("enabled", False))
+                self.sub_market_auto_snipe = enabled
+                self.sub_market_main_market = str(merged.get("main_market", DEFAULT_MARKET))
+                return {"status": "ok",
+                        "message": "Sub-market auto-sniper config saved.",
+                        "config": self._sub_market_config()}
+            except OSError as exc:
+                return {"status": "error",
+                        "message": f"Could not save sub-market config: {exc}"}
+        if action == "sub_market_slots_get":
+            slots = {}
+            for slot_no in range(11, 16):
+                slot = self.sub_market_slots.get(slot_no, {})
+                slots[str(slot_no)] = {
+                    'slot_no': slot.get('slot_no'),
+                    'market': slot.get('market', ''),
+                    'side': slot.get('side', 'short'),
+                    'entry_price': slot.get('entry_price', 0.0),
+                    'size': slot.get('size', 0.0),
+                    'notional': slot.get('notional', 0.0),
+                    'unrealized_pnl': slot.get('unrealized_pnl', 0.0),
+                    'status': slot.get('status', 'empty'),
+                    'opened_at': slot.get('opened_at', 0.0),
+                    'sl_price': slot.get('sl_price', 0.0),
+                }
+            return {"status": "ok",
+                    "slots": slots,
+                    "open_count": self.sub_market_open_count(),
+                    "total_notional": self.sub_market_total_notional(),
+                    "available": self.sub_market_slot_available()}
+        if action == "sub_market_slots_open":
+            market = str(action_data.get('market', '')).strip().upper()
+            entry_price = float(action_data.get('entry_price', 0) or 0)
+            size = float(action_data.get('size', 0) or 0)
+            sl_price = float(action_data.get('sl_price', 0) or 0)
+            if not market or entry_price <= 0 or size <= 0:
+                return {"status": "error", "message": "market, entry_price, size required."}
+            slot_no = self.sub_market_slot_available()
+            if slot_no is None:
+                return {"status": "error", "message": "No sub-market slot available."}
+            ok = self.sub_market_open_slot(slot_no, market, entry_price, size, sl_price)
+            if ok:
+                return {"status": "ok", "message": f"Opened sub-market slot {slot_no} in {market}.",
+                        "slot": slot_no}
+            return {"status": "error", "message": f"Could not open sub-market slot {slot_no}."}
+        if action == "sub_market_slots_close":
+            slot_no = int(action_data.get('slot_no', 0) or 0)
+            exit_price = float(action_data.get('exit_price', 0) or 0)
+            if slot_no not in range(11, 16):
+                return {"status": "error", "message": "Invalid sub-market slot number."}
+            closed = self.sub_market_close_slot(slot_no, exit_price)
+            if closed is None:
+                return {"status": "error", "message": f"Slot {slot_no} is not open."}
+            self.sub_market_slot_clear(slot_no)
+            return {"status": "ok", "message": f"Closed sub-market slot {slot_no}.",
+                    "slot": slot_no, "unrealized_pnl": closed.get('unrealized_pnl', 0.0)}
         return await super().process_control_action(action_data)
 
 
@@ -3826,6 +4595,8 @@ async def main_async() -> None:
     engine_task = None
     try:
         await engine.init()
+        # Start the sub-market auto-sniper background task (flat-account only).
+        asyncio.create_task(engine._sub_market_sniper_loop())
         textual_start = (
             DISPLAY_MODE == "textual"
             and sys.stdin.isatty()

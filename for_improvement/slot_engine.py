@@ -40,6 +40,7 @@ import time
 import shutil
 import asyncio
 import logging
+import math
 import re
 from collections import deque
 from pathlib import Path
@@ -152,6 +153,7 @@ EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))         
 # cannot protect shorts and longs at the same time. The live plugin enables
 # HEDGE_MODE, which forces per-slot stops and disables the master stop.
 HEDGE_MODE = os.getenv("HEDGE_MODE", "false").lower() == "true"
+COPIER_SHADOW_TEST_CAP_USDT = 25.0
 MASTER_STOP_ONLY = (os.getenv("MASTER_STOP_ONLY", "true").lower() == "true"
                     and not HEDGE_MODE)
 POSITION_RECONCILE_SECS = 15.0
@@ -894,6 +896,12 @@ class V14MultiSlotPortfolioEngine:
         self.market = MARKET
         self.settle = SETTLE
         self.dry_run = DRY_RUN
+        self.copy_paper_signals = os.getenv("COPIER_PAPER_SIGNALS", "0").strip().lower() in (
+            "1", "true", "yes", "on")
+        # Startup preflight is required before any source entry can emit a
+        # copier signal.  The order hook keeps exits available if preflight fails.
+        self.trade_setup_ready = False
+        self._copier_setup_ready_users = set()
         self.base_leverage = BASE_LEVERAGE
 
         # CCXT Setup
@@ -904,6 +912,7 @@ class V14MultiSlotPortfolioEngine:
             "options": {"defaultType": "swap"},
         }
         self.exchange = ccxtpro.gate(exchange_config)
+        self._install_copier_order_hooks()
 
         # ----------------------------------------------------------------------
         # 1. 7 FIXED SHORT SLOTS + 1 LONG SLOT (Holds Budget & Leverage)
@@ -1228,7 +1237,7 @@ class V14MultiSlotPortfolioEngine:
         self.last_market_data_time = 0.0
         self.telegram = TelegramAlerter() if TelegramAlerter else None
         self.telegram_command_task = None
-        self.telegram_update_offset = 0
+        self.telegram_update_offset = self._load_telegram_update_offset()
         self.master_stop_order_id = None
         self.master_stop_price = 0.0
         self.long_stop_order_id = None
@@ -1302,6 +1311,33 @@ class V14MultiSlotPortfolioEngine:
         self.safety_halt = False
         self.safety_halt_reason = ""
 
+    @staticmethod
+    def _telegram_offset_path() -> Path:
+        return Path(os.getenv("TELEGRAM_UPDATE_OFFSET_FILE",
+                              "state/telegram_update_offset.txt"))
+
+    def _load_telegram_update_offset(self) -> int:
+        try:
+            value = int(self._telegram_offset_path().read_text(encoding="ascii").strip())
+            return max(0, value)
+        except (OSError, ValueError):
+            return 0
+
+    def _ack_telegram_update(self, update_id: int) -> None:
+        """Persist the next Telegram offset only after an update was handled."""
+        next_offset = max(int(self.telegram_update_offset), int(update_id) + 1)
+        path = self._telegram_offset_path()
+        temporary = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(str(next_offset), encoding="ascii")
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+            self.telegram_update_offset = next_offset
+        except OSError as exc:
+            logger.error("Could not persist Telegram update offset: %s", exc)
+            raise
+
     def _telegram_status_text(self, chat_id=None, username: str = "") -> str:
         snap = self.dashboard_snapshot()
         broker = snap.get("broker") or {}
@@ -1351,7 +1387,9 @@ class V14MultiSlotPortfolioEngine:
         return ("Complete the required API setup for your copier account. On Gate.com open Profile → API Management/APIv4 Keys and create a dedicated APIv4 key. Set Futures/Perpetual Contract to Read-Write; set Spot, Margin, Wallet, and Withdrawal to Disabled; enable the IP allowlist and add 45.76.202.148. Create your Gate.com account first. Credentials are entered only on this HTTPS page, checked for permissions and Futures margin, then saved encrypted with AES-256-GCM. Never send the key or secret in Telegram. "
                 "If "
                 "withdrawals are enabled, revoke the key and create a new one. Transfer "
-                "sufficient USDT to Futures manually before copying. This one-time HTTPS "
+                "sufficient USDT to Futures manually before copying. Keep the copier "
+                "contract flat and clear of open orders for its first copied trade; the "
+                "engine configures dual-side mode and the required leverage. This one-time HTTPS "
                 "link expires in 15 minutes:\n" + link)
 
     async def _telegram_wallet_menu(self, chat_id: object) -> tuple[str, list[list[dict]] | None]:
@@ -1432,14 +1470,368 @@ class V14MultiSlotPortfolioEngine:
                         {"text": "↩️ Back", "callback_data": "start_menu"}])
         return text, buttons
 
+    async def _telegram_admin_margin_text(self) -> str:
+        from live.follower_onboarding import fetch_futures_margin
+        from live.follower_vault import FollowerVault
+        registry = self.telegram.load_user_registry()
+        vault = FollowerVault()
+        rows = [(uid, row) for uid, row in registry.items()
+                if row.get("status") == "approved"]
+
+        async def get_margin(uid, row):
+            try:
+                keys = vault.get(uid)
+                if not keys:
+                    return (uid, row, None, "API setup incomplete")
+                margin = await asyncio.to_thread(
+                    fetch_futures_margin, keys["api_key"], keys["api_secret"])
+                return (uid, row, margin, "")
+            except Exception:
+                return (uid, row, None, "Gate query failed")
+
+        results = await asyncio.gather(*(get_margin(uid, row) for uid, row in rows))
+        lines = ["👥 COPIER FUTURES MARGIN (USDT)"]
+        for uid, row, margin, error in results:
+            label = str(row.get("name") or f"Copier {uid}")
+            seat = f"seat {row['slot']}" if row.get("slot") is not None else "no seat"
+            if margin is None:
+                lines.append(f"• {label} ({uid}) · {seat} · {error}")
+            else:
+                lines.append(
+                    f"• {label} ({uid}) · {seat} · available ${margin['available']:.4f} · "
+                    f"unrealized PnL ${margin['unrealized_pnl']:+.4f}")
+        if not rows:
+            lines.append("No approved copiers.")
+        lines.append("\nFetched live from each saved Gate Futures account. Never shares API credentials.")
+        return "\n".join(lines)
+
+    async def _process_copier_exit(self, user_id: str) -> tuple[bool, str]:
+        """Close tracked copier positions and release its seat only after verified cleanup."""
+        from live.copier_exit import close_tracked_copier_positions
+        from live.copier_wallet import CopierWallet
+        from live.follower_vault import FollowerVault
+        registry = self.telegram.load_user_registry()
+        row = registry.get(str(user_id), {})
+        if not row.get("exit_requested"):
+            return True, "No exit is pending."
+        credentials = FollowerVault().get(str(user_id))
+        if not credentials:
+            return False, "Encrypted Gate credentials are unavailable; the seat remains locked."
+        wallet = CopierWallet()
+        trades = wallet.open_copier_positions(user_id)
+        if any(trade.get("market") != self.market for trade in trades):
+            return False, "Tracked position market mismatch; the seat remains locked."
+        follower = None
+        try:
+            follower = ccxtpro.gate({
+                "apiKey": credentials["api_key"], "secret": credentials["api_secret"],
+                "enableRateLimit": True, "options": {"defaultType": "swap"},
+            })
+            await follower.load_markets()
+            await close_tracked_copier_positions(
+                follower, self.market, trades,
+                protective_orders=wallet.open_copier_order_ids(user_id))
+            wallet.mark_copier_positions_closed(
+                user_id, [trade["trade_id"] for trade in trades])
+            wallet.clear_copier_orders(user_id)
+            wallet.clear_copier_ratios(user_id)
+        except Exception as exc:
+            return False, f"Could not verify copier exit; seat remains locked ({type(exc).__name__})."
+        finally:
+            if follower is not None:
+                try:
+                    await follower.close()
+                except Exception:
+                    pass
+
+        registry = self.telegram.load_user_registry()
+        row = registry.get(str(user_id), {})
+        row["open_trade_count"] = 0
+        row["protective_orders_active"] = False
+        row["new_entries_disabled"] = True
+        row["exit_requested"] = False
+        row["rental_exit_status"] = "closed_verified"
+        released = self.telegram.unassign_copier_slot(registry, user_id)
+        if isinstance(released, str):
+            return False, released
+        if not self.telegram.save_user_registry(registry):
+            return False, "Positions are flat, but seat release could not be saved; retrying safely."
+        return True, (f"Exit verified and seat {released} released. "
+                      "Existing copier positions were closed reduce-only; tracked protective orders were cleared.")
+
+    def _install_copier_order_hooks(self) -> None:
+        """Mirror accepted master exchange orders to eligible copier accounts."""
+        original_create = self.exchange.create_order
+        original_cancel = self.exchange.cancel_order
+
+        async def create_order(symbol, order_type, side, amount, price=None, params=None):
+            order_params = dict(params or {})
+            trade_id = str(order_params.pop("_copier_trade_id", ""))
+            if (not order_params.get("reduceOnly")
+                    and (not self.dry_run or getattr(self, "copy_paper_signals", False))
+                    and not getattr(self, "trade_setup_ready", False)):
+                raise RuntimeError("Trading blocked: required account setup has not passed")
+            if (not getattr(self, "copier_shadow_test_mode", False)
+                    and not order_params.get("reduceOnly")
+                    and (not self.dry_run or getattr(self, "copy_paper_signals", False))):
+                await self._prepare_active_copiers_for_signals()
+            result = await original_create(symbol, order_type, side, amount, price, order_params)
+            if (not getattr(self, "copier_shadow_test_mode", False)
+                    and (not self.dry_run or getattr(self, "copy_paper_signals", False))):
+                await self._mirror_master_order(
+                    symbol, order_type, side, amount, price, order_params, result,
+                    source_trade_id=trade_id)
+            return result
+
+        async def cancel_order(order_id, symbol=None, params=None):
+            result = None
+            master_error = None
+            try:
+                result = await original_cancel(order_id, symbol, params or {})
+            except Exception as exc:
+                master_error = exc
+            if (not getattr(self, "copier_shadow_test_mode", False)
+                    and (not self.dry_run or getattr(self, "copy_paper_signals", False))):
+                await self._mirror_master_cancel(str(order_id), symbol or self.market,
+                                                 params or {})
+            if master_error is not None:
+                raise master_error
+            return result
+
+        self.exchange.create_order = create_order
+        self.exchange.cancel_order = cancel_order
+
+    async def _copier_sync_failure(self, user_id: str, reason: str) -> None:
+        if not getattr(self, "copier_shadow_test_mode", False):
+            self._set_safety_halt(
+                f"Copier {user_id} order synchronization failed: {reason}")
+        if not self.telegram:
+            return
+        registry = self.telegram.load_user_registry()
+        row = registry.get(str(user_id))
+        if isinstance(row, dict):
+            row["new_entries_disabled"] = True
+            row["rental_stopped"] = True
+            row["billing_next_at"] = None
+            row["exit_requested"] = True
+            row["rental_exit_status"] = "copy_sync_failed"
+            self.telegram.save_user_registry(registry)
+        await self.telegram.send(
+            f"Copier order synchronization failed for account {user_id}: {reason}. "
+            "New copied entries are disabled and the account is being reconciled.",
+            key=f"copier_sync_failed:{user_id}", force=True,
+            chat_id=self.telegram.admin_chat_id or user_id)
+
+    def _sync_copier_position_state(self, user_id: str, wallet) -> None:
+        if not self.telegram:
+            return
+        registry = self.telegram.load_user_registry()
+        row = registry.get(str(user_id))
+        if not isinstance(row, dict):
+            return
+        positions = wallet.open_copier_positions(user_id)
+        row["open_trade_count"] = len(positions)
+        row["protective_orders_active"] = bool(wallet.open_copier_order_ids(user_id))
+        if not self.telegram.save_user_registry(registry):
+            self._set_safety_halt(f"Could not persist copier state for {user_id}")
+            raise RuntimeError("copier registry update failed")
+
+    async def _mirror_paper_slot_protection(self, slot) -> None:
+        """Mirror the paper engine's current stop to every configured copier."""
+        if not (self.dry_run and getattr(self, "copy_paper_signals", False)):
+            return
+        trade_id = f"slot:{slot.slot_no}"
+        old_source_id = getattr(slot, "copier_stop_source_id", None)
+        if old_source_id:
+            await self._mirror_master_cancel(
+                str(old_source_id), self.market, {"trigger": True})
+        source_order_id = f"paper-stop-{slot.slot_no}-{time.time_ns()}"
+        side = "sell" if str(slot.direction).lower() == "long" else "buy"
+        await self._mirror_master_order(
+            self.market, "market", side, float(slot.size), None,
+            {"reduceOnly": True, "stopLossPrice": float(slot.sl_price)},
+            {"id": source_order_id}, source_trade_id=trade_id)
+        slot.copier_stop_source_id = source_order_id
+
+    async def _mirror_master_order(self, symbol, order_type, side, amount,
+                                   price, params, source_order, *, source_trade_id="") -> None:
+        if not self.telegram or not self.telegram.enabled or not source_trade_id:
+            return
+        from live.copier_trading import (copier_rental_is_active,
+                                         mirror_source_order,
+                                         prepare_copier_account)
+        from live.copier_wallet import CopierWallet
+        from live.follower_onboarding import fetch_futures_margin
+        from live.follower_vault import FollowerVault
+
+        registry = self.telegram.load_user_registry()
+        wallet = CopierWallet()
+        credentials = FollowerVault()
+        is_reduce = bool(params.get("reduceOnly"))
+        reducing_side = "short" if side == "buy" else "long"
+        source_order_id = str((source_order or {}).get("id") or "")
+        master_margin = float(getattr(self, "free_margin", 0.0) or 0.0)
+        if getattr(self, "copier_shadow_test_mode", False):
+            master_margin = float(getattr(self, "account_equity", 0.0) or master_margin)
+        if not is_reduce and master_margin <= 0:
+            try:
+                balance = await self.exchange.fetch_balance({"settle": self.settle})
+                master_margin = float((balance.get(self.settle.upper()) or {}).get("free") or 0)
+            except Exception:
+                master_margin = 0.0
+
+        async def mirror_one(user_id, row):
+            active = copier_rental_is_active(row, time.time())
+            tracked = any(p.get("market") == symbol and p.get("side") == reducing_side
+                          for p in wallet.open_copier_positions(user_id))
+            if is_reduce and not tracked:
+                # Do not adopt the close/protection of a master position that
+                # predates this copier's seat or is outside its ledger.
+                return
+            if not active and not (is_reduce and tracked):
+                return
+            keys = credentials.get(user_id)
+            if not keys:
+                if active:
+                    await self._copier_sync_failure(user_id, "encrypted API credentials are unavailable")
+                return
+            follower = None
+            try:
+                follower = ccxtpro.gate({
+                    "apiKey": keys["api_key"], "secret": keys["api_secret"],
+                    "enableRateLimit": True, "options": {"defaultType": "swap"},
+                })
+                testnet = os.getenv("COPIER_TESTNET", "0").strip().lower() in (
+                    "1", "true", "yes", "on")
+                if testnet:
+                    follower.set_sandbox_mode(True)
+                    if "testnet" not in str(follower.urls.get("api", "")).lower():
+                        raise RuntimeError("copier API did not switch to Gate testnet")
+                await follower.load_markets()
+                current_positions = wallet.open_copier_positions(user_id)
+                if not params.get("reduceOnly") and not current_positions:
+                    await prepare_copier_account(follower, symbol, 5)
+                position_side = (("short" if side == "buy" else "long")
+                                 if params.get("reduceOnly") else
+                                 ("long" if side == "buy" else "short"))
+                known_ratio = wallet.copier_ratio(
+                    user_id, symbol, position_side, source_trade_id)
+                if params.get("reduceOnly") or known_ratio is not None:
+                    margin = {"available": 1.0}
+                elif testnet:
+                    balance = await follower.fetch_balance({"settle": self.settle})
+                    account = balance.get(self.settle.upper()) or {}
+                    info = account.get("info") or {}
+                    available = (account.get("free") or info.get("available")
+                                 or info.get("available_balance") or 0)
+                    margin = {"available": float(available)}
+                else:
+                    margin = await asyncio.to_thread(
+                        fetch_futures_margin, keys["api_key"], keys["api_secret"])
+                copier_amount = amount
+                if getattr(self, "copier_shadow_test_mode", False) and not is_reduce:
+                    market_info = follower.market(symbol) or {}
+                    contract_size = float(market_info.get("contractSize") or 1.0)
+                    ref_price = float(price or (source_order or {}).get("average")
+                                      or (source_order or {}).get("price")
+                                      or getattr(self, "current_price", 0.0) or 0.0)
+                    if ref_price <= 0:
+                        ticker = await follower.fetch_ticker(symbol)
+                        ref_price = float(ticker.get("last") or ticker.get("close") or 0)
+                    if (not math.isfinite(ref_price) or ref_price <= 0
+                            or not math.isfinite(contract_size) or contract_size <= 0
+                            or master_margin <= 0 or margin["available"] <= 0):
+                        raise RuntimeError("cannot verify testnet order cap inputs")
+                    ratio = float(margin["available"]) / master_margin
+                    max_contracts = (COPIER_SHADOW_TEST_CAP_USDT
+                                     / (ref_price * contract_size))
+                    copier_amount = min(float(amount), max_contracts / max(ratio, 1e-12))
+                await mirror_source_order(
+                    follower, wallet, user_id, symbol, order_type, side, copier_amount,
+                    price, params, source_trade_id=source_trade_id,
+                    source_order_id=source_order_id,
+                    master_available=master_margin,
+                    follower_available=margin["available"])
+                self._sync_copier_position_state(user_id, wallet)
+            except Exception as exc:
+                logger.error("Copier order failed for %s: %s", user_id, exc)
+                await self._copier_sync_failure(user_id, type(exc).__name__)
+            finally:
+                if follower is not None:
+                    try:
+                        await follower.close()
+                    except Exception:
+                        pass
+
+        # Every eligible copier has an independent API session and ledger.
+        # Await all sessions together so one slow exchange cannot delay the
+        # other copier executions for this accepted bot signal.
+        await asyncio.gather(*(mirror_one(user_id, row)
+                               for user_id, row in registry.items()))
+
+    async def _mirror_master_cancel(self, source_order_id: str, symbol: str,
+                                    params: dict) -> None:
+        if not self.telegram or not self.telegram.enabled or not source_order_id:
+            return
+        from live.copier_trading import mirror_source_cancel
+        from live.copier_wallet import CopierWallet
+        from live.follower_vault import FollowerVault
+
+        wallet = CopierWallet()
+        credentials = FollowerVault()
+        async def cancel_one(user_id):
+            if not wallet.copier_order_id(user_id, source_order_id):
+                return
+            keys = credentials.get(user_id)
+            if not keys:
+                await self._copier_sync_failure(user_id, "encrypted API credentials are unavailable")
+                return
+            follower = None
+            try:
+                follower = ccxtpro.gate({
+                    "apiKey": keys["api_key"], "secret": keys["api_secret"],
+                    "enableRateLimit": True, "options": {"defaultType": "swap"},
+                })
+                if os.getenv("COPIER_TESTNET", "0").strip().lower() in (
+                        "1", "true", "yes", "on"):
+                    follower.set_sandbox_mode(True)
+                    if "testnet" not in str(follower.urls.get("api", "")).lower():
+                        raise RuntimeError("copier API did not switch to Gate testnet")
+                await follower.load_markets()
+                await mirror_source_cancel(follower, wallet, user_id,
+                                           source_order_id, symbol, params)
+                self._sync_copier_position_state(user_id, wallet)
+            except Exception as exc:
+                logger.error("Copier order cancel failed for %s: %s", user_id, exc)
+                await self._copier_sync_failure(user_id, type(exc).__name__)
+            finally:
+                if follower is not None:
+                    try:
+                        await follower.close()
+                    except Exception:
+                        pass
+
+        await asyncio.gather(*(cancel_one(user_id)
+                               for user_id in self.telegram.load_user_registry()))
+
     async def _telegram_command_loop(self) -> None:
-        """Read-only Telegram commands; no trading actions are accepted."""
+        """Handle copier administration and status commands; trading is engine-owned."""
         from live.follower_onboarding import start_https_thread
         try:
             self._follower_https_thread = start_https_thread()
         except Exception as exc:
             self._follower_https_thread = None
             logger.error("Follower HTTPS enrollment failed to start: %s", exc)
+        # Friendly inline-button menus share this single long-poll loop. The
+        # engine retains ownership of copier/admin commands and billing
+        # maintenance; TelegramBot only claims its own menu namespaces,
+        # /menu, /admin, and /broadcast (plus the broadcast text reply).
+        try:
+            from live.telegram_bot import TelegramBot
+            self._friendly_telegram_bot = TelegramBot(self.telegram)
+        except Exception:
+            self._friendly_telegram_bot = None
+            logger.exception("Friendly Telegram menu failed to initialize")
         copier_commands = [
             {"command": "start", "description": "Register or view copier menu"},
             {"command": "wallet", "description": "View rental credit and seats"},
@@ -1448,10 +1840,15 @@ class V14MultiSlotPortfolioEngine:
             {"command": "status", "description": "View bot and copy slot status"},
             {"command": "name", "description": "Set your display name"},
             {"command": "api_setup", "description": "View secure setup status"},
+            {"command": "menu", "description": "Open the button menu"},
             {"command": "help", "description": "Show available commands"},
         ]
         admin_commands = copier_commands + [
+            {"command": "admin", "description": "Open the admin button menu"},
+            {"command": "broadcast", "description": "Message every registered user"},
             {"command": "users", "description": "View copier requests and slots"},
+            {"command": "margins", "description": "Refresh copier futures margin status"},
+            {"command": "credit", "description": "Add rental credits to a copier"},
             {"command": "drive_setup", "description": "Connect encrypted wallet backups to Drive"},
             {"command": "approve", "description": "Approve copier access"},
             {"command": "decline", "description": "Decline copier access"},
@@ -1488,6 +1885,17 @@ class V14MultiSlotPortfolioEngine:
                     registry = self.telegram.load_user_registry()
                     registry_changed = False
                     for uid, row in registry.items():
+                        if row.get("exit_requested"):
+                            exit_ok, exit_message = await self._process_copier_exit(uid)
+                            key = (f"copier_exit_done:{uid}" if exit_ok
+                                   else f"copier_exit_retry:{uid}")
+                            await self.telegram.send(exit_message, key=key,
+                                                     force=exit_ok, chat_id=uid)
+                            if not exit_ok and self.telegram.admin_chat_id:
+                                await self.telegram.send(
+                                    f"Copier stop exit is pending for {row.get('name', uid)} ({uid}): {exit_message}",
+                                    key=f"copier_exit_admin:{uid}", chat_id=self.telegram.admin_chat_id)
+                            continue
                         if row.get("rental_initial_charge_pending"):
                             minute_key = int(row.get("rental_start_minute") or 0)
                             minute_cost = rental_minute_cost(minute_key)
@@ -1556,8 +1964,21 @@ class V14MultiSlotPortfolioEngine:
                                 chat_id=self.telegram.admin_chat_id)
                 updates = await self.telegram.updates(self.telegram_update_offset)
                 for update in updates:
-                    self.telegram_update_offset = max(
-                        self.telegram_update_offset, int(update.get("update_id", 0)) + 1)
+                    telegram_update_id = int(update.get("update_id", 0))
+                    friendly = getattr(self, "_friendly_telegram_bot", None)
+                    if friendly is not None:
+                        try:
+                            owns_update = friendly.owns_update(update)
+                        except Exception:
+                            owns_update = False
+                            logger.exception("Friendly Telegram routing check failed")
+                        if owns_update:
+                            try:
+                                await friendly.handle_update(update)
+                            except Exception:
+                                logger.exception("Friendly Telegram menu update failed")
+                            self._ack_telegram_update(telegram_update_id)
+                            continue
                     message = update.get("message") or {}
                     callback = update.get("callback_query") or {}
                     callback_message = callback.get("message") or {}
@@ -1584,6 +2005,7 @@ class V14MultiSlotPortfolioEngine:
                                        "callback_data": "admin_users"}],
                                      [{"text": "Source bot status",
                                        "callback_data": "admin_status"}]])
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if text == "/start" and not self.telegram.status_chat_allowed(chat_id):
                         await self.telegram.send(
@@ -1596,6 +2018,7 @@ class V14MultiSlotPortfolioEngine:
                             key=f"start:{chat_id}", force=True, chat_id=chat_id,
                             buttons=[[{"text": "Register / view account",
                                        "callback_data": "register"}]])
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     callback_data = str(callback.get("data") or "")
                     if callback and callback_data == "register":
@@ -1630,6 +2053,7 @@ class V14MultiSlotPortfolioEngine:
                                                             "callback_data": "slot_menu"}],
                                                           [{"text": "↩️ Back",
                                                             "callback_data": "start_menu"}]])
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if callback and is_admin and callback_data.startswith(("admin_approve:", "admin_decline:")):
                         action, target_id = callback_data.split(":", 1)
@@ -1664,10 +2088,12 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(reply, key=f"admin_decision:{target_id}",
                                                  force=True, chat_id=chat_id)
                         await self.telegram.answer_callback_query(callback.get("id"), callback_answer)
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if (not self.telegram.status_chat_allowed(chat_id) and not is_admin
                             and not (callback and callback_data in
                                      ("register", "start_menu", "slot_menu"))):
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     names = self.telegram.load_user_names()
                     display_name = names.get(str(chat_id), "")
@@ -1697,50 +2123,119 @@ class V14MultiSlotPortfolioEngine:
                                 target["status"] = "approved"
                                 result = f"Approved {target.get('name', target_id)}. Assign a time-limited slot with /assign {target_id} SLOT DAYS."
                             elif text == "/decline":
-                                released = self.telegram.unassign_copier_slot(
-                                    registry, target_id) if target.get("slot") is not None else None
-                                if isinstance(released, str):
-                                    result = released
+                                if target.get("slot") is not None:
+                                    result = ("This user still holds a seat. Stop the rental and verify "
+                                              "positions and orders are closed before declining access.")
                                 else:
                                     target["status"] = "declined"
                                     target["slot_expires_at"] = None
                                     result = f"Declined {target.get('name', target_id)}."
                             elif text == "/unassign":
-                                unassign_result = self.telegram.unassign_copier_slot(
-                                    registry, target_id)
-                                if unassign_result is None:
+                                if target.get("slot") is None:
                                     result = f"{target.get('name', target_id)} has no assigned slot. Approval status is unchanged."
-                                elif isinstance(unassign_result, str):
-                                    result = unassign_result
                                 else:
-                                    result = (f"Released slot {unassign_result} for {target.get('name', target_id)}. "
-                                              "Approval status is unchanged.")
+                                    target["rental_stopped"] = True
+                                    target["new_entries_disabled"] = True
+                                    target["billing_next_at"] = None
+                                    target["exit_requested"] = True
+                                    target["rental_exit_status"] = "requested"
+                                    if not self.telegram.save_user_registry(registry):
+                                        result = "Could not save the exit request; the seat remains assigned."
+                                    else:
+                                        _exit_ok, result = await self._process_copier_exit(target_id)
+                                        registry = self.telegram.load_user_registry()
+                                        target = registry.get(target_id, target)
                             elif text == "/extend":
                                 if len(command_parts) < 3 or not command_parts[2].isdigit():
                                     result = "Usage: /extend ID DAYS (user must be approved and currently seated)."
                                 else:
+                                    from live.copier_wallet import CopierWallet, rental_minute_cost
+                                    from live.copier_trading import copier_rental_is_active
+                                    from live.follower_vault import FollowerVault
                                     days = int(command_parts[2])
-                                    error = self.telegram.extend_copier_slot(
-                                        registry, target_id, days)
+                                    wallet = CopierWallet()
+                                    now = time.time()
+                                    minute_key = int(now // 60)
+                                    minute_cost = rental_minute_cost(minute_key)
+                                    needs_resume = not copier_rental_is_active(target, now)
+                                    if (target.get("status") != "approved"
+                                            or target.get("slot") is None):
+                                        error = "User must be approved and currently seated."
+                                    elif not 1 <= days <= 365:
+                                        error = "Extension must be between 1 and 365 days."
+                                    elif not FollowerVault().get(target_id):
+                                        error = "Complete secure API setup before extending a rental."
+                                    elif target.get("exit_requested"):
+                                        error = "Copier exit is still pending; wait for position and order reconciliation."
+                                    elif target.get("rental_initial_charge_pending"):
+                                        error = "The first rental debit is still pending; retry after billing settles."
+                                    elif wallet.balance_units(target_id) < minute_cost:
+                                        error = "Add rental credit before extending a seat."
+                                    elif needs_resume and not wallet.charge_minute(
+                                            target_id, minute_key, minute_cost):
+                                        error = "Could not debit the first rental minute; the seat remains stopped."
+                                    else:
+                                        error = self.telegram.extend_copier_slot(
+                                            registry, target_id, days, now=now)
                                     if error:
                                         result = error
                                     else:
+                                        if needs_resume:
+                                            target["rental_started_at"] = now
+                                            target["rental_start_minute"] = minute_key
+                                            target["billing_next_at"] = now + 60
+                                            target["rental_stopped"] = False
+                                            target["rental_balance_depleted"] = False
+                                            target["rental_initial_charge_pending"] = False
+                                            target["wallet_balance_units"] = wallet.balance_units(target_id)
                                         result = (f"Extended {target.get('name', target_id)} by {days} days. "
                                                   f"New expiry: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(target['slot_expires_at']))}.")
                             elif (text == "/assign" and len(command_parts) >= 4
                                   and command_parts[2].isdigit() and command_parts[3].isdigit()):
+                                from live.copier_wallet import CopierWallet, rental_minute_cost
+                                from live.follower_vault import FollowerVault
                                 slot_no = int(command_parts[2])
                                 days = int(command_parts[3])
-                                error = self.telegram.assign_copier_slot(
-                                    registry, target_id, slot_no, days, len(self.slots))
+                                wallet = CopierWallet()
+                                now = time.time()
+                                minute_key = int(now // 60)
+                                minute_cost = rental_minute_cost(minute_key)
+                                if not FollowerVault().get(target_id):
+                                    error = "Complete secure API setup before assigning a rental seat."
+                                elif wallet.balance_units(target_id) < minute_cost:
+                                    error = "Add rental credit before assigning a seat."
+                                else:
+                                    error = self.telegram.assign_copier_slot(
+                                        registry, target_id, slot_no, days,
+                                        len(self.slots), now=now)
                                 if error:
                                     result = error
                                 else:
+                                    target["rental_started_at"] = now
+                                    target["rental_start_minute"] = minute_key
+                                    target["rental_initial_charge_pending"] = True
+                                    target["billing_next_at"] = now + 60
+                                    target["rental_stopped"] = False
                                     result = (f"Assigned shared-account slot {slot_no} to {target.get('name', target_id)} "
                                               f"({self.telegram.assigned_copier_count(registry)}/"
                                               f"{self.telegram.max_copier_slots} copier slots used for {days} days; expires "
                                               f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(target['slot_expires_at']))}). "
-                                              "This is an access reservation; trades/PnL remain shared.")
+                                              "Rental billing is active; trades/PnL remain shared.")
+                                    if not self.telegram.save_user_registry(registry):
+                                        registry = self.telegram.load_user_registry()
+                                        target = registry.get(target_id, {})
+                                        result = "Could not save the seat assignment. No rental was started."
+                                    elif wallet.charge_minute(target_id, minute_key, minute_cost):
+                                        target["rental_initial_charge_pending"] = False
+                                        target["wallet_balance_units"] = wallet.balance_units(target_id)
+                                    else:
+                                        target["slot"] = None
+                                        target["slot_expires_at"] = None
+                                        target["billing_next_at"] = None
+                                        target["rental_initial_charge_pending"] = False
+                                        target["new_entries_disabled"] = True
+                                        self.telegram.save_user_registry(registry)
+                                        result = "Could not debit the first rental minute; no seat was assigned."
                             else:
                                 result = ("Usage: /approve ID, /decline ID, /assign ID SLOT DAYS, "
                                           "/extend ID DAYS, or /unassign ID")
@@ -1748,6 +2243,44 @@ class V14MultiSlotPortfolioEngine:
                                 result = "Could not save the registry change. No change was confirmed; check server storage and retry."
                             await self.telegram.send(result, key="user_admin", force=True,
                                                      chat_id=chat_id)
+                        self._ack_telegram_update(telegram_update_id)
+                        continue
+                    if text == "/margins" and is_admin:
+                        margin_text = await self._telegram_admin_margin_text()
+                        await self.telegram.send(margin_text, key="admin_margins",
+                                                 force=True, chat_id=chat_id,
+                                                 buttons=[[{"text": "🔄 Refresh margins",
+                                                            "callback_data": "admin_margins"}],
+                                                          [{"text": "↩️ Back to users",
+                                                            "callback_data": "admin_users"}]])
+                        self._ack_telegram_update(telegram_update_id)
+                        continue
+                    if text == "/credit" and is_admin:
+                        command_parts = raw_text.split()
+                        if len(command_parts) != 3:
+                            reply = "Usage: /credit TELEGRAM_USER_ID AMOUNT"
+                        else:
+                            try:
+                                from live.copier_wallet import (CopierWallet,
+                                                                credit_amount_units)
+                                target_id = command_parts[1].strip()
+                                registry = self.telegram.load_user_registry()
+                                if target_id not in registry:
+                                    reply = "That Telegram user is not registered."
+                                else:
+                                    units = credit_amount_units(command_parts[2])
+                                    wallet = CopierWallet()
+                                    balance_units = wallet.admin_credit(
+                                        chat_id, target_id, units)
+                                    reply = (f"Added {units / 1_000_000_000:.9f} credits to "
+                                             f"{registry[target_id].get('name') or target_id}. "
+                                             f"New balance: {balance_units / 1_000_000_000:.9f} credits.")
+                            except Exception as exc:
+                                reply = str(exc) if exc.__class__.__name__ == "WalletError" else (
+                                    "Could not add credits. Check the user ID and amount, then retry.")
+                        await self.telegram.send(reply, key=f"admin_credit:{chat_id}",
+                                                 force=True, chat_id=chat_id)
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if text == "/drive_setup" and is_admin:
                         try:
@@ -1755,18 +2288,20 @@ class V14MultiSlotPortfolioEngine:
                             setup_link = issue_setup_link(
                                 chat_id, os.getenv("FOLLOWER_SETUP_ORIGIN", ""))
                             reply = ("🔐 Google Drive backup setup\n\n"
-                                     "This one-time link expires in 20 minutes. Run the local authorization helper from the bot repository and enter the link when prompted. It requests limited Drive file access, creates an offline recovery key, then sends setup data directly over HTTPS. Do not forward the link.\n\n"
+                                     "This one-time link expires in 20 minutes. Run the local authorization helper from the bot repository and enter the link when prompted. It will request Drive file access, encrypt backup data, and send the setup directly over HTTPS. Do not forward the link.\n\n"
                                      + setup_link)
                         except Exception:
                             reply = "Drive setup is unavailable. Confirm the HTTPS enrollment service is configured."
                         await self.telegram.send(reply, key=f"drive_setup:{chat_id}",
                                                  force=True, chat_id=chat_id)
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if text in ("/wallet", "/slot") and not is_admin:
                         wallet_text, wallet_buttons = await self._telegram_wallet_menu(chat_id)
                         await self.telegram.send(wallet_text, key=f"wallet:{chat_id}",
                                                  force=True, chat_id=chat_id,
                                                  buttons=wallet_buttons)
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if text == "/deposit" and not is_admin:
                         command_parts = raw_text.split()
@@ -1807,6 +2342,7 @@ class V14MultiSlotPortfolioEngine:
                         await self.telegram.send(result + "\n\n" + wallet_text,
                                                  key=f"deposit:{chat_id}", force=True,
                                                  chat_id=chat_id, buttons=wallet_buttons)
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if not is_admin and user_record.get("status") != "approved":
                         if text == "/name":
@@ -1825,6 +2361,7 @@ class V14MultiSlotPortfolioEngine:
                             await self.telegram.send(
                                 "Set your display name with /name Your Name, then add rental credit for automatic seat assignment.",
                                 key=f"pending:{chat_id}", force=True, chat_id=chat_id)
+                        self._ack_telegram_update(telegram_update_id)
                         continue
                     if text == "/name":
                         requested_name = parts[1].strip() if len(parts) > 1 else ""
@@ -1863,6 +2400,7 @@ class V14MultiSlotPortfolioEngine:
                                            "callback_data": "admin_users"}],
                                          [{"text": "Bot status",
                                            "callback_data": "admin_status"}]])
+                            self._ack_telegram_update(telegram_update_id)
                             continue
                         await self.telegram.send(
                             "Welcome to V14 APEX Monitor. This bot provides read-only trading status and alerts.\n\n"
@@ -1898,6 +2436,7 @@ class V14MultiSlotPortfolioEngine:
                             "/name Your Name — set your display name\n/users — admin overview in the main bot chat\n"
                             "/api_setup — open your one-time secure Gate setup link\n"
                             "/assign ID SLOT DAYS, /extend ID DAYS, /unassign ID — admin seat time controls\n"
+                            "/credit ID AMOUNT — add rental credits to a registered user; /margins — refresh copier futures margin\n"
                             "/help — this message\n\n"
                             "Never send your API key, secret, or password in Telegram. Use a dedicated Gate API key with futures permission only; withdrawals and wallet transfers must be disabled.\n"
                             "Secure setup requires an assigned bot seat and the Vultr HTTPS service to be online. Registration is automatic; seat assignment requires rental credit and capacity.",
@@ -1912,6 +2451,7 @@ class V14MultiSlotPortfolioEngine:
                             await self.telegram.send(
                                 "Register with /start before setting up API credentials.",
                                 key=f"setup_locked:{chat_id}", force=True, chat_id=chat_id)
+                            self._ack_telegram_update(telegram_update_id)
                             continue
                         reply = self._telegram_api_setup_text(chat_id)
                         await self.telegram.send(reply, key=f"api_setup:{chat_id}",
@@ -1971,7 +2511,7 @@ class V14MultiSlotPortfolioEngine:
                                     error = "Add rental credit first with /deposit TRANSACTION_HASH."
                                 else:
                                     error = self.telegram.assign_copier_slot(
-                                        registry, callback_chat, requested_seat, 3650,
+                                        registry, callback_chat, requested_seat, 365,
                                         self.telegram.max_copier_slots, now=now)
                                 if error:
                                     result = error
@@ -2007,6 +2547,7 @@ class V14MultiSlotPortfolioEngine:
                                                      chat_id=callback_chat, buttons=wallet_buttons)
                         elif callback_data == "resume_rental" and self.telegram.status_chat_allowed(callback_chat):
                             from live.copier_wallet import CopierWallet, rental_minute_cost
+                            from live.follower_vault import FollowerVault
                             wallet = CopierWallet()
                             registry = self.telegram.load_user_registry()
                             row = registry.get(str(callback_chat), {})
@@ -2015,6 +2556,12 @@ class V14MultiSlotPortfolioEngine:
                             minute_cost = rental_minute_cost(minute_key)
                             if row.get("slot") is None:
                                 result = "No held seat is available to resume."
+                            elif row.get("exit_requested"):
+                                result = "Copier exit is still pending; wait for position and order reconciliation."
+                            elif row.get("rental_initial_charge_pending"):
+                                result = "The first rental debit is still pending; retry after billing settles."
+                            elif not FollowerVault().get(str(callback_chat)):
+                                result = "Complete secure API setup before resuming a rental."
                             elif wallet.balance_units(callback_chat) < minute_cost:
                                 result = "Add rental credit first with /deposit TRANSACTION_HASH."
                             else:
@@ -2053,10 +2600,15 @@ class V14MultiSlotPortfolioEngine:
                                 row["rental_stopped"] = True
                                 row["new_entries_disabled"] = True
                                 row["billing_next_at"] = None
-                                result = ("Rental billing stopped now and new entries are disabled. "
-                                          "The seat remains reserved until open positions and protective orders can be reconciled safely.")
-                            if not self.telegram.save_user_registry(registry):
+                                row["exit_requested"] = True
+                                row["rental_exit_status"] = "requested"
+                                result = ("Rental billing stopped. Closing tracked copier positions now; "
+                                          "the seat stays locked until Gate confirms flat positions and cleared protection.")
+                            if row.get("exit_requested") and not self.telegram.save_user_registry(registry):
                                 result = "Could not save the stop request. Please retry."
+                            elif row.get("exit_requested"):
+                                _exit_ok, result = await self._process_copier_exit(
+                                    str(callback_chat))
                             wallet_text, wallet_buttons = await self._telegram_wallet_menu(callback_chat)
                             await self.telegram.send(result + "\n\n" + wallet_text,
                                                      key=f"stop_rental:{callback_chat}", force=True,
@@ -2125,9 +2677,20 @@ class V14MultiSlotPortfolioEngine:
                                 {"text": f"Decline {user_id}"[:30],
                                  "callback_data": f"admin_decline:{user_id}"},
                             ] for user_id, _row in pending]
+                            buttons = [[{"text": "💰 Refresh copier margins",
+                                         "callback_data": "admin_margins"}]] + buttons
                             await self.telegram.send(message_text,
                                 key=f"admin_users:{callback_chat}", force=True,
                                 chat_id=callback_chat, buttons=buttons or None)
+                        elif callback_data == "admin_margins" and is_admin:
+                            margin_text = await self._telegram_admin_margin_text()
+                            await self.telegram.send(
+                                margin_text, key="admin_margins", force=True,
+                                chat_id=callback_chat,
+                                buttons=[[{"text": "🔄 Refresh margins",
+                                           "callback_data": "admin_margins"}],
+                                         [{"text": "↩️ Back to users",
+                                           "callback_data": "admin_users"}]])
                         elif (callback.get("data") == "admin_status" and is_admin):
                             await self.telegram.send(
                                 self._telegram_status_text(callback_chat, "MASTER ADMIN"),
@@ -2140,10 +2703,12 @@ class V14MultiSlotPortfolioEngine:
                                     "Register with /start before setting up API credentials.",
                                     key=f"setup_locked:{callback_chat}", force=True,
                                     chat_id=callback_chat)
+                                self._ack_telegram_update(telegram_update_id)
                                 continue
                             await self.telegram.send(
                                 self._telegram_api_setup_text(callback_chat),
                                 key=f"api_setup:{callback_chat}", force=True, chat_id=callback_chat)
+                    self._ack_telegram_update(telegram_update_id)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -3757,6 +4322,69 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.warning(f"Could not save statistics to {self.stats_file}: {e}")
 
+    async def _prepare_active_copiers_for_signals(self) -> int:
+        """Configure every paid copier before the paper source emits signals."""
+        if not self.telegram:
+            if self.copy_paper_signals:
+                raise RuntimeError("Telegram copier registry is unavailable")
+            return 0
+        from live.copier_trading import copier_rental_is_active, prepare_copier_account
+        from live.follower_vault import FollowerVault
+
+        registry = self.telegram.load_user_registry()
+        vault = FollowerVault()
+        ready_users = getattr(self, "_copier_setup_ready_users", None)
+        if ready_users is None:
+            ready_users = self._copier_setup_ready_users = set()
+        active = [(str(user_id), row) for user_id, row in registry.items()
+                  if isinstance(row, dict) and copier_rental_is_active(row, time.time())]
+        for user_id, row in active:
+            if user_id in ready_users:
+                continue
+            keys = vault.get(user_id)
+            if not keys:
+                raise RuntimeError(f"active copier {user_id} has no saved API credentials")
+            follower = ccxtpro.gate({
+                "apiKey": keys["api_key"], "secret": keys["api_secret"],
+                "enableRateLimit": True, "options": {"defaultType": "swap"},
+            })
+            try:
+                if os.getenv("COPIER_TESTNET", "0").strip().lower() in (
+                        "1", "true", "yes", "on"):
+                    follower.set_sandbox_mode(True)
+                    if "testnet" not in str(follower.urls.get("api", "")).lower():
+                        raise RuntimeError("copier API did not switch to Gate testnet")
+                await follower.load_markets()
+                if getattr(self, "copier_shadow_test_mode", False):
+                    market_info = follower.market(self.market) or {}
+                    amount_min = float(((market_info.get("limits") or {})
+                                        .get("amount") or {}).get("min") or 0)
+                    contract_size = float(market_info.get("contractSize") or 1.0)
+                    ref_price = float(getattr(self, "current_price", 0.0) or 0.0)
+                    precision_probe = max(amount_min, 0.1)
+                    try:
+                        precision_probe = float(follower.amount_to_precision(
+                            self.market, precision_probe))
+                    except Exception:
+                        precision_probe = max(1.0, amount_min)
+                    if precision_probe <= 0:
+                        precision_probe = max(1.0, amount_min)
+                    amount_min = max(amount_min, precision_probe)
+                    minimum_notional = amount_min * contract_size * ref_price
+                    if (ref_price <= 0 or not math.isfinite(minimum_notional)
+                            or minimum_notional > COPIER_SHADOW_TEST_CAP_USDT):
+                        raise RuntimeError(
+                            f"{self.market} minimum order exceeds the "
+                            f"{COPIER_SHADOW_TEST_CAP_USDT:g} USDT test cap")
+                await prepare_copier_account(follower, self.market, 5)
+            finally:
+                await follower.close()
+            ready_users.add(user_id)
+            dash_logger.info(
+                f"🔧 Copier {user_id}: Hedge Mode, isolated margin, 5x verified "
+                f"on {self.market} before signals.")
+        return len(active)
+
     async def init(self):
         dash_logger.info("Initializing Gate.io Exchange Connection...")
         await self.exchange.load_markets()
@@ -3778,13 +4406,32 @@ class V14MultiSlotPortfolioEngine:
             f"({LONG_BULL_BUDGET_PCT*100*max(LONG_FLEX_SLOT_MAX_LEV, 1.0):.1f}% at 2x)")
         dash_logger.info("==========================================================================")
 
-        # Ensure leverage and isolated margin on broker
+        # Configure the source account before live signals. For paper-source
+        # copy trading, configure every active copier before the first signal.
+        # No entry order can pass the exchange hook until these checks succeed.
         if not self.dry_run:
             try:
-                await self.exchange.set_leverage(int(self.base_leverage), self.market)
-                dash_logger.info(f"🔧 Leverage calibrated to {self.base_leverage}x on Gate.io.")
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5)
+                self.trade_setup_ready = True
+                dash_logger.info(
+                    f"🔧 Gate setup verified: Hedge Mode, isolated margin, "
+                    f"5x on {self.market}.")
             except Exception as e:
-                logger.warning(f"Could not calibrate leverage via API: {e}")
+                self.trade_setup_ready = False
+                self._set_safety_halt(
+                    f"Required Gate futures setup failed; live entries blocked: {type(e).__name__}")
+                logger.error(f"Required Gate setup failed; blocking new entries: {e}")
+        elif self.copy_paper_signals:
+            try:
+                await self._prepare_active_copiers_for_signals()
+                self.trade_setup_ready = True
+            except Exception as e:
+                self.trade_setup_ready = False
+                self._set_safety_halt(
+                    f"Required copier futures setup failed; signals blocked: {type(e).__name__}")
+                logger.error(f"Required copier setup failed; blocking signals: {e}")
 
         # Initialize Unix Socket Server for external control / tmux shortcuts
         if os.path.exists(self.sock_path):
@@ -4671,7 +5318,8 @@ class V14MultiSlotPortfolioEngine:
                 "market",
                 _stop_side,
                 target_qty,
-                params={"stopLossPrice": target_sl, "reduceOnly": True}
+                params={"stopLossPrice": target_sl, "reduceOnly": True,
+                        "_copier_trade_id": f"slot:{slot.slot_no}"}
             )
             slot.stop_order_id = str(order.get("id"))
             slot.stop_armed_price = target_sl
@@ -4715,7 +5363,8 @@ class V14MultiSlotPortfolioEngine:
         try:
             order = await self.exchange.create_order(
                 self.market, "market", "sell", target_qty,
-                params={"stopLossPrice": target_sl, "reduceOnly": True},
+                params={"stopLossPrice": target_sl, "reduceOnly": True,
+                        "_copier_trade_id": "long_bull"},
             )
             self.long_stop_order_id = str(order.get("id"))
             self.long_stop_armed_price = target_sl
@@ -4873,6 +5522,8 @@ class V14MultiSlotPortfolioEngine:
                 "settle": self.settle,
                 "order_id": str(order_id),
             })
+            await self._mirror_master_cancel(str(order_id), self.market,
+                                             {"trigger": True})
             return True
         except Exception as e:
             self.conditional_order_last_error = str(e)
@@ -5118,7 +5769,8 @@ class V14MultiSlotPortfolioEngine:
                     "market",
                     "buy",
                     total_position_size,
-                    params={"stopLossPrice": self.master_stop_price, "reduceOnly": True}
+                    params={"stopLossPrice": self.master_stop_price, "reduceOnly": True,
+                            "_copier_trade_id": "__aggregate_short__"}
                 )
                 self.master_stop_order_id = order.get("id")
                 dash_logger.info(f"🛡️ [GATE.IO CONDITIONAL SL ARMED] Order {self.master_stop_order_id} Trigger: ${self.master_stop_price:.2f} for {total_position_size:.1f} SOL")
@@ -5299,9 +5951,19 @@ class V14MultiSlotPortfolioEngine:
                 if not self.dry_run:
                     try:
                         _close_side = "sell" if _sign(s) > 0 else "buy"
-                        await self.exchange.create_order(self.market, "market", _close_side, scale_qty, params={"reduceOnly": True})
+                        await self.exchange.create_order(
+                            self.market, "market", _close_side, scale_qty,
+                            params={"reduceOnly": True,
+                                    "_copier_trade_id": f"slot:{s.slot_no}"})
                     except Exception as e:
                         logger.error(f"[{strat.key}] TP1 order error: {e}")
+                elif getattr(self, "copy_paper_signals", False):
+                    _close_side = "sell" if _sign(s) > 0 else "buy"
+                    await self._mirror_master_order(
+                        self.market, "market", _close_side, scale_qty, None,
+                        {"reduceOnly": True},
+                        {"id": f"paper-tp1-{s.slot_no}-{time.time_ns()}"},
+                        source_trade_id=f"slot:{s.slot_no}")
                 s.size = rem_size
                 s.tp1_hit = True
                 s.be_active = True
@@ -5309,6 +5971,8 @@ class V14MultiSlotPortfolioEngine:
                 # Shorts profit as price falls, so the locked stop sits BELOW entry.
                 s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
                 await self.arm_slot_exchange_stop(s)
+                if self.dry_run and getattr(self, "copy_paper_signals", False):
+                    await self._mirror_paper_slot_protection(s)
                 need_master_rearm = True
 
             # TP2 Full Target Runner
@@ -5435,12 +6099,29 @@ class V14MultiSlotPortfolioEngine:
         # Cancel this slot's individual protective stop on Gate.io
         await self.cancel_slot_exchange_stop(slot)
 
+        if self.dry_run and getattr(self, "copy_paper_signals", False):
+            source_stop_id = getattr(slot, "copier_stop_source_id", None)
+            if source_stop_id:
+                await self._mirror_master_cancel(
+                    str(source_stop_id), self.market, {"trigger": True})
+                slot.copier_stop_source_id = None
+
         if not self.dry_run and close_order_qty > 0:
             try:
                 _close_side = "sell" if _sign > 0 else "buy"
-                await self.exchange.create_order(self.market, "market", _close_side, close_order_qty, params={"reduceOnly": True})
+                await self.exchange.create_order(
+                    self.market, "market", _close_side, close_order_qty,
+                    params={"reduceOnly": True,
+                            "_copier_trade_id": f"slot:{slot.slot_no}"})
             except Exception as e:
                 logger.error(f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}")
+        elif self.dry_run and getattr(self, "copy_paper_signals", False) and close_order_qty > 0:
+            _close_side = "sell" if _sign > 0 else "buy"
+            await self._mirror_master_order(
+                self.market, "market", _close_side, close_order_qty, None,
+                {"reduceOnly": True},
+                {"id": f"paper-exit-{slot.slot_no}-{time.time_ns()}"},
+                source_trade_id=f"slot:{slot.slot_no}")
 
         # Free the slot and release strategy. The same strategy must then wait
         # out STRATEGY_REENTRY_COOLDOWN_SECS before it can lease another slot.
@@ -6391,6 +7072,8 @@ class V14MultiSlotPortfolioEngine:
         safeguard before sizing, so an extreme-oversold bounce is never entered
         on a raw green candle alone.
         """
+        if getattr(self, "copier_shadow_test_mode", False):
+            return
         if self.long_bull_active:
             if not trigger and not confirm:
                 return
@@ -7127,7 +7810,8 @@ class V14MultiSlotPortfolioEngine:
     async def _submit_long_entry(self, qty: float) -> None:
         try:
             await self.exchange.create_order(
-                self.market, "market", "buy", qty, params={"reduceOnly": False}
+                self.market, "market", "buy", qty,
+                params={"reduceOnly": False, "_copier_trade_id": "long_bull"}
             )
         except Exception as e:
             logger.error(f"LONG_BULL entry order failed: {e}")
@@ -7172,13 +7856,16 @@ class V14MultiSlotPortfolioEngine:
     async def _submit_long_exit(self, qty: float) -> None:
         try:
             await self.exchange.create_order(
-                self.market, "market", "sell", qty, params={"reduceOnly": True}
+                self.market, "market", "sell", qty,
+                params={"reduceOnly": True, "_copier_trade_id": "long_bull"}
             )
         except Exception as e:
             logger.error(f"LONG_BULL exit order failed: {e}")
 
     async def scale_in_slot(self, slot_no: int, current_price: float, lookback_high: float):
         """Expands 1x probe position of physical slot to full dedicated leverage (3x, 4x, or 5x)."""
+        if getattr(self, "copier_shadow_test_mode", False):
+            return
         slot = self.slots[slot_no]
         if not slot.occupied or slot.scale_stage != 1 or not slot.active_strat_key:
             return
@@ -7267,7 +7954,10 @@ class V14MultiSlotPortfolioEngine:
 
         if not self.dry_run:
             try:
-                await self.exchange.create_order(self.market, "market", "sell", additional_qty, params={"reduceOnly": False})
+                await self.exchange.create_order(
+                    self.market, "market", "sell", additional_qty,
+                    params={"reduceOnly": False,
+                            "_copier_trade_id": f"slot:{slot.slot_no}"})
             except Exception as e:
                 logger.error(f"Stage 2 scale-in order error: {e}")
                 return
@@ -7282,6 +7972,14 @@ class V14MultiSlotPortfolioEngine:
         self.record_notional_peak(current_price)
         await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
+        if self.dry_run and getattr(self, "copy_paper_signals", False):
+            _scale_side = "buy" if str(slot.direction).lower() == "long" else "sell"
+            await self._mirror_master_order(
+                self.market, "market", _scale_side, additional_qty, None,
+                {"reduceOnly": False},
+                {"id": f"paper-scale-{slot.slot_no}-{time.time_ns()}"},
+                source_trade_id=f"slot:{slot.slot_no}")
+            await self._mirror_paper_slot_protection(slot)
         self.save_statistics()
 
     async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float,
@@ -7291,6 +7989,10 @@ class V14MultiSlotPortfolioEngine:
                                  bypass_entry_filter: bool = False,
                                  volume_probe: bool = False):
         """Leases physical slot to strategy, setting isolated position size by slot's budget & leverage."""
+        if getattr(self, "copier_shadow_test_mode", False):
+            dash_logger.info(
+                f"⏸️ [{strat_key}] Live entry paused during testnet shadow signal mode.")
+            return
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
         now = time.time()
@@ -7308,6 +8010,21 @@ class V14MultiSlotPortfolioEngine:
                 f"⏸️ [{strat_key}] Entry blocked by safety halt: "
                 f"{self.safety_halt_reason or 'unresolved exchange mismatch'}")
             return
+
+        if (getattr(self, "copy_paper_signals", False)
+                and not getattr(self, "trade_setup_ready", False)):
+            dash_logger.info(
+                f"⏸️ [{strat_key}] Entry blocked: copier account setup has not passed.")
+            return
+        if getattr(self, "copy_paper_signals", False):
+            try:
+                await self._prepare_active_copiers_for_signals()
+            except Exception as exc:
+                self._set_safety_halt(
+                    f"Copier setup failed before signal execution: {type(exc).__name__}")
+                dash_logger.info(
+                    f"⏸️ [{strat_key}] Entry blocked until copier setup passes: {exc}")
+                return
 
         if slot.occupied or strat.in_position:
             return
@@ -7760,7 +8477,7 @@ class V14MultiSlotPortfolioEngine:
                     "CONSENSUS" if consensus_leverage > 0 else "STRICT"):
                 return
 
-        order_id = f"paper-{int(now)}"
+        order_id = f"paper-{slot.slot_no}-{int(now * 1000)}"
         order_side = "buy" if direction == "long" else "sell"
         intent_key = f"{slot.slot_no}:{direction}:{strat_key}"
         if now < float(self._entry_intents.get(intent_key, 0.0)):
@@ -7769,7 +8486,10 @@ class V14MultiSlotPortfolioEngine:
         self._entry_intents[intent_key] = now + max(30.0, ENTRY_REJECT_BACKOFF_SECS / 10.0)
         if not self.dry_run:
             try:
-                order = await self.exchange.create_order(self.market, "market", order_side, target_qty, params={"reduceOnly": False})
+                order = await self.exchange.create_order(
+                    self.market, "market", order_side, target_qty,
+                    params={"reduceOnly": False,
+                            "_copier_trade_id": f"slot:{slot.slot_no}"})
                 order_id = order.get("id")
             except Exception as e:
                 err_text = str(e).replace("\n", " ")[:160]
@@ -7827,6 +8547,12 @@ class V14MultiSlotPortfolioEngine:
         strat.current_slot_no = slot.slot_no
         await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
+        if self.dry_run and getattr(self, "copy_paper_signals", False):
+            await self._mirror_master_order(
+                self.market, "market", order_side, target_qty, None,
+                {"reduceOnly": False}, {"id": order_id},
+                source_trade_id=f"slot:{slot.slot_no}")
+            await self._mirror_paper_slot_protection(slot)
         self.save_statistics()
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
@@ -7859,6 +8585,28 @@ class V14MultiSlotPortfolioEngine:
             # The main loop already refreshes the conditional-order count on
             # its own cadence, so the cached value is safe to serve.
             return {"status": "ok", "snapshot": self.dashboard_snapshot()}
+
+        if action == "market_options":
+            markets = []
+            for symbol, row in (getattr(self.exchange, "markets", {}) or {}).items():
+                if (row.get("active", True) and row.get("swap")
+                        and str(row.get("settle", "")).lower() == str(self.settle).lower()):
+                    markets.append(str(symbol))
+            return {"status": "ok", "market": str(self.market),
+                    "markets": sorted(set(markets))}
+
+        if action == "market_set":
+            setter = getattr(self, "set_market", None)
+            if setter is None:
+                return {"status": "error", "message": "market selection is unavailable"}
+            return await setter(str(action_data.get("market") or ""))
+
+        if action == "copier_shadow_test_mode":
+            setter = getattr(self, "set_copier_shadow_test_mode", None)
+            if setter is None:
+                return {"status": "error",
+                        "message": "shadow signal test mode is unavailable"}
+            return await setter(bool(action_data.get("enabled", False)))
 
         if action in ("conditional_orders", "conditional_order_status"):
             if not self.dry_run:
@@ -8041,6 +8789,7 @@ class V14MultiSlotPortfolioEngine:
                 pass
         values["DRY_RUN"] = "false" if live else "true"
         values["AUTO_LIVE"] = "true" if live else "false"
+        values["MARKET"] = str(self.market)
         if api_key:
             values["GATE_API_KEY"] = api_key
         if api_secret:
@@ -8126,11 +8875,15 @@ class V14MultiSlotPortfolioEngine:
             try:
                 self.exchange.apiKey = key
                 self.exchange.secret = secret
-                await self.exchange.set_leverage(int(self.base_leverage), self.market)
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5)
+                self.trade_setup_ready = True
                 self.dry_run = False
                 await self.update_account_balance()
             except Exception as exc:
                 self.dry_run = True
+                self.trade_setup_ready = False
                 return {"status": "error",
                         "message": f"LIVE switch failed: {exc}"}
             os.environ["DRY_RUN"] = "false"
@@ -8662,6 +9415,8 @@ class V14MultiSlotPortfolioEngine:
             "copier_limit": copier_limit,
             "safety_halt": bool(getattr(self, "safety_halt", False)),
             "safety_halt_reason": str(getattr(self, "safety_halt_reason", "")),
+            "copier_shadow_test_mode": bool(
+                getattr(self, "copier_shadow_test_mode", False)),
             "market_data_age": number(
                 max(0.0, now - float(getattr(self, "last_market_data_time", 0.0) or now))),
             "market": str(self.market), "dry_run": bool(self.dry_run),
@@ -8886,7 +9641,8 @@ class V14MultiSlotPortfolioEngine:
                         )
                         await self.exchange.create_order(
                             self.market, "market", close_side, round(live_contracts, 1),
-                            params={"reduceOnly": True},
+                            params={"reduceOnly": True,
+                                    "_copier_trade_id": "__aggregate_flatten__"},
                         )
             except Exception as e:
                 logger.error(f"Error flattening broker contracts: {e}")

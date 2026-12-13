@@ -298,7 +298,10 @@ class TelegramAlerter:
         """Read bot updates for read-only status commands."""
         if not self.enabled:
             return []
-        query = urllib.parse.urlencode({"offset": offset, "timeout": 1})
+        query = urllib.parse.urlencode({
+            "offset": offset, "timeout": 1,
+            "allowed_updates": json.dumps(["message", "callback_query"]),
+        })
         url = f"https://api.telegram.org/bot{self.token}/getUpdates?{query}"
 
         def _get() -> list[dict]:

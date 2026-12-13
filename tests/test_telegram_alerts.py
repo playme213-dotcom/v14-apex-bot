@@ -194,7 +194,11 @@ def test_send_attaches_inline_buttons_under_message(monkeypatch):
         captured["fields"] = parse_qs(request.data.decode())
         return Response()
 
+    async def direct_to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
     monkeypatch.setattr("live.telegram_alerts.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("live.telegram_alerts.asyncio.to_thread", direct_to_thread)
     buttons = [[{"text": "Status", "callback_data": "copier_status"}]]
     assert asyncio.run(alert.send("Welcome", buttons=buttons))
     markup = json.loads(captured["fields"]["reply_markup"][0])
@@ -228,6 +232,10 @@ def test_answer_callback_query_posts_query_id(monkeypatch):
         captured["fields"] = parse_qs(request.data.decode())
         return Response()
 
+    async def direct_to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
     monkeypatch.setattr("live.telegram_alerts.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("live.telegram_alerts.asyncio.to_thread", direct_to_thread)
     assert asyncio.run(alert.answer_callback_query("fake-query", "Decision saved"))
     assert captured["fields"]["callback_query_id"] == ["fake-query"]

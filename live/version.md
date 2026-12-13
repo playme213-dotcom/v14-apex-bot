@@ -1,3 +1,31 @@
+## v14.10.81 — friendly Telegram menus and sub-market autopilot
+
+- Share one Telegram long-poll loop: the friendly client/admin inline menus now handle `/menu`, `/admin`, `/broadcast`, and their button namespaces while the engine keeps copier administration and billing maintenance.
+- Add admin broadcast (button or `/broadcast MESSAGE`) to every registered user, and client `/deposit TRANSACTION_HASH` verification with duplicate-hash protection.
+- Add the Textual bot-market selector plus sub-market auto-sniper controls (enable, main market, auto/custom list, minimum score) to the parameters screen.
+- Display the active shared market and bearish scan leaders; support five sub-market slots sharing remaining margin and auto-rotate back to the main market when it turns bearish again.
+
+## v14.10.80 — testnet shadow copier mode while live positions remain managed
+
+- Add a Textual control that preflights active copier APIs on Gate testnet and routes one shadow signal at a time to testnet, capped at 25 USDT per copier entry.
+- Keep the bot in LIVE mode and manage existing positions normally while pausing new live entries and scale-ins; testnet-copy errors do not halt the live source.
+- Reject test mode before arming when a market's minimum contract cannot fit the test cap.
+
+## v14.10.79 — startup futures safety and market switch validation
+
+- Configure the master and active copier futures accounts for Hedge Mode, isolated margin, and fixed 5× leverage before new signals can trade.
+- Block entries when startup account setup is missing or fails while keeping reduce-only exits available.
+- Persist Telegram update acknowledgments after each command or callback is handled, so restarts do not replay or drop a batch.
+- Verify shared market changes on Gate testnet; new markets start in shadow mode with market-specific learning data.
+
+## v14.10.78 — Margin-scaled copier orders and rental credit administration
+
+- Mirror source entries, scale-ins, reductions, and Gate protective stops to approved copiers with an active seat and saved API credentials.
+- Size each copier position by its available USDT futures margin relative to the master's available margin, then reuse that ratio until the side is flat.
+- Track copier positions and copied protection orders; keep seats locked on failed or unverified reconciliation.
+- Add audited admin credits with `/credit TELEGRAM_USER_ID AMOUNT`.
+- Require verified API credentials and a paid first rental minute for admin seat assignment and rental resumption.
+
 ## v14.10.75 — Copier rental wallet and seat onboarding
 
 - Auto-approve Telegram registration, require HTTPS API validation and encrypted credential storage before rental top-up or seat selection.
