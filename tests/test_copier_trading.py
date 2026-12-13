@@ -81,6 +81,19 @@ def test_prepare_copier_account_requires_flat_position_and_order_books():
         raise AssertionError("copier setup accepted untracked position")
 
 
+def test_source_setup_skips_flat_check_when_sleeves_are_open():
+    follower = FakeFollower()
+    follower.positions = [{"symbol": "ACCELINK/USDT:USDT", "contracts": 73.0}]
+    follower.open_orders = [{"id": "stop-1", "symbol": "ACCELINK/USDT:USDT"}]
+
+    asyncio.run(prepare_copier_account(
+        follower, "SOL/USDT:USDT", 5, require_flat=False))
+
+    assert follower.mode == (True, "SOL/USDT:USDT")
+    assert follower.leverage == (5, "SOL/USDT:USDT")
+    assert follower.margin_mode == "isolated"
+
+
 def test_prepare_copier_account_fails_closed_when_gate_reports_cross_margin():
     follower = FakeFollower()
     follower.leverage_result = {"leverage": "0", "cross_leverage_limit": "5"}

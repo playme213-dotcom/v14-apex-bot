@@ -128,3 +128,45 @@ def test_auto_main_market_follows_engine_market(tmp_path, monkeypatch):
     engine.market = "AVAX/USDT:USDT"
     cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
     assert cfg["main_market"] == "AVAX/USDT:USDT"
+
+
+class SleeveOpenEngine(slot_engine.PluginSlotEngine):
+    def __init__(self):
+        self.sub_market_slots = {}
+        self._init_sub_market_slots()
+        self.dry_run = True
+        self.account_equity = 1000.0
+        self.free_margin = 1000.0
+        self.settle = "USDT"
+
+
+def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+
+    result = asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, _cfg()))
+
+    assert result["status"] == "ok"
+    slot = engine.sub_market_slots[11]
+    assert slot["sl_price"] == 102.0
+    assert slot["tp_price"] == 96.0
+
+
+def test_manage_repairs_long_style_levels_and_closes_short_on_stop(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    cfg = _cfg()
+    engine = FakeSleeveEngine({}, cfg)
+    slot = engine.sub_market_slots[11]
+    slot.update({
+        "status": "open", "market": "BTC/USDT:USDT", "entry_price": 100.0,
+        "size": 1.0, "contract_size": 1.0, "paper": True,
+        "sl_price": 98.0, "tp_price": 104.0, "sl_pct": 0.0,
+    })
+
+    asyncio.run(engine._manage_sub_market_slots(
+        {"BTC/USDT:USDT": {"price": 103.0, "score": 80.0}}, cfg))
+
+    assert engine.closed == [(11, "SL")]
+    assert slot["sl_price"] == 102.0
+    assert slot["tp_price"] == 96.0

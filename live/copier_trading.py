@@ -49,13 +49,8 @@ def copier_order_size(source_amount: float, ratio: float) -> float:
     return amount * scale
 
 
-async def prepare_copier_account(exchange: Any, market: str,
-                                leverage: int) -> None:
-    """Require a clean futures account, then set hedge/isolated/fixed leverage.
-
-    Gate position mode is settlement-wide, so setup is refused while any
-    futures position or order remains open on the account.
-    """
+async def _require_flat_account(exchange: Any) -> None:
+    """Refuse setup while any futures position or order remains open."""
     positions = await exchange.fetch_positions()
     for position in positions or []:
         raw = position.get("contracts", position.get("size", 0)) or 0
@@ -79,6 +74,20 @@ async def prepare_copier_account(exchange: Any, market: str,
         raise CopierTradingError("could not verify copier account has no open orders") from exc
     if regular or conditional:
         raise CopierTradingError("copier account has untracked open orders")
+
+
+async def prepare_copier_account(exchange: Any, market: str,
+                                leverage: int, *,
+                                require_flat: bool = True) -> None:
+    """Configure hedge/isolated/fixed leverage on a futures account.
+
+    Gate position mode is settlement-wide, so setup is refused while any
+    futures position or order remains open on the account. The source engine
+    passes ``require_flat=False`` on restart because its sub-market sleeves may
+    legitimately hold positions and protective orders across a restart.
+    """
+    if require_flat:
+        await _require_flat_account(exchange)
     if not hasattr(exchange, "set_position_mode") or not hasattr(exchange, "set_leverage"):
         raise CopierTradingError("Gate client cannot configure copier Futures mode")
     try:

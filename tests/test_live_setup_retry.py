@@ -39,7 +39,7 @@ def _make_engine():
 def test_setup_retry_reenables_entries_and_clears_stale_rows(monkeypatch):
     calls = []
 
-    async def fake_prepare(exchange, market, leverage):
+    async def fake_prepare(exchange, market, leverage, **kwargs):
         calls.append((exchange, market, leverage))
 
     monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)
@@ -61,7 +61,7 @@ def test_setup_retry_reenables_entries_and_clears_stale_rows(monkeypatch):
 def test_failed_setup_retry_keeps_halt_and_rate_limits_retries(monkeypatch):
     calls = []
 
-    async def failing_prepare(exchange, market, leverage):
+    async def failing_prepare(exchange, market, leverage, **kwargs):
         calls.append(market)
         raise RuntimeError("still not ready")
 
@@ -100,7 +100,7 @@ def test_paper_copier_retry_prepares_copiers_not_the_gate_account():
 def test_plain_paper_run_does_not_attempt_live_setup(monkeypatch):
     calls = []
 
-    async def fake_prepare(exchange, market, leverage):
+    async def fake_prepare(exchange, market, leverage, **kwargs):
         calls.append(market)
 
     monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)

@@ -105,6 +105,8 @@ def _load_base_module():
 
 
 ENGINE = _load_base_module()
+logger = ENGINE.logger
+dash_logger = ENGINE.dash_logger
 
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
@@ -697,6 +699,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
             contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            if entry > 0:
+                # Older builds persisted long-style SL/TP levels. Repair them
+                # on restore so a surviving short gets a valid buy stop.
+                sl_pct = float(cfg.get("sl_pct", 2.0) or 2.0)
+                tp_pct = float(cfg.get("tp_pct", 4.0) or 4.0)
+                sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+                tp_price = float(slot.get("tp_price", 0.0) or 0.0)
+                healed = False
+                if sl_price <= entry:
+                    slot["sl_price"] = round(entry * (1.0 + sl_pct / 100.0), 8)
+                    healed = True
+                if not (0.0 < tp_price < entry):
+                    slot["tp_price"] = round(entry * (1.0 - tp_pct / 100.0), 8)
+                    healed = True
+                if float(slot.get("sl_pct", 0.0) or 0.0) <= 0:
+                    slot["sl_pct"] = sl_pct
+                    healed = True
+                if healed:
+                    self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
                 slot["unrealized_pnl"] = round(
                     (entry - price) * size * contract_size, 4)
@@ -704,9 +725,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if slot.get("paper"):
                 if not info:
                     continue
-                if price <= float(slot.get("sl_price", 0.0) or 0.0):
+                if price >= float(slot.get("sl_price", 0.0) or 0.0):
                     await self._close_sub_market_slot(slot_no, "SL", price)
-                elif price >= float(slot.get("tp_price", 0.0) or 0.0) > 0:
+                elif 0 < price <= float(slot.get("tp_price", 0.0) or 0.0):
                     await self._close_sub_market_slot(slot_no, "TP", price)
                 elif score < float(cfg["exit_score"]):
                     await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
@@ -719,7 +740,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             if not info:
                 continue
-            if price >= float(slot.get("tp_price", 0.0) or 0.0) > 0:
+            if 0 < price <= float(slot.get("tp_price", 0.0) or 0.0):
                 await self._close_sub_market_slot(slot_no, "TP", price)
             elif score < float(cfg["exit_score"]):
                 await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
@@ -757,8 +778,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error", "message": "No valid market price."}
         sl_pct = float(cfg["sl_pct"])
         tp_pct = float(cfg["tp_pct"])
-        sl_price = price * (1.0 - sl_pct / 100.0)
-        tp_price = price * (1.0 + tp_pct / 100.0)
+        # Sub-market sleeves are short-only: the buy stop is above entry and
+        # the take-profit is below. Using long-style prices makes Gate reject
+        # the protective trigger and leaves the position unprotected.
+        sl_price = price * (1.0 + sl_pct / 100.0)
+        tp_price = price * (1.0 - tp_pct / 100.0)
         leverage = int(cfg["leverage"])
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
         free = float(getattr(self, "free_margin", 0.0) or 0.0)
@@ -832,8 +856,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         filled = float((order or {}).get("filled") or (order or {}).get("amount") or size)
         if filled <= 0 or not math.isfinite(filled):
             filled = size
-        sl_price = entry_price * (1.0 - sl_pct / 100.0)
-        tp_price = entry_price * (1.0 + tp_pct / 100.0)
+        sl_price = entry_price * (1.0 + sl_pct / 100.0)
+        tp_price = entry_price * (1.0 - tp_pct / 100.0)
         self.sub_market_open_slot(slot_no, market, entry_price, filled, sl_price,
                                   contract_size=contract_size)
         slot = self.sub_market_slots[slot_no]

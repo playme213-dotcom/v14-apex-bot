@@ -1,3 +1,10 @@
+## v14.10.90 — protect sub-market shorts and survive restarts
+
+- Fix sub-market short SL/TP direction: the buy stop now sits above entry and the target below, so Gate accepts the protective order instead of rejecting it.
+- Restore the module loggers used by the sub-market manager, which previously raised NameError while arming a stop or reporting a close failure.
+- Repair long-style SL/TP levels restored from older state, persist the corrected geometry, and re-arm the exchange stop.
+- Allow source-account setup to run with tracked sleeve positions and protective orders open, so a restart no longer halts main entries. Copier setup still requires a flat account.
+
 ## v14.10.89 — recover live setup without a restart
 
 - Retry a failed Gate or copier account setup once a minute during reconciliation instead of latching until the process restarts.

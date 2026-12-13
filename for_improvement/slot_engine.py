@@ -1341,7 +1341,8 @@ class V14MultiSlotPortfolioEngine:
                 await self._prepare_active_copiers_for_signals()
             else:
                 from live.copier_trading import prepare_copier_account
-                await prepare_copier_account(self.exchange, self.market, 5)
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
         except Exception as exc:
             logger.warning(f"Live setup retry still blocked: {exc}")
             return
@@ -4462,7 +4463,7 @@ class V14MultiSlotPortfolioEngine:
             try:
                 from live.copier_trading import prepare_copier_account
                 await prepare_copier_account(
-                    self.exchange, self.market, 5)
+                    self.exchange, self.market, 5, require_flat=False)
                 self.trade_setup_ready = True
                 self._clear_setup_reject_messages()
                 dash_logger.info(
