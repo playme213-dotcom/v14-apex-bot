@@ -48,6 +48,7 @@ DEFAULT_MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 MARKET_SETTINGS_FILE = PKG_DIR / "strategy_pool" / "market_settings.json"
 SUB_MARKET_CONFIG_FILE = PKG_DIR / "strategy_pool" / "sub_market_config.json"
 SUB_MARKET_STATE_FILE = PKG_DIR / "strategy_pool" / "sub_market_slots.json"
+SUB_MARKET_SIDE = "short"
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
         saved_market = str(json.loads(MARKET_SETTINGS_FILE.read_text(
@@ -215,12 +216,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _init_sub_market_slots(self) -> None:
         for slot_no in range(11, 16):
             self.sub_market_slots[slot_no] = {
-                'slot_no': slot_no, 'market': '', 'side': 'short',
+                'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
                 'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
                 'unrealized_pnl': 0.0, 'status': 'empty',
                 'opened_at': 0.0, 'sl_price': 0.0,
-                'tp_price': 0.0, 'order_id': None, 'stop_order_id': None,
+                'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
+                'be_price': 0.0, 'be_active': False,
+                'order_id': None, 'stop_order_id': None,
                 'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
+                'strategy': '', 'signal': '', 'entry_type': '',
+                'signal_proximity': 0.0,
                 'paper': False, 'exit_reason': '',
             }
         self._load_sub_market_slots()
@@ -243,6 +248,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not isinstance(slot, dict) or not isinstance(row, dict):
                     continue
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
+                # Sub-market sleeves are hard-locked to SHORT. Normalize any
+                # older persisted state before it can influence the manager.
+                slot['side'] = SUB_MARKET_SIDE
         except (OSError, ValueError):
             logger.warning("Could not restore sub-market sleeve state")
 
@@ -268,13 +276,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return None
 
     def sub_market_open_slot(self, slot_no, market, entry_price, size, sl_price,
-                             contract_size=1.0):
+                             contract_size=1.0, tp2_price=0.0, leverage=0,
+                             be_price=0.0):
         slot = self.sub_market_slots.get(slot_no)
         if not slot or slot.get('status') != 'empty':
             return False
         contract_size = float(contract_size or 1.0)
         slot['market'] = str(market).upper()
-        slot['side'] = 'short'
+        slot['side'] = SUB_MARKET_SIDE
         slot['entry_price'] = float(entry_price)
         slot['size'] = float(size)
         slot['contract_size'] = contract_size
@@ -283,6 +292,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot['status'] = 'open'
         slot['opened_at'] = time.time()
         slot['sl_price'] = float(sl_price)
+        slot['tp2_price'] = float(tp2_price or 0.0)
+        slot['leverage'] = int(leverage or 0)
+        slot['be_price'] = float(be_price or entry_price)
+        slot['be_active'] = False
         slot['exit_reason'] = ''
         self._save_sub_market_slots()
         return True
@@ -304,11 +317,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def sub_market_slot_clear(self, slot_no):
         slot = self.sub_market_slots.get(slot_no)
         if slot:
-            slot.update({'market': '', 'side': 'short', 'entry_price': 0.0,
+            slot.update({'market': '', 'side': SUB_MARKET_SIDE, 'entry_price': 0.0,
                          'size': 0.0, 'notional': 0.0, 'unrealized_pnl': 0.0,
                          'status': 'empty', 'opened_at': 0.0, 'sl_price': 0.0,
-                         'tp_price': 0.0, 'order_id': None, 'stop_order_id': None,
+                         'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
+                         'be_price': 0.0, 'be_active': False,
+                         'order_id': None, 'stop_order_id': None,
                          'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
+                         'strategy': '', 'signal': '', 'entry_type': '',
+                         'signal_proximity': 0.0,
                          'paper': False, 'exit_reason': ''})
             self._save_sub_market_slots()
 
@@ -503,6 +520,170 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan_ts = time.time()
         return ranked
 
+    def _sub_market_strategy_timeframes(self) -> set[str]:
+        """Return the frames needed by the enabled strategy pool.
+
+        The sub-market feed is evaluated with the same plugins as the main
+        engine. Fetch only the timeframes those plugins declare, plus the
+        three frames passed to every ``evaluate`` call.
+        """
+        needed = {"1m", "5m", "15m"}
+        try:
+            plugins = list(self._enabled_plugins())
+        except Exception:
+            return needed
+        for _key, plugin in plugins:
+            meta = getattr(plugin, "META", None)
+            timeframe = str(getattr(meta, "timeframe", "") or "").strip()
+            if timeframe:
+                needed.add(timeframe)
+            for confirm in getattr(meta, "confirm_timeframes", ()) or ():
+                confirm = str(confirm or "").strip()
+                if confirm:
+                    needed.add(confirm)
+        return needed
+
+    async def _fetch_sub_market_frames(
+            self, market: str) -> dict[str, pd.DataFrame]:
+        """Fetch the OHLCV frames needed to run strategies on one market."""
+        limits = {
+            "1m": 250, "5m": 120, "15m": 120, "30m": 120,
+            "1h": 120, "2h": 120, "4h": 120, "6h": 100,
+            "12h": 80, "1d": 40,
+        }
+        timeframes = sorted(self._sub_market_strategy_timeframes())
+
+        async def fetch_one(timeframe: str):
+            try:
+                rows = await self.exchange.fetch_ohlcv(
+                    market, timeframe=timeframe,
+                    limit=limits.get(timeframe, 120))
+                if not rows or len(rows) < 2:
+                    return timeframe, None
+                frame = pd.DataFrame(
+                    rows,
+                    columns=["timestamp", "open", "high", "low", "close", "volume"])
+                frame = frame.drop_duplicates(
+                    subset="timestamp").sort_values("timestamp")
+                return timeframe, frame
+            except Exception as exc:
+                logger.debug(
+                    "Sub-market %s %s frame failed: %s", market, timeframe, exc)
+                return timeframe, None
+
+        rows = await asyncio.gather(*(fetch_one(tf) for tf in timeframes))
+        return {tf: frame for tf, frame in rows if frame is not None}
+
+    def _sub_market_strategy_context(
+            self, frames: dict[str, pd.DataFrame], info: dict) -> dict | None:
+        """Build the strategy context for a sub-market candidate."""
+        df_1m = frames.get("1m")
+        if df_1m is None or len(df_1m) < 30:
+            return None
+        try:
+            from sim.feature_cache import build_feature_cache
+            cache = build_feature_cache(df_1m.reset_index(drop=True))
+        except Exception as exc:
+            logger.debug("Sub-market feature cache failed: %s", exc)
+            return None
+        price = float(info.get("price", 0.0) or 0.0)
+        if price <= 0:
+            price = float(df_1m["close"].iloc[-1])
+        phase, bias = self._scan_phase(info, float(info.get("min_score", 45.0) or 45.0))
+        lookback_high = float(df_1m["high"].tail(60).max())
+        return {
+            "price": price,
+            "lookback_high": lookback_high,
+            "strict": True,
+            "relaxed": True,
+            "macro_pass": True,
+            "bull_regime": bias != "BEARISH",
+            "market_state": 4 if bias == "BEARISH" else 0,
+            "phase": phase,
+            "phase_caps": {
+                "phase": phase,
+                "bias": bias,
+                "short_max": 5 if bias == "BEARISH" else 1,
+                "long_max": 0,
+            },
+            "builtin_triggers": set(),
+            "feature_cache": cache,
+            "tf_sr": {},
+            "frames": {
+                "5m": frames.get("5m"),
+                "15m": frames.get("15m"),
+                "1h": frames.get("1h"),
+                "4h": frames.get("4h"),
+                "1d": frames.get("1d"),
+            },
+            "profile_proximity": 0.0,
+        }
+
+    def _evaluate_sub_market_strategy_frames(
+            self, frames: dict[str, pd.DataFrame], info: dict) -> dict | None:
+        """Run the enabled strategy pool and return the best SHORT trigger.
+
+        Sub-market sleeves never accept a long signal. A strategy still runs
+        normally; its side is simply a mandatory filter here.
+        """
+        ctx = self._sub_market_strategy_context(frames, info)
+        if ctx is None:
+            return None
+        df_1m = frames.get("1m")
+        df_5m = frames.get("5m")
+        df_15m = frames.get("15m")
+        matches: list[dict] = []
+        try:
+            plugins = list(self._enabled_plugins())
+        except Exception:
+            return None
+        for key, plugin in plugins:
+            try:
+                evaluator = (getattr(plugin, "evaluate_sr", None)
+                             or getattr(plugin, "evaluate", None))
+                if evaluator is None:
+                    continue
+                signal = evaluator(df_1m, df_5m, df_15m, ctx)
+            except Exception as exc:
+                logger.debug(
+                    "Sub-market strategy %s failed for %s: %s",
+                    key, info.get("market", "?"), exc)
+                continue
+            side = str(getattr(signal, "side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).lower()
+            if not bool(getattr(signal, "trigger", False)):
+                continue
+            if side != SUB_MARKET_SIDE:
+                continue
+            desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
+            if desirability <= 0.0:
+                continue
+            profile = self.strategy_pool.get(key)
+            matches.append({
+                "strategy": str(key),
+                "side": SUB_MARKET_SIDE,
+                "entry_type": str(getattr(signal, "entry_type", "") or ""),
+                "sr_level": str(getattr(signal, "sr_level", "") or ""),
+                "desirability": desirability,
+                "signal_proximity": float(
+                    getattr(signal, "proximity_pct", 0.0) or 0.0),
+                "weight": int(getattr(profile, "weight", 0) or 0),
+                "tier": int(getattr(profile, "tier", 5) or 5),
+            })
+        if not matches:
+            return None
+        return max(matches, key=lambda row: (
+            row["desirability"], row["signal_proximity"],
+            row["weight"], -row["tier"]))
+
+    async def _sub_market_short_strategy_signal(
+            self, market: str, info: dict) -> dict | None:
+        """Fetch sub-market frames and require a fresh SHORT strategy signal."""
+        frames = await self._fetch_sub_market_frames(market)
+        candidate = dict(info or {})
+        candidate["market"] = market
+        return self._evaluate_sub_market_strategy_frames(frames, candidate)
+
     # ------------------------------------------------------------------
     # Sub-market auto-sniper (multi-market bearish trend rotation)
     # ------------------------------------------------------------------
@@ -517,6 +698,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "scan_interval_sec": int(os.getenv("SUB_MARKET_SCAN_INTERVAL", "60") or 60),
             "cooldown_sec": int(os.getenv("SUB_MARKET_COOLDOWN", "300") or 300),
             "max_markets": int(os.getenv("SUB_MARKET_MAX_MARKETS", "60") or 60),
+            "strategy_checks": int(
+                os.getenv("SUB_MARKET_STRATEGY_CHECKS", "12") or 12),
             "risk_pct": float(os.getenv("SUB_MARKET_RISK_PCT", "1.0") or 1.0),
             "sl_pct": float(os.getenv("SUB_MARKET_SL_PCT", "2.0") or 2.0),
             "tp_pct": float(os.getenv("SUB_MARKET_TP_PCT", "4.0") or 4.0),
@@ -551,6 +734,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["tp_pct"] = max(0.5, min(25.0, float(cfg.get("tp_pct", 4.0) or 4.0)))
         cfg["exit_score"] = max(0.0, min(100.0, float(cfg.get("exit_score", 25) or 25)))
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 3) or 3)))
+        cfg["strategy_checks"] = max(
+            1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
         return cfg
 
     async def _sub_market_sniper_loop(self) -> None:
@@ -624,35 +809,71 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if not enabled or main_is_bearish:
             return
 
+        now = time.time()
+        existing = {str(slot.get("market", "")) for slot in self.sub_market_slots.values()
+                    if slot.get("status") == "open"}
+        candidate_cache: dict[str, dict | None] = {}
+        strategy_checks = 0
+
+        async def candidate_for(sym: str, info: dict) -> dict | None:
+            """Return a bearish candidate only after a SHORT strategy fires."""
+            if sym in candidate_cache:
+                return candidate_cache[sym]
+            candidate_cache[sym] = None
+            if not isinstance(info, dict):
+                return None
+            if float(info.get("score", 0.0) or 0.0) < float(cfg["min_score"]):
+                return None
+            phase, bias = self._scan_phase(info, float(cfg["min_score"]))
+            info["phase"] = phase
+            info["bias"] = bias
+            if bias != "BEARISH":
+                return None
+            signal = await self._sub_market_short_strategy_signal(sym, info)
+            if not signal:
+                return None
+            info.update(signal)
+            merged = dict(info)
+            merged.update(signal)
+            merged["market"] = sym
+            candidate_cache[sym] = merged
+            return merged
+
         # The operator may allow a probe-only main book to be released when a
-        # clearly stronger sub-market appears.  Full/stage-2 main positions are
+        # clearly stronger sub-market appears. Full/stage-2 main positions are
         # never touched: the trained market keeps priority until it is flat or
-        # genuinely strong bearish again.
+        # genuinely strong bearish again. The replacement must also pass the
+        # same bearish-phase + SHORT strategy confirmation as a normal snipe.
         best_sym, best_info = next(iter(ranked.items()), ("", {}))
         best_score = float((best_info or {}).get("score", 0.0) or 0.0)
         if (bool(cfg.get("exit_probe")) and best_sym and best_sym != main
                 and best_sym != str(self.market)
                 and best_score >= float(cfg["min_score"]) + float(cfg["switch_score_gap"])):
-            released = await self._close_probe_exposure()
-            if released:
-                await self._manage_sub_market_slots(ranked, cfg)
+            best_candidate = await candidate_for(best_sym, best_info)
+            if best_candidate:
+                released = await self._close_probe_exposure()
+                if released:
+                    await self._manage_sub_market_slots(ranked, cfg)
 
-        now = time.time()
-        existing = {str(slot.get("market", "")) for slot in self.sub_market_slots.values()
-                    if slot.get("status") == "open"}
         for sym, info in ranked.items():
             if self.sub_market_slot_available() is None:
+                break
+            if strategy_checks >= int(cfg.get("strategy_checks", 12) or 12):
                 break
             if sym in existing or sym == main or sym == str(self.market):
                 continue
             if not isinstance(info, dict):
                 continue
             if float(info.get("score", 0.0) or 0.0) < float(cfg["min_score"]):
-                break
+                continue
             last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
             if now - last_exit < float(cfg["cooldown_sec"]):
                 continue
-            result = await self._open_sub_market_slot(sym, info, cfg)
+            strategy_checks += 1
+            candidate = await candidate_for(sym, info)
+            if not candidate:
+                continue
+            result = await self._open_sub_market_slot(sym, candidate, cfg)
             if result.get("status") == "ok":
                 existing.add(sym)
 
@@ -716,6 +937,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if float(slot.get("sl_pct", 0.0) or 0.0) <= 0:
                     slot["sl_pct"] = sl_pct
                     healed = True
+                if not slot.get("leverage"):
+                    slot["leverage"] = int(cfg.get("leverage", 0) or 0)
+                    healed = True
+                if not slot.get("be_price"):
+                    slot["be_price"] = entry
+                    healed = True
+                if not slot.get("tp2_price"):
+                    slot["tp2_price"] = round(
+                        entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
+                    healed = True
+                slot["be_active"] = bool(sl_price >= entry > 0)
                 if healed:
                     self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
@@ -786,6 +1018,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         leverage = int(cfg["leverage"])
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
         free = float(getattr(self, "free_margin", 0.0) or 0.0)
+        signal_fields = {
+            "strategy": str(info.get("strategy", "") or ""),
+            "signal": str(info.get("strategy", "") or ""),
+            "entry_type": str(info.get("entry_type", "") or ""),
+            "signal_proximity": float(
+                info.get("signal_proximity", 0.0) or 0.0),
+        }
+        strategy_key = signal_fields["strategy"]
+        profile = (getattr(self, "strategy_pool", {}) or {}).get(strategy_key)
+        tp1_r = float(getattr(profile, "tp1_r", 0.0) or 0.0)
+        tp2_r = float(getattr(profile, "tp2_r", 0.0) or 0.0)
+
+        def tp2_for(entry: float) -> float:
+            if entry <= 0:
+                return 0.0
+            if tp1_r > 0 and tp2_r > tp1_r:
+                tp1_price = entry * (1.0 - tp_pct / 100.0)
+                return round(entry - (entry - tp1_price) * (tp2_r / tp1_r), 8)
+            return round(entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
 
         if self.dry_run:
             risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
@@ -794,12 +1045,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if notional <= 0:
                 return {"status": "error", "message": "No paper margin budget."}
             size = notional / price
-            self.sub_market_open_slot(slot_no, market, price, size, sl_price)
+            self.sub_market_open_slot(
+                slot_no, market, price, size, sl_price,
+                tp2_price=tp2_for(price), leverage=leverage, be_price=price)
             slot = self.sub_market_slots[slot_no]
             slot.update({"tp_price": tp_price, "paper": True,
                          "order_id": f"sub-paper-{slot_no}-{time.time_ns()}",
                          "sl_pct": sl_pct, "last_score": float(info.get("score", 0.0) or 0.0),
-                         "status": "open"})
+                         "tp2_price": tp2_for(price), "leverage": leverage,
+                         "be_price": price, "be_active": False,
+                         "status": "open", **signal_fields})
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
 
@@ -858,14 +1113,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             filled = size
         sl_price = entry_price * (1.0 + sl_pct / 100.0)
         tp_price = entry_price * (1.0 - tp_pct / 100.0)
-        self.sub_market_open_slot(slot_no, market, entry_price, filled, sl_price,
-                                  contract_size=contract_size)
+        tp2_price = tp2_for(entry_price)
+        self.sub_market_open_slot(
+            slot_no, market, entry_price, filled, sl_price,
+            contract_size=contract_size, tp2_price=tp2_price,
+            leverage=leverage, be_price=entry_price)
         slot = self.sub_market_slots[slot_no]
         slot.update({"tp_price": tp_price, "paper": False,
                      "order_id": str((order or {}).get("id") or ""),
                      "sl_pct": sl_pct,
                      "last_score": float(info.get("score", 0.0) or 0.0),
-                     "status": "open"})
+                     "tp2_price": tp2_price, "leverage": leverage,
+                     "be_price": entry_price, "be_active": False,
+                     "status": "open", **signal_fields})
         if not await self._arm_sub_market_stop(slot_no):
             closed_ok = False
             try:
@@ -3227,9 +3487,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             main_phase, main_bias = self._scan_phase(
                 main_info, float(sm_cfg.get("min_score", 45)))
             picked_market = ""
+            picked_strategy = ""
+            picked_entry_type = ""
             for slot_no, slot in sorted(self.sub_market_slots.items()):
                 if slot.get("status") == "open" and slot.get("market"):
                     picked_market = str(slot.get("market"))
+                    picked_strategy = str(slot.get("strategy", "") or "")
+                    picked_entry_type = str(slot.get("entry_type", "") or "")
                     break
             if not picked_market:
                 for sym, info in sm_scan.items():
@@ -3242,6 +3506,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sub_info = sub_info if isinstance(sub_info, dict) else {}
             sub_phase, sub_bias = self._scan_phase(
                 sub_info, float(sm_cfg.get("min_score", 45)))
+            if not picked_strategy:
+                picked_strategy = str(sub_info.get("strategy", "") or "")
+                picked_entry_type = str(sub_info.get("entry_type", "") or "")
             snap["sub_market"] = {
                 "active_market": str(self.market),
                 "main_market": sm_main,
@@ -3257,6 +3524,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "picked_phase": sub_phase,
                 "picked_bias": sub_bias,
                 "picked_score": float(sub_info.get("score", 0.0) or 0.0),
+                "picked_strategy": picked_strategy,
+                "picked_entry_type": picked_entry_type,
+                "strategy_side": SUB_MARKET_SIDE,
                 "scan": sm_scan,
                 "scan_ts": self.sub_market_scan_ts,
                 "slots": {str(slot_no): dict(slot) for slot_no, slot

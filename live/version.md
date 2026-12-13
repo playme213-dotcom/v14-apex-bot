@@ -1,3 +1,9 @@
+## v14.10.91 — short-only strategy confirmation for sub-market snipes
+
+- Keep the full strategy pool active for sub-markets, but require a fresh SHORT trigger before a sleeve opens. Long, neutral, and bearish-without-signal candidates are skipped.
+- Gate auto-snipe candidates on a bearish phase (`BEAR` or `WEAK BEAR`) before fetching the multi-timeframe strategy frames, keeping API load bounded.
+- Add PAIR, TP2, LEV, BE, strategy, and entry type to SUB ledger rows; backfill those fields for sleeves restored from older state.
+
 ## v14.10.90 — protect sub-market shorts and survive restarts
 
 - Fix sub-market short SL/TP direction: the buy stop now sits above entry and the target below, so Gate accepts the protective order instead of rejecting it.

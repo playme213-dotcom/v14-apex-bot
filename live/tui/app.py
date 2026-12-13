@@ -226,7 +226,8 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
+    ("SLOT", 8, "left"), ("PAIR", 22, "left"),
+    ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
     ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
     ("ENTRY", 11, "right"),
@@ -814,7 +815,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Static("BOT MARKET · shared by every active copier")
             yield Select(choices, value=self.current_market or choices[0][0],
                          allow_blank=False, id="market-select")
-            yield Static("SUB-MARKET AUTO-SNIPER (bearish-trend rotation)", id="gov-copy2", markup=False)
+            yield Static("SUB-MARKET AUTO-SNIPER (SHORT ONLY · bearish rotation)",
+                         id="gov-copy2", markup=False)
             with Horizontal(classes="gov-row"):
                 yield Static("AUTO-SNIPE")
                 yield Select([("OFF", "0"), ("ON", "1")],
@@ -1970,6 +1972,7 @@ class Board(App):
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             values = {
                 "SLOT": f"MAIN-{int(slot.get('slot_no') or 0):02d}",
+                "PAIR": _plain(data.get("market")) or "—",
                 "CLASS": class_name, "BUDGET": budget_text,
                 "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
@@ -2003,22 +2006,28 @@ class Board(App):
                 entry = _money(slot.get("entry_price"))
                 sl = _money(slot.get("sl_price"))
                 tp1 = _money(slot.get("tp_price"))
+                tp2 = _money(slot.get("tp2_price")) if slot.get("tp2_price") else "—"
+                lev = float(slot.get("leverage") or 0.0)
+                lev_text = f"{lev:.1f}x" if lev > 0 else "—"
+                be = "YES" if slot.get("be_active") else "no"
                 pnl_text = f"{_pct(pnl_pct)} {_money(pnl_usd, True)}"
                 opened = float(slot.get("opened_at") or 0.0)
                 age = f"{max(0.0, now - opened) / 60.0:.0f}m" if opened else "—"
             else:
-                entry = sl = tp1 = "—"
+                entry = sl = tp1 = tp2 = lev_text = be = "—"
                 pnl_text = age = "—"
             values = {
                 "SLOT": _sub_slot_label(slot_no),
+                "PAIR": _plain(slot.get("market")) or "—",
                 "CLASS": "SHORT" if occupied else "—",
                 "BUDGET": "shared", "STATE": state,
-                "STRATEGY": "SNIPER",
-                "SIG": "AUTO" if auto_snipe else "MANUAL",
+                "STRATEGY": (_plain(slot.get("strategy")) or "SNIPER") if occupied else "—",
+                "SIG": ((_plain(slot.get("entry_type")) or
+                         ("AUTO" if auto_snipe else "MANUAL")) if occupied else "—"),
                 "SIZE": f"{float(slot.get('size') or 0):.2f}",
                 "ENTRY": entry, "PNL": pnl_text, "R": "—", "SL": sl,
-                "TP1": tp1, "TP2": "—", "AGE": age, "LEV": "—",
-                "BE": "—", "T1": "no",
+                "TP1": tp1, "TP2": tp2, "AGE": age, "LEV": lev_text,
+                "BE": be, "T1": "no",
             }
             self._write_slot_row(tables, values, slot_no, occupied,
                                  pnl_pct, state, pnl_text)
@@ -2073,7 +2082,7 @@ class Board(App):
         if not picked:
             sub_text = (f"[bold {STATUS_WHITE}]WAITING[/]\n"
                         "[#738794]No sub-market picked yet.[/]\n"
-                        "[#738794]Enable AUTO-SNIPE in Parameters.[/]")
+                        "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]")
         else:
             info = ((sm.get("scan") or {}).get(picked) or {})
             info = info if isinstance(info, dict) else {}
@@ -2082,6 +2091,7 @@ class Board(App):
             adx = float(info.get("adx", 0.0) or 0.0)
             drop = float(info.get("drop_pct", 0.0) or 0.0)
             snipe = "AUTO" if sm.get("auto_snipe") else "MANUAL"
+            signal = str(sm.get("picked_strategy") or "WAIT")[:18]
             sub_text = (
                 f"[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
@@ -2091,7 +2101,9 @@ class Board(App):
                 f"[#738794]ADX[/] {adx:.0f}  "
                 f"[#738794]10b[/] {drop:+.1f}%\n"
                 f"[#738794]MODE[/] {snipe}  "
-                f"[#738794]MIN[/] {float(sm.get('min_score', 0.0) or 0):.0f}"
+                f"[#738794]MIN[/] {float(sm.get('min_score', 0.0) or 0):.0f}  "
+                f"[#738794]LOCK[/] SHORT ONLY  "
+                f"[#738794]SIG[/] {signal}"
             )
         self._query_text("phase-sub", Text.from_markup(sub_text))
 

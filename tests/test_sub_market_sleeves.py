@@ -1,6 +1,8 @@
 """Tests for dedicated short-only sub-market sleeves."""
 
 import asyncio
+import json
+from types import SimpleNamespace
 
 import live.slot_engine as slot_engine
 
@@ -31,6 +33,14 @@ class FakeSleeveEngine(slot_engine.PluginSlotEngine):
     async def _open_sub_market_slot(self, market, info, cfg):
         self.opened.append(market)
         return {"status": "ok", "slot": 11}
+
+    async def _sub_market_short_strategy_signal(self, market, info):
+        signal = info.get("strategy_signal")
+        if not isinstance(signal, dict):
+            return None
+        if str(signal.get("side", "short") or "short").lower() != "short":
+            return None
+        return dict(signal)
 
     async def _close_sub_market_slot(self, slot_no, reason, exit_price=None,
                                      **kwargs):
@@ -73,12 +83,42 @@ def test_autopilot_opens_sub_market_only_when_main_is_not_bearish(tmp_path, monk
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     ranked = {
         MAIN: {"score": 30.0, "price": 100.0},
-        "ETH/USDT:USDT": {"score": 70.0, "price": 50.0},
+        "ETH/USDT:USDT": {"score": 70.0, "price": 50.0, "supertrend": -1,
+                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0,
+                          "strategy_signal": {"strategy": "CARTER_SQZ",
+                                              "side": "short"}},
     }
     engine = FakeSleeveEngine(ranked, _cfg())
     asyncio.run(engine._sub_market_autopilot_tick())
     assert engine.opened == ["ETH/USDT:USDT"]
     assert engine.market == MAIN
+
+
+def test_autopilot_rejects_bearish_market_without_short_strategy_signal(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        MAIN: {"score": 30.0, "price": 100.0},
+        "ETH/USDT:USDT": {"score": 70.0, "price": 50.0, "supertrend": -1,
+                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0},
+    }
+    engine = FakeSleeveEngine(ranked, _cfg())
+    asyncio.run(engine._sub_market_autopilot_tick())
+    assert engine.opened == []
+
+
+def test_autopilot_rejects_long_strategy_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        MAIN: {"score": 30.0, "price": 100.0},
+        "ETH/USDT:USDT": {"score": 70.0, "price": 50.0, "supertrend": -1,
+                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0,
+                          "strategy_signal": {"strategy": "LONG_ONLY",
+                                              "side": "long"}},
+    }
+    engine = FakeSleeveEngine(ranked, _cfg())
+    asyncio.run(engine._sub_market_autopilot_tick())
+    assert engine.opened == []
 
 
 def test_autopilot_closes_sleeves_when_main_turns_bearish(tmp_path, monkeypatch):
@@ -104,7 +144,9 @@ def test_weak_bearish_main_does_not_block_sniping(tmp_path, monkeypatch):
         MAIN: {"score": 55.0, "price": 100.0, "supertrend": -1,
                "ema_bearish": False, "rsi": 58.0, "drop_pct": -1.1},
         "ETH/USDT:USDT": {"score": 75.0, "price": 50.0, "supertrend": -1,
-                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0},
+                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0,
+                          "strategy_signal": {"strategy": "TAKER_DELTA_BURST",
+                                              "side": "short"}},
     }
     engine = FakeSleeveEngine(ranked, _cfg())
     asyncio.run(engine._sub_market_autopilot_tick())
@@ -140,6 +182,56 @@ class SleeveOpenEngine(slot_engine.PluginSlotEngine):
         self.settle = "USDT"
 
 
+class _SignalPlugin:
+    def __init__(self, signal):
+        self.signal = signal
+
+    def evaluate(self, df_1m, df_5m, df_15m, ctx):
+        return self.signal
+
+
+class StrategyFilterEngine(SleeveOpenEngine):
+    def __init__(self, signals):
+        super().__init__()
+        self.strategy_pool = {
+            key: SimpleNamespace(enabled=True, weight=1, tier=1)
+            for key in signals
+        }
+        self.plugin_strategies = {
+            key: _SignalPlugin(signal) for key, signal in signals.items()
+        }
+
+    def _sub_market_strategy_context(self, frames, info):
+        return {"phase": "BEAR"}
+
+
+def test_strategy_filter_accepts_only_short_trigger(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = StrategyFilterEngine({
+        "LONG_SIGNAL": slot_engine.Signal(True, 90.0, side="long"),
+        "SHORT_SIGNAL": slot_engine.Signal(True, 80.0, side="short"),
+    })
+
+    picked = engine._evaluate_sub_market_strategy_frames(
+        {}, {"market": "ETH/USDT:USDT", "phase": "BEAR", "bias": "BEARISH"})
+
+    assert picked is not None
+    assert picked["strategy"] == "SHORT_SIGNAL"
+    assert picked["side"] == "short"
+
+
+def test_strategy_filter_rejects_long_only_pool(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = StrategyFilterEngine({
+        "LONG_SIGNAL": slot_engine.Signal(True, 90.0, side="long"),
+    })
+
+    picked = engine._evaluate_sub_market_strategy_frames(
+        {}, {"market": "ETH/USDT:USDT", "phase": "BEAR", "bias": "BEARISH"})
+
+    assert picked is None
+
+
 def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
@@ -149,8 +241,27 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
 
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
+    assert slot["side"] == "short"
     assert slot["sl_price"] == 102.0
     assert slot["tp_price"] == 96.0
+    assert slot["tp2_price"] == 92.0
+    assert slot["leverage"] == 3
+    assert slot["be_price"] == 100.0
+    assert slot["be_active"] is False
+    assert slot["market"] == "BTC/USDT:USDT"
+
+
+def test_restored_sub_market_state_is_forced_to_short(tmp_path, monkeypatch):
+    state_file = tmp_path / "slots.json"
+    state_file.write_text(json.dumps({"slots": {"11": {
+        "slot_no": 11, "market": "BTC/USDT:USDT", "side": "long",
+        "status": "open", "entry_price": 100.0, "size": 1.0,
+    }}}), encoding="utf-8")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", state_file)
+
+    engine = SleeveOpenEngine()
+
+    assert engine.sub_market_slots[11]["side"] == "short"
 
 
 def test_manage_repairs_long_style_levels_and_closes_short_on_stop(tmp_path, monkeypatch):
@@ -170,3 +281,6 @@ def test_manage_repairs_long_style_levels_and_closes_short_on_stop(tmp_path, mon
     assert engine.closed == [(11, "SL")]
     assert slot["sl_price"] == 102.0
     assert slot["tp_price"] == 96.0
+    assert slot["tp2_price"] == 92.0
+    assert slot["leverage"] == 3
+    assert slot["be_price"] == 100.0
