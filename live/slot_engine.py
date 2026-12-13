@@ -3773,6 +3773,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._apply_strategy_stats(snap.get("strategies") or [])
         except Exception as exc:
             ENGINE.logger.debug(f"strategy stats overlay failed: {exc}")
+        # The base engine only reports trade statistics. Add the latest signal
+        # evaluation so the Strategy Desk can explain readiness, the blocking
+        # gate, and which S/R entry triggered (not just "waiting").
+        try:
+            self._apply_strategy_signals(snap.get("strategies") or [])
+        except Exception as exc:
+            ENGINE.logger.debug(f"strategy signal overlay failed: {exc}")
         # The base snapshot still labels every shared slot as short. Re-derive
         # each row from the slot's actual direction so ledger PnL, CAPITAL and
         # BROKER all agree, and so a long is never valued with the short formula.
@@ -4708,6 +4715,42 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 strat.win_rate = float(entry["win_rate"])
                 strat.max_dd = float(entry["max_dd"])
                 strat.annual_trades = int(entry["annual_trades"])
+
+    def _apply_strategy_signals(self, rows: Iterable[dict]) -> None:
+        """Overlay the latest evaluated signal state onto strategy rows."""
+        states = getattr(self, "_strategy_signal_state", {}) or {}
+        for row in rows:
+            key = str(row.get("key") or "")
+            strat = self.strategy_pool.get(key)
+            state = states.get(key) or {}
+            if strat is not None:
+                row["signal_trigger"] = bool(getattr(strat, "signal_trigger", False))
+                row["signal_available"] = bool(getattr(strat, "signal_available", False))
+                row["signal_reason"] = str(
+                    getattr(strat, "signal_reason", "WAITING") or "WAITING")
+                row["signal_side"] = str(getattr(strat, "signal_side", "") or "")
+                row["signal_entry_type"] = str(
+                    getattr(strat, "signal_entry_type", "") or "")
+                row["signal_sr_level"] = str(
+                    getattr(strat, "signal_sr_level", "") or "")
+                row["signal_phase"] = str(getattr(strat, "signal_phase", "") or "")
+            if not state:
+                continue
+            row["signal_trigger"] = bool(state.get("trigger", row.get("signal_trigger")))
+            row["signal_available"] = bool(
+                state.get("available", row.get("signal_available")))
+            row["signal_reason"] = str(
+                state.get("reason") or row.get("signal_reason") or "WAITING")
+            row["signal_side"] = str(
+                state.get("side") or row.get("signal_side") or "")
+            row["signal_entry_type"] = str(
+                state.get("entry_type") or row.get("signal_entry_type") or "")
+            row["signal_sr_level"] = str(
+                state.get("sr_level") or row.get("signal_sr_level") or "")
+            row["signal_phase"] = str(
+                state.get("phase") or row.get("signal_phase") or "")
+            if state.get("proximity_pct") is not None:
+                row["proximity_pct"] = float(state.get("proximity_pct"))
 
     def _annual_trade_count(self, key: str) -> Optional[int]:
         """Return the measured one-year trade frequency, or None when unknown."""

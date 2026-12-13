@@ -1,5 +1,8 @@
 """Strategy Desk signal-status rendering tests."""
 
+from types import SimpleNamespace
+
+from live.slot_engine import PluginSlotEngine
 from live.tui.app import (_signal_summary_line, _strategy_state_compact,
                           _strategy_status)
 
@@ -64,3 +67,26 @@ def test_signal_summary_reports_ready_and_waiting_states():
     assert "SR_EMA_1H SHORT BOUNCE" in ready
     assert "WAIT" in waiting
     assert "raw[/] 1" in waiting
+
+
+def test_dashboard_rows_receive_live_signal_state():
+    fake = SimpleNamespace(
+        strategy_pool={"SR_EMA_1H": SimpleNamespace(
+            signal_trigger=True, signal_available=True,
+            signal_reason="READY", signal_side="short",
+            signal_entry_type="BOUNCE", signal_sr_level="57.16",
+            signal_phase="BEAR")},
+        _strategy_signal_state={"SR_EMA_1H": {
+            "trigger": True, "available": False, "reason": "DIRECTION GATE",
+            "side": "short", "entry_type": "BOUNCE", "sr_level": "57.16",
+            "proximity_pct": 71.5, "phase": "BEAR"}},
+    )
+    rows = [{"key": "SR_EMA_1H"}]
+
+    PluginSlotEngine._apply_strategy_signals(fake, rows)
+
+    assert rows[0]["signal_available"] is False
+    assert rows[0]["signal_reason"] == "DIRECTION GATE"
+    assert rows[0]["signal_side"] == "short"
+    assert rows[0]["signal_sr_level"] == "57.16"
+    assert rows[0]["proximity_pct"] == 71.5

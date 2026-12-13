@@ -1,3 +1,9 @@
+## v14.10.96 — wire signal detail into the live snapshot
+
+- Send each strategy's latest evaluated signal state (side, entry type, S/R level, gate reason, proximity, phase) through the dashboard snapshot so the Board displays real detail instead of placeholder `WAIT — —` rows.
+- Merge the freshest `_strategy_signal_state` over the base snapshot, including blocked reasons such as DIRECTION GATE, VOLUME, and NO S/R.
+- Add a regression test that verifies snapshot rows receive the live signal overlay.
+
 ## v14.10.95 — detailed strategy signal status
 
 - Expand the Strategy Desk STATUS column with the live signal state: READY, BLOCK gate reason, WAIT with proximity, or OPEN with side and entry type.
