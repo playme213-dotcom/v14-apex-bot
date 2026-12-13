@@ -109,7 +109,7 @@ FILES: dict[str, str] = {
     'live/telegram_bot.py': '39561cca10b1a54f1c14177ab2d804e35b094ce4274c0b9763d32e7da3bfe89c',
     'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    'live/tui/app.py': '2ab987b728e5ebfb4d76412fee2adc574363ac8c684829f553194aebf0030e18',
+    'live/tui/app.py': 'd0cfc6ded82cda2015896d65d8fa8c5d8b0111af5f79b3674d32f885f5dfe421',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
     'live/version.md': '34235afc60c1d586ff83db63d3abe6ea952430247b238eb0606192d500078687',

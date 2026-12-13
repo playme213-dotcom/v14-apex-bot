@@ -1785,13 +1785,6 @@ class Board(App):
                 f"[#738794]SUB MAIN[/] {main}   "
                 f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [#738794]{_markup(mode)}[/]"
             )
-            used_margin = float(sm.get("margin_used", 0.0) or 0.0)
-            margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
-            if margin_budget > 0:
-                lines.append(
-                    f"[#738794]SUB BUDGET[/] ${used_margin:,.2f} / "
-                    f"${margin_budget:,.2f} ({float(sm.get('budget_pct', 0)):.0f}%)"
-                    f"   [#738794]SLOT CAP[/] {float(sm.get('slot_margin_pct', 0)):.0f}%")
             top = list((sm.get("scan") or {}).items())[:3]
             if top:
                 top_str = "  ".join(
@@ -2407,6 +2400,8 @@ class Board(App):
             exhausted = bool(sm.get("picked_exhausted") or info.get("exhausted"))
             exh_col = STATUS_RED if exhausted else STATUS_WHITE
             exh_reasons = ", ".join(str(x) for x in (sm.get("picked_exhaust_reasons") or []))
+            used_margin = float(sm.get("margin_used", 0.0) or 0.0)
+            margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
             sub_text = (
                 f"[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
@@ -2419,6 +2414,9 @@ class Board(App):
                 f"[#738794]ST[/] {st:+d}  "
                 f"[#738794]ADX[/] {adx:.0f}  "
                 f"[#738794]10b[/] {drop:+.1f}%\n"
+                f"[#738794]BUDGET[/] ${used_margin:,.0f} / ${margin_budget:,.0f}"
+                f" ({float(sm.get('budget_pct', 0)):.0f}%)  "
+                f"[#738794]SLOT CAP[/] {float(sm.get('slot_margin_pct', 0)):.0f}%\n"
                 f"[#738794]MODE[/] {snipe}  "
                 f"[#738794]MIN[/] {float(sm.get('min_score', 0.0) or 0):.0f}  "
                 f"[#738794]LOCK[/] SHORT ONLY  "
