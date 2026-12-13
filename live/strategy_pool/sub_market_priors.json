@@ -4,10 +4,11 @@
   "note": "Universal S/R entry-type priors from a causal SOL backtest. Price levels stay market-local; only side|entry_type behavior transfers.",
   "window": {
     "bars": 524161,
-    "days": 120,
     "coverage_pct": 100.0,
     "start_ts": 1764028800000,
-    "end_ts": 1795478400000
+    "end_ts": 1795478400000,
+    "coverage_days": 120,
+    "days": 364.0
   },
   "trades": 385,
   "cells": {

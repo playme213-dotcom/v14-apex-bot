@@ -1,3 +1,7 @@
+## v14.10.107 — report the true SOL prior window
+
+- Record the actual SOL history span in `sub_market_priors.json` (364 days) and keep the 120-day coverage cap as a separate field.
+
 ## v14.10.106 — universal SOL S/R priors for SUB markets
 
 - Generate a one-year causal SOL short backtest prior table keyed by `SIDE|ENTRY_TYPE`; price levels remain market-local, only S/R behavior transfers.

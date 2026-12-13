@@ -48,6 +48,10 @@ def main(csv_path: str) -> int:
     cache = build_feature_cache(df)
     records = simulate_short_training(df, cfg, plugins, cache,
                                       max_hold_min=1440)
+    start_ts = int(coverage.get("start_ts", 0) or 0)
+    end_ts = int(coverage.get("end_ts", 0) or 0)
+    span_days = (round((end_ts - start_ts) / 86_400_000 + 1 / 1440, 2)
+                 if end_ts > start_ts else float(days))
     payload = {
         "schema": "vultr.sub-market-priors.v1",
         "source": "SOL/USDT:USDT",
@@ -56,10 +60,11 @@ def main(csv_path: str) -> int:
                  "behavior transfers."),
         "window": {
             "bars": int(len(df)),
-            "days": int(days),
+            "days": span_days,
+            "coverage_days": int(days),
             "coverage_pct": float(coverage.get("coverage_pct", 0.0)),
-            "start_ts": int(coverage.get("start_ts", 0) or 0),
-            "end_ts": int(coverage.get("end_ts", 0) or 0),
+            "start_ts": start_ts,
+            "end_ts": end_ts,
         },
         "trades": len(records),
         "cells": build_prior_cells(records, cap_n=120),
