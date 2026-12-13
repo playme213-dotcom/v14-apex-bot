@@ -2108,7 +2108,8 @@ class Board(App):
             f"kept={int(dm.get('clean_kept') or 0)} "
             f"clean={int(dm.get('clean_dropped') or 0)} "
             f"rows={int(dm.get('rows') or 0)} "
-            f"(L{int(dm.get('live') or 0)}/S{int(dm.get('shadow') or 0)}) "
+            f"(L{int(dm.get('live') or 0)}/P{int(dm.get('paper') or 0)}"
+            f"/S{int(dm.get('shadow') or 0)}) "
             f"telem={int(dm.get('telemetry') or 0)}")
         lines = [
             _kv("MACRO", f"[{macro}]{'🟢 OPEN' if macro_ok else '🟡 FILTERED'}[/]") + "  " +

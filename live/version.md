@@ -1,3 +1,10 @@
+## v14.10.108 — learn from paper trades as paper evidence
+
+- Tag DRY-run trades as `mode=paper` instead of `live`, and route them to a separate paper journal.
+- Governor rebuilds keep paper rows at evidence weight 1.0 (live remains 2.0); paper never gains live protection or weighting.
+- Show `L/P/S` row counts on the board so live, paper, and shadow learning are auditable.
+- SUB paper sleeves continue writing closed outcomes to that market's own Governor.
+
 ## v14.10.107 — report the true SOL prior window
 
 - Record the actual SOL history span in `sub_market_priors.json` (364 days) and keep the 120-day coverage cap as a separate field.

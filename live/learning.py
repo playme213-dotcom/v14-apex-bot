@@ -385,6 +385,10 @@ def journal_path_for(stats_file: Optional[str | Path],
     root = Path(__file__).resolve().parent / "data"
     if stats_file:
         p = Path(stats_file)
-        return p.with_name(f"trade_journal_{p.stem}.csv")
-    return root / ("trade_journal.csv" if mode == "live"
-                   else "trade_journal_shadow.csv")
+        suffix = "" if mode == "live" else f"_{mode}"
+        return p.with_name(f"trade_journal_{p.stem}{suffix}.csv")
+    if mode == "live":
+        return root / "trade_journal.csv"
+    if mode == "paper":
+        return root / "trade_journal_paper.csv"
+    return root / "trade_journal_shadow.csv"

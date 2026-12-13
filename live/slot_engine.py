@@ -2317,6 +2317,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     # Governor (v14.10 beta): per-cell evidence, leverage ladder, auditor
     # ------------------------------------------------------------------
+    @staticmethod
+    def _learning_mode(dry_run: bool, shadow: bool = False) -> str:
+        """Paper is its own learning mode, never disguised as live."""
+        if shadow:
+            return "shadow"
+        return "paper" if dry_run else "live"
+
     def _init_governor(self) -> None:
         self._market_data_dir = self._market_data_directory(self.market)
         self._market_data_dir.mkdir(parents=True, exist_ok=True)
@@ -2340,9 +2347,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # This is refreshed before base-engine hard gates so the dashboard can
         # explain both "signal present" and "why it is/isn't triggerable".
         self._strategy_signal_state: Dict[str, Dict[str, Any]] = {}
-        mode = "live" if os.getenv("SHADOW_MODE", "").lower() not in (
-            "1", "true", "yes") else "shadow"
-        self._journal_mode = mode
+        self._journal_mode = self._learning_mode(
+            bool(getattr(self, "dry_run", False)),
+            shadow=os.getenv("SHADOW_MODE", "").lower() in (
+                "1", "true", "yes"))
         self._journal_path = None
         self._learning_last_clean = 0.0
         self._learning_interval = float(os.getenv(
@@ -2355,6 +2363,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._clean_at = 0.0             # unix time of last clean
         self._data_rows = 0              # current row count in trade_data.csv
         self._data_shadow = 0            # current shadow rows on disk
+        self._data_paper = 0             # current paper/dry-run rows on disk
         self._data_live = 0              # current live rows on disk
         self._root_csv_sig_cache: Optional[set] = None  # parsed-once signature set
         # Live, data-derived strategy stats (WR/DD/frequency) read from the
@@ -2917,6 +2926,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_rows += 1
         if str(record.mode) == "shadow":
             self._data_shadow += 1
+        elif str(record.mode) == "paper":
+            self._data_paper += 1
         else:
             self._data_live += 1
 
@@ -2963,7 +2974,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._data_rows = len(kept)
             self._data_shadow = sum(
                 1 for row in kept if str(row.get("mode")) == "shadow")
-            self._data_live = len(kept) - self._data_shadow
+            self._data_paper = sum(
+                1 for row in kept if str(row.get("mode")) == "paper")
+            self._data_live = (len(kept) - self._data_shadow
+                               - self._data_paper)
         except Exception as exc:
             ENGINE.logger.debug(f"quality eviction failed: {exc}")
 
@@ -3074,14 +3088,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Refresh on-disk trade-data counts for the board."""
         import csv as _csv
         root_csv = self._root_trade_data_path()
-        total = live = shadow = 0
+        total = live = shadow = paper = 0
         if root_csv.exists():
             try:
                 with root_csv.open("r", newline="", encoding="utf-8") as fh:
                     for row in _csv.DictReader(fh):
                         total += 1
-                        if str(row.get("mode")) == "shadow":
+                        mode = str(row.get("mode"))
+                        if mode == "shadow":
                             shadow += 1
+                        elif mode == "paper":
+                            paper += 1
                         else:
                             live += 1
             except Exception:
@@ -3089,6 +3106,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._data_rows = total
         self._data_live = live
         self._data_shadow = shadow
+        self._data_paper = paper
 
     def _governor_record(self, slot: Any, exit_price: float,
                          reason: str = "MANUAL") -> None:
@@ -4517,6 +4535,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "clean_at": float(getattr(self, "_clean_at", 0.0)),
                 "rows": int(getattr(self, "_data_rows", 0)),
                 "live": int(getattr(self, "_data_live", 0)),
+                "paper": int(getattr(self, "_data_paper", 0)),
                 "shadow": int(getattr(self, "_data_shadow", 0)),
                 "telemetry": int(getattr(self, "_telem_saved", 0)),
                 "telem_open": len(getattr(self, "_telem_samples", {}) or {}),
@@ -4825,6 +4844,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         else:
             resume_live = prior_live
         self.dry_run = not resume_live
+        self._journal_mode = self._learning_mode(
+            bool(self.dry_run),
+            shadow=os.getenv("SHADOW_MODE", "").lower() in (
+                "1", "true", "yes"))
+        self._journal_path = None
+        self._journal_mode_cached = None
         os.environ["DRY_RUN"] = "true" if self.dry_run else "false"
         self._persist_run_mode(resume_live)
         self._record_data_counts()
@@ -6245,7 +6270,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"Total={len(self._shadow_positions)}/{self._shadow_max}",
             f"{cyan}DATA{reset} saved={self._saved_total} "
             f"kept={self._clean_kept} clean={self._clean_dropped} "
-            f"rows={self._data_rows} (L{self._data_live}/S{self._data_shadow}) "
+            f"rows={self._data_rows} (L{self._data_live}/P{self._data_paper}/S{self._data_shadow}) "
             f"telem={getattr(self, '_telem_saved', 0)}",
             f"{gray}Ctrl+b d detach | [G] strategy desk{reset}",
         ]
