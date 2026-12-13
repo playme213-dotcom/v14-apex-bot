@@ -1567,16 +1567,22 @@ class V14MultiSlotPortfolioEngine:
         async def create_order(symbol, order_type, side, amount, price=None, params=None):
             order_params = dict(params or {})
             trade_id = str(order_params.pop("_copier_trade_id", ""))
+            # Only orders explicitly tagged as copier signals may prepare or
+            # mirror followers. Untagged orders belong to the dedicated
+            # sub-market sleeves and must never reach copier accounts.
+            copier_signal = bool(trade_id)
             if (not order_params.get("reduceOnly")
                     and (not self.dry_run or getattr(self, "copy_paper_signals", False))
                     and not getattr(self, "trade_setup_ready", False)):
                 raise RuntimeError("Trading blocked: required account setup has not passed")
-            if (not getattr(self, "copier_shadow_test_mode", False)
+            if (copier_signal
+                    and not getattr(self, "copier_shadow_test_mode", False)
                     and not order_params.get("reduceOnly")
                     and (not self.dry_run or getattr(self, "copy_paper_signals", False))):
                 await self._prepare_active_copiers_for_signals()
             result = await original_create(symbol, order_type, side, amount, price, order_params)
-            if (not getattr(self, "copier_shadow_test_mode", False)
+            if (copier_signal
+                    and not getattr(self, "copier_shadow_test_mode", False)
                     and (not self.dry_run or getattr(self, "copy_paper_signals", False))):
                 await self._mirror_master_order(
                     symbol, order_type, side, amount, price, order_params, result,

@@ -16,6 +16,7 @@ import importlib.util
 import getpass
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -46,6 +47,7 @@ BASE_ENGINE = find_base_engine()
 DEFAULT_MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 MARKET_SETTINGS_FILE = PKG_DIR / "strategy_pool" / "market_settings.json"
 SUB_MARKET_CONFIG_FILE = PKG_DIR / "strategy_pool" / "sub_market_config.json"
+SUB_MARKET_STATE_FILE = PKG_DIR / "strategy_pool" / "sub_market_slots.json"
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
         saved_market = str(json.loads(MARKET_SETTINGS_FILE.read_text(
@@ -182,10 +184,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._copier_test_previous_sandbox = None
         self._shadow_test_copy_id = None
         self._shadow_test_copy_open = False
+        # Preserve the operator's live mode across a temporary no-history
+        # market switch so returning to a trained main market can resume live.
+        self._pre_switch_live = False
         self._init_telemetry()
         # Sub-market scanner / sniper state.
         self.sub_market_scan: dict[str, dict] = {}
         self.sub_market_scan_ts: float = 0.0
+        self.sub_market_last_exit: dict[str, float] = {}
         # Sub-market dedicated slots (5 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
         self._init_sub_market_slots()
@@ -205,7 +211,46 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
                 'unrealized_pnl': 0.0, 'status': 'empty',
                 'opened_at': 0.0, 'sl_price': 0.0,
+                'tp_price': 0.0, 'order_id': None, 'stop_order_id': None,
+                'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
+                'paper': False, 'exit_reason': '',
             }
+        self._load_sub_market_slots()
+
+    def _load_sub_market_slots(self) -> None:
+        """Restore sleeve bookkeeping so a restart can reconcile live orders."""
+        try:
+            if not SUB_MARKET_STATE_FILE.is_file():
+                return
+            saved = json.loads(SUB_MARKET_STATE_FILE.read_text(encoding="utf-8"))
+            slots = saved.get("slots") if isinstance(saved, dict) else None
+            if not isinstance(slots, dict):
+                return
+            for key, row in slots.items():
+                try:
+                    slot_no = int(key)
+                except (TypeError, ValueError):
+                    continue
+                slot = self.sub_market_slots.get(slot_no)
+                if not isinstance(slot, dict) or not isinstance(row, dict):
+                    continue
+                slot.update({k: row.get(k, slot.get(k)) for k in slot})
+        except (OSError, ValueError):
+            logger.warning("Could not restore sub-market sleeve state")
+
+    def _save_sub_market_slots(self) -> None:
+        """Persist sleeve state atomically; best-effort and never fatal."""
+        try:
+            SUB_MARKET_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SUB_MARKET_STATE_FILE.with_suffix(".json.tmp")
+            payload = {"schema": "vultr.sub-market-slots.v1",
+                       "slots": {str(n): dict(s)
+                                 for n, s in sorted(self.sub_market_slots.items())}}
+            tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, SUB_MARKET_STATE_FILE)
+        except OSError:
+            pass
 
     def sub_market_slot_available(self):
         for slot_no in range(11, 16):
@@ -214,19 +259,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return slot_no
         return None
 
-    def sub_market_open_slot(self, slot_no, market, entry_price, size, sl_price):
+    def sub_market_open_slot(self, slot_no, market, entry_price, size, sl_price,
+                             contract_size=1.0):
         slot = self.sub_market_slots.get(slot_no)
         if not slot or slot.get('status') != 'empty':
             return False
+        contract_size = float(contract_size or 1.0)
         slot['market'] = str(market).upper()
         slot['side'] = 'short'
         slot['entry_price'] = float(entry_price)
         slot['size'] = float(size)
-        slot['notional'] = round(float(entry_price) * float(size), 4)
+        slot['contract_size'] = contract_size
+        slot['notional'] = round(float(entry_price) * float(size) * contract_size, 4)
         slot['unrealized_pnl'] = 0.0
         slot['status'] = 'open'
         slot['opened_at'] = time.time()
         slot['sl_price'] = float(sl_price)
+        slot['exit_reason'] = ''
+        self._save_sub_market_slots()
         return True
 
     def sub_market_close_slot(self, slot_no, exit_price):
@@ -235,9 +285,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return None
         entry = float(slot.get('entry_price', 0.0))
         size = float(slot.get('size', 0.0))
+        contract_size = float(slot.get('contract_size', 1.0) or 1.0)
         if entry > 0 and size > 0:
-            slot['unrealized_pnl'] = round((entry - float(exit_price)) * size, 4)
+            slot['unrealized_pnl'] = round(
+                (entry - float(exit_price)) * size * contract_size, 4)
         slot['status'] = 'closing'
+        self._save_sub_market_slots()
         return dict(slot)
 
     def sub_market_slot_clear(self, slot_no):
@@ -245,7 +298,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if slot:
             slot.update({'market': '', 'side': 'short', 'entry_price': 0.0,
                          'size': 0.0, 'notional': 0.0, 'unrealized_pnl': 0.0,
-                         'status': 'empty', 'opened_at': 0.0, 'sl_price': 0.0})
+                         'status': 'empty', 'opened_at': 0.0, 'sl_price': 0.0,
+                         'tp_price': 0.0, 'order_id': None, 'stop_order_id': None,
+                         'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
+                         'paper': False, 'exit_reason': ''})
+            self._save_sub_market_slots()
 
     def sub_market_total_notional(self):
         total = 0.0
@@ -401,9 +458,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             info = results.get(str(slot.get("market", "")))
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
             if info and entry > 0 and size > 0:
                 slot["unrealized_pnl"] = round(
-                    (entry - float(info.get("price", 0.0))) * size, 4)
+                    (entry - float(info.get("price", 0.0))) * size * contract_size, 4)
         self.sub_market_scan = ranked
         self.sub_market_scan_ts = time.time()
         return ranked
@@ -422,6 +480,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "scan_interval_sec": int(os.getenv("SUB_MARKET_SCAN_INTERVAL", "60") or 60),
             "cooldown_sec": int(os.getenv("SUB_MARKET_COOLDOWN", "300") or 300),
             "max_markets": int(os.getenv("SUB_MARKET_MAX_MARKETS", "60") or 60),
+            "risk_pct": float(os.getenv("SUB_MARKET_RISK_PCT", "1.0") or 1.0),
+            "sl_pct": float(os.getenv("SUB_MARKET_SL_PCT", "2.0") or 2.0),
+            "tp_pct": float(os.getenv("SUB_MARKET_TP_PCT", "4.0") or 4.0),
+            "exit_score": float(os.getenv("SUB_MARKET_EXIT_SCORE", "25") or 25),
+            "leverage": int(os.getenv("SUB_MARKET_LEVERAGE", "3") or 3),
             "exit_probe": os.getenv("SUB_MARKET_EXIT_PROBE", "0").strip().lower()
                           in ("1", "true", "yes", "on"),
         }
@@ -432,9 +495,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     cfg.update(saved)
         except (OSError, ValueError):
             pass
-        # "auto" resolves to the configured default market.
+        # "auto" follows the trained engine market so the two selectors stay
+        # aligned when the operator changes the main market in the TUI.
         if str(cfg.get("main_market", "")).strip().lower() == "auto":
-            cfg["main_market"] = DEFAULT_MARKET
+            cfg["main_market"] = str(getattr(self, "market", DEFAULT_MARKET))
         # Normalize sub-market selection.
         cfg["sub_markets_mode"] = str(cfg.get("sub_markets_mode", "auto")).strip().lower()
         if cfg["sub_markets_mode"] not in ("auto", "custom"):
@@ -445,13 +509,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         elif not isinstance(raw, list):
             raw = []
         cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()]
+        cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
+        cfg["sl_pct"] = max(0.25, min(10.0, float(cfg.get("sl_pct", 2.0) or 2.0)))
+        cfg["tp_pct"] = max(0.5, min(25.0, float(cfg.get("tp_pct", 4.0) or 4.0)))
+        cfg["exit_score"] = max(0.0, min(100.0, float(cfg.get("exit_score", 25) or 25)))
+        cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 3) or 3)))
         return cfg
 
     async def _sub_market_sniper_loop(self) -> None:
-        """Background task: periodically scan sub-markets and auto-rotate to
-        the strongest bearish opportunity. Only acts on a flat account unless
-        SUB_MARKET_EXIT_PROBE is enabled (then a probe-size open position may
-        be closed before switching)."""
+        """Background task: scan bearish sub-markets and manage dedicated
+        short sleeves without moving the trained main engine market."""
         cfg = self._sub_market_config()
         self.sub_market_auto_snipe = bool(cfg["enabled"])
         self.sub_market_main_market = str(cfg["main_market"])
@@ -459,9 +526,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan_interval = max(30, int(cfg["scan_interval_sec"]))
         while True:
             try:
+                cfg = self._sub_market_config()
+                self.sub_market_auto_snipe = bool(cfg["enabled"])
+                self.sub_market_main_market = str(cfg["main_market"])
                 if self.sub_market_auto_snipe:
                     await asyncio.sleep(self.sub_market_scan_interval)
                     await self._sub_market_autopilot_tick()
+                elif self.sub_market_open_count():
+                    await asyncio.sleep(self.sub_market_scan_interval)
+                    await self._sub_market_manage_only_tick()
                 else:
                     await asyncio.sleep(5.0)
             except asyncio.CancelledError:
@@ -471,54 +544,323 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 await asyncio.sleep(5.0)
 
     async def _sub_market_autopilot_tick(self) -> None:
-        """One autopilot evaluation: scan, score, and possibly switch market."""
-        now = time.time()
+        """Scan bearish markets and manage the dedicated sub-market sleeves.
+
+        The main engine market never moves here. Copier mirroring therefore
+        stays pinned to the trained main market while slots 11-15 can trade
+        independent short sleeves on sniped sub-markets.
+        """
         cfg = self._sub_market_config()
-        if self.sub_market_snipe_cooldown and now - self.sub_market_snipe_cooldown < cfg["cooldown_sec"]:
-            return
-        if bool(getattr(self, "_shadow_positions", {})):
-            return
-        has_exposure = self._has_open_exposure()
-        if has_exposure and not cfg["exit_probe"]:
+        main = self.sub_market_main_market or DEFAULT_MARKET
+        enabled = bool(cfg["enabled"])
+        open_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
+                        if slot.get("status") == "open" and slot.get("market")]
+        if not enabled and not open_markets:
             return
         scan_symbols: list[str] | None = None
         if cfg["sub_markets_mode"] == "custom" and cfg["sub_markets"]:
             scan_symbols = list(cfg["sub_markets"])
-        main = self.sub_market_main_market or DEFAULT_MARKET
-        ranked = await self._scan_all_markets(max_markets=int(cfg["max_markets"]),
-                                              symbols=scan_symbols,
-                                              must_include=[main, str(self.market)])
+        ranked = await self._scan_all_markets(
+            max_markets=int(cfg["max_markets"]), symbols=scan_symbols,
+            must_include=[main, str(self.market), *open_markets])
         if not ranked:
             return
-        best_sym, best = next(iter(ranked.items()))
-        current = str(self.market)
-        cur_score = float(ranked.get(current, {}).get("score", 0.0))
-        main_score = float(ranked.get(main, {}).get("score", 0.0))
 
-        # Switch back to main when the main market is no longer a good short.
-        # `phase_caps()` describes the market currently being traded (the
-        # sub-market after a snipe), so the main market is judged from its own
-        # scan score instead. A failed main fetch scores 0 and safely returns
-        # control to the main market.
-        main_not_bearish = main_score < cfg["min_score"]
-        target: str | None = None
-        if current != main and main_not_bearish:
-            target = main
-        elif (best_sym != current
-              and float(best.get("score", 0.0)) >= cfg["min_score"]
-              and float(best.get("score", 0.0)) >= cur_score + cfg["switch_score_gap"]):
-            # Snipe the best bearish market when it beats the current one by a gap.
-            target = best_sym
-        if target is None:
+        main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
+        main_score = float(main_info.get("score", 0.0) or 0.0)
+        main_is_bearish = main_score >= float(cfg["min_score"])
+
+        # Strong bearish main market gets priority: release the sub sleeves so
+        # their shared margin is available to the trained main engine again.
+        if enabled and main_is_bearish:
+            for slot_no in list(self.sub_market_slots):
+                slot = self.sub_market_slots.get(slot_no) or {}
+                if slot.get("status") == "open":
+                    slot_info = ranked.get(str(slot.get("market", ""))) or {}
+                    await self._close_sub_market_slot(
+                        slot_no, "MAIN_BEARISH_PRIORITY",
+                        float(slot_info.get("price") or 0.0) or None)
             return
-        if has_exposure and not await self._close_probe_exposure():
+
+        await self._manage_sub_market_slots(ranked, cfg)
+        if not enabled or main_is_bearish:
             return
-        result = await self.set_market(target)
-        if str(result.get("status")) == "ok":
-            self.sub_market_snipe_cooldown = now
-        else:
-            logger.warning("sub-market switch to %s failed: %s", target,
-                           result.get("message", result.get("status")))
+
+        now = time.time()
+        existing = {str(slot.get("market", "")) for slot in self.sub_market_slots.values()
+                    if slot.get("status") == "open"}
+        for sym, info in ranked.items():
+            if self.sub_market_slot_available() is None:
+                break
+            if sym in existing or sym == main or sym == str(self.market):
+                continue
+            if not isinstance(info, dict):
+                continue
+            if float(info.get("score", 0.0) or 0.0) < float(cfg["min_score"]):
+                break
+            last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
+            if now - last_exit < float(cfg["cooldown_sec"]):
+                continue
+            result = await self._open_sub_market_slot(sym, info, cfg)
+            if result.get("status") == "ok":
+                existing.add(sym)
+
+    async def _sub_market_manage_only_tick(self) -> None:
+        """Manage already-open sleeves even when auto-snipe is switched off."""
+        open_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
+                        if slot.get("status") == "open" and slot.get("market")]
+        if not open_markets:
+            return
+        ranked = await self._scan_all_markets(
+            max_markets=len(open_markets), symbols=open_markets,
+            must_include=open_markets)
+        if ranked:
+            await self._manage_sub_market_slots(ranked, self._sub_market_config())
+
+    async def _manage_sub_market_slots(self, ranked: dict[str, dict],
+                                       cfg: dict) -> None:
+        live_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
+                        if slot.get("status") == "open" and not slot.get("paper")
+                        and slot.get("market")]
+        positions: dict[str, float] | None = None
+        if live_markets and not self.dry_run:
+            try:
+                rows = await self.exchange.fetch_positions(live_markets)
+                positions = {}
+                for row in rows or []:
+                    sym = str(row.get("symbol", ""))
+                    if not sym:
+                        continue
+                    contracts = abs(float(row.get("contracts", row.get("size", 0)) or 0))
+                    if contracts > 1e-12:
+                        positions[sym] = positions.get(sym, 0.0) + contracts
+            except Exception:
+                positions = None
+
+        for slot_no in list(self.sub_market_slots):
+            slot = self.sub_market_slots.get(slot_no) or {}
+            if slot.get("status") != "open":
+                continue
+            market = str(slot.get("market", ""))
+            info = ranked.get(market) or {}
+            price = float(info.get("price", 0.0) or 0.0)
+            score = float(info.get("score", 0.0) or 0.0)
+            entry = float(slot.get("entry_price", 0.0) or 0.0)
+            size = float(slot.get("size", 0.0) or 0.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            if price > 0 and entry > 0 and size > 0:
+                slot["unrealized_pnl"] = round(
+                    (entry - price) * size * contract_size, 4)
+                slot["last_score"] = score
+            if slot.get("paper"):
+                if not info:
+                    continue
+                if price <= float(slot.get("sl_price", 0.0) or 0.0):
+                    await self._close_sub_market_slot(slot_no, "SL", price)
+                elif price >= float(slot.get("tp_price", 0.0) or 0.0) > 0:
+                    await self._close_sub_market_slot(slot_no, "TP", price)
+                elif score < float(cfg["exit_score"]):
+                    await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
+                continue
+
+            if positions is not None and market not in positions:
+                # The exchange-side stop or a manual exit already flattened it.
+                await self._close_sub_market_slot(
+                    slot_no, "FLATTENED", price or entry, already_flat=True)
+                continue
+            if not info:
+                continue
+            if price >= float(slot.get("tp_price", 0.0) or 0.0) > 0:
+                await self._close_sub_market_slot(slot_no, "TP", price)
+            elif score < float(cfg["exit_score"]):
+                await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
+            elif not slot.get("stop_order_id"):
+                await self._arm_sub_market_stop(slot_no)
+
+    async def _arm_sub_market_stop(self, slot_no: int) -> bool:
+        slot = self.sub_market_slots.get(slot_no) or {}
+        if slot.get("status") != "open" or slot.get("paper"):
+            return False
+        market = str(slot.get("market", ""))
+        size = float(slot.get("size", 0.0) or 0.0)
+        sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+        if not market or size <= 0 or sl_price <= 0:
+            return False
+        try:
+            sl_price = float(self.exchange.price_to_precision(market, sl_price))
+            order = await self.exchange.create_order(
+                market, "market", "buy", size, None,
+                {"stopLossPrice": sl_price, "reduceOnly": True})
+            slot["stop_order_id"] = str(order.get("id") or "")
+            self._save_sub_market_slots()
+            return bool(slot["stop_order_id"])
+        except Exception as exc:
+            logger.warning("Sub-market SL arm failed for slot %s: %s", slot_no, exc)
+            return False
+
+    async def _open_sub_market_slot(self, market: str, info: dict,
+                                    cfg: dict) -> dict:
+        slot_no = self.sub_market_slot_available()
+        if slot_no is None:
+            return {"status": "error", "message": "No sub-market slot available."}
+        price = float(info.get("price", 0.0) or 0.0)
+        if price <= 0:
+            return {"status": "error", "message": "No valid market price."}
+        sl_pct = float(cfg["sl_pct"])
+        tp_pct = float(cfg["tp_pct"])
+        sl_price = price * (1.0 - sl_pct / 100.0)
+        tp_price = price * (1.0 + tp_pct / 100.0)
+        leverage = int(cfg["leverage"])
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        free = float(getattr(self, "free_margin", 0.0) or 0.0)
+
+        if self.dry_run:
+            risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+            notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
+                           max(0.0, free) * 0.2 * leverage)
+            if notional <= 0:
+                return {"status": "error", "message": "No paper margin budget."}
+            size = notional / price
+            self.sub_market_open_slot(slot_no, market, price, size, sl_price)
+            slot = self.sub_market_slots[slot_no]
+            slot.update({"tp_price": tp_price, "paper": True,
+                         "order_id": f"sub-paper-{slot_no}-{time.time_ns()}",
+                         "sl_pct": sl_pct, "last_score": float(info.get("score", 0.0) or 0.0),
+                         "status": "open"})
+            self._save_sub_market_slots()
+            return {"status": "ok", "slot": slot_no, "paper": True}
+
+        if not getattr(self, "trade_setup_ready", False):
+            return {"status": "error", "message": "Trading setup is not ready."}
+        market_spec = (getattr(self.exchange, "markets", {}) or {}).get(market)
+        if (not market_spec or not market_spec.get("active", True)
+                or not market_spec.get("swap")
+                or str(market_spec.get("settle", "")).lower() != str(self.settle).lower()):
+            return {"status": "error", "message": "Not an active USDT perpetual market."}
+        try:
+            balance = await self.exchange.fetch_balance({"settle": self.settle})
+            account = balance.get(self.settle.upper()) or {}
+            free = float(account.get("free") or 0.0)
+            equity = float(account.get("total") or equity or 0.0)
+        except Exception as exc:
+            return {"status": "error", "message": f"Balance check failed: {exc}"}
+        if free <= 0 or equity <= 0:
+            return {"status": "error", "message": "No free margin for a sub-market sleeve."}
+
+        contract_size = float(market_spec.get("contractSize") or 1.0)
+        limits = ((market_spec.get("limits") or {}).get("amount") or {})
+        min_amount = float(limits.get("min") or 0.0)
+        risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+        notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
+                       free * 0.2 * leverage)
+        raw_amount = notional / max(price * contract_size, 1e-9)
+        try:
+            size = float(self.exchange.amount_to_precision(market, raw_amount))
+            if size < min_amount and min_amount > 0:
+                size = float(self.exchange.amount_to_precision(market, min_amount))
+        except Exception as exc:
+            return {"status": "error", "message": f"Contract sizing failed: {exc}"}
+        if size <= 0 or not math.isfinite(size):
+            return {"status": "error", "message": "Contract size is invalid."}
+        notional = size * price * contract_size
+        if notional > free * 0.2 * leverage * 1.01:
+            return {"status": "error", "message": "Minimum order exceeds the shared margin cap."}
+
+        try:
+            await self.exchange.set_leverage(leverage, market,
+                                             {"marginMode": "isolated"})
+        except Exception as exc:
+            return {"status": "error", "message": f"Leverage setup failed: {exc}"}
+
+        order = None
+        try:
+            order = await self.exchange.create_order(
+                market, "market", "sell", size, None, {"reduceOnly": False})
+        except Exception as exc:
+            return {"status": "error", "message": f"Entry rejected: {exc}"}
+        entry_price = float((order or {}).get("average")
+                            or (order or {}).get("price") or price)
+        filled = float((order or {}).get("filled") or (order or {}).get("amount") or size)
+        if filled <= 0 or not math.isfinite(filled):
+            filled = size
+        sl_price = entry_price * (1.0 - sl_pct / 100.0)
+        tp_price = entry_price * (1.0 + tp_pct / 100.0)
+        self.sub_market_open_slot(slot_no, market, entry_price, filled, sl_price,
+                                  contract_size=contract_size)
+        slot = self.sub_market_slots[slot_no]
+        slot.update({"tp_price": tp_price, "paper": False,
+                     "order_id": str((order or {}).get("id") or ""),
+                     "sl_pct": sl_pct,
+                     "last_score": float(info.get("score", 0.0) or 0.0),
+                     "status": "open"})
+        if not await self._arm_sub_market_stop(slot_no):
+            closed_ok = False
+            try:
+                await self.exchange.create_order(
+                    market, "market", "buy", filled, None, {"reduceOnly": True})
+                closed_ok = True
+            except Exception:
+                logger.error("Sub-market emergency close failed for slot %s", slot_no)
+            if closed_ok:
+                self.sub_market_last_exit[market] = time.time()
+                self.sub_market_slot_clear(slot_no)
+                return {"status": "error",
+                        "message": "Protective stop failed; entry closed."}
+            # The close could not be confirmed. Keep the sleeve bookkeeping so
+            # the manager can retry the exchange stop instead of orphaning it.
+            self._save_sub_market_slots()
+            return {"status": "error",
+                    "message": "Protective stop failed; position retained for re-arming."}
+        self._save_sub_market_slots()
+        dash_logger.info(
+            f"🎯 [SUB-SLOT {slot_no}] SHORT {market} @ ${entry_price:.6g} "
+            f"size {filled:g} SL ${sl_price:.6g} TP ${tp_price:.6g}")
+        return {"status": "ok", "slot": slot_no, "market": market}
+
+    async def _close_sub_market_slot(self, slot_no: int, reason: str,
+                                     exit_price: float | None = None,
+                                     *, already_flat: bool = False) -> bool:
+        slot = self.sub_market_slots.get(slot_no) or {}
+        if slot.get("status") != "open":
+            return False
+        market = str(slot.get("market", ""))
+        size = float(slot.get("size", 0.0) or 0.0)
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        if not slot.get("paper") and not already_flat and size > 0 and market:
+            stop_id = slot.get("stop_order_id")
+            stop_canceled = False
+            if stop_id:
+                try:
+                    await self.exchange.cancel_order(
+                        str(stop_id), market, params={"trigger": True})
+                    stop_canceled = True
+                except Exception:
+                    pass
+            try:
+                order = await self.exchange.create_order(
+                    market, "market", "buy", size, None, {"reduceOnly": True})
+                exit_price = float((order or {}).get("average")
+                                   or (order or {}).get("price") or exit_price or entry)
+                if stop_canceled:
+                    slot["stop_order_id"] = None
+            except Exception as exc:
+                logger.error("Sub-market close failed for slot %s: %s", slot_no, exc)
+                if stop_canceled:
+                    slot["stop_order_id"] = None
+                    self._save_sub_market_slots()
+                await self._arm_sub_market_stop(slot_no)
+                return False
+        if exit_price is None or exit_price <= 0:
+            exit_price = entry
+        closed = self.sub_market_close_slot(slot_no, float(exit_price))
+        pnl = float((closed or {}).get("unrealized_pnl", 0.0) or 0.0)
+        self.sub_market_last_exit[market] = time.time()
+        self.sub_market_slot_clear(slot_no)
+        dash_logger.info(
+            f"🚪 [SUB-SLOT {slot_no}] CLOSED {market} reason {reason} "
+            f"PnL ${pnl:+.2f} (entry ${entry:.6g} exit ${float(exit_price):.6g})")
+        return True
 
     async def _close_probe_exposure(self) -> bool:
         """Close an all-probe book so the autopilot may rotate markets.
@@ -2955,11 +3297,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.last_market_data_time = 0.0
         self.market_state = 0
         self._journal_mode = "shadow"
-        # A market with no history starts in paper mode; live trading must be
-        # explicitly re-enabled after its own shadow evidence is accumulated.
-        self.dry_run = True
-        os.environ["DRY_RUN"] = "true"
-        self._persist_run_mode(False)
+        prior_live = bool(not self.dry_run or getattr(self, "_pre_switch_live", False))
+        if not has_history:
+            # A market with no history starts in paper mode and must build its
+            # own shadow evidence before any live order is allowed.
+            self._pre_switch_live = prior_live
+            resume_live = False
+        else:
+            resume_live = prior_live
+        self.dry_run = not resume_live
+        os.environ["DRY_RUN"] = "true" if self.dry_run else "false"
+        self._persist_run_mode(resume_live)
         self._record_data_counts()
         return {"status": "ok",
                 "message": f"Bot market set to {selected}; new market starts in shadow/paper mode.",
@@ -4530,7 +4878,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 # Apply enabled immediately without restart.
                 enabled = bool(merged.get("enabled", False))
                 self.sub_market_auto_snipe = enabled
-                self.sub_market_main_market = str(merged.get("main_market", DEFAULT_MARKET))
+                main_market = str(merged.get("main_market", DEFAULT_MARKET))
+                if main_market.strip().lower() == "auto":
+                    main_market = str(self.market)
+                self.sub_market_main_market = main_market
                 return {"status": "ok",
                         "message": "Sub-market auto-sniper config saved.",
                         "config": self._sub_market_config()}

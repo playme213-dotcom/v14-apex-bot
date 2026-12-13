@@ -123,6 +123,14 @@ class TelegramBot:
     def _is_admin(self, chat_id: object) -> bool:
         return str(chat_id) == str(self.admin_chat_id) and bool(self.admin_chat_id)
 
+    def _credentials_saved(self, uid: str) -> bool:
+        """Match the engine's rental rule: encrypted API setup must exist."""
+        try:
+            from live.follower_vault import FollowerVault
+            return FollowerVault().get(str(uid)) is not None
+        except Exception:
+            return False
+
     # ------------------------------------------------------------- menus
 
     def client_menu_buttons(self) -> list[list[dict[str, str]]]:
@@ -397,6 +405,15 @@ class TelegramBot:
                 force=True,
             )
             return
+        if not self._credentials_saved(uid):
+            await self.send_text(
+                "🔐 Complete secure API setup before topping up. Ask the admin for "
+                "the one-time HTTPS setup link; never send credentials in Telegram.",
+                chat_id=chat_id,
+                key=f"deposit:setup:{uid}",
+                force=True,
+            )
+            return
         receiver = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
         if not receiver:
             await self.send_text(
@@ -492,6 +509,18 @@ class TelegramBot:
                 "application, then you can rent a copier seat."
             )
             await self.send_text(text, chat_id=chat_id, buttons=self.client_menu_buttons(), key=f"rent:{uid}", force=True)
+            return
+        if not self._credentials_saved(uid):
+            text = (
+                "🔐 <b>Secure API setup required</b>\n\n"
+                "Complete the secure Gate API setup before renting a copier slot. "
+                "Never send API keys or secrets in Telegram — ask the admin for the "
+                "one-time HTTPS setup link."
+            )
+            await self.send_text(
+                text, chat_id=chat_id,
+                buttons=[[_button("◀ Back", f"{CB_MENU}:home")]],
+                key=f"rent:setup:{uid}", force=True)
             return
         if row.get("slot") is not None:
             text = (
@@ -687,6 +716,15 @@ class TelegramBot:
                 force=True,
             )
             return
+        if not self._credentials_saved(uid):
+            await self.send_text(
+                "🔐 Complete secure API setup before renting or extending a seat. "
+                "Ask the admin for the one-time HTTPS setup link.",
+                chat_id=chat_id,
+                key=f"rent:setup:{uid}",
+                force=True,
+            )
+            return
         if row.get("slot") is not None:
             err = self.alerter.extend_copier_slot(registry, uid, days, now=time.time())
             self.alerter.save_user_registry(registry)
@@ -799,8 +837,8 @@ class TelegramBot:
         The engine runs a single Telegram long-poll loop for its copier/admin
         commands and billing maintenance. Router callers use this predicate to
         hand over only the inline-menu namespaces, /menu, /admin, /broadcast,
-        and the admin's pending broadcast text. Everything else keeps flowing
-        through the engine's existing handlers.
+        /deposit, and the admin's pending broadcast text. Everything else
+        keeps flowing through the engine's existing handlers.
         """
         if "callback_query" in update:
             data = str((update.get("callback_query") or {}).get("data", ""))
@@ -810,7 +848,7 @@ class TelegramBot:
         if not text:
             return False
         command = text.split()[0].lower()
-        if command in ("/menu", "/admin", "/broadcast"):
+        if command in ("/menu", "/admin", "/broadcast", "/deposit"):
             return True
         chat_id = (message.get("chat") or {}).get("id")
         return (str(chat_id) in self._awaiting_broadcast

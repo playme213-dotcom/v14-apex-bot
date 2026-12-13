@@ -1,3 +1,12 @@
+## v14.10.82 — safer Telegram rental gating and sub-market sleeves
+
+- Require saved encrypted API credentials before the friendly bot rents, extends, or tops up a copier seat, matching the engine's rental rules.
+- Route `/deposit TRANSACTION_HASH` to the friendly bot and keep duplicate-hash and unapproved-user protection.
+- Keep copier mirroring pinned to the trained main market: only orders tagged as copier signals can reach follower accounts.
+- Run slots 11-15 as independent short-only sub-market sleeves with shared remaining margin, auto/custom bearish scans, and main-market priority.
+- Re-arm protective stops when a live sub-market close fails, and retain sleeve bookkeeping when an emergency close cannot be confirmed.
+- Show `MAIN ACTIVE` and `SUB MAIN` separately in the Textual status line, with auto-snipe and market selectors in the parameters dialog.
+
 ## v14.10.81 — friendly Telegram menus and sub-market autopilot
 
 - Share one Telegram long-poll loop: the friendly client/admin inline menus now handle `/menu`, `/admin`, `/broadcast`, and their button namespaces while the engine keeps copier administration and billing maintenance.

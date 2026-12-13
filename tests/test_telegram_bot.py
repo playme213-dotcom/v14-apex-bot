@@ -365,6 +365,7 @@ def test_deposit_credits_and_reports(monkeypatch):
     alerter = FakeAlerter()
     alerter.registry["101"] = {"status": "approved", "slot": None, "name": "Bob"}
     bot = bot_with(alerter)
+    monkeypatch.setattr(bot, "_credentials_saved", lambda uid: True)
     fake_wallet = FakeWallet(balance_units=5_000_000_000)
     monkeypatch.setattr("live.telegram_bot.CopierWallet", lambda: fake_wallet)
     monkeypatch.setattr(
@@ -478,6 +479,7 @@ def test_deposit_reports_duplicate_hash(monkeypatch):
     alerter = FakeAlerter()
     alerter.registry["101"] = {"status": "approved", "slot": None, "name": "Bob"}
     bot = bot_with(alerter)
+    monkeypatch.setattr(bot, "_credentials_saved", lambda uid: True)
 
     class DuplicateWallet(FakeWallet):
         def credit_deposit(self, uid, txid, amount_sun, trx_usdt, block_number):
@@ -512,13 +514,14 @@ def test_menu_commands_include_wallet_and_deposit():
     assert not {"market", "trade", "snipe"} & names
 
 
-def test_client_extend_button_extends_existing_seat():
+def test_client_extend_button_extends_existing_seat(monkeypatch):
     alerter = FakeAlerter()
     alerter.registry["101"] = {
         "status": "approved", "slot": 2, "name": "Bob",
         "slot_expires_at": 1_000_000.0,
     }
     bot = bot_with(alerter)
+    monkeypatch.setattr(bot, "_credentials_saved", lambda uid: True)
     query = {
         "id": "cb12",
         "data": "menu:rent:30",
@@ -528,6 +531,38 @@ def test_client_extend_button_extends_existing_seat():
     run(bot.handle_callback(query))
     assert alerter.registry["101"]["slot_expires_at"] > 1_000_000.0
     assert "extended by 30 day" in last_sent(bot)["text"]
+
+
+def test_rent_requires_saved_api_credentials(monkeypatch):
+    alerter = FakeAlerter()
+    alerter.registry["101"] = {"status": "approved", "slot": None, "name": "Bob"}
+    bot = bot_with(alerter)
+    monkeypatch.setattr(bot, "_credentials_saved", lambda uid: False)
+    query = {
+        "id": "cb13",
+        "data": "menu:rent:30",
+        "message": {"chat": {"id": "101"}},
+        "from": {"id": "101", "first_name": "Bob"},
+    }
+    run(bot.handle_callback(query))
+    assert alerter.registry["101"]["slot"] is None
+    assert "secure api setup" in last_sent(bot)["text"].lower()
+
+
+def test_deposit_requires_saved_api_credentials(monkeypatch):
+    alerter = FakeAlerter()
+    alerter.registry["101"] = {"status": "approved", "slot": None, "name": "Bob"}
+    bot = bot_with(alerter)
+    monkeypatch.setattr(bot, "_credentials_saved", lambda uid: False)
+    called = []
+    monkeypatch.setattr(
+        "live.telegram_bot.verify_trx_payment",
+        lambda txid, receiver: called.append(txid),
+    )
+    monkeypatch.setenv("COPIER_TRON_RECEIVING_ADDRESS", "T" + "A" * 33)
+    run(bot.handle_deposit(chat_id="101", uid="101", txid="a" * 64))
+    assert called == []
+    assert "secure api setup" in last_sent(bot)["text"].lower()
 
 
 def test_owns_only_friendly_menu_namespaces():
@@ -540,9 +575,9 @@ def test_owns_only_friendly_menu_namespaces():
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/menu"}})
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/admin"}})
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/broadcast hello"}})
+    assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/deposit abc"}})
     # Regular engine commands keep flowing through the legacy handler.
     assert not bot.owns_update({"message": {"chat": {"id": 1}, "text": "/status"}})
-    assert not bot.owns_update({"message": {"chat": {"id": 1}, "text": "/deposit abc"}})
 
 
 def test_owns_pending_broadcast_text_only_for_admin():

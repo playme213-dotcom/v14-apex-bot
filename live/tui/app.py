@@ -875,9 +875,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             sub_config["enabled"] = str(
                 self.query_one("#sub-snipe-enable", Select).value) == "1"
             main = str(self.query_one("#sub-main-market", Select).value or "auto")
-            chosen_market = str(self.query_one("#market-select", Select).value or "")
             if main == "auto":
-                sub_config["main_market"] = chosen_market or self.current_market or "SOL/USDT:USDT"
+                sub_config["main_market"] = "auto"
             else:
                 sub_config["main_market"] = main
             sub_config["sub_markets_mode"] = str(
@@ -1473,8 +1472,8 @@ class Board(App):
             snipe_col = "#5aa9ff" if sm.get("auto_snipe") else "#738794"
             mode = str(sm.get("mode") or "auto")
             lines.append(
-                f"[#738794]ACTIVE[/] [{price_col}]{active}[/]   "
-                f"[#738794]MAIN[/] {main}   "
+                f"[#738794]MAIN ACTIVE[/] [{price_col}]{active}[/]   "
+                f"[#738794]SUB MAIN[/] {main}   "
                 f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [{mode}]"
             )
             top = list((sm.get("scan") or {}).items())[:3]
