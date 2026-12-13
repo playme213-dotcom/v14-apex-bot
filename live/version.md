@@ -1,3 +1,9 @@
+## v14.10.106 — universal SOL S/R priors for SUB markets
+
+- Generate a one-year causal SOL short backtest prior table keyed by `SIDE|ENTRY_TYPE`; price levels remain market-local, only S/R behavior transfers.
+- Seed every new SUB Governor in layers: legacy pooled priors → SOL universal priors → SOL live cells. A market's own month-training evidence still wins once present.
+- Show `SOL PRIORS <cells>/<trades>` on the board and add `scripts/build_sub_market_priors.py` to regenerate the table.
+
 ## v14.10.105 — train selected SUB markets even when sniping is off
 
 - Keep training operator-selected custom SUB markets in the background even while AUTO-SNIPE is OFF, one market at a time.

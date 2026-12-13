@@ -118,6 +118,11 @@ def _sub_training_line(sm: dict[str, Any]) -> str:
         head += "  " + "  ".join(badges)
     else:
         head += "  [#738794]no SUB market selected[/]"
+    priors = sm.get("sol_priors") or {}
+    if priors.get("loaded"):
+        cells = priors.get("cells") or {}
+        head += (f"  [#738794]SOL PRIORS[/] {len(cells)} cells"
+                 f"/{int(priors.get('trades', 0) or 0)} trades")
     return head
 
 

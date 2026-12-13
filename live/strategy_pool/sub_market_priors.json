@@ -1,0 +1,40 @@
+{
+  "schema": "vultr.sub-market-priors.v1",
+  "source": "SOL/USDT:USDT",
+  "note": "Universal S/R entry-type priors from a causal SOL backtest. Price levels stay market-local; only side|entry_type behavior transfers.",
+  "window": {
+    "bars": 524161,
+    "days": 120,
+    "coverage_pct": 100.0,
+    "start_ts": 1764028800000,
+    "end_ts": 1795478400000
+  },
+  "trades": 385,
+  "cells": {
+    "SHORT|BOUNCE": {
+      "n": 47,
+      "raw_n": 47,
+      "wr": 34.043,
+      "avg_r": -0.0482
+    },
+    "SHORT|BREAKOUT": {
+      "n": 75,
+      "raw_n": 75,
+      "wr": 38.667,
+      "avg_r": -0.1282
+    },
+    "SHORT|RETEST": {
+      "n": 120,
+      "raw_n": 250,
+      "wr": 44.0,
+      "avg_r": 0.0484
+    },
+    "SHORT|SWEEP": {
+      "n": 13,
+      "raw_n": 13,
+      "wr": 30.769,
+      "avg_r": -0.1577
+    }
+  },
+  "generated_at": 1797193223.627234
+}

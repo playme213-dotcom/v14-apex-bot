@@ -441,6 +441,41 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
     return records
 
 
+def build_prior_cells(records: Iterable[Mapping[str, Any]],
+                      cap_n: int = 120) -> dict:
+    """Aggregate paper trades into universal SIDE|ENTRY_TYPE priors.
+
+    These priors transfer only the *behavior* of an entry type, never price
+    levels.  A new market still trains on its own month; SOL evidence is the
+    starting belief until local samples replace it.
+    """
+    cells: dict[str, dict] = {}
+    for rec in records or ():
+        if not isinstance(rec, Mapping):
+            continue
+        side = str(rec.get("side", "short") or "short").upper()
+        entry_type = str(rec.get("entry_type", "") or "").upper() or "-"
+        key = f"{side}|{entry_type}"
+        row = cells.setdefault(key, {"n": 0, "wins": 0, "reward_r": 0.0})
+        row["n"] += 1
+        reward = float(rec.get("reward_r", 0.0) or 0.0)
+        row["reward_r"] += reward
+        if reward > 0:
+            row["wins"] += 1
+    out: dict[str, dict] = {}
+    for key, row in sorted(cells.items()):
+        n = int(row["n"])
+        if n <= 0:
+            continue
+        out[key] = {
+            "n": min(int(cap_n), n),
+            "raw_n": n,
+            "wr": round(100.0 * row["wins"] / n, 3),
+            "avg_r": round(row["reward_r"] / n, 4),
+        }
+    return out
+
+
 class TrainingStore:
     """Restart-safe per-market training ledger."""
 

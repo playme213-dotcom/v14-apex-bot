@@ -50,6 +50,7 @@ SUB_MARKET_CONFIG_FILE = PKG_DIR / "strategy_pool" / "sub_market_config.json"
 SUB_MARKET_STATE_FILE = PKG_DIR / "strategy_pool" / "sub_market_slots.json"
 SUB_MARKET_GOVERNOR_DIR = PKG_DIR / "strategy_pool" / "sub_market_governors"
 SUB_MARKET_TRAINING_FILE = PKG_DIR / "strategy_pool" / "sub_market_training.json"
+SUB_MARKET_PRIORS_FILE = PKG_DIR / "strategy_pool" / "sub_market_priors.json"
 SUB_MARKET_SIDE = "short"
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
@@ -201,6 +202,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._sub_market_governors: dict[str, Governor] = {}
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
+        self._sub_universal_priors = None
         # Sub-market dedicated slots (5 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
         self.sub_market_roll_seq = 0
@@ -1080,13 +1082,41 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return snap
         return snap
 
+    def _universal_sub_priors(self) -> dict[str, tuple[int, float]]:
+        """SOL S/R entry-type priors shared by every SUB market."""
+        cache = getattr(self, "_sub_universal_priors", None)
+        if cache is not None:
+            return cache
+        priors: dict[str, tuple[int, float]] = {}
+        try:
+            data = json.loads(SUB_MARKET_PRIORS_FILE.read_text(encoding="utf-8"))
+            for cell, payload in (data.get("cells") or {}).items():
+                if not isinstance(payload, dict):
+                    continue
+                trades = int(payload.get("n", 0) or 0)
+                wr = float(payload.get("wr", 0.0) or 0.0)
+                if trades > 0:
+                    priors[str(cell)] = (trades, wr)
+        except (OSError, ValueError, TypeError):
+            priors = {}
+        self._sub_universal_priors = priors
+        return priors
+
     def _main_governor_priors(self) -> dict[str, tuple[int, float]]:
-        """SOL evidence used as the starting prior for a new SUB market."""
+        """SOL evidence used as the starting prior for a new SUB market.
+
+        Three layers, weakest to strongest:
+        1. the embedded legacy pooled priors;
+        2. the SOL one-year universal S/R priors;
+        3. SOL's live Governor cells, which are the freshest evidence.
+        A SUB market's own bucket always wins once it has local samples.
+        """
         priors: dict[str, tuple[int, float]] = {}
         governor = getattr(self, "governor", None)
         if governor is None:
             return priors
         priors.update(getattr(governor, "priors", {}) or {})
+        priors.update(self._universal_sub_priors())
         for cell, bucket in (getattr(governor, "buckets", {}) or {}).items():
             trades = int(getattr(bucket, "trades", 0) or 0)
             if trades > 0:
@@ -1235,6 +1265,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"WR={verdict.wr:.1f}% avgR={verdict.avg_r:+.2f} "
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x "
             f"size x{verdict.size_mult:.2f}")
+
+    def _sub_market_sol_priors_snapshot(self) -> dict:
+        try:
+            data = json.loads(SUB_MARKET_PRIORS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return {"loaded": False, "cells": {}}
+        cells = data.get("cells") if isinstance(data, dict) else {}
+        cells = cells if isinstance(cells, dict) else {}
+        window = data.get("window") if isinstance(data, dict) else {}
+        return {
+            "loaded": bool(cells),
+            "source": str(data.get("source", "SOL/USDT:USDT")),
+            "trades": int(data.get("trades", 0) or 0),
+            "window_days": int((window or {}).get("days", 0) or 0),
+            "cells": {str(key): dict(row) for key, row in cells.items()
+                      if isinstance(row, dict)},
+        }
 
     def _sub_market_training_snapshot(self, cfg: dict,
                                       picked_market: str = "",
@@ -4626,6 +4673,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "exhaustion_score": float(sm_cfg.get("exhaustion_score", 60.0) or 60.0),
                 "training": self._sub_market_training_snapshot(
                     sm_cfg, picked_market, main_info),
+                "sol_priors": self._sub_market_sol_priors_snapshot(),
                 "strategy_side": SUB_MARKET_SIDE,
                 "scan": sm_scan,
                 "scan_ts": self.sub_market_scan_ts,

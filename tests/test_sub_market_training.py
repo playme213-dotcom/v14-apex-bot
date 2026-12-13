@@ -1,6 +1,7 @@
 """One-month causal paper training for SUB markets."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -275,3 +276,48 @@ def test_fetch_falls_back_when_1m_history_is_capped(monkeypatch):
     assert cov["ok"] is True
     assert cov["bars"] >= 31 * 1440 * 0.8
     assert df["timestamp"].is_monotonic_increasing
+
+
+def test_build_prior_cells_aggregates_and_caps_samples():
+    records = [
+        {"side": "short", "entry_type": "RETEST", "reward_r": 1.0},
+        {"side": "short", "entry_type": "RETEST", "reward_r": -1.0},
+        {"side": "short", "entry_type": "BOUNCE", "reward_r": 2.0},
+        {"side": "long", "entry_type": "RETEST", "reward_r": 1.0},
+    ]
+    cells = training.build_prior_cells(records, cap_n=10)
+    assert cells["SHORT|RETEST"]["raw_n"] == 2
+    assert cells["SHORT|RETEST"]["n"] == 2
+    assert cells["SHORT|RETEST"]["wr"] == 50.0
+    assert cells["SHORT|RETEST"]["avg_r"] == 0.0
+    assert cells["SHORT|BOUNCE"]["wr"] == 100.0
+    assert cells["LONG|RETEST"]["n"] == 1
+
+
+def test_sub_governor_priors_layer_sol_universal_over_legacy(
+        tmp_path, monkeypatch):
+    path = tmp_path / "sub_market_priors.json"
+    path.write_text(json.dumps({
+        "source": "SOL/USDT:USDT", "trades": 385, "window": {"days": 120},
+        "cells": {
+            "SHORT|SWEEP": {"n": 13, "wr": 30.77, "avg_r": -0.16},
+            "SHORT|RETEST": {"n": 120, "wr": 44.0, "avg_r": 0.05},
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_PRIORS_FILE", path)
+    engine = TrainingEngine()
+    engine.governor.priors = {"SHORT|BOUNCE": (120, 50.8),
+                             "SHORT|LEGACY": (5, 60.0)}
+    engine.governor.buckets["SHORT|RETEST"] = slot_engine.governor_mod.Bucket(
+        trades=7, wins=4, reward_r=2.0)
+    engine._sub_universal_priors = None
+
+    priors = engine._main_governor_priors()
+    assert priors["SHORT|SWEEP"] == (13, 30.77)
+    assert priors["SHORT|BOUNCE"] == (10, 70.0)
+    assert priors["SHORT|LEGACY"] == (5, 60.0)
+    assert priors["SHORT|RETEST"][0] == 7
+    snap = engine._sub_market_sol_priors_snapshot()
+    assert snap["loaded"] is True
+    assert snap["trades"] == 385
+    assert len(snap["cells"]) == 2
