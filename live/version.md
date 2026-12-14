@@ -1,3 +1,15 @@
+## v14.10.115 — paper-test ALT_REJECT_SHORT in the live pool
+
+- Promoted `testing_strategies/alt_rejection_short.py` to `live/strategies/`
+  and enabled it for a Vultr dry-run test.
+- The engine caps the pool at 15, so `SR_VWAP_4H` is swapped out for the test;
+  restore it before the final pool decision.
+- Verified live: the plugin loads (15 plugins checked), evaluates each story
+  candidate, and fired on AMD/USDT intraday (`trigger=True`, prox 77.2). The
+  setup was transient, so the sniper correctly skipped it on the next close.
+- Raised `strategy_checks` to 40 for the test so all ~35 passing candidates are
+  evaluated; no rate-limit errors observed.
+
 ## v14.10.114 — sub-market phase/confirmation sync + alt rejection research
 
 - Sub-market phase is now context, not a second trigger. New
