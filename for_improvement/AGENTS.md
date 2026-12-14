@@ -202,6 +202,15 @@ offline tester, then promote to `live/` only after verification.
 
 
 
+
+
+### Entry timing improvements (added v14.10.110)
+- **Strategy-confirmed vs fallback entries:** When a SHORT strategy plugin fires, entry is "strategy" type with full size. When no plugin fires but peak rejection + 4/4 funnel met, entry is "fallback" (PEAK_REJECTION_PROBE) with reduced size.
+- **Fallback min score:** `sub_market_fallback_min_score` (default 75). Fallback entries require a much higher bearish score than strategy entries (default 45).
+- **Fallback size multiplier:** `sub_market_fallback_size_mult` (default 0.5). Fallback entries open at half notional.
+- **Fallback volume confirmation:** `sub_market_fallback_volume_mult` (default 1.5). Fallback entries require 1.5x average 1m volume; strategy entries require 1.0x.
+- **Entry timing logs size:** `[SUB OPEN]` now shows `strategy (size 1.0x)` or `fallback (size 0.5x)` for auditability.
+
 ### Risk controls (added v14.10.109)
 - **RSI floor for shorts:** `sub_market_rsi_floor` (default 30). Blocks new short entries when RSI < floor — prevents shorting oversold assets (catching falling knives). AMD (RSI 19.55), AMAT (RSI 25.27), ANT (RSI 24.06) would all be blocked.
 - **Cap enforcement on existing positions:** When total sub notional exceeds the 35% cap, the sniper trims open sleeves (worst unrealized PnL first) until under cap — not just blocking new entries.

@@ -1,3 +1,12 @@
+## v14.10.110 — sub-market entry timing improvements
+
+- Strategy-confirmed vs fallback entry types: strategy plugin signals open at
+  full size; peak-rejection fallback entries open at reduced size (0.5x).
+- Fallback min score raised to 75 (from 45 for strategy entries) — only strong
+  bearish structure qualifies for fallback probes.
+- Fallback volume confirmation: 1.5x average 1m volume required for fallback
+  entries; 1.0x for strategy entries.
+- `[SUB OPEN]` log now shows entry type and size multiplier for auditability.
 ## v14.10.109 — sub-market risk controls — RSI floor + cap enforcement
 
 - live/slot_engine.py: add sub_market_rsi_floor (default 30) to block shorting
