@@ -1835,6 +1835,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "50000") or 50000),
             "sub_market_rsi_floor": float(
                 os.getenv("SUB_MARKET_RSI_FLOOR", "30") or 30),
+            "sub_market_phase_mode": os.getenv(
+                "SUB_MARKET_PHASE_MODE", "confirm_flex"),
+            "sub_market_hold_phase": os.getenv(
+                "SUB_MARKET_HOLD_PHASE", "bearish"),
+            "sub_market_phase_exit_grace_scans": int(
+                os.getenv("SUB_MARKET_PHASE_EXIT_GRACE", "2") or 2),
+            "sub_market_max_hold_min": float(
+                os.getenv("SUB_MARKET_MAX_HOLD_MIN", "0") or 0),
             "exhaustion_guard": os.getenv(
                 "SUB_MARKET_EXHAUSTION_GUARD", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
@@ -1892,6 +1900,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["sl_pct"] = max(0.25, min(10.0, float(cfg.get("sl_pct", 2.0) or 2.0)))
         cfg["tp_pct"] = max(0.5, min(25.0, float(cfg.get("tp_pct", 4.0) or 4.0)))
         cfg["exit_score"] = max(0.0, min(100.0, float(cfg.get("exit_score", 25) or 25)))
+        cfg["sub_market_phase_mode"] = str(
+            cfg.get("sub_market_phase_mode", "confirm_flex")
+            or "confirm_flex").strip().lower()
+        if cfg["sub_market_phase_mode"] not in ("confirm_flex", "strict"):
+            cfg["sub_market_phase_mode"] = "confirm_flex"
+        cfg["sub_market_hold_phase"] = str(
+            cfg.get("sub_market_hold_phase", "bearish")
+            or "bearish").strip().lower()
+        if cfg["sub_market_hold_phase"] not in ("bearish", "any"):
+            cfg["sub_market_hold_phase"] = "bearish"
+        cfg["sub_market_phase_exit_grace_scans"] = max(
+            1, min(10, int(cfg.get("sub_market_phase_exit_grace_scans", 2) or 2)))
+        cfg["sub_market_max_hold_min"] = max(
+            0.0, min(4320.0, float(cfg.get("sub_market_max_hold_min", 0) or 0)))
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
         cfg["strategy_checks"] = max(
             1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
@@ -2283,6 +2305,52 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 slot["unrealized_pnl"] = round(
                     (entry - price) * size * contract_size, 4)
                 slot["last_score"] = score
+            # Hold the sleeve only while the market stays bearish. WEAK BEAR
+            # still counts as bearish; a fade to NEUTRAL/BULL for a few cycles
+            # closes the sleeve so the sniper can rescan for a fresh market.
+            # Skip when the scan row lacks phase inputs (avoid false fades).
+            hold_phase = str(cfg.get("sub_market_hold_phase", "bearish")
+                             or "bearish").strip().lower()
+            has_phase_fields = bool(info) and any(
+                key in info for key in ("supertrend", "ema_bearish", "rsi"))
+            if has_phase_fields and hold_phase == "bearish":
+                held_phase, held_bias = self._scan_phase(
+                    info, float(cfg.get("min_score", 45.0) or 45.0))
+                slot["phase"] = held_phase
+                slot["bias"] = held_bias
+                if held_bias != "BEARISH":
+                    slot["phase_fade_count"] = int(
+                        slot.get("phase_fade_count", 0) or 0) + 1
+                else:
+                    slot["phase_fade_count"] = 0
+                grace = max(1, int(
+                    cfg.get("sub_market_phase_exit_grace_scans", 2) or 2))
+                if int(slot.get("phase_fade_count", 0) or 0) >= grace:
+                    dash_logger.info(
+                        "[SUB EXIT] %s phase=%s bias=%s after %d scans "
+                        "(no longer bearish) — closing to rescan",
+                        market, held_phase, held_bias,
+                        int(slot.get("phase_fade_count", 0) or 0))
+                    await self._close_sub_market_slot(
+                        slot_no, f"PHASE_FADED_{held_phase}", price or entry)
+                    continue
+            else:
+                slot["phase_fade_count"] = 0
+
+            # Optional hard hold limit so a stale sleeve cannot pin a slot
+            # forever. 0 disables it; a live sleeve still exits on its stop.
+            max_hold = float(cfg.get("sub_market_max_hold_min", 0.0) or 0.0)
+            opened_at = float(slot.get("opened_at", 0.0) or 0.0)
+            if max_hold > 0 and opened_at > 0:
+                held_min = (time.time() - opened_at) / 60.0
+                if held_min >= max_hold:
+                    dash_logger.info(
+                        "[SUB EXIT] %s max hold %.0f min reached — closing to rescan",
+                        market, max_hold)
+                    await self._close_sub_market_slot(
+                        slot_no, "MAX_HOLD", price or entry)
+                    continue
+
             # A stretched bear leg that has flipped Supertrend is no longer a
             # safe short. Exit an existing sleeve before exhaustion becomes a
             # reversal loss.

@@ -1,3 +1,16 @@
+## v14.10.116 — sub-market hold-while-bearish lifecycle
+
+- A SUB sleeve now holds while its market is `BEAR` or `WEAK BEAR`. If the
+  scan phase fades to `NEUTRAL`/`BULL` for `sub_market_phase_exit_grace_scans`
+  (default 2) consecutive scans, the sleeve closes (`PHASE_FADED_*`) and the
+  slot is freed so the sniper rescans for a fresh bearish market.
+- `sub_market_hold_phase="bearish"` (default) enables this; `"any"` restores
+  hold-until-SL/TP behavior.
+- Optional `sub_market_max_hold_min` (default 0 = off) caps how long a sleeve
+  may pin a slot; the exchange stop still governs live risk.
+- Entry policy remains `confirm_flex`: phase is context (only strong BULL
+  vetoes) and the strategy + fresh 4/4 funnel is the actual confirmation.
+
 ## v14.10.115 — paper-test ALT_REJECT_SHORT in the live pool
 
 - Promoted `testing_strategies/alt_rejection_short.py` to `live/strategies/`

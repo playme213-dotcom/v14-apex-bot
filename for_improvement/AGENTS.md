@@ -325,3 +325,18 @@ passed. `sub_market_phase_mode` now controls this:
   4/4 funnel check, which is the actual entry confirmation.
 
 Set `sub_market_phase_mode` in `live/strategy_pool/sub_market_config.json`.
+
+
+## Sub-market sleeve lifecycle: hold while bearish
+
+A SUB sleeve is not a fire-and-forget entry. `_manage_sub_market_slots()`
+re-evaluates the held market each scan:
+
+- `BEAR` / `WEAK BEAR` -> keep the sleeve open.
+- `NEUTRAL` / `BULL` for `sub_market_phase_exit_grace_scans` consecutive scans
+  -> close with `PHASE_FADED_<phase>` and free the slot for a rescan.
+- `sub_market_hold_phase="any"` disables the phase exit (hold until SL/TP).
+- `sub_market_max_hold_min` (default 0/off) is a hard time cap.
+- A market that drops out of the ranked scan cannot report a phase; it stays
+  until SL/TP or the max-hold cap, so set the cap if you need guaranteed
+  rotation. The exchange stop always remains the live risk control.
