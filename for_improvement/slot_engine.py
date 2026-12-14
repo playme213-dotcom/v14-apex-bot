@@ -1223,6 +1223,13 @@ class V14MultiSlotPortfolioEngine:
         self.funnel_m15_ok = False
         self.funnel_pass_strict = False
         self.funnel_pass_relaxed = False
+        # Long (bullish) funnel mirror
+        self.funnel_candle_ok_long = False
+        self.funnel_sweep_ok_long = False
+        self.funnel_volume_ok_long = False
+        self.funnel_m15_ok_long = False
+        self.funnel_pass_strict_long = False
+        self.funnel_pass_relaxed_long = False
         self.total_realized_pnl = 0.0
         self.total_closed_trades = 0
         self.total_win_trades = 0
@@ -6318,6 +6325,28 @@ class V14MultiSlotPortfolioEngine:
         funnel_pass = bool(self.funnel_pass_strict or self.funnel_pass_relaxed)
 
         # -------------------------------------------------------------
+        # 1b. BULLISH FUNNEL MIRROR (for long entries)
+        # -------------------------------------------------------------
+        lookback_low = float(df_1m["low"].iloc[-62:-2].min())
+        lower_wick = min(bar_open, bar_close) - bar_low
+        is_bull_rejection = bool((lower_wick >= bar_body * 1.05) and (bar_close > bar_open))
+        is_bull_engulf = bool((bar_close > bar_open) and ((bar_body / (bar_range + 1e-9)) > 0.55) and (bar_close > prev_close))
+        self.funnel_candle_ok_long = bool(is_bull_rejection or is_bull_engulf)
+
+        self.funnel_sweep_ok_long = bool(bar_low <= (lookback_low * 1.008) or bar_close <= (lookback_low * 1.010))
+
+        self.funnel_volume_ok_long = bool(self.entry_volume_ratio >= 0.85)
+
+        m15_pct_b_ok_long = bool(bb_pct_b.iloc[-2] >= 0.05)
+        m15_cmf_ok_long = bool(cmf_15m.iloc[-2] >= 0.92)
+        self.funnel_m15_ok_long = bool(m15_pct_b_ok_long and m15_cmf_ok_long)
+
+        funnel_score_long = sum([self.funnel_candle_ok_long, self.funnel_sweep_ok_long,
+                                  self.funnel_volume_ok_long, self.funnel_m15_ok_long])
+        self.funnel_pass_strict_long = bool(funnel_score_long == 4)
+        self.funnel_pass_relaxed_long = bool(funnel_score_long >= 2)
+
+        # -------------------------------------------------------------
         # 3. 1m MICROSTRUCTURE & 4H AVWAP (GLOBAL_CVD & APEX_CONF)
         # -------------------------------------------------------------
         # 3a. 1m Tick Delta & 30-Bar Cumulative Volume Delta Divergence (STRAT4_2_CVD_DIV)
@@ -8172,6 +8201,15 @@ class V14MultiSlotPortfolioEngine:
                     f"vote-only (no block).")
             volume_probe = bool(volume_probe or decision["mode"] == "volume_probe")
         self.volume_probe_active = bool(volume_probe)
+
+        # Long funnel confirmation: longs need the bullish funnel mirror
+        if direction == "long" and not bypass_entry_filter:
+            if not (self.funnel_pass_strict_long or self.funnel_pass_relaxed_long):
+                dash_logger.info(
+                    f"🗳️ [{strat_key}] Long entry blocked: bullish funnel incomplete "
+                    f"(candle={self.funnel_candle_ok_long} sweep={self.funnel_sweep_ok_long} "
+                    f"vol={self.funnel_volume_ok_long} m15={self.funnel_m15_ok_long})")
+                return
 
         # Dedicated Slot Margin Budget (fixed per slot by tier)
         allocated_margin = round(self.account_equity * slot.budget_pct, 2)
