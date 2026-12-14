@@ -2071,8 +2071,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             phase, bias = self._scan_phase(info, float(cfg["min_score"]))
             info["phase"] = phase
             info["bias"] = bias
-            if bias != "BEARISH":
-                dash_logger.info("[SUB CANDIDATE] %s score %.1f phase=%s bias=%s (not bearish)", sym, score, phase, bias)
+            # Phase is context, not a second confirmation. In the default
+            # "confirm_flex" mode the strategy signal + fresh 4/4 funnel are
+            # the entry trigger, so a NEUTRAL / rolling-over market is still
+            # evaluated; only a strong BULL phase vetoes the short outright.
+            # This keeps confirmation and phase in sync instead of waiting for
+            # the phase to already be bearish (by which time the entry is gone).
+            phase_mode = str(cfg.get("sub_market_phase_mode", "confirm_flex")
+                             or "confirm_flex").strip().lower()
+            if phase_mode == "strict":
+                phase_ok = bias == "BEARISH"
+            else:
+                phase_ok = phase != "BULL"
+            if not phase_ok:
+                dash_logger.info(
+                    "[SUB CANDIDATE] %s score %.1f phase=%s bias=%s "
+                    "(phase veto; mode=%s)", sym, score, phase, bias, phase_mode)
                 return None
             exhaustion = float(info.get("exhaustion", 0.0) or 0.0)
             if (bool(cfg.get("exhaustion_guard", True))

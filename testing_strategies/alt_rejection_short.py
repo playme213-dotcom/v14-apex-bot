@@ -1,0 +1,153 @@
+"""Alt lower-high rejection SHORT (short-only).
+
+Edge: the 15m structure is already turning down (EMA20 below EMA50), price
+bounces into EMA20 resistance, and a bearish rejection candle prints while RSI
+rolls over below mid-band. This is the "peak formed, then lower-high decline"
+continuation -- not a blind top-pick.
+
+Why continuation and not a fresh-high short: the engine only shorts weakness
+below the 24h VWAP. A fresh high sits above VWAP and is blocked by the entry
+gate, so the confirmed, tradeable version of the peak pattern is the lower-high
+rejection inside a downtrend. Phase therefore stays in sync: the strategy owns
+the entry confirmation, the engine funnel owns the fresh 4/4 transition, and
+the phase is context rather than a second trigger.
+
+The strategy is SHORT only. It owns identity, timeframe, reward multiples and
+time stop; the engine owns stop placement, breakeven, trailing, sizing, funnel
+and the long overlay. No fallback/probe logic lives here.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from live.strategy_api import Signal, StrategyMeta, clip_proximity
+from live.strategies._sr_common import done
+
+META = StrategyMeta(
+    key="ALT_REJECT_SHORT",
+    name="Alt Lower-High Rejection Short",
+    tier=2,
+    weight=74,
+    timeframe="15m",
+    tp1_r=1.0,
+    tp2_r=2.0,
+    time_stop_min=360.0,
+    win_rate=60.0,
+    max_dd=15.0,
+    default_enabled=False,
+    description="Short a lower-high rejection into EMA resistance in a downtrend",
+)
+
+ATR_PERIOD = 14
+RSI_PERIOD = 14
+RSI_CAP = 56.0
+
+
+def _ema(values: np.ndarray, span: int) -> np.ndarray:
+    return pd.Series(values).ewm(span=span, adjust=False).mean().to_numpy(float)
+
+
+def _rsi(close: np.ndarray, period: int = RSI_PERIOD) -> np.ndarray:
+    s = pd.Series(close)
+    delta = s.diff()
+    gain = delta.where(delta > 0, 0.0).rolling(period).mean()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(period).mean()
+    rs = gain / (loss + 1e-9)
+    return (100.0 - 100.0 / (1.0 + rs)).to_numpy(float)
+
+
+def _atr(frame: pd.DataFrame, period: int = ATR_PERIOD) -> np.ndarray:
+    high = frame["high"].to_numpy(float)
+    low = frame["low"].to_numpy(float)
+    close = frame["close"].to_numpy(float)
+    prev_close = np.r_[np.nan, close[:-1]]
+    tr = np.nanmax(np.vstack([
+        high - low,
+        np.abs(high - prev_close),
+        np.abs(low - prev_close),
+    ]), axis=0)
+    return pd.Series(tr).rolling(period).mean().to_numpy(float)
+
+
+def _features(frame: pd.DataFrame):
+    """Return (trigger, proximity, desirability, strength) per completed bar."""
+    n = len(frame)
+    if n < 60 + ATR_PERIOD + 2:
+        z = np.zeros(n, bool)
+        return z, np.full(n, -100.0), np.zeros(n), np.zeros(n)
+
+    high = frame["high"].to_numpy(float)
+    low = frame["low"].to_numpy(float)
+    open_ = frame["open"].to_numpy(float)
+    close = frame["close"].to_numpy(float)
+
+    atr = _atr(frame)
+    rsi = _rsi(close)
+    ema20 = _ema(close, 20)
+    ema50 = _ema(close, 50)
+
+    atr_safe = np.where(np.isfinite(atr) & (atr > 0), atr, np.nan)
+    downtrend = np.isfinite(ema50) & (ema20 < ema50)
+    # Bounce up into the falling EMA20 acts as dynamic resistance.
+    at_resistance = np.isfinite(ema20) & (high >= ema20)
+
+    rng = np.maximum(high - low, 1e-9)
+    upper_wick = high - np.maximum(open_, close)
+    wick_atr = upper_wick / atr_safe
+    bearish_reject = (
+        np.isfinite(wick_atr)
+        & (wick_atr >= 0.45)
+        & (close < open_)
+        & (close <= low + rng * 0.55)
+    )
+    rsi_falling = np.r_[False, rsi[1:] < rsi[:-1]] & (rsi < RSI_CAP)
+
+    trigger = downtrend & at_resistance & bearish_reject & rsi_falling
+    trigger &= np.isfinite(wick_atr)
+
+    # Readiness metric for diagnostics; triggers land in the engine's 0..90.
+    wick_score = np.clip(np.nan_to_num(wick_atr, nan=0.0) / 1.5, 0.0, 1.0) * 45.0
+    trend_score = np.where(np.isfinite(ema50),
+                           np.clip((ema50 - ema20) / (0.5 * atr_safe), 0.0, 1.0), 0.0) * 25.0
+    mom_score = np.clip((RSI_CAP - np.nan_to_num(rsi, nan=RSI_CAP)) / 20.0, 0.0, 1.0) * 20.0
+    readiness = wick_score + trend_score + mom_score
+    proximity = np.where(trigger, np.clip(68.0 + wick_score * 0.5, 68.0, 90.0),
+                         readiness - 35.0)
+    proximity = np.nan_to_num(proximity, nan=-100.0)
+
+    strength = np.clip(np.nan_to_num(wick_atr, nan=0.0), 0.0, 4.0)
+    desirability = np.where(trigger, 1.0 + 0.08 * strength, 0.0)
+    return trigger, proximity, desirability, strength
+
+
+class AltRejectionShort:
+    META = META
+
+    def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
+        frame = (ctx or {}).get("frames", {}).get("15m")
+        d = done(frame) if frame is not None else None
+        if d is None or len(d) < 60 + ATR_PERIOD + 2:
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+        trigger, proximity, desirability, strength = _features(d)
+        fired = bool(trigger[-1])
+        return Signal(
+            trigger=fired,
+            proximity_pct=clip_proximity(float(proximity[-1])),
+            side="short",
+            sr_level="R2" if fired else "",
+            desirability=float(desirability[-1]) if fired else 0.0,
+            entry_type="BOUNCE" if fired else "",
+        )
+
+    def vectorize(self, df_1m, shared_cache=None):
+        from sim.gold_features import completed_buckets, map_and_dedupe
+
+        frame, positions, _ts = completed_buckets(df_1m, META.timeframe)
+        trig_b, prox_b, _des_b, _str_b = _features(frame)
+        trigger = map_and_dedupe(trig_b, positions)
+        safe = np.maximum(positions, 0)
+        proximity = np.asarray(prox_b, float)[safe]
+        proximity[positions < 0] = -100.0
+        proximity = np.nan_to_num(proximity, nan=-100.0)
+        return {"trigger": trigger, "proximity": proximity}

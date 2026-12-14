@@ -1,3 +1,20 @@
+## v14.10.114 — sub-market phase/confirmation sync + alt rejection research
+
+- Sub-market phase is now context, not a second trigger. New
+  `sub_market_phase_mode` (default `confirm_flex`) only vetoes a strong `BULL`
+  phase; `BEAR`, `WEAK BEAR` and `NEUTRAL` proceed to the strategy + fresh 4/4
+  funnel check. `strict` restores the old BEARISH-only gate.
+- This resolves the conflict where a peak/lower-high rejection short was
+  blocked until the phase was already bearish, by which time the entry was
+  gone.
+- Research: `ALT_REJECT_SHORT` (15m lower-high rejection into falling EMA20 in
+  a downtrend, SHORT only). Full-year SOL test: short book `+9.61%`, WR
+  `51.4%`, PF `5.06`, 65 trades. Net-positive but below the pool's WR>=60% /
+  DD<=15% eligibility, so it is NOT promoted to `live/strategies/` yet.
+- Documented the offline-harness workarounds (`MARKET_DATA_STALE_SECS`,
+  `VOLUME_LEVEL*_MIN_RVOL=0`, `ENTRY_GATE_ENABLED=false`) that otherwise make
+  the base replay silently block every short.
+
 ## v14.10.113 — sub-market strategy-coverage diagnostics
 
 - Log per-plugin nearest candidate (trigger/desirability/proximity) when no

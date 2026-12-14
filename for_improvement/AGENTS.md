@@ -287,3 +287,41 @@ above).
 
 ### Verify fix is live
 After restart, confirm no `NameError` on `[SUB OPEN]` and that confirmed strategy signals can open SUB slots. Only then commit/push and append to `live/version.md`.
+
+
+## Offline single-strategy test: harness workarounds
+
+`slot_engine_offline_testing.py --engine base` does not populate two fields the
+shared engine needs, so short entries can be silently blocked even when the
+strategy triggers correctly:
+
+- `engine.last_market_data_time` is never set, so `allocate_and_enter()` treats
+  the replay feed as stale and returns before sizing.
+- `engine.entry_volume_ratio` is never set, so the per-level volume gate sees
+  RVOL `0.0` and returns.
+
+Run strategy-edge tests with these env knobs:
+
+```
+MARKET_DATA_STALE_SECS=999999999999 VOLUME_LEVEL1_MIN_RVOL=0 VOLUME_LEVEL2_MIN_RVOL=0 VOLUME_LEVEL3_MIN_RVOL=0 VOLUME_LEVEL4_MIN_RVOL=0 VOLUME_LEVEL5_MIN_RVOL=0 ENTRY_GATE_ENABLED=false python3 slot_engine_offline_testing.py --engine base --strategy <KEY>   --strategy-dir testing_strategies --strategy-timeframe 15m   --start-index 0 --max-bars 0 --quiet
+```
+
+`ENTRY_GATE_ENABLED=false` removes the liquidation-flow leg of
+`entry_direction_gate`; macro, VWAP and funnel still apply. Use this to measure
+the strategy itself, not the harness. Confirm entry counts in
+`sim/results/TF_base_test/offline_summary_<run_id>.json`
+(`entries_by_strategy`, `blocked_checks`, `short`).
+
+## Phase vs confirmation (sub-market SHORT)
+
+The sub-market phase gate used to require `bias == "BEARISH"` before the
+strategy was even evaluated. For a peak/lower-high rejection short that is a
+double confirmation: by the time the phase is bearish, the rejection has often
+passed. `sub_market_phase_mode` now controls this:
+
+- `strict` — old behavior: only BEARISH phase candidates proceed.
+- `confirm_flex` (default) — phase is context: only a strong `BULL` phase
+  vetoes; `BEAR`, `WEAK BEAR` and `NEUTRAL` proceed to the strategy + fresh
+  4/4 funnel check, which is the actual entry confirmation.
+
+Set `sub_market_phase_mode` in `live/strategy_pool/sub_market_config.json`.
