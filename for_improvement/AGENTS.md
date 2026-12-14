@@ -340,3 +340,16 @@ re-evaluates the held market each scan:
 - A market that drops out of the ranked scan cannot report a phase; it stays
   until SL/TP or the max-hold cap, so set the cap if you need guaranteed
   rotation. The exchange stop always remains the live risk control.
+
+
+## Release updater manifest (`live/updater.py`)
+
+The resident launcher (`live/start.py`) compares local files against the
+SHA-256 `FILES` manifest embedded in `live/updater.py`. A stale manifest makes
+every newer file look "drifted", so the launcher retries the updater every
+minute and restarts the engine. Refresh it on every release:
+
+1. Bump `VERSION` and `live/version.md` first.
+2. Regenerate `FILES` from the current tree (include new deployable files such
+   as strategies) and set `VERSION` in `live/updater.py`.
+3. Confirm zero drift locally before pushing.

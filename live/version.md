@@ -1,3 +1,11 @@
+## v14.10.117 — refresh updater release manifest
+
+- Regenerate the embedded `FILES` SHA-256 manifest to the current tree and
+  include `live/strategies/alt_rejection_short.py`, so `live/start.py` no
+  longer sees false drift and stops retrying a stale `.108` patch.
+- Bumped the updater `VERSION` to match the release, letting the resident
+  launcher hot-swap to `.117` cleanly.
+
 ## v14.10.116 — sub-market hold-while-bearish lifecycle
 
 - A SUB sleeve now holds while its market is `BEAR` or `WEAK BEAR`. If the
