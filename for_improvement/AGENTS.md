@@ -208,6 +208,14 @@ offline tester, then promote to `live/` only after verification.
 - **No `PEAK_REJECTION_PROBE` fallback.** Structure-only entries are removed; all sub entries require a confirmed strategy signal.
 - **Full size:** Confirmed entries open at full configured notional.
 
+### Sub-slot lifecycle (v14.10.112)
+- A closed/trimmed sleeve goes `open -> closing -> empty`. The manager must
+  finalize `closing -> empty` (paper: immediately; live: after the exchange
+  stops reporting the position). If a slot is stuck `closing`, the sniper's
+  slot-availability check returns None and it silently evaluates nothing.
+  Watch for stuck `closing` slots in `sub_market_slots.json`.
+- `[SUB SCAN]` logs per-cycle gate counts (`pass_score/exhaust/rsi/cooldown`).
+
 ### Risk controls (added v14.10.109)
 - **RSI floor for shorts:** `sub_market_rsi_floor` (default 30). Blocks new short entries when RSI < floor — prevents shorting oversold assets (catching falling knives). AMD (RSI 19.55), AMAT (RSI 25.27), ANT (RSI 24.06) would all be blocked.
 - **Cap enforcement on existing positions:** When total sub notional exceeds the 35% cap, the sniper trims open sleeves (worst unrealized PnL first) until under cap — not just blocking new entries.
