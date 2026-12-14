@@ -2019,6 +2019,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if cur_price <= 0:
                     cur_price = float(slot.get("sl_price", 0.0) or 0.0)
                 self.sub_market_close_slot(int(slot["slot_no"]), cur_price)
+                # Paper sleeves have no exchange order to reconcile; clear the
+                # slot immediately so it returns to the free pool instead of
+                # getting stuck in 'closing'.
+                if slot.get("paper") or self.dry_run:
+                    self.sub_market_slot_clear(int(slot["slot_no"]))
                 current_sub_notional = self.sub_market_total_notional()
                 dash_logger.info(
                     "[SUB CAP] trimmed %s (over cap), notional now $%.2f / cap $%.2f",
@@ -2102,6 +2107,34 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if released:
                     await self._manage_sub_market_slots(ranked, cfg)
 
+        # Per-cycle diagnostics: break down why candidates are skipped so
+        # silent filters are explainable.
+        exhaustion_thr = float(cfg.get("exhaustion_score", 60.0) or 60.0)
+        pass_score = pass_exhaust = pass_cool = 0
+        rsi_floor_dbg = float(cfg.get("sub_market_rsi_floor", 30.0) or 30.0)
+        pass_rsi = 0
+        for _sym, _info in ordered:
+            if not isinstance(_info, dict):
+                continue
+            _score = float(_info.get("score", 0.0) or 0.0)
+            if _score < float(cfg["min_score"]):
+                continue
+            pass_score += 1
+            if float(_info.get("exhaustion", 0.0) or 0.0) >= exhaustion_thr:
+                continue
+            pass_exhaust += 1
+            if float(_info.get("rsi", 50.0) or 50.0) < rsi_floor_dbg:
+                continue
+            pass_rsi += 1
+            _last = float(self.sub_market_last_exit.get(_sym, 0.0) or 0.0)
+            if now - _last < float(cfg["cooldown_sec"]):
+                continue
+            pass_cool += 1
+        dash_logger.info(
+            "[SUB SCAN] pass_score=%d exhaust=%d rsi=%d cooldown=%d / total=%d existing=%d exhaust_thr=%.0f rsi_floor=%.0f",
+            pass_score, pass_exhaust, pass_rsi, pass_cool, len(ordered),
+            len(existing), exhaustion_thr, rsi_floor_dbg)
+
         for sym, info in ordered:
             if self.sub_market_slot_available() is None:
                 break
@@ -2169,6 +2202,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         for slot_no in list(self.sub_market_slots):
             slot = self.sub_market_slots.get(slot_no) or {}
+            # Finalize slots stuck in 'closing' so they return to the free
+            # pool. Paper sleeves clear immediately; live sleeves clear once
+            # the exchange no longer reports a matching position.
+            if slot.get("status") == "closing":
+                market_c = str(slot.get("market", ""))
+                if (slot.get("paper") or self.dry_run
+                        or not positions or market_c not in positions):
+                    self.sub_market_slot_clear(slot_no)
+                continue
             if slot.get("status") != "open":
                 continue
             market = str(slot.get("market", ""))

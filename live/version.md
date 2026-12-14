@@ -1,3 +1,16 @@
+## v14.10.112 — fix stuck 'closing' sub slots killing the sniper
+
+- Root cause: cap-trim called `sub_market_close_slot()` which set status
+  `closing`, but nothing reset it to `empty`. `sub_market_slot_available()`
+  only returns `empty` slots, so after a trim the sniper broke the candidate
+  loop immediately -- zero candidates evaluated for hours (AMAT/AMD stuck in
+  `closing` since 06:37).
+- Manager now finalizes `closing` slots back to `empty` (paper immediately;
+  live once the exchange no longer reports the position).
+- Cap-trim clears paper sleeves right after closing so they return to the pool.
+- Added `[SUB SCAN]` per-cycle diagnostics (pass_score/exhaust/rsi/cooldown)
+  so silent skips are explainable.
+
 ## v14.10.111 — sub-market: confirmed strategy signals only, no fallback entries
 
 - Removed `PEAK_REJECTION_PROBE` fallback entry. Sub-market SHORT sleeves open
