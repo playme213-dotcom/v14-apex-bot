@@ -1,3 +1,13 @@
+## v14.10.113 — sub-market strategy-coverage diagnostics
+
+- Log per-plugin nearest candidate (trigger/desirability/proximity) when no
+  strategy matches, so we can see how close each alt market is to a real setup
+  instead of a bare "no strategy matched".
+- Diagnosis: alt markets sit at high S/R proximity (82-95) but need a specific
+  rejection candle on the strategy's timeframe to trigger; confirmed-signal
+  coverage is selective by design, not broken.
+- `[SUB SCAN]` shows score/exhaust/rsi/cooldown gate counts each cycle.
+
 ## v14.10.112 — fix stuck 'closing' sub slots killing the sniper
 
 - Root cause: cap-trim called `sub_market_close_slot()` which set status

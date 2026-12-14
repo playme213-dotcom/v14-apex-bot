@@ -882,6 +882,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         df_5m = frames.get("5m")
         df_15m = frames.get("15m")
         matches: list[dict] = []
+        nearest: list[tuple] = []
         try:
             plugins = list(self._enabled_plugins())
         except Exception:
@@ -900,6 +901,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             side = str(getattr(signal, "side", SUB_MARKET_SIDE)
                        or SUB_MARKET_SIDE).lower()
+            # Track the closest candidate for diagnostics even when it does
+            # not trigger, so we can see real strategy proximity per plugin.
+            if side == SUB_MARKET_SIDE:
+                nearest.append((float(getattr(signal, "proximity_pct", -100.0) or -100.0),
+                                str(key),
+                                bool(getattr(signal, "trigger", False)),
+                                float(getattr(signal, "desirability", 0.0) or 0.0)))
             if not bool(getattr(signal, "trigger", False)):
                 continue
             if side != SUB_MARKET_SIDE:
@@ -920,7 +928,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "tier": int(getattr(profile, "tier", 5) or 5),
             })
         if not matches:
-            dash_logger.info("[SUB STRATEGY] %s no strategy matched SHORT (%d plugins checked)", info.get("market", "?"), len(plugins))
+            nearest.sort(reverse=True)
+            preview = ", ".join(
+                f"{k}(trig={t},des={d:.1f},prox={px:.0f})"
+                for px, k, t, d in nearest[:3])
+            dash_logger.info(
+                "[SUB STRATEGY] %s no strategy matched SHORT (%d plugins checked) nearest=[%s]",
+                info.get("market", "?"), len(plugins), preview)
             return None
         return max(matches, key=lambda row: (
             row["desirability"], row["signal_proximity"],
