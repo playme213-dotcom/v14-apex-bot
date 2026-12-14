@@ -1843,6 +1843,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_PHASE_EXIT_GRACE", "2") or 2),
             "sub_market_max_hold_min": float(
                 os.getenv("SUB_MARKET_MAX_HOLD_MIN", "0") or 0),
+            "sub_market_spread_guard": os.getenv(
+                "SUB_MARKET_SPREAD_GUARD", "1").strip().lower()
+                in ("1", "true", "yes", "on"),
+            "sub_market_max_spread_pct": float(
+                os.getenv("SUB_MARKET_MAX_SPREAD_PCT", "0.5") or 0.5),
+            "sub_market_spread_fail_open": os.getenv(
+                "SUB_MARKET_SPREAD_FAIL_OPEN", "0").strip().lower()
+                in ("1", "true", "yes", "on"),
+            "sub_market_max_slippage_pct": float(
+                os.getenv("SUB_MARKET_MAX_SLIPPAGE_PCT", "1.0") or 1.0),
+            "sub_market_exchange_tp": os.getenv(
+                "SUB_MARKET_EXCHANGE_TP", "1").strip().lower()
+                in ("1", "true", "yes", "on"),
             "exhaustion_guard": os.getenv(
                 "SUB_MARKET_EXHAUSTION_GUARD", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
@@ -1914,6 +1927,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             1, min(10, int(cfg.get("sub_market_phase_exit_grace_scans", 2) or 2)))
         cfg["sub_market_max_hold_min"] = max(
             0.0, min(4320.0, float(cfg.get("sub_market_max_hold_min", 0) or 0)))
+        cfg["sub_market_spread_guard"] = str(
+            cfg.get("sub_market_spread_guard", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["sub_market_spread_fail_open"] = str(
+            cfg.get("sub_market_spread_fail_open", False)).strip().lower() in (
+                "1", "true", "yes", "on")
+        cfg["sub_market_max_spread_pct"] = max(
+            0.01, min(5.0, float(cfg.get("sub_market_max_spread_pct", 0.5) or 0.5)))
+        cfg["sub_market_max_slippage_pct"] = max(
+            0.0, min(5.0, float(cfg.get("sub_market_max_slippage_pct", 1.0) or 1.0)))
+        cfg["sub_market_exchange_tp"] = str(
+            cfg.get("sub_market_exchange_tp", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
         cfg["strategy_checks"] = max(
             1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
@@ -2406,6 +2432,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             logger.warning("Sub-market SL arm failed for slot %s: %s", slot_no, exc)
             return False
 
+    async def _sub_market_spread_ok(self, market: str,
+                                    cfg: dict) -> tuple[bool, float, str]:
+        """Return (ok, spread_pct, reason) for a live SUB entry.
+
+        Illiquid alts can show a wide or inverted book for seconds; a market
+        order then pays that spread. Fail closed by default so a missing book
+        never becomes a blind entry.
+        """
+        if not bool(cfg.get("sub_market_spread_guard", True)):
+            return True, 0.0, "guard off"
+        try:
+            book = await self.exchange.fetch_order_book(market, limit=5)
+            bids = (book or {}).get("bids") or []
+            asks = (book or {}).get("asks") or []
+            if not bids or not asks:
+                raise ValueError("empty order book")
+            bid = float(bids[0][0])
+            ask = float(asks[0][0])
+            if bid <= 0 or ask <= 0 or ask < bid:
+                raise ValueError(f"invalid book bid={bid} ask={ask}")
+            mid = (bid + ask) / 2.0
+            spread_pct = (ask - bid) / mid * 100.0
+            limit = float(cfg.get("sub_market_max_spread_pct", 0.5) or 0.5)
+            return spread_pct <= limit, spread_pct, (
+                f"spread {spread_pct:.3f}% vs max {limit:.3f}%")
+        except Exception as exc:
+            fail_open = bool(cfg.get("sub_market_spread_fail_open", False))
+            return fail_open, 0.0, f"spread check failed: {exc}"
+
     async def _open_sub_market_slot(self, market: str, info: dict,
                                     cfg: dict) -> dict:
         slot_no = self.sub_market_slot_available()
@@ -2414,6 +2469,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         price = float(info.get("price", 0.0) or 0.0)
         if price <= 0:
             return {"status": "error", "message": "No valid market price."}
+        if not self.dry_run:
+            spread_ok, spread_pct, spread_reason = await self._sub_market_spread_ok(
+                market, cfg)
+            if not spread_ok:
+                dash_logger.info(
+                    "[SUB SPREAD] %s entry blocked: %s", market, spread_reason)
+                return {"status": "error",
+                        "message": f"Spread guard: {spread_reason}"}
+            info["entry_spread_pct"] = round(spread_pct, 4)
         base_sl_pct = float(cfg["sl_pct"])
         base_tp_pct = float(cfg["tp_pct"])
         atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
@@ -2577,6 +2641,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         filled = float((order or {}).get("filled") or (order or {}).get("amount") or size)
         if filled <= 0 or not math.isfinite(filled):
             filled = size
+        if price > 0:
+            slip_pct = abs(entry_price / price - 1.0) * 100.0
+            max_slip = float(cfg.get("sub_market_max_slippage_pct", 1.0) or 1.0)
+            if slip_pct > max_slip:
+                try:
+                    await self.exchange.create_order(
+                        market, "market", "buy", filled, None,
+                        {"reduceOnly": True})
+                except Exception:
+                    logger.error(
+                        "Sub-market slippage abort close failed for slot %s",
+                        slot_no)
+                self.sub_market_last_exit[market] = time.time()
+                self.sub_market_slot_clear(slot_no)
+                dash_logger.info(
+                    "[SUB SLIP] %s fill %.3f%% > %.3f%% — immediate close",
+                    market, slip_pct, max_slip)
+                return {"status": "error",
+                        "message": (f"Fill slippage {slip_pct:.3f}% > "
+                                    f"{max_slip:.3f}%; position closed.")}
+            slot_extra = {"entry_slippage_pct": round(slip_pct, 4)}
+        else:
+            slot_extra = {}
         sl_price = entry_price * (1.0 + sl_pct / 100.0)
         tp_price = entry_price * (1.0 - tp_pct / 100.0)
         tp2_price = tp2_for(entry_price)
@@ -2596,7 +2683,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      "entry_margin": round(notional / max(leverage, 1), 4),
                      "budget_pct": budget["budget_pct"],
                      "slot_margin_pct": budget["slot_margin_pct"],
-                     "status": "open", **signal_fields})
+                     "status": "open", **signal_fields, **slot_extra})
         if not await self._arm_sub_market_stop(slot_no):
             closed_ok = False
             try:
@@ -2615,6 +2702,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._save_sub_market_slots()
             return {"status": "error",
                     "message": "Protective stop failed; position retained for re-arming."}
+        if bool(cfg.get("sub_market_exchange_tp", True)) and tp_price > 0:
+            try:
+                tp_order = await self.exchange.create_order(
+                    market, "limit", "buy", filled,
+                    float(self.exchange.price_to_precision(market, tp_price)),
+                    {"reduceOnly": True})
+                slot["tp_order_id"] = str((tp_order or {}).get("id") or "")
+            except Exception as exc:
+                logger.warning(
+                    "Sub-market TP order failed for slot %s: %s", slot_no, exc)
         self._save_sub_market_slots()
         dash_logger.info(
             f"🎯 [{self._sub_slot_name(slot_no)}] SHORT {market} @ ${entry_price:.6g} "
@@ -2631,6 +2728,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         size = float(slot.get("size", 0.0) or 0.0)
         entry = float(slot.get("entry_price", 0.0) or 0.0)
         contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        if not slot.get("paper") and size > 0 and market:
+            # Cancel any resting exchange TP even when the position is already
+            # flat, so a leftover reduce-only order can never linger.
+            tp_id = slot.get("tp_order_id")
+            if tp_id:
+                try:
+                    await self.exchange.cancel_order(str(tp_id), market)
+                    slot["tp_order_id"] = None
+                except Exception:
+                    pass
         if not slot.get("paper") and not already_flat and size > 0 and market:
             stop_id = slot.get("stop_order_id")
             stop_canceled = False

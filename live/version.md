@@ -1,3 +1,16 @@
+## v14.10.118 — sub-market execution guards
+
+- Spread guard before live SUB entries: fetch the top of book and fail closed
+  when the spread exceeds `sub_market_max_spread_pct` (default 0.5%).
+- Fill-slippage abort: if the market fill deviates from the scan reference by
+  more than `sub_market_max_slippage_pct` (default 1.0%), the position is
+  closed immediately instead of being carried.
+- Exchange-side take-profit: place a reduce-only limit TP after the stop is
+  armed, so TP can fill even if the 60s poller misses the print. The polled
+  exit remains as a fallback.
+- Cancel the resting TP order on every close (including already-flat stops) so
+  no reduce-only order is left behind.
+
 ## v14.10.117 — refresh updater release manifest
 
 - Regenerate the embedded `FILES` SHA-256 manifest to the current tree and

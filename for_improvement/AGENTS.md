@@ -353,3 +353,19 @@ minute and restarts the engine. Refresh it on every release:
 2. Regenerate `FILES` from the current tree (include new deployable files such
    as strategies) and set `VERSION` in `live/updater.py`.
 3. Confirm zero drift locally before pushing.
+
+
+## Sub-market execution guards
+
+Live SUB entries now enforce three execution checks before/after the order:
+
+- **Spread guard** (`sub_market_spread_guard`, `sub_market_max_spread_pct`):
+  fetch the top of book and fail closed by default if the spread is too wide
+  or the book is missing.
+- **Slippage abort** (`sub_market_max_slippage_pct`): compare the fill price to
+  the scan reference; an outsized fill is closed immediately.
+- **Exchange-side TP** (`sub_market_exchange_tp`): a reduce-only limit TP is
+  placed after the stop arms; the polled exit stays as a fallback and the TP
+  order is canceled on every close.
+
+These are live-only; paper still uses the polled path.
