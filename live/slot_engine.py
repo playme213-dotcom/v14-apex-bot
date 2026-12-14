@@ -1819,6 +1819,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
             "sub_market_min_volume_usdt": float(
                 os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "50000") or 50000),
+            "sub_market_rsi_floor": float(
+                os.getenv("SUB_MARKET_RSI_FLOOR", "30") or 30),
             "exhaustion_guard": os.getenv(
                 "SUB_MARKET_EXHAUSTION_GUARD", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
@@ -2003,6 +2005,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         dash_logger.info(
             "[SUB SNIPER] sub notional $%.2f / cap $%.2f (35%%)",
             current_sub_notional, sub_cap)
+        # Enforce cap on existing positions: trim over-cap sleeves (worst PnL first).
+        if current_sub_notional > sub_cap:
+            open_slots = [s for s in self.sub_market_slots.values()
+                          if s.get("status") == "open"]
+            open_slots.sort(key=lambda s: float(s.get("unrealized_pnl", 0.0) or 0.0))
+            for slot in open_slots:
+                if current_sub_notional <= sub_cap:
+                    break
+                sym_close = str(slot.get("market", ""))
+                close_info = ranked.get(sym_close, {})
+                cur_price = float(close_info.get("price", slot.get("sl_price", 0.0)) or slot.get("sl_price", 0.0))
+                if cur_price <= 0:
+                    cur_price = float(slot.get("sl_price", 0.0) or 0.0)
+                self.sub_market_close_slot(int(slot["slot_no"]), cur_price)
+                current_sub_notional = self.sub_market_total_notional()
+                dash_logger.info(
+                    "[SUB CAP] trimmed %s (over cap), notional now $%.2f / cap $%.2f",
+                    sym_close, current_sub_notional, sub_cap)
         if current_sub_notional >= sub_cap:
             dash_logger.info("[SUB SNIPER] sub-market notional cap reached, no new entries")
             return
@@ -2040,6 +2060,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     and exhaustion >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
                 dash_logger.info("[SUB CANDIDATE] %s score %.1f exhausted %.1f >= %.1f", sym, score, exhaustion, float(cfg.get("exhaustion_score", 60.0) or 60.0))
                 info["candidate_block"] = "BEAR EXHAUSTION"
+                return None
+            # RSI floor for shorts: don't short oversold assets (catching falling knives).
+            entry_rsi = float(info.get("rsi", 50.0) or 50.0)
+            rsi_floor = float(cfg.get("sub_market_rsi_floor", 30.0) or 30.0)
+            if entry_rsi < rsi_floor:
+                dash_logger.info(
+                    "[SUB CANDIDATE] %s score %.1f RSI %.1f < floor %.1f (oversold, skip short)",
+                    sym, score, entry_rsi, rsi_floor)
                 return None
             signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
             if not signal:

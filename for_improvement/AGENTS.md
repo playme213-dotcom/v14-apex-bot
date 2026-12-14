@@ -200,6 +200,13 @@ These follow the standard change protocol: test in `for_improvement/` and the
 offline tester, then promote to `live/` only after verification.
 
 
+
+
+### Risk controls (added v14.10.109)
+- **RSI floor for shorts:** `sub_market_rsi_floor` (default 30). Blocks new short entries when RSI < floor — prevents shorting oversold assets (catching falling knives). AMD (RSI 19.55), AMAT (RSI 25.27), ANT (RSI 24.06) would all be blocked.
+- **Cap enforcement on existing positions:** When total sub notional exceeds the 35% cap, the sniper trims open sleeves (worst unrealized PnL first) until under cap — not just blocking new entries.
+- **Fallback entries remain 1x probe:** `PEAK_REJECTION_PROBE` entries require peak rejection + fresh 4/4 funnel; no strategy-plugin confirmation.
+
 ## Redeploy-to-test rule
 Every change to `live/` must be redeployed to Vultr and tested in paper/Dry Run
 before it is considered verified. Do not mark a fix or improvement as done based
