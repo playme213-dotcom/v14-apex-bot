@@ -1026,22 +1026,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                  "timing_rsi5": rsi5_now},
                     }
 
-        # Volume confirmation: entry 1m volume must exceed the 20-candle average.
-        v1 = d1["volume"].astype(float)
-        vol_avg = float(v1.rolling(20, min_periods=5).mean().iloc[-1])
-        vol_mult = float(cfg.get("sub_market_fallback_volume_mult", 1.5) or 1.5)
-        is_fallback = bool((signal or {}).get("fallback", False))
-        required_vol_mult = vol_mult if is_fallback else 1.0
-        if float(v1.iloc[-1]) <= vol_avg * required_vol_mult:
-            return {
-                "ok": False,
-                "reason": f"volume below requirement ({float(v1.iloc[-1])/vol_avg:.1f}x < {required_vol_mult}x)",
-                "meta": {
-                    "timing_reason": "volume below requirement",
-                    "timing_volume_ratio": round(float(v1.iloc[-1]) / vol_avg, 3),
-                },
-            }
-
         entry_type = str((signal or {}).get("entry_type", "") or "").upper()
         bounce_reject = str(cfg.get("bounce_reject", True)).strip().lower() not in (
             "0", "false", "no", "off", "")
@@ -1837,12 +1821,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "50000") or 50000),
             "sub_market_rsi_floor": float(
                 os.getenv("SUB_MARKET_RSI_FLOOR", "30") or 30),
-            "sub_market_fallback_min_score": float(
-                os.getenv("SUB_MARKET_FALLBACK_MIN_SCORE", "75") or 75),
-            "sub_market_fallback_size_mult": float(
-                os.getenv("SUB_MARKET_FALLBACK_SIZE_MULT", "0.5") or 0.5),
-            "sub_market_fallback_volume_mult": float(
-                os.getenv("SUB_MARKET_FALLBACK_VOLUME_MULT", "1.5") or 1.5),
             "exhaustion_guard": os.getenv(
                 "SUB_MARKET_EXHAUSTION_GUARD", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
@@ -2093,43 +2071,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return None
             signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
             if not signal:
-                # Fallback: no strategy plugin fired, but strong bearish structure
-                # + fresh 4/4 funnel can still justify a 1x probe entry.
-                peak_reject = bool(info.get("peak_reject", False))
-                peak_dist = float(info.get("peak_dist_pct", 99.0) or 99.0)
-                bars_since = int(info.get("bars_since_high", 999) or 999)
-                if (peak_reject and 0.0 <= peak_dist <= 5.0 and bars_since <= 5
-                    and score >= float(cfg.get("sub_market_fallback_min_score", 75.0) or 75.0)):
-                    # Fallback: no strategy plugin fired, but strong bearish structure
-                    # + fresh 4/4 funnel can justify a reduced-size 1x probe.
-                    fallback_size_mult = float(
-                        cfg.get("sub_market_fallback_size_mult", 0.5) or 0.5)
-                    signal = {
-                        "strategy": "PEAK_REJECTION_PROBE",
-                        "side": "short",
-                        "entry_type": "PEAK_REJECTION",
-                        "sr_level": "PEAK",
-                        "desirability": float(score),
-                        "signal_proximity": 0.0,
-                        "weight": 0,
-                        "tier": 5,
-                        "price": float(info.get("price", 0.0) or 0.0),
-                        "atr_pct": float(info.get("atr_pct", 0.0) or 0.0),
-                        "entry_rsi": float(info.get("rsi", 50.0) or 50.0),
-                        "entry_supertrend": float(info.get("supertrend", -1.0) or -1.0),
-                        "entry_volume_ratio": float(info.get("volume_ratio", 1.0) or 1.0),
-                        "fallback": True,
-                        "fallback_size_mult": fallback_size_mult,
-                    }
-                    dash_logger.info(
-                        "[SUB CANDIDATE] %s score %.1f peak rejection fallback (1x probe, size %.1fx)",
-                        sym, score, fallback_size_mult)
-                else:
-                    dash_logger.info(
-                        "[SUB CANDIDATE] %s score %.1f bearish but no strategy signal "
-                        "(fallback needs score >= %.1f)", sym, score,
-                        float(cfg.get("sub_market_fallback_min_score", 75.0) or 75.0))
-                    return None
+                # No SHORT strategy plugin confirmed — do not enter. No fallback
+                # or probe entries; confirmed strategy signals only.
+                dash_logger.info(
+                    "[SUB CANDIDATE] %s score %.1f bearish but no strategy signal — skipping",
+                    sym, score)
+                return None
             info.update(signal)
             merged = dict(info)
             merged.update(signal)
@@ -2181,12 +2128,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             candidate = await candidate_for(sym, info)
             if not candidate:
                 continue
-            is_fallback = bool(candidate.get("fallback", False))
-            fallback_size_mult = float(candidate.get("fallback_size_mult", 1.0) or 1.0)
-            size_label = "fallback" if is_fallback else "strategy"
             dash_logger.info(
-                "[SUB OPEN] %s score %.1f %s (size %.1fx) passing all filters, opening...",
-                sym, candidate.get("score", 0.0), size_label, fallback_size_mult)
+                "[SUB OPEN] %s score %.1f strategy-confirmed passing all filters, opening...",
+                sym, candidate.get("score", 0.0))
             result = await self._open_sub_market_slot(sym, candidate, cfg)
             if result.get("status") == "ok":
                 existing.add(sym)
@@ -2413,10 +2357,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if self.dry_run:
             risk_usd = max(
                 0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
-            fallback_size_mult = float(
-                info.get("fallback_size_mult", 1.0) or 1.0)
             notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
-                           budget["notional_cap"]) * fallback_size_mult
+                           budget["notional_cap"])
             if notional <= 0:
                 return {"status": "error", "message": "No paper margin budget."}
             size = notional / price
@@ -2458,12 +2400,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         contract_size = float(market_spec.get("contractSize") or 1.0)
         limits = ((market_spec.get("limits") or {}).get("amount") or {})
         min_amount = float(limits.get("min") or 0.0)
-        fallback_size_mult = float(
-            info.get("fallback_size_mult", 1.0) or 1.0)
         risk_usd = max(
             0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
         notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
-                       budget["notional_cap"]) * fallback_size_mult
+                       budget["notional_cap"])
         raw_amount = notional / max(price * contract_size, 1e-9)
         try:
             size = float(self.exchange.amount_to_precision(market, raw_amount))

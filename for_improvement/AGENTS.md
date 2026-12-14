@@ -165,13 +165,13 @@ A stale 4/4 (previous bar already 4/4) does **not** trigger entry.
 ### Peak rejection scoring
 Flags altcoins that topped out and are rolling over: within 5% of the 20-bar
 high, peaked within the last 5 bars, and the last completed candle is bearish.
-Peak rejection feeds the candidate score and the fallback entry.
+Peak rejection feeds the candidate score only — it no longer triggers fallback
+entries on its own.
 
-### Fallback entry (1x probe)
-When no SHORT strategy plugin fires but the market shows strong bearish
-structure (peak rejection within 5% / 5 bars) **and** a fresh 4/4 funnel is met,
-a `PEAK_REJECTION_PROBE` 1x probe entry may still open. This avoids blindly
-entering on structure alone -- the funnel must confirm first.
+### No fallback entries
+Sub-market SHORT sleeves open only on confirmed strategy plugin signals.
+Structure-only entries (peak rejection without a strategy trigger) do not open
+a sleeve.
 
 ### Training
 - `train_enabled=false` / `train_require=false` on the live deployment: no
@@ -188,8 +188,7 @@ entering on structure alone -- the funnel must confirm first.
 
 ### Known bug (fixed)
 - `[SUB OPEN]` debug log referenced an out-of-scope `score` (`NameError`),
-  crashing the peak-rejection fallback on open. Now reads
-  `candidate.get("score", 0.0)`.
+  crashing sub-market open logging. Now reads `candidate.get("score", 0.0)`.
 
 ### In `for_improvement/` (base engine, not yet deployed to live)
 - **Long funnel mirror** -- bullish 4/4 criteria (lower wick rejection, swept
@@ -205,16 +204,14 @@ offline tester, then promote to `live/` only after verification.
 
 
 ### Entry timing improvements (added v14.10.110)
-- **Strategy-confirmed vs fallback entries:** When a SHORT strategy plugin fires, entry is "strategy" type with full size. When no plugin fires but peak rejection + 4/4 funnel met, entry is "fallback" (PEAK_REJECTION_PROBE) with reduced size.
-- **Fallback min score:** `sub_market_fallback_min_score` (default 75). Fallback entries require a much higher bearish score than strategy entries (default 45).
-- **Fallback size multiplier:** `sub_market_fallback_size_mult` (default 0.5). Fallback entries open at half notional.
-- **Fallback volume confirmation:** `sub_market_fallback_volume_mult` (default 1.5). Fallback entries require 1.5x average 1m volume; strategy entries require 1.0x.
-- **Entry timing logs size:** `[SUB OPEN]` now shows `strategy (size 1.0x)` or `fallback (size 0.5x)` for auditability.
+- **Confirmed strategy signals only.** A sub-market SHORT sleeve opens only when a strategy plugin confirms a SHORT trigger. If no strategy fires, the candidate is skipped — no fallback or probe entries.
+- **No `PEAK_REJECTION_PROBE` fallback.** Structure-only entries are removed; all sub entries require a confirmed strategy signal.
+- **Full size:** Confirmed entries open at full configured notional.
 
 ### Risk controls (added v14.10.109)
 - **RSI floor for shorts:** `sub_market_rsi_floor` (default 30). Blocks new short entries when RSI < floor — prevents shorting oversold assets (catching falling knives). AMD (RSI 19.55), AMAT (RSI 25.27), ANT (RSI 24.06) would all be blocked.
 - **Cap enforcement on existing positions:** When total sub notional exceeds the 35% cap, the sniper trims open sleeves (worst unrealized PnL first) until under cap — not just blocking new entries.
-- **Fallback entries remain 1x probe:** `PEAK_REJECTION_PROBE` entries require peak rejection + fresh 4/4 funnel; no strategy-plugin confirmation.
+
 
 ## Redeploy-to-test rule
 Every change to `live/` must be redeployed to Vultr and tested in paper/Dry Run
@@ -281,4 +278,4 @@ Then restart the tmux `v14bot` session (see "Restart the engine after a deploy"
 above).
 
 ### Verify fix is live
-After restart, confirm no `NameError` on `[SUB OPEN]` and that a peak-rejection fallback can open a SUB slot. Only then commit/push and append to `live/version.md`.
+After restart, confirm no `NameError` on `[SUB OPEN]` and that confirmed strategy signals can open SUB slots. Only then commit/push and append to `live/version.md`.

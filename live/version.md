@@ -1,3 +1,10 @@
+## v14.10.111 — sub-market: confirmed strategy signals only, no fallback entries
+
+- Removed `PEAK_REJECTION_PROBE` fallback entry. Sub-market SHORT sleeves open
+  only when a strategy plugin confirms a SHORT trigger; no structure-only or
+  probe entries.
+- Removed fallback min score, size multiplier, and volume multiplier config.
+- All sub entries logged as `strategy-confirmed` at full notional size.
 ## v14.10.110 — sub-market entry timing improvements
 
 - Strategy-confirmed vs fallback entry types: strategy plugin signals open at
