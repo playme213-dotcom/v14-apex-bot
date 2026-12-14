@@ -1,3 +1,13 @@
+## v14.10.109 — sub-market risk controls — RSI floor + cap enforcement
+
+- live/slot_engine.py: add sub_market_rsi_floor (default 30) to block shorting
+  oversold assets (AMD RSI 19.55, AMAT 25.27, ANT 24.06 would all be blocked).
+- Enforce the 35% notional cap on existing sub sleeves by trimming worst-PnL
+  positions when over cap, not just blocking new entries.
+- Fix await on non-async sub_market_close_slot.
+- Verified on Vultr (dry run): cap trimmed 5 slots/$25k to 3 slots/$15k;
+  zero NameError/TypeError after restart; RSI floor active; sub sniper
+  scanning 61 markets/60s stable.
 ## v14.10.108 — learn from paper trades as paper evidence
 
 - Tag DRY-run trades as `mode=paper` instead of `live`, and route them to a separate paper journal.
