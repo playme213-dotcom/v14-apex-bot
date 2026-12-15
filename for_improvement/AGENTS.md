@@ -369,3 +369,86 @@ Live SUB entries now enforce three execution checks before/after the order:
   order is canceled on every close.
 
 These are live-only; paper still uses the polled path.
+
+
+## Sub-market volume universe (10M USDT gate)
+
+The sub-market scanner now ranks all active USDT perpetual swaps by 24h quote
+volume instead of an alphabetical slice, so the `max_markets` cap no longer
+burns slots on dust alts. Each scanned market gets a `volume_usdt` field (USDT
+turnover from the last 24 candles) and the min-volume gate enforces it:
+
+- `SUB_MARKET_MIN_VOLUME_USDT` default: `50000` -> `10000000` (10M USDT).
+- `live/slot_engine.py _scan_all_markets()` fetches tickers, ranks by
+  `quoteVolume`, then populates `volume_usdt` per market from close×volume.
+
+Gate result on Gate (863 USDT perps): **63 pass 10M USDT**. DOGE $196M,
+PEPE $53M, TRX $13M, ADA $10.3M pass. SHIB $2.9M fails. Gold/silver perps
+also pass: XAU $330M, XAG $103M. Tokenized-stock perps (NVDA, SOXL, QQQ, MU)
+pass too. The universe is not the bottleneck; the edge is.
+
+## ALT_REJECT_SHORT edge findings (isolated SOL full-year)
+
+Only ONE strategy has a full-year isolated test. It does NOT meet the 60% WR
+pool promotion bar, and simple per-strategy filters cannot force it there:
+
+| Variant | Trades | WR | PF | Total R |
+|---------|--------|-----|-----|---------|
+| Raw (no filter) | 346 | 54.3% | 1.09 | 8.78 |
+| + 5m flow confirmation | 48 | 50.0% | 1.08 | 1.26 |
+| + lower-high (v14.10.120) | 312 | 54.5% | 1.13 | — |
+
+Conclusion: the strategy is net-positive but marginal. The Governor pooled
+SHORT cells are negative across ALL entry types (BOUNCE ~39.6%, BREAKOUT
+~39.8%, RETEST ~39.6%, SWEEP ~33% WR, all with negative avg R). That pooled
+negative edge is the real blocker — not any single strategy.
+
+Decision: keep ALT_REJECT_SHORT at 1x research-only on paper. Do NOT promote
+to live until Governor SHORT cells turn positive and one strategy clears 60%
+WR on paper over a meaningful sample.
+
+## SSH / Vultr connect guide
+
+Vultr: `root@45.76.202.148`, key `~/.ssh/id_ed25519`, app dir `/root/v14-bot`.
+
+Connect:
+```
+ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no root@45.76.202.148
+```
+
+Inside the app dir (`/root/v14-bot`):
+- Check engine: `tmux ls` / `tmux attach -t v14engine`
+- Logs: `tail -f live/logs/engine.log` (or the tmux pane output)
+- Restart: the resident launcher auto-restarts ~60s on manifest drift; keep
+  `live/updater.py` FILES manifest in sync with `VERSION`.
+- Avoid `ssh` commands with `sleep` > 60s (broken pipe) — poll instead.
+
+## `__pycache__` clearing rule (after every deploy)
+
+After any redeploy to Vultr, clear Python bytecode caches before restarting
+the engine so stale `.pyc` is never executed:
+
+```
+find /root/v14-bot -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null
+find /root/v14-bot -name "*.pyc" -delete 2>/dev/null
+```
+
+Then restart `v14engine` and confirm `DRY_RUN=true`, no errors, ~60s scan
+cycles.
+
+## Live-readiness verdict
+
+**NOT ready for live. Keep on paper.**
+
+Blockers:
+1. `ALT_REJECT_SHORT` isolated WR ~54% (< 60% bar) on full-year SOL.
+2. Governor pooled SHORT cells negative (~39-40% WR, negative avg R) across
+   every entry type.
+3. One legacy fallback sleeve still open (`AKAM/USDT`, `PEAK_REJECTION_PROBE`)
+   — fallback entries are explicitly disallowed.
+4. New execution guards (spread/slippage/exchange-TP, v14.10.118) never
+   exercised by a real paper fill.
+
+Next: run paper until the first confirmed ALT_REJECT_SHORT 4/4 funnel entry
+fires end-to-end (spread OK → fill in slippage → stop arms → exchange TP /
+polled exit), then reassess.

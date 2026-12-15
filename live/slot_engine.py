@@ -699,7 +699,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if spec.get("active", True) and spec.get("swap")
                 and str(spec.get("settle", "")).lower() == str(self.settle).lower()
             ]
-        ordered = sorted(set(symbols))
+        tickers: dict = {}
+        try:
+            tickers = await self.exchange.fetch_tickers() or {}
+        except Exception:
+            tickers = {}
+
+        def _quote_vol(sym: str) -> float:
+            t = tickers.get(sym) or {}
+            qv = t.get("quoteVolume")
+            if qv is not None:
+                try:
+                    return float(qv)
+                except (TypeError, ValueError):
+                    pass
+            info = t.get("info") or {}
+            base = info.get("baseVolume")
+            last = t.get("last") or info.get("last") or 0
+            if base is not None:
+                try:
+                    return float(base) * float(last)
+                except (TypeError, ValueError):
+                    return 0.0
+            return 0.0
+
+        ordered = sorted(set(symbols), key=_quote_vol, reverse=True)
         required = [str(s) for s in (must_include or []) if str(s)]
         selected = ordered[:max_markets]
         for sym in required:
@@ -721,10 +745,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     df = df.drop_duplicates(subset="ts").sort_values("ts")
                     score, breakdown = self._bearish_score(df)
                     price = float(df["close"].astype(float).iloc[-1])
+                    closes = df["close"].astype(float).iloc[-24:]
+                    vols = df["volume"].astype(float).iloc[-24:]
+                    volume_usdt = float((closes * vols).sum())
                     exhaustion = self._bear_exhaustion(df, breakdown)
                     info = {
                         "score": score,
                         "price": round(price, 6),
+                        "volume_usdt": round(volume_usdt, 2),
                         "rsi": breakdown["rsi"],
                         "supertrend": breakdown["st"],
                         "ema_bearish": bool(breakdown["ema"]),

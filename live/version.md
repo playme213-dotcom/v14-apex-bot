@@ -1687,3 +1687,23 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Add admin rental seat commands: assign with a term, extend a term, or unassign while preserving approval.
 - Automatically release expired seats, notify copier/admin, and retain approved status.
 - Show seat expiry and approved-but-unseated users in the admin applications menu.
+
+## v14.10.119 — sub-market liquidity gate (10M USDT)
+
+- Scan universe ranked by 24h quote volume instead of alphabetical slice so the
+  max_markets cap no longer burns slots on dust alts.
+- Populate ``volume_usdt`` on every scanned market; min-volume gate now enforced
+  (``SUB_MARKET_MIN_VOLUME_USDT`` default 50000 -> 10000000). SHIB/DOGE and other
+  liquid alts/meme perps enter automatically; low-volume names are rejected.
+- Updater manifest hashes refreshed for VERSION and live/slot_engine.py.
+
+## v14.10.120 — ALT_REJECT_SHORT lower-high confirmation
+
+- Add a lower-high filter to ALT_REJECT_SHORT: the bounce into EMA20 resistance
+  must print below the recent 20-bar swing high, matching the documented
+  "peak formed, then decline" edge (not a fresh-high short).
+- Isolated SOL full-year re-test: raw ~54% WR / PF 1.09; with lower-high ~54.5%
+  WR / PF 1.13 — still below the 60% WR pool promotion bar. Simple per-strategy
+  filters cannot force the edge higher; the Governor pooled SHORT cells remain
+  negative (~39-40% WR across all entry types).
+- Updater manifest hashes refreshed for VERSION and live/strategies/alt_rejection_short.py.

@@ -103,7 +103,15 @@ def _features(frame: pd.DataFrame):
     )
     rsi_falling = np.r_[False, rsi[1:] < rsi[:-1]] & (rsi < RSI_CAP)
 
-    trigger = downtrend & at_resistance & bearish_reject & rsi_falling
+    # Lower-high confirmation: the bounce into EMA20 resistance must be below
+    # the recent swing high ("peak formed, then decline"), not a fresh high.
+    lookback = 20
+    swing_high = np.full(n, np.nan)
+    for i in range(lookback, n):
+        swing_high[i] = np.max(high[i - lookback:i])
+    lower_high = high < swing_high
+
+    trigger = downtrend & at_resistance & bearish_reject & rsi_falling & lower_high
     trigger &= np.isfinite(wick_atr)
 
     # Readiness metric for diagnostics; triggers land in the engine's 0..90.
