@@ -335,3 +335,12 @@ Next-update backlog:
 - Root cause of the earlier empty scans: ATR shape crash, fixed in `.138`
   (`high[1:] - low[1:]` aligned with prior close). Keep this check in mind when
   editing the scanner ATR/volume block.
+
+### First sub-market LONG entries (2026-12-15, v14.10.142)
+
+- `XRP` LONG, 1x, `SR_ORDERBLOCK_4H` FAKEOUT, entry 0.7555 (SL 0.7404 / TP 0.78572).
+- `OPENAI` LONG, 1x, `SR_VWAP_1H` BREAKOUT, entry 1397.13 (SL 1369.19 / TP 1453.02).
+- LONG leverage was governor-capped to 1x (hard cap 2x is active).
+- Both are paper sleeves; SL/TP are poller-managed while `DRY_RUN=true`.
+- Auto-pick rotated to `XAG(NEUTRAL) / OPENAI(BULL) / XRP(BULL)` and continues to
+  scan 25/25 with zero errors.
