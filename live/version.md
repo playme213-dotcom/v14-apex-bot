@@ -1,3 +1,11 @@
+## v14.10.138 — fix ATR shape crash that emptied every sub-market scan
+
+- The 1h ATR block mixed `(N,)` high/low arrays with `(N-1,)` prior closes,
+  raising `ValueError: operands could not be broadcast...` for every symbol.
+  Every sub-market scan returned empty, so auto-pick and entries never ran.
+- Use the standard true-range alignment (`high[1:] - low[1:]` vs. prior close)
+  so scanning, phase confirmation and auto-pick execute normally again.
+
 ## v14.10.137 — sub-market scan telemetry
 
 - Log `SUB_SCAN attempted/ok/errors` to `sub_debug.log` every cycle so an

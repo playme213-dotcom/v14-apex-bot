@@ -850,12 +850,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     vols = df["volume"].astype(float).iloc[-24:]
                     volume_usdt = float((closes * vols).sum())
                     # ATR% for volatility ranking (higher ATR = more movement to reach TP/SL)
-                    highs_arr = df["high"].astype(float).to_numpy()
-                    lows_arr = df["low"].astype(float).to_numpy()
+                    highs_arr = df["high"].astype(float).to_numpy()[1:]
+                    lows_arr = df["low"].astype(float).to_numpy()[1:]
                     closes_arr = df["close"].astype(float).to_numpy()
-                    trs = np.maximum(highs_arr - lows_arr,
-                                     np.maximum(np.abs(highs_arr[1:] - closes_arr[:-1]),
-                                                np.abs(lows_arr[1:] - closes_arr[:-1])))
+                    prev_close = closes_arr[:-1]
+                    trs = np.maximum(
+                        highs_arr - lows_arr,
+                        np.maximum(np.abs(highs_arr - prev_close),
+                                   np.abs(lows_arr - prev_close)))
                     atr_14 = float(np.mean(trs[-14:])) if len(trs) >= 14 else float(np.mean(trs)) if len(trs) else 0.0
                     atr_pct = (atr_14 / price * 100.0) if price > 0 else 0.0
                     exhaustion = self._bear_exhaustion(df, breakdown)
