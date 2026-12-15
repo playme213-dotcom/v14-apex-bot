@@ -1734,3 +1734,12 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Added ATR bonus to sub-market quality score: +0.50 per ATR% (up to +5.0) so the
   scanner prioritizes high-volatility markets where price can reach TP/SL.
 - atr_pct now populated in scan info dict for ranking and guard decisions.
+
+## v14.10.125 — volatile mode + momentum dump entry
+
+- Volatile mode (ATR > 4%): relaxed entry timing -- bearish 1m candle + below EMA9
+  only, no rolled-over confirmation required. Fast meme/alt perps dump quickly;
+  waiting for perfect confirmation means missing the move.
+- Momentum dump detector: ATR > 4% + price down >3% in 5 bars + volume >1.2x avg
+  + bearish 1m candle = immediate short entry. Catches panic dumps in progress.
+- Updater manifest hashes refreshed.

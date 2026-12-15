@@ -500,3 +500,18 @@ up to +5.0) so the scanner prioritizes high-volatility markets where price can r
 Set `sub_market_max_hold_min` to 240 (4 hours). Positions that haven't hit SL/TP
 within 4 hours are closed via phase exit, freeing slots for new volatile market scans.
 Without this cap, flat markets could occupy slots indefinitely.
+
+
+## Volatile mode entry (v14.10.125)
+
+For high-volatility sub-markets (ATR > 4%), entry timing is relaxed:
+
+- **Standard mode** (ATR ≤ 4%): bearish 1m + below EMA9 + rolled_over (lower high/close or broke prev low)
+- **Volatile mode** (ATR > 4%): bearish 1m + below EMA9 only -- no rolled-over confirmation
+- **Momentum dump**: ATR > 4% + price down >3% in 5 bars + volume >1.2x 20-bar avg + bearish 1m = immediate entry
+
+Rationale: meme/alt perps dump fast. Waiting for a perfect bounce confirmation means entering after the move is already over. Volatile mode enters on the first confirmed bearish candle below EMA9.
+
+## Hold time cap (v14.10.124)
+
+`sub_market_max_hold_min = 240` (4 hours). Positions that don't hit SL/TP within 4 hours are closed via phase exit, freeing slots for new volatile market scans. Prevents flat markets from occupying slots indefinitely.

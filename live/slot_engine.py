@@ -1054,6 +1054,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 },
             }
 
+        # Precompute 5m volume MA for momentum dump check
+        v5 = None
+        v5_ma = None
+        if df_5m is not None and len(df_5m) >= 25:
+            v5 = d5["volume"].astype(float).to_numpy()
+            v5_ma = pd.Series(v5).rolling(20, min_periods=5).mean().to_numpy()
+
         rsi5_now = rsi5_prev = 50.0
         if df_5m is not None and len(df_5m) >= 25:
             d5 = df_5m.iloc[:-1].copy()
@@ -1088,7 +1095,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         entry_type = str((signal or {}).get("entry_type", "") or "").upper()
         bounce_reject = str(cfg.get("bounce_reject", True)).strip().lower() not in (
             "0", "false", "no", "off", "")
-        if entry_type == "BOUNCE" and bounce_reject:
+        # Volatile mode: for high-ATR markets (>4%), relax timing gates.
+        # Fast-moving meme/alt perps dump quickly; waiting for perfect bounce
+        # confirmation means missing the move entirely.
+        atr_pct_now = float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
+        volatile_mode = atr_pct_now > 4.0
+        if volatile_mode:
+            # In volatile mode: only require bearish 1m candle + below EMA9
+            # Rolled-over confirmation is optional since price moves fast.
+            if not (bearish_1m and below_ema):
+                return {
+                    "ok": False,
+                    "reason": "1m volatile mode: not bearish below EMA9",
+                    "meta": {"timing_reason": "volatile_mode_waiting",
+                             "timing_atr_pct": round(atr_pct_now, 2)},
+                }
+        elif entry_type == "BOUNCE" and bounce_reject:
             bar_range = max(last_high - last_low, 1e-12)
             upper_wick = last_high - max(last_open, last_close)
             lower_half = last_close <= last_low + bar_range * 0.6
