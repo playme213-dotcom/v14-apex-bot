@@ -1470,8 +1470,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         ok = funnel_score >= min_score and (fresh_44 or min_score < 4)
         side_tag = "LONG" if is_long else "SHORT"
-        reason = (f"sub-market {side_tag} funnel {funnel_score}/4 confirmed fresh"
-                  if ok else f"sub-market {side_tag} funnel {funnel_score}/4 incomplete")
+        if ok:
+            reason = f"sub-market {side_tag} funnel {funnel_score}/4 confirmed fresh"
+        elif funnel_score >= min_score and min_score >= 4:
+            reason = (f"sub-market {side_tag} funnel {funnel_score}/4 but prior "
+                      "bar was also 4/4 (waiting for fresh transition)")
+        else:
+            reason = (f"sub-market {side_tag} funnel {funnel_score}/4 incomplete "
+                      f"(need {min_score}/4 fresh)")
         meta = {
             "funnel_score": funnel_score,
             "funnel_min_score": min_score,
@@ -2030,7 +2036,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             funnel.get("ok"), funnel.get("reason"))
         if not funnel.get("ok"):
             with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
-                _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {market} score={funnel.get('meta',{}).get('funnel_score',0)}/4 reason={funnel.get('reason')}\n")
+                _meta = funnel.get("meta", {}) or {}
+                _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {market} "
+                          f"score={_meta.get('funnel_score',0)}/4 "
+                          f"min={_meta.get('funnel_min_score',4)} "
+                          f"fresh={bool(_meta.get('fresh_44',False))} "
+                          f"reason={funnel.get('reason')}\n")
             logger.debug(
                 "Sub-market %s entry delayed: %s", market, funnel.get("reason"))
             return None
@@ -2333,27 +2344,37 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         selected = cfg.get("sub_markets", []) or []
         if not selected:
             return
-        eligible = []
-        ineligible = []
+        eligible: list[tuple[str, float]] = []
+        low_volume: list[tuple[str, float]] = []
+        missing: list[str] = []
         for sym in selected:
-            info = ranked.get(sym, {}) or {}
+            info = ranked.get(sym)
+            if not isinstance(info, dict):
+                missing.append(sym)
+                continue
             vol_usdt = float(info.get("volume_usdt", 0.0) or 0.0)
-            if vol_usdt > 0 and vol_usdt >= min_vol:
+            if vol_usdt >= min_vol:
                 eligible.append((sym, vol_usdt))
             else:
-                ineligible.append((sym, vol_usdt))
+                low_volume.append((sym, vol_usdt))
         if eligible:
             dash_logger.info(
                 "[SUB VOLUME] eligible sub-markets: %s",
                 ", ".join(f"{s}(${v:,.0f})" for s, v in eligible))
-        if ineligible:
+        if low_volume:
+            payload = ", ".join(f"{s}(${v:,.0f})" for s, v in low_volume)
             dash_logger.warning(
-                "[SUB VOLUME] sub-markets below $%.0fM 24h volume (swap these out): %s",
-                min_vol / 1e6,
-                ", ".join(f"{s}(${v:,.0f})" for s, v in ineligible))
-            ineligible_str = ", ".join(f"{s}(${v:,.0f})" for s, v in ineligible)
+                "[SUB VOLUME] below $%.0fM 24h volume (swap these out): %s",
+                min_vol / 1e6, payload)
             with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
-                _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_BELOW_BARRIER {ineligible_str}\n")
+                _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_LOW {payload}\n")
+        if missing:
+            payload = ", ".join(missing)
+            dash_logger.warning(
+                "[SUB VOLUME] missing from scan (not tradeable this cycle): %s",
+                payload)
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_MISSING {payload}\n")
 
     def _sub_market_is_available(
             self, sym: str, ranked: dict[str, dict] | None = None) -> bool:
@@ -2473,6 +2494,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             except OSError:
                 pass
             cfg["sub_markets"] = picks
+        else:
+            try:
+                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK_EMPTY "
+                              f"main={main_key} ranked={len(ranked)} "
+                              f"pools={len(pools)}\n")
+            except OSError:
+                pass
         return picks
 
     async def _sub_market_sniper_loop(self) -> None:
@@ -2570,8 +2599,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             must_include=[main, str(self.market), *open_markets],
             min_score=float(cfg["min_score"]), phase_cfg=cfg)
         dash_logger.info("[SUB SNIPER] scan returned %d ranked markets", len(ranked) if ranked else 0)
-        # Volume validation: flag any user-selected sub-market below the barrier.
-        self._validate_sub_market_volume(cfg, ranked)
         if not ranked:
             return
 
@@ -2595,6 +2622,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         else:
             picked = list(cfg.get("sub_markets", []) or [])
         picked_set = {str(s).upper() for s in picked}
+        # Validate the markets we will actually use this cycle (after auto-pick,
+        # cfg["sub_markets"] holds the picks), not a stale typed list.
+        self._validate_sub_market_volume(cfg, ranked)
 
         # Manage already-open sleeves first (SL/TP/trailing/exhaustion exits).
         await self._manage_sub_market_slots(ranked, cfg)

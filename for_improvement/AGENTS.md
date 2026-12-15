@@ -300,10 +300,28 @@ MARKET_DATA_STALE_SECS=999999999999 VOLUME_LEVEL1_MIN_RVOL=0 VOLUME_LEVEL2_MIN_R
 
 ALT_REJECT_SHORT v2 meets the 60% WR bar (61.9% WR / PF 1.81 on SOL full-year
 5m backtest). Next steps:
-1. Deploy v14.10.126 to Vultr (server still on v14.10.125).
+1. Keep the current release deployed to Vultr and verify the live paper feed.
 2. Wait for 3 open positions to close via 4h hold cap, freeing slots 11-13.
 3. Monitor `logs/sub_debug.log` for NO_CANDIDATE / REACHES_CANDIDATE_FOR to
    see where candidates get filtered.
 4. Watch for ALT_REJECT_SHORT first 4/4 funnel entry end-to-end (spread OK →
    fill in slippage → stop arms → exchange TP / polled exit).
 5. Reassess live readiness after meaningful paper sample.
+
+## Log audit — 2026-12-15 (v14.10.139)
+
+Fixed in this release:
+- `FUNNEL_FAIL` now carries `min=` and `fresh=` and distinguishes a genuine
+  incomplete funnel from "4/4 but the prior bar was also 4/4".
+- Volume audit separates `SUB_VOLUME_LOW` (below $10M) from
+  `SUB_VOLUME_MISSING` (absent from the scan), and validates the markets the
+  cycle actually picked after auto-pick.
+- `SUB_AUTOPICK_EMPTY` is emitted when no market can be picked.
+- TUI sub-market heading updated to LONG/SHORT (dual-side).
+
+Next-update backlog:
+- Rotate/truncate `logs/sub_debug.log`; it is append-only and unbounded.
+- Decide whether dry-run should raise `dash_logger` above CRITICAL so rich
+  info/warning lines also reach stdout (file telemetry already covers it).
+- Reconcile `tests/test_sub_market_sleeves.py` with dual-side and the newer
+  defaults (`max_atr_pct=8`, no forced short); 12 failures are pre-existing.

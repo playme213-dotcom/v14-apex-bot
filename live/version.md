@@ -1,3 +1,12 @@
+## v14.10.139 — clarify sub-market logs (audit)
+
+- `FUNNEL_FAIL` now shows `min=` and `fresh=`, and says "4/4 but prior bar was
+  also 4/4" instead of the misleading "4/4 incomplete".
+- Volume checks split `SUB_VOLUME_LOW` from `SUB_VOLUME_MISSING` and validate
+  the actual picked markets after auto-pick.
+- `SUB_AUTOPICK_EMPTY` explains a silent no-pick cycle.
+- TUI sub-market heading now reads LONG/SHORT.
+
 ## v14.10.138 — fix ATR shape crash that emptied every sub-market scan
 
 - The 1h ATR block mixed `(N,)` high/low arrays with `(N-1,)` prior closes,

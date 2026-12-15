@@ -1053,7 +1053,7 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Static("BOT MARKET · shared by every active copier")
             yield Select(choices, value=self.current_market or choices[0][0],
                          allow_blank=False, id="market-select")
-            yield Static("SUB-MARKET AUTO-SNIPER (SHORT ONLY · bearish rotation)",
+            yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
             with Horizontal(classes="gov-row"):
                 yield Static("AUTO-SNIPE")
