@@ -670,6 +670,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) < 0 else -5.0
         priority += 3.0 if bool(info.get("ema_bearish", False)) else -3.0
         priority += min(adx, 40.0) * 0.20
+        # Reward volatility: higher ATR% means more price movement to reach TP/SL
+        atr_pct = max(0.0, float(info.get("atr_pct", 0.0) or 0.0))
+        priority += min(atr_pct, 10.0) * 0.50  # up to +5.0 for 10%+ ATR
         if exhaustion >= veto:
             priority -= 1000.0 + exhaustion
         elif exhaustion > max(0.0, veto - 25.0):
@@ -748,6 +751,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     closes = df["close"].astype(float).iloc[-24:]
                     vols = df["volume"].astype(float).iloc[-24:]
                     volume_usdt = float((closes * vols).sum())
+                    # ATR% for volatility ranking (higher ATR = more movement to reach TP/SL)
+                    highs_arr = df["high"].astype(float).to_numpy()
+                    lows_arr = df["low"].astype(float).to_numpy()
+                    closes_arr = df["close"].astype(float).to_numpy()
+                    trs = np.maximum(highs_arr - lows_arr,
+                                     np.maximum(np.abs(highs_arr[1:] - closes_arr[:-1]),
+                                                np.abs(lows_arr[1:] - closes_arr[:-1])))
+                    atr_14 = float(np.mean(trs[-14:])) if len(trs) >= 14 else float(np.mean(trs)) if len(trs) else 0.0
+                    atr_pct = (atr_14 / price * 100.0) if price > 0 else 0.0
                     exhaustion = self._bear_exhaustion(df, breakdown)
                     info = {
                         "score": score,
@@ -767,6 +779,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "exhaust_stretch_pct": exhaustion["stretch_pct"],
                         "exhaust_adx_delta": exhaustion["adx_delta"],
                         "exhaust_vol_ratio": exhaustion["vol_ratio"],
+                        "atr_pct": round(atr_pct, 4),
                     }
                     info["phase"], info["bias"] = self._scan_phase(
                         info, min_score)

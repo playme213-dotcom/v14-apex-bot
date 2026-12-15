@@ -1726,3 +1726,11 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Added Bollinger Band proximity: price must be within 0.5% of upper BB (20,2)
 - Isolated SOL full-year backtest: 61.9% WR / PF 1.81 / 113 trades — clears 60% bar
 - Updater manifest hashes refreshed
+
+## v14.10.123 — sub-market volatility targeting
+
+- Raised max_atr_pct default 2.5 -> 8.0 so volatile alt/meme perps (DOGE, PEPE, etc.)
+  are no longer filtered out by the volatility guard.
+- Added ATR bonus to sub-market quality score: +0.50 per ATR% (up to +5.0) so the
+  scanner prioritizes high-volatility markets where price can reach TP/SL.
+- atr_pct now populated in scan info dict for ranking and guard decisions.
