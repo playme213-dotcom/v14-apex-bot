@@ -135,79 +135,47 @@ All signal math is evaluated on the last **closed** candle (`iloc[-2]` /
 - Offline is **not** connected to the live process or Gate. It replays CSV
   through `SimulatedExchange` and the identical engine core.
 
-## Sub-Market Auto-Sniper (live behavior)
+## Sub-Market Curated List (1–3 markets, live behavior)
 
-The current bot runs a dedicated bearish short sniper on alt/USDT sub-markets
-while the trained main engine (SOL/USDT by default) keeps running. Sub-market
-sleeves trade during idle main-market time and are **not** closed by a main
-market regime change (no `MAIN_BEARISH_PRIORITY` close).
+Instead of auto-scanning 61 markets, the sub-market book trades a **curated list of 1–3 specific markets**. This avoids idle capital being spread across low-probability setups and concentrates the 35% sub-notional cap on the best candidates.
 
-### Ownership & caps (v14.10.120–126)
-- **Short-only.** No sub-market longs. Meme/alt perps (DOGE, PEPE, SHIB, etc.)
-  and crypto/stock/metal counterparts are eligible.
+### Ownership & caps (v14.10.127+)
+- **Short-only.** No sub-market longs.
+- **Curated markets:** `sub_markets_mode = "custom"`, `sub_markets` = 1–3 specific markets (default: DOGE/USDT, PEPE/USDT, SHIB/USDT).
 - **35% notional cap** across all sub-market sleeves (`portfolio_cap * 0.35`).
-- **Volume universe:** 24h quote volume ≥ **10,000,000 USDT** gate; markets are
-  ranked by quote volume. Low-volume markets are skipped before strategy eval.
-- **Scan interval:** 60s (default `SUB_MARKET_SCAN_INTERVAL=60`, up to 61 markets).
-- **Leverage/sizing:** engine-owned (default 5x, 2% SL, 4% TP). Governor cells
-  still apply per market once trained.
-- **Hold cap:** `sub_market_max_hold_min=240` (4 hours). Stale sleeves close to
-  free slots for new scans.
+- **Volume universe:** 24h quote volume ≥ **10,000,000 USDT** gate; markets below are skipped.
+- **Scan interval:** 60s, but only the 1–3 curated markets are scanned (not 61).
+- **Leverage/sizing:** engine-owned (default 5x, 2% SL, 4% TP). Governor cells still apply per market once trained.
+- **Hold cap:** `sub_market_max_hold_min=240` (4 hours). Stale sleeves close to free slots.
 - **Volatility guard:** `max_atr_pct=8.0` so volatile meme/alt perps pass.
-  ATR bonus in quality score (+0.50 per ATR%, cap +5.0).
-- **Training:** `train_enabled=false` / `train_require=false` on live: no
-  per-market sub-market training; the engine uses SOL/USDT universal priors
-  (`SOL_PRIOR` fallback) instead.
+- **Training:** `train_enabled=false` / `train_require=false` on live: no per-market sub-market training; the engine uses SOL/USDT universal priors.
 
 ### 4/4 funnel confirmation (fresh transition required)
-Entry fires only on a fresh transition from below 4/4 to exactly 4/4 on the
-current bar -- never on a stale setup that has been 4/4 for several bars.
+Entry fires only on a fresh transition from below 4/4 to exactly 4/4 on the current bar -- never on a stale setup that has been 4/4 for several bars.
 All four parts must pass:
-1. **Candle** -- 1m rejection candle: bearish close, upper wick >= 20% of range,
-   close in lower half of range.
+1. **Candle** -- 1m rejection candle: bearish close, upper wick >= 20% of range, close in lower half of range.
 2. **Sweep** -- price broke the prior 1m low (structure confirmation).
 3. **Volume** -- entry 1m volume above the 20-candle average.
 4. **Trend** -- 5m tape not bullish and 5m RSI not rising.
 A stale 4/4 (previous bar already 4/4) does **not** trigger entry.
 
-### Peak rejection scoring
-Flags altcoins that topped out and are rolling over: within 5% of the 20-bar
-high, peaked within the last 5 bars, and the last completed candle is bearish.
-Peak rejection feeds the candidate score only — it no longer triggers fallback
-entries on its own.
-
 ### No fallback entries
-Sub-market SHORT sleeves open only on confirmed strategy plugin signals.
-Structure-only entries (peak rejection without a strategy trigger) do not open
-a sleeve. **Confirmed strategy + funnel 4/4 only.**
+Sub-market SHORT sleeves open only on confirmed strategy plugin signals (ALT_REJECT_SHORT). Structure-only entries (peak rejection without a strategy trigger) do not open a sleeve. **Confirmed strategy + funnel 4/4 only.**
 
 ### Entry timing (v14.10.121, v14.10.125)
-- **Standard mode** (ATR ≤ 4%): bearish 1m + below EMA9 + rolled_over
-  (lower high/close or broke prev low).
-- **Volatile mode** (ATR > 4%): bearish 1m + below EMA9 only -- no rolled-over
-  confirmation. Meme/alt perps dump fast; waiting for perfect bounce
-  confirmation means entering after the move is over.
-- **Momentum dump:** ATR > 4% + price down >3% in 5 bars + volume >1.2x
-  20-bar avg + bearish 1m = immediate entry.
-- **Chase guard:** max_chase_atr = 10.0 (config clamp removed).
+- **Standard mode** (ATR ≤ 4%): bearish 1m + below EMA9 + rolled_over (lower high/close or broke prev low).
+- **Volatile mode** (ATR > 4%): bearish 1m + below EMA9 only -- no rolled-over confirmation.
+- **Momentum dump:** ATR > 4% + price down >3% in 5 bars + volume >1.2x avg + bearish 1m = immediate entry.
+- **Chase guard:** max_chase_atr = 10.0.
 
 ### Sub-market slot lifecycle
-- A closed/trimmed sleeve goes `open -> closing -> empty`. The manager must
-  finalize `closing -> empty` (paper: immediately; live: after the exchange
-  stops reporting the position). If a slot is stuck `closing`, the sniper's
-  slot-availability check returns None and it silently evaluates nothing.
-  Watch for stuck `closing` slots in `sub_market_slots.json`.
+- A closed/trimmed sleeve goes `open -> closing -> empty`. The manager must finalize `closing -> empty`. Watch for stuck `closing` slots in `sub_market_slots.json`.
 - **[SUB SCAN]** logs per-cycle gate counts (`pass_score/exhaust/rsi/cooldown`).
 
 ### Risk controls
-- **RSI floor for shorts:** `sub_market_rsi_floor` (default 30). Blocks new
-  short entries when RSI < floor — prevents shorting oversold assets.
-- **Cap enforcement on existing positions:** When total sub notional exceeds
-  the 35% cap, the sniper trims open sleeves (worst unrealized PnL first) until
-  under cap — not just blocking new entries.
-- **Phase exit:** Hold the sleeve only while the market stays bearish. WEAK
-  BEAR still counts as bearish; a fade to NEUTRAL/BULL for 2 scans closes the
-  sleeve so the sniper can rescan for a fresh market.
+- **RSI floor for shorts:** `sub_market_rsi_floor` (default 30). Blocks new short entries when RSI < floor.
+- **Cap enforcement on existing positions:** When total sub notional exceeds the 35% cap, trims open sleeves (worst unrealized PnL first).
+- **Phase exit:** Hold the sleeve only while the market stays bearish. WEAK BEAR still counts as bearish; a fade to NEUTRAL/BULL for 2 scans closes the sleeve to rescan.
 
 ## ALT_REJECT_SHORT v2 — 60% WR achieved (v14.10.122)
 

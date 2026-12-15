@@ -1869,9 +1869,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "switch_score_gap": float(os.getenv("SUB_MARKET_SWITCH_GAP", "12") or 12),
             "scan_interval_sec": int(os.getenv("SUB_MARKET_SCAN_INTERVAL", "60") or 60),
             "cooldown_sec": int(os.getenv("SUB_MARKET_COOLDOWN", "300") or 300),
-            "max_markets": int(os.getenv("SUB_MARKET_MAX_MARKETS", "60") or 60),
+            "max_markets": int(os.getenv("SUB_MARKET_MAX_MARKETS", "3") or 60),
             "strategy_checks": int(
-                os.getenv("SUB_MARKET_STRATEGY_CHECKS", "12") or 12),
+                os.getenv("SUB_MARKET_STRATEGY_CHECKS", "3") or 12),
             "risk_pct": float(os.getenv("SUB_MARKET_RISK_PCT", "1.0") or 1.0),
             "budget_pct": float(os.getenv("SUB_MARKET_BUDGET_PCT", "60") or 60),
             "slot_margin_pct": float(
@@ -1969,7 +1969,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if str(cfg.get("main_market", "")).strip().lower() == "auto":
             cfg["main_market"] = str(getattr(self, "market", DEFAULT_MARKET))
         # Normalize sub-market selection.
-        cfg["sub_markets_mode"] = str(cfg.get("sub_markets_mode", "auto")).strip().lower()
+        cfg["sub_markets_mode"] = str(cfg.get("sub_markets_mode", "custom")).strip().lower()
         if cfg["sub_markets_mode"] not in ("auto", "custom"):
             cfg["sub_markets_mode"] = "auto"
         raw = cfg.get("sub_markets", [])
@@ -1977,7 +1977,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             raw = [x.strip() for x in raw.split(",") if x.strip()]
         elif not isinstance(raw, list):
             raw = []
-        cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()]
+        cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()] or ["DOGE/USDT:USDT", "PEPE/USDT:USDT", "SHIB/USDT:USDT"]
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
         cfg["budget_pct"] = max(
             5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
