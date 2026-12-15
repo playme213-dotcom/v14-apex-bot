@@ -1,3 +1,14 @@
+## v14.10.136 — phase-change confirmation (2/3 or 4/6 bars)
+
+- A market's phase now changes only when the new label appears in at least 2 of
+  the last 3 closed 1h bars, or 4 of the last 6. Until confirmed, the previous
+  accepted phase is held, normalizing the signal and suppressing one-bar noise.
+- Confirmed phase/bias are attached to every scan row and reused by auto-pick,
+  entry gates, held-position fades and reporting via `_effective_phase`.
+- New config keys: `sub_market_phase_confirm_enabled` (default on),
+  `sub_market_phase_confirm_bars=3`, `sub_market_phase_confirm_min=2`,
+  `sub_market_phase_confirm_long_bars=6`, `sub_market_phase_confirm_long_min=4`.
+
 ## v14.10.135 — final manifest consistency
 
 - Recompute the embedded manifest after the v14.10.134 changelog so every

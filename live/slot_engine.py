@@ -199,6 +199,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan: dict[str, dict] = {}
         self.sub_market_scan_ts: float = 0.0
         self.sub_market_last_exit: dict[str, float] = {}
+        self.sub_market_phase_state: dict[str, str] = {}
         self._sub_market_governors: dict[str, Governor] = {}
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
@@ -692,13 +693,103 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return (-cls._sub_market_quality_score(info, cfg),
                 -float((info or {}).get("score", 0.0) or 0.0))
 
+    def _effective_phase(self, info: dict | None,
+                        min_score: float = 45.0) -> tuple[str, str]:
+        """Return the confirmed phase already attached to a scan row, else
+        classify it directly. Confirmation lives in the scanner so every
+        consumer (picker, entry gates, reporting) sees the same stable phase."""
+        if isinstance(info, dict):
+            phase = str(info.get("phase") or "").strip().upper()
+            bias = str(info.get("bias") or "").strip().upper()
+            if phase and bias:
+                return phase, bias
+        return self._scan_phase(info, min_score)
+
+    @staticmethod
+    def _phase_bias(phase: str) -> str:
+        phase = str(phase or "").strip().upper()
+        if phase in ("BEAR", "WEAK BEAR"):
+            return "BEARISH"
+        if phase == "BULL":
+            return "BULLISH"
+        return "NEUTRAL"
+
+    def _phase_confirm(self, sym: str, df: pd.DataFrame, info: dict,
+                       min_score: float, phase_cfg: dict) -> tuple[str, str]:
+        """Confirm a phase change against the last 3/6 closed bars.
+
+        A phase only changes when the new label appears in at least 2 of the 3
+        most recent closed bars, or 4 of the last 6. This normalizes the phase
+        signal and suppresses one-bar noise; until confirmed, the previously
+        accepted phase is held.
+        """
+        proposed, prop_bias = self._scan_phase(info, min_score)
+        cfg = phase_cfg or {}
+        if not bool(cfg.get("sub_market_phase_confirm_enabled", True)):
+            self.sub_market_phase_state[str(sym)] = proposed
+            return proposed, prop_bias
+        short_n = max(2, int(cfg.get("sub_market_phase_confirm_bars", 3) or 3))
+        short_need = max(1, min(short_n,
+                                int(cfg.get("sub_market_phase_confirm_min", 2) or 2)))
+        long_n = max(short_n, int(cfg.get("sub_market_phase_confirm_long_bars", 6) or 6))
+        long_need = max(1, min(long_n,
+                               int(cfg.get("sub_market_phase_confirm_long_min", 4) or 4)))
+        history: list[str] = []
+        for offset in range(long_n):
+            sub = df.iloc[:-offset] if offset else df
+            if len(sub) < 31:
+                break
+            try:
+                score, bd = self._bearish_score(sub)
+            except Exception:
+                break
+            row = {
+                "score": score,
+                "supertrend": int(bd.get("st", 0) or 0),
+                "ema_bearish": bool(bd.get("ema", False)),
+                "rsi": float(bd.get("rsi", 50.0) or 50.0),
+                "drop_pct": float(bd.get("drop", 0.0) or 0.0),
+            }
+            bar_phase, _ = self._scan_phase(row, min_score)
+            history.append(bar_phase)
+
+        def confirmed(window: int, need: int) -> bool:
+            sample = history[:window]
+            return (len(sample) >= window
+                    and sum(1 for item in sample if item == proposed) >= need)
+
+        prev = self.sub_market_phase_state.get(str(sym))
+        if proposed == prev:
+            accepted = proposed
+        elif confirmed(short_n, short_need) or confirmed(long_n, long_need):
+            accepted = proposed
+        else:
+            accepted = prev or "NEUTRAL"
+        self.sub_market_phase_state[str(sym)] = accepted
+        return accepted, self._phase_bias(accepted)
+
     async def _scan_all_markets(self, max_markets: int = 40,
                                 symbols: list[str] | None = None,
                                 must_include: list[str] | None = None,
-                                min_score: float = 45.0) -> dict[str, dict]:
+                                min_score: float = 45.0,
+                                phase_cfg: dict | None = None) -> dict[str, dict]:
         """Fetch 1h OHLCV for every active USDT swap and rank by bearish score.
         When ``symbols`` is provided, only those markets are scanned. Markets in
         ``must_include`` are always scanned even when the scan list is capped."""
+        if phase_cfg is None:
+            phase_cfg = {
+                "sub_market_phase_confirm_enabled": os.getenv(
+                    "SUB_PHASE_CONFIRM", "1").strip().lower()
+                    in ("1", "true", "yes", "on"),
+                "sub_market_phase_confirm_bars": int(
+                    os.getenv("SUB_PHASE_CONFIRM_BARS", "3") or 3),
+                "sub_market_phase_confirm_min": int(
+                    os.getenv("SUB_PHASE_CONFIRM_MIN", "2") or 2),
+                "sub_market_phase_confirm_long_bars": int(
+                    os.getenv("SUB_PHASE_CONFIRM_LONG_BARS", "6") or 6),
+                "sub_market_phase_confirm_long_min": int(
+                    os.getenv("SUB_PHASE_CONFIRM_LONG_MIN", "4") or 4),
+            }
         markets = getattr(self.exchange, "markets", {}) or {}
         if symbols is not None:
             symbols = [str(s) for s in symbols]
@@ -787,8 +878,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "exhaust_vol_ratio": exhaustion["vol_ratio"],
                         "atr_pct": round(atr_pct, 4),
                     }
-                    info["phase"], info["bias"] = self._scan_phase(
-                        info, min_score)
+                    info["phase"], info["bias"] = self._phase_confirm(
+                        sym, df, info, min_score, phase_cfg)
                     results[sym] = info
                 except Exception:
                     return
@@ -884,7 +975,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         price = float(info.get("price", 0.0) or 0.0)
         if price <= 0:
             price = float(df_1m["close"].iloc[-1])
-        phase, bias = self._scan_phase(info, float(info.get("min_score", 45.0) or 45.0))
+        phase, bias = self._effective_phase(info, float(info.get("min_score", 45.0) or 45.0))
         lookback_high = float(df_1m["high"].tail(60).max())
         return {
             "price": price,
@@ -1873,7 +1964,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     continue
                 if float(info.get("score", 0.0) or 0.0) < float(cfg.get("min_score", 45)):
                     continue
-                phase, _bias = self._scan_phase(info, float(cfg.get("min_score", 45)))
+                phase, _bias = self._effective_phase(info, float(cfg.get("min_score", 45)))
                 if phase not in ("BEAR", "WEAK BEAR"):
                     continue
                 if (bool(cfg.get("exhaustion_guard", True))
@@ -2022,6 +2113,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "4") or 4),
             "sub_market_funnel_volume_mult": float(
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
+            "sub_market_phase_confirm_enabled": os.getenv(
+                "SUB_PHASE_CONFIRM", "1").strip().lower()
+                in ("1", "true", "yes", "on"),
+            "sub_market_phase_confirm_bars": int(
+                os.getenv("SUB_PHASE_CONFIRM_BARS", "3") or 3),
+            "sub_market_phase_confirm_min": int(
+                os.getenv("SUB_PHASE_CONFIRM_MIN", "2") or 2),
+            "sub_market_phase_confirm_long_bars": int(
+                os.getenv("SUB_PHASE_CONFIRM_LONG_BARS", "6") or 6),
+            "sub_market_phase_confirm_long_min": int(
+                os.getenv("SUB_PHASE_CONFIRM_LONG_MIN", "4") or 4),
             "sub_market_min_volume_usdt": float(
                 os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "10000000") or 10000000),
             "sub_market_rsi_floor": float(
@@ -2121,6 +2223,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Cap candidates scanned per type to avoid scan lag (max 10 default).
         cfg["sub_market_pool_limit"] = max(
             1, min(30, int(cfg.get("sub_market_pool_limit", 10) or 10)))
+        cfg["sub_market_phase_confirm_bars"] = max(
+            2, min(20, int(cfg.get("sub_market_phase_confirm_bars", 3) or 3)))
+        cfg["sub_market_phase_confirm_min"] = max(
+            1, min(cfg["sub_market_phase_confirm_bars"],
+                   int(cfg.get("sub_market_phase_confirm_min", 2) or 2)))
+        cfg["sub_market_phase_confirm_long_bars"] = max(
+            cfg["sub_market_phase_confirm_bars"],
+            min(40, int(cfg.get("sub_market_phase_confirm_long_bars", 6) or 6)))
+        cfg["sub_market_phase_confirm_long_min"] = max(
+            1, min(cfg["sub_market_phase_confirm_long_bars"],
+                   int(cfg.get("sub_market_phase_confirm_long_min", 4) or 4)))
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
         cfg["budget_pct"] = max(
             5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
@@ -2321,7 +2434,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 info = ranked.get(sym)
                 if not isinstance(info, dict):
                     continue
-                phase, bias = self._scan_phase(info, float(cfg.get("min_score", 45)))
+                phase, bias = self._effective_phase(info, float(cfg.get("min_score", 45)))
                 phase = str(phase or "NEUTRAL").strip().upper()
                 phase_sign = sign.get(phase, sign.get(
                     str(bias or "NEUTRAL").strip().upper(), 0.0))
@@ -2434,7 +2547,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             max_markets=max(scan_max, int(cfg["max_markets"])),
             symbols=scan_symbols,
             must_include=[main, str(self.market), *open_markets],
-            min_score=float(cfg["min_score"]))
+            min_score=float(cfg["min_score"]), phase_cfg=cfg)
         dash_logger.info("[SUB SNIPER] scan returned %d ranked markets", len(ranked) if ranked else 0)
         # Volume validation: flag any user-selected sub-market below the barrier.
         self._validate_sub_market_volume(cfg, ranked)
@@ -2449,7 +2562,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     break
 
         main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
-        main_phase, main_bias = self._scan_phase(main_info, float(cfg["min_score"]))
+        main_phase, main_bias = self._effective_phase(main_info, float(cfg["min_score"]))
         main_is_bearish = main_phase == "BEAR"
         # Auto-pick one de-correlated market per type vs. the main trend.
         if auto_pick_active:
@@ -2691,7 +2804,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return
         ranked = await self._scan_all_markets(
             max_markets=len(open_markets), symbols=open_markets,
-            must_include=open_markets)
+            must_include=open_markets, phase_cfg=self._sub_market_config())
         if ranked:
             await self._manage_sub_market_slots(ranked, self._sub_market_config())
 
@@ -2799,7 +2912,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 key in info for key in ("supertrend", "ema_bearish", "rsi"))
             want_bias = "BULLISH" if is_long else "BEARISH"
             if has_phase_fields and hold_phase == "bearish":
-                held_phase, held_bias = self._scan_phase(
+                held_phase, held_bias = self._effective_phase(
                     info, float(cfg.get("min_score", 45.0) or 45.0))
                 slot["phase"] = held_phase
                 slot["bias"] = held_bias
@@ -5597,7 +5710,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                   sm_cfg.get("main_market", DEFAULT_MARKET)))
             sm_scan = self.sub_market_scan or {}
             main_info = sm_scan.get(sm_main) if isinstance(sm_scan.get(sm_main), dict) else {}
-            main_phase, main_bias = self._scan_phase(
+            main_phase, main_bias = self._effective_phase(
                 main_info, float(sm_cfg.get("min_score", 45)))
             picked_market = ""
             picked_strategy = ""
@@ -5621,7 +5734,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         break
             sub_info = sm_scan.get(picked_market) if picked_market else {}
             sub_info = sub_info if isinstance(sub_info, dict) else {}
-            sub_phase, sub_bias = self._scan_phase(
+            sub_phase, sub_bias = self._effective_phase(
                 sub_info, float(sm_cfg.get("min_score", 45)))
             if not picked_strategy:
                 picked_strategy = str(sub_info.get("strategy", "") or "")
