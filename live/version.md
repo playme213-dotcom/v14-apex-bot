@@ -1,3 +1,10 @@
+## v14.10.134 — refresh updater release manifest
+
+- Recompute every embedded `FILES` SHA-256 from the current tree so `start.py`
+  stops reporting local release drift and the updater no longer exits 1.
+- `live/strategy_pool/sub_market_config.json` stays operator-preserved and is
+  not fetched by the updater.
+
 ## v14.10.133 — auto-pick prioritizes the opposite main-market phase
 
 - Auto-pick now scores candidates by the *phase* of the main market instead of
