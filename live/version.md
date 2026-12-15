@@ -1707,3 +1707,14 @@ engine, active strategies, catalog, and pool mirror. Tester-only
   filters cannot force the edge higher; the Governor pooled SHORT cells remain
   negative (~39-40% WR across all entry types).
 - Updater manifest hashes refreshed for VERSION and live/strategies/alt_rejection_short.py.
+
+## v14.10.121 — sub-market entry timing relaxed
+
+- Relaxed sub-market entry timing gates to allow confirmed SHORT entries in
+  choppy/range-bound alt markets:
+  * Chase guard default 1.8 -> 10.0 ATR (config clamp removed)
+  * 1m gate: bearish AND (below EMA9 OR rolled_over) instead of all three
+  * 5m RSI gate: block only if RSI > 70 (was any rise)
+  * 5m bullish gate: also requires RSI > 60
+  * BOUNCE rejection wick: 0.25 -> 0.20 of bar range
+- Result: sub-market SHORT entries now firing on paper (ETC, NVDA, TIA).

@@ -1027,7 +1027,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         lower_close = last_close < prev_close
         broke_prev_low = last_close < prev_low
         rolled_over = (lower_high and lower_close) or broke_prev_low
-        if not (bearish_1m and below_ema and rolled_over):
+        # 1m gate: bearish candle plus either below EMA9 or rolled-over structure.
+        # Avoids shorting a strong up candle while not waiting for a perfect
+        # lower-high/lower-close in choppy tape.
+        if not (bearish_1m and (below_ema or rolled_over)):
             return {
                 "ok": False,
                 "reason": "1m bounce still rising",
@@ -1053,18 +1056,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 rsi5_now = float(rsi5.iloc[-1]) if pd.notna(rsi5.iloc[-1]) else 50.0
                 rsi5_prev = float(rsi5.iloc[-2]) if pd.notna(rsi5.iloc[-2]) else 50.0
                 five_bullish = (float(c5.iloc[-1]) > float(o5.iloc[-1])
-                                 and float(c5.iloc[-1]) > float(ema9_5.iloc[-1]))
+                                 and float(c5.iloc[-1]) > float(ema9_5.iloc[-1])
+                                 and rsi5_now > 60.0)
                 if five_bullish:
                     return {
                         "ok": False,
-                        "reason": "5m bounce still bullish",
-                        "meta": {"timing_reason": "5m bounce still bullish"},
+                        "reason": "5m strongly bullish",
+                        "meta": {"timing_reason": "5m strongly bullish"},
                     }
-                if rsi5_now > rsi5_prev + 0.5:
+                if rsi5_now > 70.0:
                     return {
                         "ok": False,
-                        "reason": "5m RSI still rising",
-                        "meta": {"timing_reason": "5m RSI still rising",
+                        "reason": "5m RSI overbought > 70",
+                        "meta": {"timing_reason": "5m RSI overbought",
                                  "timing_rsi5": rsi5_now},
                     }
 
@@ -1075,7 +1079,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             bar_range = max(last_high - last_low, 1e-12)
             upper_wick = last_high - max(last_open, last_close)
             lower_half = last_close <= last_low + bar_range * 0.6
-            rejection = upper_wick >= bar_range * 0.25
+            rejection = upper_wick >= bar_range * 0.20
             if not ((rejection or broke_prev_low) and lower_half):
                 return {
                     "ok": False,
@@ -1085,7 +1089,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         recent_high = float(h1.tail(20).max())
         chase = max(0.0, recent_high - last_close)
-        max_chase = float(cfg.get("max_chase_atr", 1.8) or 1.8)
+        max_chase = float(cfg.get("max_chase_atr", 10.0) or 10.0)
         chase_atr = (chase / atr1) if atr1 > 0 else 0.0
         if atr1 > 0 and chase_atr > max_chase:
             return {
@@ -1764,6 +1768,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return None
         timing = self._sub_market_entry_timing(frames, candidate, signal, cfg)
         if not timing.get("ok"):
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] TIMING_FAIL {market} reason={timing.get('reason')}\n")
             logger.debug(
                 "Sub-market %s entry delayed: %s", market, timing.get("reason"))
             return None
@@ -1777,6 +1783,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             funnel.get("meta", {}).get("funnel_min_score", 4),
             funnel.get("ok"), funnel.get("reason"))
         if not funnel.get("ok"):
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {market} score={funnel.get('meta',{}).get('funnel_score',0)}/4 reason={funnel.get('reason')}\n")
             logger.debug(
                 "Sub-market %s entry delayed: %s", market, funnel.get("reason"))
             return None
@@ -1788,6 +1796,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if (bool(cfg.get("volatility_guard", True))
                 and float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
                 > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] VOL_GUARD_FAIL {market} atr={float(snapshot.get('atr_pct', 0.0) or 0.0) * 100.0:.2f}%\n")
             logger.info(
                 "Sub-market %s skipped: 1m ATR %.2f%% > %.2f%%",
                 market, float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0,
@@ -1797,6 +1807,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             market, str(signal.get("strategy", "") or ""),
             str(signal.get("entry_type", "") or ""), cfg, signal)
         if verdict is not None:
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] GOVERNOR {market} cell={verdict.cell} level={verdict.level} wr={verdict.wr} avg_r={getattr(verdict,'avg_r','?')}\n")
             signal.update({
                 "governor_cell": str(verdict.cell),
                 "governor_level": int(verdict.level),
@@ -2053,6 +2065,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """
         dash_logger.info("[SUB SNIPER] autopilot tick start enabled=%s", 
                          bool(self._sub_market_config().get("enabled", False)))
+        with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            _df.write(f"[DEBUG {time.time()}] autopilot tick start enabled={bool(self._sub_market_config().get('enabled', False))}\n")
         cfg = self._sub_market_config()
         main = self.sub_market_main_market or DEFAULT_MARKET
         enabled = bool(cfg["enabled"])
