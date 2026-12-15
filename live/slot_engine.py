@@ -831,6 +831,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 selected.append(sym)
         symbols = selected
         results: dict[str, dict] = {}
+        scan_errors: dict[str, str] = {}
         sem = asyncio.Semaphore(4)
 
         async def scan_one(sym: str) -> None:
@@ -881,10 +882,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     info["phase"], info["bias"] = self._phase_confirm(
                         sym, df, info, min_score, phase_cfg)
                     results[sym] = info
-                except Exception:
+                except Exception as exc:
+                    scan_errors[str(sym)] = f"{type(exc).__name__}: {exc}"
                     return
 
         await asyncio.gather(*(scan_one(sym) for sym in symbols))
+        try:
+            sample = ", ".join(f"{k}={v}" for k, v in
+                               list(scan_errors.items())[:4])
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _sf:
+                _sf.write(f"[DEBUG {time.time()}] SUB_SCAN attempted={len(symbols)} "
+                          f"ok={len(results)} errors={len(scan_errors)}"
+                          f" sample=[{sample}]\n")
+        except OSError:
+            pass
         for info in results.values():
             info["rank_score"] = self._sub_market_quality_score(info)
         ranked = dict(sorted(
@@ -2494,8 +2505,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     await asyncio.sleep(5.0)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 dash_logger.error("sub-market sniper loop error", exc_info=True)
+                try:
+                    import traceback as _tb
+                    with open("/root/v14-bot/logs/sub_debug.log", "a") as _ef:
+                        _ef.write(f"[DEBUG {time.time()}] SUB_LOOP_ERROR "
+                                  f"{type(exc).__name__}: {exc}\n")
+                        _ef.write(_tb.format_exc() + "\n")
+                except OSError:
+                    pass
                 await asyncio.sleep(5.0)
 
     async def _sub_market_autopilot_tick(self) -> None:

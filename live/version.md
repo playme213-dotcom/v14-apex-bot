@@ -1,3 +1,10 @@
+## v14.10.137 — sub-market scan telemetry
+
+- Log `SUB_SCAN attempted/ok/errors` to `sub_debug.log` every cycle so an
+  empty scan is immediately visible, and capture the first per-symbol errors.
+- Log swallowed sniper-loop exceptions with a full traceback instead of hiding
+  them behind the CRITICAL dashboard logger.
+
 ## v14.10.136 — phase-change confirmation (2/3 or 4/6 bars)
 
 - A market's phase now changes only when the new label appears in at least 2 of
