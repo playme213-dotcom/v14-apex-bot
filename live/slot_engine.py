@@ -1979,9 +1979,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_pool_limit": int(
                 os.getenv("SUB_MARKET_POOL_LIMIT", "10") or 10),
             "sub_market_candidate_pools": {
-                "metals": ["XAU/USDT:USDT", "XAUT/USDT:USDT"],
-                "company": ["SKHYNIX/USDT:USDT"],
-                "altcoins_memecoins": ["DOGE/USDT:USDT", "PEPE/USDT:USDT"],
+                "metals": ["XAU/USDT:USDT", "XAG/USDT:USDT", "XAUT/USDT:USDT", "PAXG/USDT:USDT"],
+                "company": ["SOXL/USDT:USDT", "SNDK/USDT:USDT", "SKHYNIX/USDT:USDT", "MU/USDT:USDT", "QQQ/USDT:USDT", "NVDA/USDT:USDT", "SOXS/USDT:USDT", "SKHY/USDT:USDT", "EWY/USDT:USDT", "OPENAI/USDT:USDT", "SPCX/USDT:USDT", "SPY/USDT:USDT", "INTC/USDT:USDT", "DRAM/USDT:USDT", "SAMSUNG/USDT:USDT", "CRCL/USDT:USDT", "ORCL/USDT:USDT", "AVGO/USDT:USDT", "MSTR/USDT:USDT", "COIN/USDT:USDT", "TSLA/USDT:USDT"],
+                "altcoins_memecoins": ["ZEC/USDT:USDT", "XRP/USDT:USDT", "DOGE/USDT:USDT", "HYPE/USDT:USDT", "NEAR/USDT:USDT", "ANT/USDT:USDT", "SUI/USDT:USDT", "EDEN/USDT:USDT", "LINK/USDT:USDT", "LTC/USDT:USDT", "BNB/USDT:USDT", "PEPE/USDT:USDT", "UNI/USDT:USDT", "BZ/USDT:USDT", "AAVE/USDT:USDT", "WLD/USDT:USDT", "SNXX/USDT:USDT", "PUMP/USDT:USDT", "AVAX/USDT:USDT", "BCH/USDT:USDT", "INJ/USDT:USDT", "O/USDT:USDT", "TRUMP/USDT:USDT", "ONDO/USDT:USDT", "PIEVERSE/USDT:USDT", "XLM/USDT:USDT", "BTW/USDT:USDT", "TAO/USDT:USDT", "TRX/USDT:USDT", "ADA/USDT:USDT", "BR/USDT:USDT", "INIT/USDT:USDT", "ETC/USDT:USDT", "CL/USDT:USDT", "TIA/USDT:USDT", "WLFI/USDT:USDT", "STRK/USDT:USDT"],
             },
             "min_score": float(os.getenv("SUB_MARKET_MIN_SCORE", "45") or 45),
             "switch_score_gap": float(os.getenv("SUB_MARKET_SWITCH_GAP", "12") or 12),
@@ -2229,6 +2229,64 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_BELOW_BARRIER {ineligible_str}\n")
 
+    def _sub_market_is_available(
+            self, sym: str, ranked: dict[str, dict] | None = None) -> bool:
+        """True when ``sym`` is an active USDT perpetual swap we can trade.
+
+        Uses the exchange's loaded market map when present, and falls back to
+        the latest scan result while markets are still loading. Returns True
+        only when nothing can disprove availability, so a transient scan gap
+        never disables a valid operator-selected market.
+        """
+        sym = str(sym or "").strip().upper()
+        if not sym:
+            return False
+        markets = getattr(self.exchange, "markets", {}) or {}
+        if markets:
+            spec = markets.get(sym)
+            if not isinstance(spec, dict):
+                return False
+            return (bool(spec.get("active", True))
+                    and bool(spec.get("swap"))
+                    and str(spec.get("settle", "")).lower()
+                    == str(self.settle).lower())
+        if isinstance(ranked, dict):
+            return sym in ranked
+        return True
+
+    def _resolve_custom_sub_markets(
+            self, cfg: dict,
+            ranked: dict[str, dict] | None = None) -> tuple[list[str], list[str]]:
+        """Split operator-selected markets into usable vs. unavailable ones.
+
+        Unavailable (delisted/inactive/wrong-settle or missing from the latest
+        scan) markets are disabled for the cycle instead of raising, so the
+        remaining selected markets keep trading and the bot never errors on a
+        stale symbol.
+        """
+        requested = [str(s).strip().upper() for s in (cfg.get("sub_markets") or [])
+                     if str(s).strip()]
+        usable: list[str] = []
+        disabled: list[str] = []
+        for sym in requested:
+            if self._sub_market_is_available(sym, ranked):
+                usable.append(sym)
+            else:
+                disabled.append(sym)
+        if disabled:
+            dash_logger.warning(
+                "[SUB CUSTOM] unavailable/inactive markets disabled: %s",
+                ", ".join(disabled))
+            try:
+                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                    _df.write(
+                        f"[DEBUG {time.time()}] SUB_CUSTOM_DISABLED "
+                        f"{', '.join(disabled)} usable="
+                        f"{', '.join(usable) or 'none'}\n")
+            except OSError:
+                pass
+        return usable, disabled
+
     def _auto_pick_sub_markets(
             self, cfg: dict, ranked: dict[str, dict],
             main_bias: str) -> list[str]:
@@ -2338,12 +2396,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         if slot.get("status") == "open" and slot.get("market")]
         if not enabled and not open_markets:
             return
+        custom_mode = str(cfg.get("sub_markets_mode", "auto")) == "custom"
+        auto_pick_active = (bool(cfg.get("sub_market_auto_pick", False))
+                             and not custom_mode)
+        custom_usable: list[str] = []
+        if custom_mode:
+            # Custom selection is authoritative: check each market is a live
+            # USDT swap and disable unavailable ones instead of erroring.
+            custom_usable, _custom_disabled = self._resolve_custom_sub_markets(cfg)
+            if not custom_usable and (cfg.get("sub_market_candidate_pools") or {}):
+                auto_pick_active = True
+                dash_logger.warning(
+                    "[SUB CUSTOM] no usable custom markets; falling back to "
+                    "auto-pick for this cycle")
         scan_symbols: list[str] | None = None
-        if cfg["sub_markets_mode"] == "custom" and cfg["sub_markets"]:
-            scan_symbols = list(cfg["sub_markets"])
+        if custom_mode and custom_usable:
+            scan_symbols = list(custom_usable)
         # Auto-pick: also scan every candidate pool so we can compare trends to
         # the main market and pick the most de-correlated market per type.
-        if cfg.get("sub_market_auto_pick", False):
+        if auto_pick_active:
             pools = cfg.get("sub_market_candidate_pools") or {}
             limit = int(cfg.get("sub_market_pool_limit", 10) or 10)
             extra: list[str] = []
@@ -2374,8 +2445,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         main_phase, main_bias = self._scan_phase(main_info, float(cfg["min_score"]))
         main_is_bearish = main_phase == "BEAR"
         # Auto-pick one de-correlated market per type vs. the main trend.
-        if cfg.get("sub_market_auto_pick", False):
+        if auto_pick_active:
             picked = self._auto_pick_sub_markets(cfg, ranked, main_bias)
+        elif custom_mode:
+            # Re-check against the fresh scan: a market that returned no
+            # candles this cycle is disabled instead of erroring.
+            picked, _disabled = self._resolve_custom_sub_markets(cfg, ranked)
         else:
             picked = list(cfg.get("sub_markets", []) or [])
         picked_set = {str(s).upper() for s in picked}
@@ -2384,6 +2459,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         await self._manage_sub_market_slots(ranked, cfg)
         if not enabled:
             dash_logger.info("[SUB SNIPER] auto-snipe disabled, managing open sleeves only")
+            return
+        if custom_mode and not picked_set and not auto_pick_active:
+            dash_logger.warning(
+                "[SUB CUSTOM] no usable custom markets configured; entries "
+                "paused (open sleeves managed)")
             return
 
         # 35% total notional cap across all sub-market sleeves.
@@ -2562,7 +2642,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 break
             if strategy_checks >= int(cfg.get("strategy_checks", 12) or 12):
                 break
-            if cfg.get("sub_market_auto_pick", False) and str(sym).upper() not in picked_set:
+            if auto_pick_active and str(sym).upper() not in picked_set:
                 continue
             if sym in existing or sym == main or sym == str(self.market):
                 continue
@@ -7296,6 +7376,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "ok",
                     "message": f"Governor thresholds saved · {levels}",
                     "config": applied}
+        if action == "market_options":
+            options = []
+            for symbol, row in (getattr(self.exchange, "markets", {}) or {}).items():
+                if (row.get("active", True) and row.get("swap")
+                        and str(row.get("settle", "")).lower()
+                        == str(self.settle).lower()):
+                    options.append(str(symbol))
+            return {"status": "ok", "market": str(self.market),
+                    "markets": sorted(set(options))}
+
         if action == "market_scan":
             max_markets = int(action_data.get("max_markets", 40) or 40)
             ranked = await self._scan_all_markets(max_markets=max_markets)

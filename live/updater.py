@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.126"
+VERSION = "v14.10.132"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -59,7 +59,6 @@ REQUIRED_MODULES = {
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
     'VERSION': '4e869b32c85a64321d89824d42f0ea62ee2adfc1dabbf08248f56fdcea257bbb',
-    'live/strategy_pool/sub_market_config.json': '83a0e12cf29ee550f33a52f38191b8b4b61f339d68dd144defb88d708686fb78',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -133,6 +132,7 @@ FILES: dict[str, str] = {
 
 PRESERVED_FILES = (
     "strategy_pool/selection.json",
+    "live/strategy_pool/sub_market_config.json",
     "live/strategy_pool/selection.json",
     # Governor learning rewrites this every cycle; never overwrite a newer
     # learned state with the release copy.

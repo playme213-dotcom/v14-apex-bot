@@ -1252,6 +1252,29 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                                              for s in raw_list.split(",") if s.strip()]
             else:
                 sub_config["sub_markets"] = []
+            # CUSTOM mode is authoritative: it only trades the operator's
+            # explicit list, so auto-pick is switched off for it.
+            sub_config["sub_market_auto_pick"] = (
+                sub_config["sub_markets_mode"] != "custom")
+            if sub_config["sub_markets_mode"] == "custom":
+                if not sub_config["sub_markets"]:
+                    raise ValueError(
+                        "CUSTOM mode needs at least one market (or choose AUTO)")
+                available = {str(m).upper() for m in self.market_options}
+                if available:
+                    kept = [s for s in sub_config["sub_markets"]
+                            if s in available]
+                    dropped = [s for s in sub_config["sub_markets"]
+                               if s not in available]
+                    if dropped:
+                        self.notify(
+                            "Unavailable on Gate, disabled: "
+                            + ", ".join(dropped), severity="warning")
+                    sub_config["sub_markets"] = kept
+                    if not kept:
+                        raise ValueError(
+                            "No selected custom market is available on Gate; "
+                            "switch to AUTO or pick a valid symbol")
             sub_config["min_score"] = float(
                 self.query_one("#sub-min-score", Input).value.strip() or 45)
         except (TypeError, ValueError) as exc:

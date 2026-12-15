@@ -1,3 +1,19 @@
+## v14.10.132 — custom sub-market pick + safe availability fallback
+
+- `sub_markets_mode=custom` is now authoritative: the operator's explicit
+  market list is used instead of being overridden by auto-pick.
+- Custom markets are validated against the exchange's active USDT swap map and
+  the fresh scan. Unavailable/delisted markets are disabled for the cycle (and
+  logged) so the bot cannot error on a stale symbol; the remaining selected
+  markets keep trading.
+- If every custom market is unavailable, the engine falls back to auto-pick
+  (when pools exist) or safely idles entries while still managing open sleeves.
+- Add the missing `market_options` IPC handler so the TUI market/custom pickers
+  get the live symbol list, and validate custom entries on save.
+- Built full per-type candidate pools (metals 4, company 21, altcoins/memecoins
+  37; scan capped to 10 each) and synced them into the engine defaults.
+  `sub_market_config.json` is preserved (gitignored), not fetched by the updater.
+
 ## v14.10.118 — sub-market execution guards
 
 - Spread guard before live SUB entries: fetch the top of book and fail closed
