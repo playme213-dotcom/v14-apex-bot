@@ -1977,7 +1977,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             raw = [x.strip() for x in raw.split(",") if x.strip()]
         elif not isinstance(raw, list):
             raw = []
-        cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()] or ["XAU/USDT:USDT", "SKHYNIX/USDT:USDT", "DOGE/USDT:USDT"]
+        # Derive the flat scan list from the typed mapping when provided
+        # (metals / company / altcoins_memes), so the two never drift.
+        types = cfg.get("sub_market_types")
+        typed: list[str] = []
+        if isinstance(types, dict):
+            for entry in types.values():
+                if isinstance(entry, dict):
+                    mkt = str(entry.get("market", "")).strip().upper()
+                    if mkt:
+                        typed.append(mkt)
+        combined = typed or raw
+        cfg["sub_markets"] = ([str(x).strip().upper() for x in combined if str(x).strip()]
+                              or ["XAU/USDT:USDT", "SKHYNIX/USDT:USDT", "DOGE/USDT:USDT"])
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
         cfg["budget_pct"] = max(
             5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))

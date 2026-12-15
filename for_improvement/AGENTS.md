@@ -141,7 +141,11 @@ Instead of auto-scanning 61 markets, the sub-market book trades a **curated list
 
 ### Ownership & caps (v14.10.127+)
 - **Short-only.** No sub-market longs.
-- **Curated markets:** `sub_markets_mode = "custom"`, `sub_markets` = 1–3 specific markets. Default list (Gate verified, all ≥10M USDT 24h): **XAU/USDT (gold, $351M)**, **SKHYNIX/USDT (SK Hynix company, $96.7M)**, **DOGE/USDT (meme/alt, $218M)**. PEPE ($60M) also qualifies; SHIB ($2.9M) and PEOPLE ($49K) fail the barrier.
+- **Curated markets — 3 types:** `sub_markets_mode = "custom"` with a `sub_market_types` mapping (the flat `sub_markets` list is derived from it):
+  1. **Metals** → `XAU/USDT:USDT` (Gold, $351M 24h) — metals counterpart.
+  2. **Company** → `SKHYNIX/USDT:USDT` (SK Hynix, $96.7M 24h) — company/stock counterpart.
+  3. **Altcoins/Memecoins** → `DOGE/USDT:USDT` ($218M 24h) — meme/alt.
+  All 3 verified `swap=True, settle=USDT, active=True` on Gate and above the 10M USDT barrier. PEPE ($60M) is a qualifying reserve; SHIB ($2.9M) and PEOPLE ($49K) fail the barrier.
 - **Shared slot pool:** All curated sub-markets compete for the **same 5 slots (11–15)** and the **same 35% notional cap**. There is no per-market slot reservation — the sniper assigns the next free slot to whichever curated market has the best bearish score + confirmed signal + fresh 4/4 funnel.
 - **35% notional cap** across all sub-market sleeves (`portfolio_cap * 0.35`).
 - **Volume universe:** 24h quote volume ≥ **10,000,000 USDT** gate; markets below are skipped. When a user selects sub-markets, `_validate_sub_market_volume()` logs eligible vs. below-barrier markets each scan (`[SUB VOLUME] eligible ...` / `[SUB VOLUME] sub-markets below $10M ...`) so ineligible picks are flagged immediately instead of silently dropped.
