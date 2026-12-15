@@ -1057,13 +1057,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Precompute 5m volume MA for momentum dump check
         v5 = None
         v5_ma = None
-        if df_5m is not None and len(df_5m) >= 25:
-            v5 = d5["volume"].astype(float).to_numpy()
-            v5_ma = pd.Series(v5).rolling(20, min_periods=5).mean().to_numpy()
-
         rsi5_now = rsi5_prev = 50.0
         if df_5m is not None and len(df_5m) >= 25:
             d5 = df_5m.iloc[:-1].copy()
+            v5 = d5["volume"].astype(float).to_numpy()
+            v5_ma = pd.Series(v5).rolling(20, min_periods=5).mean().to_numpy()
             if len(d5) >= 20:
                 o5 = d5["open"].astype(float)
                 c5 = d5["close"].astype(float)
@@ -1098,7 +1096,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Volatile mode: for high-ATR markets (>4%), relax timing gates.
         # Fast-moving meme/alt perps dump quickly; waiting for perfect bounce
         # confirmation means missing the move entirely.
-        atr_pct_now = float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
+        atr_pct_now = float(info.get("atr_pct", 0.0) or 0.0) * 100.0
         volatile_mode = atr_pct_now > 4.0
         if volatile_mode:
             # In volatile mode: only require bearish 1m candle + below EMA9
@@ -1894,7 +1892,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_GOVERNOR_MIN_OWN_TRADES", "5") or 5),
             "volatility_guard": os.getenv("SUB_MARKET_VOLATILITY_GUARD", "1").strip().lower()
                                 in ("1", "true", "yes", "on"),
-            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "2.5") or 2.5),
+            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "8.0") or 8.0),
             "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
@@ -1907,7 +1905,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_funnel_volume_mult": float(
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
             "sub_market_min_volume_usdt": float(
-                os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "50000") or 50000),
+                os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "10000000") or 10000000),
             "sub_market_rsi_floor": float(
                 os.getenv("SUB_MARKET_RSI_FLOOR", "30") or 30),
             "sub_market_phase_mode": os.getenv(
@@ -1917,7 +1915,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_phase_exit_grace_scans": int(
                 os.getenv("SUB_MARKET_PHASE_EXIT_GRACE", "2") or 2),
             "sub_market_max_hold_min": float(
-                os.getenv("SUB_MARKET_MAX_HOLD_MIN", "0") or 0),
+                os.getenv("SUB_MARKET_MAX_HOLD_MIN", "240") or 240),
             "sub_market_spread_guard": os.getenv(
                 "SUB_MARKET_SPREAD_GUARD", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
@@ -1937,7 +1935,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "exhaustion_score": float(
                 os.getenv("SUB_MARKET_EXHAUSTION_SCORE", "60") or 60),
             "train_enabled": os.getenv(
-                "SUB_TRAIN_ENABLED", "1").strip().lower()
+                "SUB_TRAIN_ENABLED", "0").strip().lower()
                 in ("1", "true", "yes", "on"),
             "train_require": os.getenv(
                 "SUB_TRAIN_REQUIRE", "0").strip().lower()
