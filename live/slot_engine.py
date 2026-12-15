@@ -1448,11 +1448,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "funnel_trend_ok": funnel_trend_ok,
         }
         funnel_score = sum(1 for v in flags.values() if v)
-        min_score = int(float(cfg.get("sub_market_funnel_min_score", "4") or 4))
+        min_score = int(float(cfg.get("sub_market_funnel_min_score", "3") or 3))
         min_score = max(1, min(4, min_score))
+        # Importance order: candle trigger > 5m trend veto > volume confirm >
+        # sweep bonus. Core flags are mandatory; the sweep alone can complete
+        # 4/4 but cannot rescue a missing core condition.
+        core_map = {"candle": "funnel_candle_ok", "sweep": "funnel_sweep_ok",
+                    "volume": "funnel_volume_ok", "trend": "funnel_trend_ok"}
+        raw_core = cfg.get("sub_market_funnel_core_flags", "candle,volume,trend")
+        if isinstance(raw_core, (list, tuple)):
+            core_names = [str(x).strip().lower() for x in raw_core]
+        else:
+            core_names = [x.strip().lower()
+                          for x in str(raw_core or "").split(",") if x.strip()]
+        core_names = [n for n in core_names if n in core_map]
+        core_ok = all(bool(flags.get(core_map[n])) for n in core_names)
 
-        fresh_44 = False
-        if funnel_score == 4 and len(d1) >= 21:
+        prev_score = 0
+        fresh = True
+        if len(d1) >= 21:
             po1 = float(o1.iloc[-2])
             ph1 = float(h1.iloc[-2])
             pl1 = float(l1.iloc[-2])
@@ -1464,26 +1478,38 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             psweep_ok = bool(pc1 > pprev_high) if is_long else bool(pc1 < pprev_low)
             pvol_avg = float(v1.rolling(20, min_periods=5).mean().iloc[-2])
             pvolume_ok = bool(float(v1.iloc[-2]) > pvol_avg * vol_mult)
-            ptrend_ok = funnel_trend_ok
-            pscore = sum(1 for v in [pcandle_ok, psweep_ok, pvolume_ok, ptrend_ok] if v)
-            fresh_44 = bool(pscore < 4)
+            pscore = sum(1 for v in [pcandle_ok, psweep_ok,
+                                      pvolume_ok, funnel_trend_ok] if v)
+            prev_score = int(pscore)
+            fresh = bool(pscore < min_score)
 
-        ok = funnel_score >= min_score and (fresh_44 or min_score < 4)
+        ok = bool(funnel_score >= min_score and core_ok and fresh)
         side_tag = "LONG" if is_long else "SHORT"
+        missing_core = [n for n in core_names if not flags.get(core_map[n])]
         if ok:
-            reason = f"sub-market {side_tag} funnel {funnel_score}/4 confirmed fresh"
-        elif funnel_score >= min_score and min_score >= 4:
+            reason = (f"sub-market {side_tag} funnel {funnel_score}/4 "
+                      f"(min {min_score}/4, core ok) confirmed fresh "
+                      f"(prev {prev_score}/4)")
+        elif funnel_score >= min_score and missing_core:
+            reason = (f"sub-market {side_tag} funnel {funnel_score}/4 missing "
+                      f"core: {', '.join(missing_core)}")
+        elif funnel_score >= min_score and core_ok and not fresh:
             reason = (f"sub-market {side_tag} funnel {funnel_score}/4 but prior "
-                      "bar was also 4/4 (waiting for fresh transition)")
+                      f"bar was {prev_score}/4 (waiting for fresh transition)")
         else:
             reason = (f"sub-market {side_tag} funnel {funnel_score}/4 incomplete "
-                      f"(need {min_score}/4 fresh)")
+                      f"(need {min_score}/4 with core {','.join(core_names)})")
+        flag_str = ",".join(k for k, v in flags.items() if v) or "none"
         meta = {
             "funnel_score": funnel_score,
             "funnel_min_score": min_score,
             "funnel_trend": trend_reason,
             "funnel_side": side,
-            "fresh_44": fresh_44,
+            "fresh_44": fresh,
+            "funnel_fresh": fresh,
+            "funnel_prev_score": prev_score,
+            "funnel_core": ",".join(core_names),
+            "funnel_flags": flag_str,
         }
         meta.update(flags)
         return {"ok": ok, "reason": reason, "meta": meta}
@@ -2039,12 +2065,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 _meta = funnel.get("meta", {}) or {}
                 _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {market} "
                           f"score={_meta.get('funnel_score',0)}/4 "
-                          f"min={_meta.get('funnel_min_score',4)} "
-                          f"fresh={bool(_meta.get('fresh_44',False))} "
+                          f"min={_meta.get('funnel_min_score',3)} "
+                          f"fresh={bool(_meta.get('funnel_fresh',False))} "
+                          f"flags={_meta.get('funnel_flags','none')} "
+                          f"core={_meta.get('funnel_core','')} "
                           f"reason={funnel.get('reason')}\n")
             logger.debug(
                 "Sub-market %s entry delayed: %s", market, funnel.get("reason"))
             return None
+        try:
+            _fm = funnel.get("meta") or {}
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _pf:
+                _pf.write(f"[DEBUG {time.time()}] SUB_FUNNEL_OK {market} "
+                          f"side={str(signal.get('side','')).lower()} "
+                          f"strategy={signal.get('strategy','')} "
+                          f"entry={signal.get('entry_type','')} "
+                          f"score={_fm.get('funnel_score',0)}/4 "
+                          f"min={_fm.get('funnel_min_score',3)} "
+                          f"flags={_fm.get('funnel_flags','none')}\n")
+        except OSError:
+            pass
         signal.update(funnel.get("meta") or {})
         signal["funnel_reason"] = str(funnel.get("reason") or "")
         snapshot = self._sub_market_indicator_snapshot(frames, candidate)
@@ -2136,7 +2176,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "SUB_MARKET_FUNNEL_ENABLED", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
             "sub_market_funnel_min_score": float(
-                os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "4") or 4),
+                os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "3") or 3),
+            "sub_market_funnel_core_flags": os.getenv(
+                "SUB_MARKET_FUNNEL_CORE", "candle,volume,trend"),
             "sub_market_funnel_volume_mult": float(
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
             "sub_market_phase_confirm_enabled": os.getenv(
@@ -2249,6 +2291,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Cap candidates scanned per type to avoid scan lag (max 10 default).
         cfg["sub_market_pool_limit"] = max(
             1, min(30, int(cfg.get("sub_market_pool_limit", 10) or 10)))
+        cfg["sub_market_funnel_min_score"] = max(
+            1.0, min(4.0, float(cfg.get("sub_market_funnel_min_score", 3) or 3)))
+        core = cfg.get("sub_market_funnel_core_flags", "candle,volume,trend")
+        if isinstance(core, (list, tuple)):
+            core = ",".join(str(x) for x in core)
+        cfg["sub_market_funnel_core_flags"] = str(
+            core or "candle,volume,trend").strip().lower()
         cfg["sub_market_phase_confirm_bars"] = max(
             2, min(20, int(cfg.get("sub_market_phase_confirm_bars", 3) or 3)))
         cfg["sub_market_phase_confirm_min"] = max(
@@ -3165,6 +3214,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if is_long:
             leverage = max(1, min(leverage,
                                    int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
+        try:
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _sg:
+                _sg.write(f"[DEBUG {time.time()}] SUB_SIGNAL {market} "
+                          f"side={side} leverage={int(leverage)}x "
+                          f"strategy={info.get('strategy','')} "
+                          f"entry={info.get('entry_type','')} "
+                          f"funnel={info.get('funnel_score','?')}/4 "
+                          f"flags={info.get('funnel_flags','none')} "
+                          f"atr={atr_pct*100:.2f}% rsi={float(info.get('rsi',0.0) or 0.0):.1f}\n")
+        except OSError:
+            pass
         governor_mult = max(
             0.5, min(1.5, float(info.get("governor_size_mult", 1.0) or 1.0)))
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)

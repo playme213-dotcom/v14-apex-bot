@@ -344,3 +344,10 @@ Next-update backlog:
 - Both are paper sleeves; SL/TP are poller-managed while `DRY_RUN=true`.
 - Auto-pick rotated to `XAG(NEUTRAL) / OPENAI(BULL) / XRP(BULL)` and continues to
   scan 25/25 with zero errors.
+
+### Sub-market funnel importance (v14.10.143)
+
+Ranked: candle trigger > 5m-trend veto > volume confirmation > sweep bonus.
+Entry now needs `3/4` with mandatory core `candle,volume,trend`; the sweep
+alone can complete 4/4 but cannot rescue a missing core flag. Freshness is
+measured against the 3/4 threshold (prior closed bar must be below it).

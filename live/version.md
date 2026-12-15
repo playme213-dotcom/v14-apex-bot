@@ -1,3 +1,14 @@
+## v14.10.143 — funnel rule tuned to 3/4 with ranked core flags
+
+- Importance ranking: candle trigger > 5m-trend veto > volume confirm > sweep
+  bonus. Core flags `candle,volume,trend` are mandatory; sweep is optional and
+  only completes 4/4.
+- `sub_market_funnel_min_score` default now `3` (env
+  `SUB_MARKET_FUNNEL_MIN_SCORE`), `sub_market_funnel_core_flags` default
+  `candle,volume,trend` (env `SUB_MARKET_FUNNEL_CORE`).
+- Freshness now means prior closed bar below the chosen threshold.
+- `SUB_FUNNEL_OK` and `SUB_SIGNAL` logs expose flag sets and final leverage.
+
 ## v14.10.142 — run market setup before trading (fix dead ready gate)
 
 - `_open_sub_market_slot` checked `trade_setup_ready`, but nothing ever set it,
