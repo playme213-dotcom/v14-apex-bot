@@ -1977,7 +1977,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             raw = [x.strip() for x in raw.split(",") if x.strip()]
         elif not isinstance(raw, list):
             raw = []
-        cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()] or ["DOGE/USDT:USDT", "PEPE/USDT:USDT", "SHIB/USDT:USDT"]
+        cfg["sub_markets"] = [str(x).strip().upper() for x in raw if str(x).strip()] or ["XAU/USDT:USDT", "SKHYNIX/USDT:USDT", "DOGE/USDT:USDT"]
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
         cfg["budget_pct"] = max(
             5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
@@ -2053,6 +2053,39 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             1, min(5, int(cfg.get("train_markets_per_loop", 1) or 1)))
         return cfg
 
+    def _validate_sub_market_volume(self, cfg: dict, ranked: dict[str, dict]) -> None:
+        """Validate that user-selected sub-markets meet the volume barrier.
+
+        Logs clear warnings for any curated sub-market that is missing from
+        scan results or below the 10M USDT volume gate, so the operator knows
+        to swap it out rather than wondering why no entries fire.
+        """
+        min_vol = float(cfg.get("sub_market_min_volume_usdt", 10000000) or 10000000)
+        selected = cfg.get("sub_markets", []) or []
+        if not selected:
+            return
+        eligible = []
+        ineligible = []
+        for sym in selected:
+            info = ranked.get(sym, {}) or {}
+            vol_usdt = float(info.get("volume_usdt", 0.0) or 0.0)
+            if vol_usdt > 0 and vol_usdt >= min_vol:
+                eligible.append((sym, vol_usdt))
+            else:
+                ineligible.append((sym, vol_usdt))
+        if eligible:
+            dash_logger.info(
+                "[SUB VOLUME] eligible sub-markets: %s",
+                ", ".join(f"{s}(${v:,.0f})" for s, v in eligible))
+        if ineligible:
+            dash_logger.warning(
+                "[SUB VOLUME] sub-markets below $%.0fM 24h volume (swap these out): %s",
+                min_vol / 1e6,
+                ", ".join(f"{s}(${v:,.0f})" for s, v in ineligible))
+            ineligible_str = ", ".join(f"{s}(${v:,.0f})" for s, v in ineligible)
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_BELOW_BARRIER {ineligible_str}\n")
+
     async def _sub_market_sniper_loop(self) -> None:
         """Background task: scan bearish sub-markets and manage dedicated
         short sleeves without moving the trained main engine market."""
@@ -2115,6 +2148,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             must_include=[main, str(self.market), *open_markets],
             min_score=float(cfg["min_score"]))
         dash_logger.info("[SUB SNIPER] scan returned %d ranked markets", len(ranked) if ranked else 0)
+        # Volume validation: flag any user-selected sub-market below the barrier.
+        self._validate_sub_market_volume(cfg, ranked)
         if not ranked:
             return
 

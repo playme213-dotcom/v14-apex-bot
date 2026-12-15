@@ -141,9 +141,10 @@ Instead of auto-scanning 61 markets, the sub-market book trades a **curated list
 
 ### Ownership & caps (v14.10.127+)
 - **Short-only.** No sub-market longs.
-- **Curated markets:** `sub_markets_mode = "custom"`, `sub_markets` = 1–3 specific markets (default: DOGE/USDT, PEPE/USDT, SHIB/USDT).
+- **Curated markets:** `sub_markets_mode = "custom"`, `sub_markets` = 1–3 specific markets. Default list (Gate verified, all ≥10M USDT 24h): **XAU/USDT (gold, $351M)**, **SKHYNIX/USDT (SK Hynix company, $96.7M)**, **DOGE/USDT (meme/alt, $218M)**. PEPE ($60M) also qualifies; SHIB ($2.9M) and PEOPLE ($49K) fail the barrier.
+- **Shared slot pool:** All curated sub-markets compete for the **same 5 slots (11–15)** and the **same 35% notional cap**. There is no per-market slot reservation — the sniper assigns the next free slot to whichever curated market has the best bearish score + confirmed signal + fresh 4/4 funnel.
 - **35% notional cap** across all sub-market sleeves (`portfolio_cap * 0.35`).
-- **Volume universe:** 24h quote volume ≥ **10,000,000 USDT** gate; markets below are skipped.
+- **Volume universe:** 24h quote volume ≥ **10,000,000 USDT** gate; markets below are skipped. When a user selects sub-markets, `_validate_sub_market_volume()` logs eligible vs. below-barrier markets each scan (`[SUB VOLUME] eligible ...` / `[SUB VOLUME] sub-markets below $10M ...`) so ineligible picks are flagged immediately instead of silently dropped.
 - **Scan interval:** 60s, but only the 1–3 curated markets are scanned (not 61).
 - **Leverage/sizing:** engine-owned (default 5x, 2% SL, 4% TP). Governor cells still apply per market once trained.
 - **Hold cap:** `sub_market_max_hold_min=240` (4 hours). Stale sleeves close to free slots.
