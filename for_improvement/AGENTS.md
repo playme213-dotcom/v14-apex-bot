@@ -325,3 +325,13 @@ Next-update backlog:
   info/warning lines also reach stdout (file telemetry already covers it).
 - Reconcile `tests/test_sub_market_sleeves.py` with dual-side and the newer
   defaults (`max_atr_pct=8`, no forced short); 12 failures are pre-existing.
+
+## Verified live state — 2026-12-15 (v14.10.139)
+
+- Vultr `/root/v14-bot`, `DRY_RUN=true`, tmux `v14bot`, version `v14.10.139`.
+- `SUB_SCAN attempted=25 ok=25 errors=0`; auto-pick runs every ~60s.
+- Auto-pick: main `NEUTRAL` -> `XAG(WEAK BEAR)`, `EWY(BEAR)`, `LTC(BEAR)`.
+- No open sub-market slots; last closed sleeve `AKAM` short at `+27.305`.
+- Root cause of the earlier empty scans: ATR shape crash, fixed in `.138`
+  (`high[1:] - low[1:]` aligned with prior close). Keep this check in mind when
+  editing the scanner ATR/volume block.
