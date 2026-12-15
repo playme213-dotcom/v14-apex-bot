@@ -58,7 +58,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '0d635fc331b7a273d9081a43f95dce2dd54987ae091f2a5473b0ca6ed05dc544',
+    'VERSION': '05907357b8c1bfc60a502d975b96fe62a1e9fd4b01d1e118139b34d75440a950',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -115,7 +115,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '842d491e23ae327be31c962e2ef7dd997d60e7e19cc022f337c04b6e25a5b9a8',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '0d90467c3096544db50dc70f339ece9149b3a9ed97fa9e47287d00c761678c87',
+    'live/version.md': '71fae9254e5f3257464d88180feaecaacc7076d7f802012432fefae7c3ec929f',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',
