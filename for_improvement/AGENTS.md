@@ -487,3 +487,16 @@ Result: sub-market SHORT entries now firing on paper (ETC +$9.68, NVDA -$5.64, T
 ## Per-market governor edge
 
 Individual market governor files show positive SHORT edge in some markets (e.g., SHORT|SWEEP 100% WR / avg_r 2.0). The pooled governor is negative (~39-40%) because it averages across all markets. Sub-market scanning should prioritize markets with positive per-market governor cells.
+
+
+## Sub-market volatility targeting (v14.10.123)
+
+Raised `max_atr_pct` default from 2.5 to 8.0 so volatile alt/meme perps (DOGE, PEPE, etc.)
+pass the volatility guard. Added ATR bonus to sub-market quality score (+0.50 per ATR%,
+up to +5.0) so the scanner prioritizes high-volatility markets where price can reach TP/SL.
+
+## Sub-market hold time cap
+
+Set `sub_market_max_hold_min` to 240 (4 hours). Positions that haven't hit SL/TP
+within 4 hours are closed via phase exit, freeing slots for new volatile market scans.
+Without this cap, flat markets could occupy slots indefinitely.
