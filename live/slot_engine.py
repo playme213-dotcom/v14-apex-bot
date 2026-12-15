@@ -267,9 +267,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not isinstance(slot, dict) or not isinstance(row, dict):
                     continue
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
-                # Sub-market sleeves are hard-locked to SHORT. Normalize any
-                # older persisted state before it can influence the manager.
-                slot['side'] = SUB_MARKET_SIDE
+                # Preserve the persisted side (dual-side book); only repair
+                # invalid values back to the SHORT default.
+                _side = str(slot.get('side') or SUB_MARKET_SIDE).strip().lower()
+                slot['side'] = _side if _side in ('long', 'short') else SUB_MARKET_SIDE
             highest = 0
             for slot in self.sub_market_slots.values():
                 roll_id = str(slot.get("roll_id") or "")
@@ -303,13 +304,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def sub_market_open_slot(self, slot_no, market, entry_price, size, sl_price,
                              contract_size=1.0, tp2_price=0.0, leverage=0,
-                             be_price=0.0):
+                             be_price=0.0, side=SUB_MARKET_SIDE):
         slot = self.sub_market_slots.get(slot_no)
         if not slot or slot.get('status') != 'empty':
             return False
         contract_size = float(contract_size or 1.0)
         slot['market'] = str(market).upper()
-        slot['side'] = SUB_MARKET_SIDE
+        slot['side'] = str(side or SUB_MARKET_SIDE).strip().lower()
         slot['entry_price'] = float(entry_price)
         slot['size'] = float(size)
         slot['contract_size'] = contract_size
@@ -335,9 +336,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         entry = float(slot.get('entry_price', 0.0))
         size = float(slot.get('size', 0.0))
         contract_size = float(slot.get('contract_size', 1.0) or 1.0)
+        side = str(slot.get('side', SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
         if entry > 0 and size > 0:
-            slot['unrealized_pnl'] = round(
-                (entry - float(exit_price)) * size * contract_size, 4)
+            if side == 'long':
+                slot['unrealized_pnl'] = round(
+                    (float(exit_price) - entry) * size * contract_size, 4)
+            else:
+                slot['unrealized_pnl'] = round(
+                    (entry - float(exit_price)) * size * contract_size, 4)
         slot['status'] = 'closing'
         self._save_sub_market_slots()
         return dict(slot)
@@ -910,10 +916,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _evaluate_sub_market_strategy_frames(
             self, frames: dict[str, pd.DataFrame], info: dict) -> dict | None:
-        """Run the enabled strategy pool and return the best SHORT trigger.
+        """Run the enabled strategy pool and return the best trigger.
 
-        Sub-market sleeves never accept a long signal. A strategy still runs
-        normally; its side is simply a mandatory filter here.
+        The sub-market book is dual-side: it accepts both SHORT and LONG
+        signals (same rule set as the main market). Each strategy's side is
+        preserved on the candidate so entry, funnel, timing, SL/TP and exit
+        management can adapt per side.
         """
         ctx = self._sub_market_strategy_context(frames, info)
         if ctx is None:
@@ -944,14 +952,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                        or SUB_MARKET_SIDE).lower()
             # Track the closest candidate for diagnostics even when it does
             # not trigger, so we can see real strategy proximity per plugin.
-            if side == SUB_MARKET_SIDE:
+            if side in ("long", "short"):
                 nearest.append((float(getattr(signal, "proximity_pct", -100.0) or -100.0),
                                 str(key),
                                 bool(getattr(signal, "trigger", False)),
                                 float(getattr(signal, "desirability", 0.0) or 0.0)))
             if not bool(getattr(signal, "trigger", False)):
                 continue
-            if side != SUB_MARKET_SIDE:
+            if side not in ("long", "short"):
                 continue
             desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
             if desirability <= 0.0:
@@ -959,7 +967,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             profile = self.strategy_pool.get(key)
             matches.append({
                 "strategy": str(key),
-                "side": SUB_MARKET_SIDE,
+                "side": side,
                 "entry_type": str(getattr(signal, "entry_type", "") or ""),
                 "sr_level": str(getattr(signal, "sr_level", "") or ""),
                 "desirability": desirability,
@@ -974,7 +982,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 f"{k}(trig={t},des={d:.1f},prox={px:.0f})"
                 for px, k, t, d in nearest[:3])
             dash_logger.info(
-                "[SUB STRATEGY] %s no strategy matched SHORT (%d plugins checked) nearest=[%s]",
+                "[SUB STRATEGY] %s no strategy matched (long/short) (%d plugins checked) nearest=[%s]",
                 info.get("market", "?"), len(plugins), preview)
             return None
         return max(matches, key=lambda row: (
@@ -985,20 +993,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _sub_market_entry_timing(
             frames: dict[str, pd.DataFrame], info: dict,
             signal: dict, cfg: dict | None = None) -> dict:
-        """Confirm a SHORT has rolled back down before it is opened.
+        """Confirm the 1m/5m tape agrees with the signal before entry.
 
-        The strategy may arm on a completed 1h/4h candle. That is the setup,
-        not necessarily the entry. For a bounce-down short we want the lower
-        timeframe tape to have turned first: the last completed 1m candle must
-        be bearish, close below its EMA9, and make a lower high/lower close or
-        break the prior low. The 5m tape must not still be bouncing, and price
-        must not already be extended far below the bounce high.
+        Dual-side mirror of the main-market timing gate:
 
-        BOUNCE entries get one extra rejection check: the 1m candle needs an
-        upper wick (or a prior-low break) and a close in the lower half of its
-        range. This prevents opening on the way up into resistance.
+        SHORT: last completed 1m candle is bearish, closes below EMA9, and
+        makes a lower high/lower close or breaks the prior low. The 5m tape
+        must not still be strongly bullish (and RSI not overbought).
+
+        LONG: last completed 1m candle is bullish, closes above EMA9, and
+        makes a higher low/higher close or breaks the prior high. The 5m tape
+        must not still be strongly bearish (and RSI not oversold).
+
+        BOUNCE entries get an extra rejection check (upper wick + lower-half
+        close for SHORT; lower wick + upper-half close for LONG).
         """
         cfg = cfg or {}
+        side = str((signal or {}).get("side", SUB_MARKET_SIDE)
+                    or SUB_MARKET_SIDE).strip().lower()
+        is_long = side == "long"
         timing_enabled = str(cfg.get("entry_timing", True)).strip().lower() not in (
             "0", "false", "no", "off", "")
         if not timing_enabled:
@@ -1008,7 +1021,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         df_5m = frames.get("5m")
         if df_1m is None or len(df_1m) < 25:
             return {"ok": False, "reason": "1m timing data missing", "meta": {}}
-        # Use completed candles only, matching the strategy contract.
         d1 = df_1m.iloc[:-1].copy()
         if len(d1) < 20:
             return {"ok": False, "reason": "1m timing warmup", "meta": {}}
@@ -1034,34 +1046,47 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         prev_low = float(l1.iloc[-2])
         ema9_now = float(ema9_1.iloc[-1])
 
+        bullish_1m = last_close > last_open
+        above_ema = last_close > ema9_now
+        higher_high = last_high >= prev_high - 1e-12
+        higher_close = last_close > prev_close
+        broke_prev_high = last_close > prev_high
+        rolled_up = (higher_high and higher_close) or broke_prev_high
+
         bearish_1m = last_close < last_open
         below_ema = last_close < ema9_now
         lower_high = last_high <= prev_high + 1e-12
         lower_close = last_close < prev_close
         broke_prev_low = last_close < prev_low
         rolled_over = (lower_high and lower_close) or broke_prev_low
-        # 1m gate: bearish candle plus either below EMA9 or rolled-over structure.
-        # Avoids shorting a strong up candle while not waiting for a perfect
-        # lower-high/lower-close in choppy tape.
-        if not (bearish_1m and (below_ema or rolled_over)):
-            return {
-                "ok": False,
-                "reason": "1m bounce still rising",
-                "meta": {
-                    "timing_reason": "1m bounce still rising",
-                    "timing_close": last_close,
-                    "timing_ema9": ema9_now,
-                },
-            }
 
-        # Precompute 5m volume MA for momentum dump check
-        v5 = None
-        v5_ma = None
+        if is_long:
+            if not (bullish_1m and (above_ema or rolled_up)):
+                return {
+                    "ok": False,
+                    "reason": "1m bounce still falling",
+                    "meta": {
+                        "timing_reason": "1m bounce still falling",
+                        "timing_close": last_close,
+                        "timing_ema9": ema9_now,
+                    },
+                }
+        else:
+            if not (bearish_1m and (below_ema or rolled_over)):
+                return {
+                    "ok": False,
+                    "reason": "1m bounce still rising",
+                    "meta": {
+                        "timing_reason": "1m bounce still rising",
+                        "timing_close": last_close,
+                        "timing_ema9": ema9_now,
+                    },
+                }
+
+        # 5m confirmation is side-aware.
         rsi5_now = rsi5_prev = 50.0
         if df_5m is not None and len(df_5m) >= 25:
             d5 = df_5m.iloc[:-1].copy()
-            v5 = d5["volume"].astype(float).to_numpy()
-            v5_ma = pd.Series(v5).rolling(20, min_periods=5).mean().to_numpy()
             if len(d5) >= 20:
                 o5 = d5["open"].astype(float)
                 c5 = d5["close"].astype(float)
@@ -1076,68 +1101,122 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 five_bullish = (float(c5.iloc[-1]) > float(o5.iloc[-1])
                                  and float(c5.iloc[-1]) > float(ema9_5.iloc[-1])
                                  and rsi5_now > 60.0)
-                if five_bullish:
-                    return {
-                        "ok": False,
-                        "reason": "5m strongly bullish",
-                        "meta": {"timing_reason": "5m strongly bullish"},
-                    }
-                if rsi5_now > 70.0:
-                    return {
-                        "ok": False,
-                        "reason": "5m RSI overbought > 70",
-                        "meta": {"timing_reason": "5m RSI overbought",
-                                 "timing_rsi5": rsi5_now},
-                    }
+                five_bearish = (float(c5.iloc[-1]) < float(o5.iloc[-1])
+                                 and float(c5.iloc[-1]) < float(ema9_5.iloc[-1])
+                                 and rsi5_now < 40.0)
+                if is_long:
+                    if five_bearish:
+                        return {
+                            "ok": False,
+                            "reason": "5m strongly bearish",
+                            "meta": {"timing_reason": "5m strongly bearish"},
+                        }
+                    if rsi5_now < 30.0:
+                        return {
+                            "ok": False,
+                            "reason": "5m RSI oversold < 30",
+                            "meta": {"timing_reason": "5m RSI oversold",
+                                     "timing_rsi5": rsi5_now},
+                        }
+                else:
+                    if five_bullish:
+                        return {
+                            "ok": False,
+                            "reason": "5m strongly bullish",
+                            "meta": {"timing_reason": "5m strongly bullish"},
+                        }
+                    if rsi5_now > 70.0:
+                        return {
+                            "ok": False,
+                            "reason": "5m RSI overbought > 70",
+                            "meta": {"timing_reason": "5m RSI overbought",
+                                     "timing_rsi5": rsi5_now},
+                        }
 
         entry_type = str((signal or {}).get("entry_type", "") or "").upper()
         bounce_reject = str(cfg.get("bounce_reject", True)).strip().lower() not in (
             "0", "false", "no", "off", "")
         # Volatile mode: for high-ATR markets (>4%), relax timing gates.
-        # Fast-moving meme/alt perps dump quickly; waiting for perfect bounce
-        # confirmation means missing the move entirely.
         atr_pct_now = float(info.get("atr_pct", 0.0) or 0.0) * 100.0
         volatile_mode = atr_pct_now > 4.0
         if volatile_mode:
-            # In volatile mode: only require bearish 1m candle + below EMA9
-            # Rolled-over confirmation is optional since price moves fast.
-            if not (bearish_1m and below_ema):
-                return {
-                    "ok": False,
-                    "reason": "1m volatile mode: not bearish below EMA9",
-                    "meta": {"timing_reason": "volatile_mode_waiting",
-                             "timing_atr_pct": round(atr_pct_now, 2)},
-                }
+            if is_long:
+                if not (bullish_1m and above_ema):
+                    return {
+                        "ok": False,
+                        "reason": "1m volatile mode: not bullish above EMA9",
+                        "meta": {"timing_reason": "volatile_mode_waiting",
+                                 "timing_atr_pct": round(atr_pct_now, 2)},
+                    }
+            else:
+                if not (bearish_1m and below_ema):
+                    return {
+                        "ok": False,
+                        "reason": "1m volatile mode: not bearish below EMA9",
+                        "meta": {"timing_reason": "volatile_mode_waiting",
+                                 "timing_atr_pct": round(atr_pct_now, 2)},
+                    }
         elif entry_type == "BOUNCE" and bounce_reject:
             bar_range = max(last_high - last_low, 1e-12)
-            upper_wick = last_high - max(last_open, last_close)
-            lower_half = last_close <= last_low + bar_range * 0.6
-            rejection = upper_wick >= bar_range * 0.20
-            if not ((rejection or broke_prev_low) and lower_half):
+            if is_long:
+                lower_wick = min(last_open, last_close) - last_low
+                upper_half = last_close >= last_low + bar_range * 0.4
+                rejection = lower_wick >= bar_range * 0.20
+                if not ((rejection or broke_prev_high) and upper_half):
+                    return {
+                        "ok": False,
+                        "reason": "1m bounce rejection not confirmed (long)",
+                        "meta": {"timing_reason": "1m bounce rejection not confirmed"},
+                    }
+            else:
+                upper_wick = last_high - max(last_open, last_close)
+                lower_half = last_close <= last_low + bar_range * 0.6
+                rejection = upper_wick >= bar_range * 0.20
+                if not ((rejection or broke_prev_low) and lower_half):
+                    return {
+                        "ok": False,
+                        "reason": "1m bounce rejection not confirmed",
+                        "meta": {"timing_reason": "1m bounce rejection not confirmed"},
+                    }
+
+        # Chase guard: don't enter when price already ran far in the trade's
+        # direction. SHORT measures drop from the recent high; LONG measures
+        # the run-up from the recent low.
+        max_chase = float(cfg.get("max_chase_atr", 10.0) or 10.0)
+        if is_long:
+            recent_low = float(l1.tail(20).min())
+            chase = max(0.0, last_close - recent_low)
+            chase_atr = (chase / atr1) if atr1 > 0 else 0.0
+            if atr1 > 0 and chase_atr > max_chase:
                 return {
                     "ok": False,
-                    "reason": "1m bounce rejection not confirmed",
-                    "meta": {"timing_reason": "1m bounce rejection not confirmed"},
+                    "reason": f"price already {chase_atr:.1f} ATR above bounce low",
+                    "meta": {"timing_reason": "already extended above bounce low",
+                             "timing_chase_atr": round(chase_atr, 3)},
                 }
-
-        recent_high = float(h1.tail(20).max())
-        chase = max(0.0, recent_high - last_close)
-        max_chase = float(cfg.get("max_chase_atr", 10.0) or 10.0)
-        chase_atr = (chase / atr1) if atr1 > 0 else 0.0
-        if atr1 > 0 and chase_atr > max_chase:
-            return {
-                "ok": False,
-                "reason": f"price already {chase_atr:.1f} ATR below bounce high",
-                "meta": {"timing_reason": "already extended below bounce high",
-                         "timing_chase_atr": round(chase_atr, 3)},
-            }
+            tag = "BOUNCE_UP"
+            reason = "1m/5m bounce-up confirmed"
+        else:
+            recent_high = float(h1.tail(20).max())
+            chase = max(0.0, recent_high - last_close)
+            chase_atr = (chase / atr1) if atr1 > 0 else 0.0
+            if atr1 > 0 and chase_atr > max_chase:
+                return {
+                    "ok": False,
+                    "reason": f"price already {chase_atr:.1f} ATR below bounce high",
+                    "meta": {"timing_reason": "already extended below bounce high",
+                             "timing_chase_atr": round(chase_atr, 3)},
+                }
+            tag = "BOUNCE_DOWN"
+            reason = "1m/5m bounce-down confirmed"
 
         return {
             "ok": True,
-            "reason": "1m/5m bounce-down confirmed",
+            "reason": reason,
             "meta": {
-                "entry_timing": "BOUNCE_DOWN",
-                "timing_reason": "1m/5m bounce-down confirmed",
+                "entry_timing": tag,
+                "timing_reason": reason,
+                "timing_side": side,
                 "timing_atr": round(atr1, 8),
                 "timing_ema9": round(ema9_now, 8),
                 "timing_rsi5": round(rsi5_now, 2),
@@ -1149,24 +1228,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _sub_market_funnel_confirm(
             frames: dict[str, pd.DataFrame], signal: dict,
             cfg: dict | None = None) -> dict:
-        """Four-part confirmation gate for sub-market SHORT entries.
+        """Four-part confirmation gate for sub-market entries (dual-side).
 
-        Mirrors the MAIN market 4/4 funnel.  Entry fires on a fresh transition:
-        the funnel must come from below 4/4 and hit 4/4 on this bar.  This
-        prevents entering on a stale setup that has been 4/4 for several bars.
+        Mirrors the MAIN market 4/4 funnel for both sides. Entry fires on a
+        fresh transition: the funnel must come from below 4/4 and hit 4/4 on
+        this bar -- never on a stale setup that has been 4/4 for several bars.
 
-        Criteria:
-          1. Candle     - 1m rejection candle: bearish close, upper wick >=
-                          25% of range, close in lower half of range.
-          2. Sweep      - Price broke the prior 1m low (structure confirmation).
-          3. Volume     - Entry 1m volume above the 20-candle average.
-          4. Trend      - 5m tape not bullish and 5m RSI not rising.
+        SHORT criteria:
+          1. Candle  - 1m rejection: bearish close, upper wick >= 25% range,
+                       close in lower half of range.
+          2. Sweep   - price broke the prior 1m low.
+          3. Volume  - entry 1m volume above the 20-candle average.
+          4. Trend   - 5m tape not bullish and 5m RSI not rising.
 
-        Returns:
-          dict with "ok" (bool), "reason" (str), "meta" (dict with
-          funnel_score, individual flags, and fresh_44 transition flag).
+        LONG criteria (bullish mirror, same as the main-market long funnel):
+          1. Candle  - 1m bullish rejection/engulf: bullish close, lower wick
+                       >= 25% range, close in upper half of range.
+          2. Sweep   - price broke the prior 1m high (stop sweep above).
+          3. Volume  - entry 1m volume above the 20-candle average.
+          4. Trend   - 5m tape not bearish and 5m RSI not falling.
         """
         cfg = cfg or {}
+        side = str((signal or {}).get("side", SUB_MARKET_SIDE)
+                    or SUB_MARKET_SIDE).strip().lower()
+        is_long = side == "long"
         enabled = str(cfg.get("sub_market_funnel_enabled", "1")).strip().lower() in (
             "1", "true", "yes", "on")
         if not enabled:
@@ -1195,20 +1280,33 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         last_close = float(c1.iloc[-1])
         prev_close = float(c1.iloc[-2])
         prev_low = float(l1.iloc[-2])
+        prev_high = float(h1.iloc[-2])
 
         bar_range = max(last_high - last_low, 1e-12)
-        bearish = last_close < last_open
-        upper_wick = last_high - max(last_open, last_close)
-        lower_half = last_close <= last_low + bar_range * 0.60
+        vol_mult = float(cfg.get("sub_market_funnel_volume_mult", "1.0") or 1.0)
 
-        rejection = upper_wick >= bar_range * 0.25
-        engulfing = bearish and last_open >= prev_close and last_close <= prev_close
-        funnel_candle_ok = bool(bearish and lower_half and (rejection or engulfing))
+        def _candle_ok(o, hi, lo, cl, prev_cl, long_side: bool) -> bool:
+            rng = max(hi - lo, 1e-12)
+            if long_side:
+                bullish = cl > o
+                lower_wick = min(o, cl) - lo
+                upper_half = cl >= lo + rng * 0.40
+                rej = lower_wick >= rng * 0.25
+                eng = bullish and o <= prev_cl and cl >= prev_cl
+                return bool(bullish and upper_half and (rej or eng))
+            bearish = cl < o
+            upper_wick = hi - max(o, cl)
+            lower_half = cl <= lo + rng * 0.60
+            rej = upper_wick >= rng * 0.25
+            eng = bearish and o >= prev_cl and cl <= prev_cl
+            return bool(bearish and lower_half and (rej or eng))
 
-        funnel_sweep_ok = bool(last_close < prev_low)
+        funnel_candle_ok = _candle_ok(
+            last_open, last_high, last_low, last_close, prev_close, is_long)
+        funnel_sweep_ok = bool(last_close > prev_high) if is_long else bool(
+            last_close < prev_low)
 
         vol_avg = float(v1.rolling(20, min_periods=5).mean().iloc[-1])
-        vol_mult = float(cfg.get("sub_market_funnel_volume_mult", "1.0") or 1.0)
         funnel_volume_ok = bool(float(v1.iloc[-1]) > vol_avg * vol_mult)
 
         funnel_trend_ok = True
@@ -1228,9 +1326,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 rsi5_prev = float(rsi5.iloc[-2]) if pd.notna(rsi5.iloc[-2]) else 50.0
                 five_bullish = (float(c5.iloc[-1]) > float(o5.iloc[-1])
                                 and float(c5.iloc[-1]) > float(ema9_5.iloc[-1]))
+                five_bearish = (float(c5.iloc[-1]) < float(o5.iloc[-1])
+                                and float(c5.iloc[-1]) < float(ema9_5.iloc[-1]))
                 rsi_rising = rsi5_now > rsi5_prev + 0.5
-                funnel_trend_ok = bool(not five_bullish and not rsi_rising)
-                trend_reason = f"5m bullish={five_bullish} rsi_rising={rsi_rising}"
+                rsi_falling = rsi5_now < rsi5_prev - 0.5
+                if is_long:
+                    funnel_trend_ok = bool(not five_bearish and not rsi_falling)
+                else:
+                    funnel_trend_ok = bool(not five_bullish and not rsi_rising)
+                trend_reason = (f"5m bullish={five_bullish} bearish={five_bearish} "
+                                f"rsi_rising={rsi_rising} rsi_falling={rsi_falling}")
 
         flags = {
             "funnel_candle_ok": funnel_candle_ok,
@@ -1244,21 +1349,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         fresh_44 = False
         if funnel_score == 4 and len(d1) >= 21:
-            po1 = d1["open"].astype(float).iloc[-2]
-            ph1 = d1["high"].astype(float).iloc[-2]
-            pl1 = d1["low"].astype(float).iloc[-2]
-            pc1 = d1["close"].astype(float).iloc[-2]
-            pv1 = d1["volume"].astype(float).iloc[-2]
+            po1 = float(o1.iloc[-2])
+            ph1 = float(h1.iloc[-2])
+            pl1 = float(l1.iloc[-2])
+            pc1 = float(c1.iloc[-2])
             pprev_close = float(c1.iloc[-3]) if len(d1) >= 3 else pc1
             pprev_low = float(l1.iloc[-3]) if len(d1) >= 3 else pl1
-            pbar_range = max(ph1 - pl1, 1e-12)
-            pbearish = pc1 < po1
-            pupper_wick = ph1 - max(po1, pc1)
-            plower_half = pc1 <= pl1 + pbar_range * 0.60
-            prejection = pupper_wick >= pbar_range * 0.25
-            pengulfing = pbearish and po1 >= pprev_close and pc1 <= pprev_close
-            pcandle_ok = bool(pbearish and plower_half and (prejection or pengulfing))
-            psweep_ok = bool(pc1 < pprev_low)
+            pprev_high = float(h1.iloc[-3]) if len(d1) >= 3 else ph1
+            pcandle_ok = _candle_ok(po1, ph1, pl1, pc1, pprev_close, is_long)
+            psweep_ok = bool(pc1 > pprev_high) if is_long else bool(pc1 < pprev_low)
             pvol_avg = float(v1.rolling(20, min_periods=5).mean().iloc[-2])
             pvolume_ok = bool(float(v1.iloc[-2]) > pvol_avg * vol_mult)
             ptrend_ok = funnel_trend_ok
@@ -1266,17 +1365,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             fresh_44 = bool(pscore < 4)
 
         ok = funnel_score >= min_score and (fresh_44 or min_score < 4)
-        reason = (f"sub-market funnel {funnel_score}/4 confirmed fresh"
-                  if ok else f"sub-market funnel {funnel_score}/4 incomplete")
+        side_tag = "LONG" if is_long else "SHORT"
+        reason = (f"sub-market {side_tag} funnel {funnel_score}/4 confirmed fresh"
+                  if ok else f"sub-market {side_tag} funnel {funnel_score}/4 incomplete")
         meta = {
             "funnel_score": funnel_score,
             "funnel_min_score": min_score,
             "funnel_trend": trend_reason,
+            "funnel_side": side,
             "fresh_44": fresh_44,
         }
         meta.update(flags)
         return {"ok": ok, "reason": reason, "meta": meta}
-
 
     @staticmethod
     def _sub_market_indicator_snapshot(
@@ -1438,8 +1538,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             kwargs["supertrend"] = supertrend
         if volume > 0:
             kwargs["volume"] = volume
+        gov_side = str(payload.get("side", SUB_MARKET_SIDE)
+                        or SUB_MARKET_SIDE).strip().lower()
+        if gov_side not in ("long", "short"):
+            gov_side = SUB_MARKET_SIDE
         verdict = governor.evaluate(
-            SUB_MARKET_SIDE, timeframe, str(entry_type or ""),
+            gov_side, timeframe, str(entry_type or ""),
             max_leverage=cap, **kwargs)
         min_own = int(cfg.get("governor_min_own_trades", 5) or 5)
         main_governor = getattr(self, "governor", None)
@@ -1450,7 +1554,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # Until the market has its own sample, SOL evidence is the safer
             # fallback. Local buckets take over automatically at min_own.
             fallback = main_governor.evaluate(
-                SUB_MARKET_SIDE, timeframe, str(entry_type or ""),
+                gov_side, timeframe, str(entry_type or ""),
                 max_leverage=cap, **kwargs)
             if int(getattr(fallback, "trades", 0) or 0) > int(
                     getattr(verdict, "trades", 0) or 0):
@@ -1469,6 +1573,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         entry = float((slot or {}).get("entry_price", 0.0) or 0.0)
         if not market or not strategy_key or entry <= 0 or exit_price <= 0:
             return
+        slot_side = str((slot or {}).get("side", SUB_MARKET_SIDE)
+                         or SUB_MARKET_SIDE).strip().lower()
+        if slot_side not in ("long", "short"):
+            slot_side = SUB_MARKET_SIDE
         risk = float((slot or {}).get("risk_per_unit", 0.0) or 0.0)
         if risk <= 0:
             initial_sl = float((slot or {}).get("initial_sl_price", 0.0) or 0.0)
@@ -1478,7 +1586,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             risk = entry * sl_pct / 100.0 if sl_pct > 0 else 0.0
         if risk <= 0:
             return
-        reward_r = (entry - float(exit_price)) / risk
+        reward_r = ((float(exit_price) - entry) if slot_side == "long"
+                    else (entry - float(exit_price))) / risk
         if not math.isfinite(reward_r):
             return
         governor = self._sub_market_governor(market)
@@ -1488,7 +1597,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         timeframe = str(getattr(profile, "timeframe", "") or "1h")
         atr_pct = float((slot or {}).get("entry_atr_pct", 0.0) or 0.0)
         verdict = governor.record(
-            SUB_MARKET_SIDE, timeframe,
+            slot_side, timeframe,
             str((slot or {}).get("entry_type", "") or ""),
             reward_r, atr=atr_pct * entry if atr_pct > 0 else 0.0,
             rsi=float((slot or {}).get("entry_rsi", 0.0) or 0.0),
@@ -1865,6 +1974,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "enabled": os.getenv("SUB_MARKET_AUTO_SNIPE", "0").strip().lower()
                        in ("1", "true", "yes", "on"),
             "main_market": os.getenv("SUB_MARKET_MAIN", DEFAULT_MARKET),
+            "sub_market_auto_pick": os.getenv("SUB_MARKET_AUTO_PICK", "1").strip().lower()
+                                    in ("1", "true", "yes", "on"),
+            "sub_market_pool_limit": int(
+                os.getenv("SUB_MARKET_POOL_LIMIT", "10") or 10),
+            "sub_market_candidate_pools": {
+                "metals": ["XAU/USDT:USDT", "XAUT/USDT:USDT"],
+                "company": ["SKHYNIX/USDT:USDT"],
+                "altcoins_memecoins": ["DOGE/USDT:USDT", "PEPE/USDT:USDT"],
+            },
             "min_score": float(os.getenv("SUB_MARKET_MIN_SCORE", "45") or 45),
             "switch_score_gap": float(os.getenv("SUB_MARKET_SWITCH_GAP", "12") or 12),
             "scan_interval_sec": int(os.getenv("SUB_MARKET_SCAN_INTERVAL", "60") or 60),
@@ -1990,6 +2108,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         combined = typed or raw
         cfg["sub_markets"] = ([str(x).strip().upper() for x in combined if str(x).strip()]
                               or ["XAU/USDT:USDT", "SKHYNIX/USDT:USDT", "DOGE/USDT:USDT"])
+        cfg["sub_market_auto_pick"] = str(
+            cfg.get("sub_market_auto_pick", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        pools = cfg.get("sub_market_candidate_pools")
+        if not isinstance(pools, dict):
+            pools = {}
+        cfg["sub_market_candidate_pools"] = {
+            str(k): [str(x).strip().upper() for x in v if str(x).strip()]
+            for k, v in pools.items() if isinstance(v, (list, tuple))
+        }
+        # Cap candidates scanned per type to avoid scan lag (max 10 default).
+        cfg["sub_market_pool_limit"] = max(
+            1, min(30, int(cfg.get("sub_market_pool_limit", 10) or 10)))
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
         cfg["budget_pct"] = max(
             5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
@@ -2098,6 +2229,61 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_BELOW_BARRIER {ineligible_str}\n")
 
+    def _auto_pick_sub_markets(
+            self, cfg: dict, ranked: dict[str, dict],
+            main_bias: str) -> list[str]:
+        """Pick the best de-correlated market per type vs. the main market.
+
+        For each candidate pool (metals / company / altcoins_memecoins), choose
+        the market whose trend is most OPPOSITE the main market's bias, so the
+        shared slots can run a LONG hedge while the main book is bearish (or a
+        SHORT while the main book is bullish) instead of idling. Ties break on
+        trend strength. Returns the ordered picked list (one per type).
+        """
+        pools = cfg.get("sub_market_candidate_pools") or {}
+        if not isinstance(pools, dict) or not pools:
+            return list(cfg.get("sub_markets", []) or [])
+        main_bias = str(main_bias or "NEUTRAL").upper()
+        # Bias "distance" from the main trend: opposite = 2, neutral = 1, same = 0.
+        prefer = {"BEARISH": {"BULLISH": 2, "NEUTRAL": 1, "BEARISH": 0},
+                  "BULLISH": {"BEARISH": 2, "NEUTRAL": 1, "BULLISH": 0}}
+        picks: list[str] = []
+        detail: list[str] = []
+        for typ, symbols in pools.items():
+            best_sym = ""
+            best_key = -1.0
+            best_bias = ""
+            for sym in symbols:
+                info = ranked.get(sym)
+                if not isinstance(info, dict):
+                    continue
+                phase, bias = self._scan_phase(info, float(cfg.get("min_score", 45)))
+                bias = str(bias or "NEUTRAL").upper()
+                dist = prefer.get(main_bias, {"BULLISH": 1, "BEARISH": 1}).get(bias, 0)
+                # strength: how far the score is from neutral, 0..1
+                score = float(info.get("score", 0.0) or 0.0)
+                strength = min(1.0, abs(score - 50.0) / 50.0)
+                # A truly opposite, strong trend dominates; then strength.
+                key = dist * 10.0 + strength
+                if key > best_key:
+                    best_key = key
+                    best_sym = str(sym)
+                    best_bias = bias
+            if best_sym:
+                picks.append(best_sym)
+                detail.append(f"{typ}={best_sym.split('/')[0]}({best_bias})")
+        if picks:
+            dash_logger.info(
+                "[SUB AUTOPICK] main=%s -> %s", main_bias, ", ".join(detail))
+            try:
+                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK main={main_bias} "
+                              f"{', '.join(detail)}\n")
+            except OSError:
+                pass
+            cfg["sub_markets"] = picks
+        return picks
+
     async def _sub_market_sniper_loop(self) -> None:
         """Background task: scan bearish sub-markets and manage dedicated
         short sleeves without moving the trained main engine market."""
@@ -2155,8 +2341,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         scan_symbols: list[str] | None = None
         if cfg["sub_markets_mode"] == "custom" and cfg["sub_markets"]:
             scan_symbols = list(cfg["sub_markets"])
+        # Auto-pick: also scan every candidate pool so we can compare trends to
+        # the main market and pick the most de-correlated market per type.
+        if cfg.get("sub_market_auto_pick", False):
+            pools = cfg.get("sub_market_candidate_pools") or {}
+            limit = int(cfg.get("sub_market_pool_limit", 10) or 10)
+            extra: list[str] = []
+            for v in pools.values():
+                extra.extend((v or [])[:limit])   # max `limit` per type, no lag
+            scan_symbols = list(dict.fromkeys((scan_symbols or []) + extra))
+        scan_max = (len(scan_symbols) if scan_symbols
+                    else int(cfg["max_markets"]))
         ranked = await self._scan_all_markets(
-            max_markets=int(cfg["max_markets"]), symbols=scan_symbols,
+            max_markets=max(scan_max, int(cfg["max_markets"])),
+            symbols=scan_symbols,
             must_include=[main, str(self.market), *open_markets],
             min_score=float(cfg["min_score"]))
         dash_logger.info("[SUB SNIPER] scan returned %d ranked markets", len(ranked) if ranked else 0)
@@ -2173,8 +2371,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     break
 
         main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
-        main_phase, _ = self._scan_phase(main_info, float(cfg["min_score"]))
+        main_phase, main_bias = self._scan_phase(main_info, float(cfg["min_score"]))
         main_is_bearish = main_phase == "BEAR"
+        # Auto-pick one de-correlated market per type vs. the main trend.
+        if cfg.get("sub_market_auto_pick", False):
+            picked = self._auto_pick_sub_markets(cfg, ranked, main_bias)
+        else:
+            picked = list(cfg.get("sub_markets", []) or [])
+        picked_set = {str(s).upper() for s in picked}
 
         # Manage already-open sleeves first (SL/TP/trailing/exhaustion exits).
         await self._manage_sub_market_slots(ranked, cfg)
@@ -2223,67 +2427,87 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         strategy_checks = 0
 
         async def candidate_for(sym: str, info: dict) -> dict | None:
-            """Return a bearish candidate only after a SHORT strategy fires."""
+            """Return a confirmed candidate (long or short) after a strategy fires.
+
+            Side-aware: bullish markets may open LONG and bearish markets SHORT,
+            so a book of de-correlated sub-markets can run both directions at
+            once (different trends) instead of idling when one is not bearish.
+            """
             if sym in candidate_cache:
                 return candidate_cache[sym]
             candidate_cache[sym] = None
             if not isinstance(info, dict):
                 return None
-            score = float(info.get("score", 0.0) or 0.0)
-            if score < float(cfg["min_score"]):
-                dash_logger.info("[SUB CANDIDATE] %s score %.1f < min %.1f", sym, score, float(cfg["min_score"]))
-                return None
+            # Side-agnostic liquidity gate.
             vol_usdt = float(info.get("volume_usdt", 0.0) or 0.0)
             min_vol = float(cfg.get("sub_market_min_volume_usdt", 50000) or 50000)
             if vol_usdt > 0 and vol_usdt < min_vol:
-                dash_logger.info("[SUB CANDIDATE] %s score %.1f volume $%.0f < min $%.0f (low volume)", sym, score, vol_usdt, min_vol)
+                dash_logger.info(
+                    "[SUB CANDIDATE] %s volume $%.0f < min $%.0f (low volume)",
+                    sym, vol_usdt, min_vol)
                 return None
             phase, bias = self._scan_phase(info, float(cfg["min_score"]))
             info["phase"] = phase
             info["bias"] = bias
-            # Phase is context, not a second confirmation. In the default
-            # "confirm_flex" mode the strategy signal + fresh 4/4 funnel are
-            # the entry trigger, so a NEUTRAL / rolling-over market is still
-            # evaluated; only a strong BULL phase vetoes the short outright.
-            # This keeps confirmation and phase in sync instead of waiting for
-            # the phase to already be bearish (by which time the entry is gone).
+            # Evaluate the strategy first so we know the side, then apply the
+            # side-aware phase / exhaustion / RSI gates. A bullish market is
+            # only vetoed for shorts (and vice-versa), never dropped outright.
+            signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
+            if not signal:
+                dash_logger.info(
+                    "[SUB CANDIDATE] %s score %.1f phase=%s bias=%s "
+                    "no strategy signal — skipping",
+                    sym, float(info.get("score", 0.0) or 0.0), phase, bias)
+                return None
+            side = str(signal.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            if side not in ("long", "short"):
+                side = SUB_MARKET_SIDE
+            info["side"] = side
+            signal["side"] = side
             phase_mode = str(cfg.get("sub_market_phase_mode", "confirm_flex")
                              or "confirm_flex").strip().lower()
             if phase_mode == "strict":
-                phase_ok = bias == "BEARISH"
+                phase_ok = ((bias == "BEARISH") if side == "short"
+                            else (bias == "BULLISH"))
             else:
-                phase_ok = phase != "BULL"
+                phase_ok = ((phase != "BULL") if side == "short"
+                            else (phase != "BEAR"))
             if not phase_ok:
                 dash_logger.info(
-                    "[SUB CANDIDATE] %s score %.1f phase=%s bias=%s "
-                    "(phase veto; mode=%s)", sym, score, phase, bias, phase_mode)
+                    "[SUB CANDIDATE] %s side=%s phase=%s bias=%s "
+                    "(phase veto; mode=%s)", sym, side, phase, bias, phase_mode)
                 return None
+            # Bear-exhaustion only vetoes SHORTS (a stretched bear leg).
             exhaustion = float(info.get("exhaustion", 0.0) or 0.0)
-            if (bool(cfg.get("exhaustion_guard", True))
-                    and exhaustion >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
-                dash_logger.info("[SUB CANDIDATE] %s score %.1f exhausted %.1f >= %.1f", sym, score, exhaustion, float(cfg.get("exhaustion_score", 60.0) or 60.0))
+            if (side == "short" and bool(cfg.get("exhaustion_guard", True))
+                    and exhaustion >= float(
+                        cfg.get("exhaustion_score", 60.0) or 60.0)):
+                dash_logger.info(
+                    "[SUB CANDIDATE] %s exhausted %.1f >= %.1f (short veto)",
+                    sym, exhaustion,
+                    float(cfg.get("exhaustion_score", 60.0) or 60.0))
                 info["candidate_block"] = "BEAR EXHAUSTION"
                 return None
-            # RSI floor for shorts: don't short oversold assets (catching falling knives).
+            # RSI guard: shorts avoid oversold (< floor); longs avoid overbought.
             entry_rsi = float(info.get("rsi", 50.0) or 50.0)
             rsi_floor = float(cfg.get("sub_market_rsi_floor", 30.0) or 30.0)
-            if entry_rsi < rsi_floor:
+            rsi_cap = float(cfg.get("sub_market_rsi_cap", 70.0) or 70.0)
+            if side == "short" and entry_rsi < rsi_floor:
                 dash_logger.info(
-                    "[SUB CANDIDATE] %s score %.1f RSI %.1f < floor %.1f (oversold, skip short)",
-                    sym, score, entry_rsi, rsi_floor)
+                    "[SUB CANDIDATE] %s RSI %.1f < floor %.1f "
+                    "(oversold, skip short)", sym, entry_rsi, rsi_floor)
                 return None
-            signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
-            if not signal:
-                # No SHORT strategy plugin confirmed — do not enter. No fallback
-                # or probe entries; confirmed strategy signals only.
+            if side == "long" and entry_rsi > rsi_cap:
                 dash_logger.info(
-                    "[SUB CANDIDATE] %s score %.1f bearish but no strategy signal — skipping",
-                    sym, score)
+                    "[SUB CANDIDATE] %s RSI %.1f > cap %.1f "
+                    "(overbought, skip long)", sym, entry_rsi, rsi_cap)
                 return None
             info.update(signal)
             merged = dict(info)
             merged.update(signal)
             merged["market"] = sym
+            merged["side"] = side
             candidate_cache[sym] = merged
             return merged
 
@@ -2338,6 +2562,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 break
             if strategy_checks >= int(cfg.get("strategy_checks", 12) or 12):
                 break
+            if cfg.get("sub_market_auto_pick", False) and str(sym).upper() not in picked_set:
+                continue
             if sym in existing or sym == main or sym == str(self.market):
                 continue
             if not isinstance(info, dict):
@@ -2422,20 +2648,39 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
             contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            is_long = side == "long"
             if entry > 0:
-                # Older builds persisted long-style SL/TP levels. Repair them
-                # on restore so a surviving short gets a valid buy stop.
+                # Repair persisted SL/TP levels for the slot's side so a
+                # surviving sleeve always has a valid protective trigger.
                 sl_pct = float(cfg.get("sl_pct", 2.0) or 2.0)
                 tp_pct = float(cfg.get("tp_pct", 4.0) or 4.0)
                 sl_price = float(slot.get("sl_price", 0.0) or 0.0)
                 tp_price = float(slot.get("tp_price", 0.0) or 0.0)
                 healed = False
-                if sl_price < entry:
-                    slot["sl_price"] = round(entry * (1.0 + sl_pct / 100.0), 8)
-                    healed = True
-                if not (0.0 < tp_price < entry):
-                    slot["tp_price"] = round(entry * (1.0 - tp_pct / 100.0), 8)
-                    healed = True
+                if is_long:
+                    if not (0.0 < sl_price < entry):
+                        slot["sl_price"] = round(entry * (1.0 - sl_pct / 100.0), 8)
+                        healed = True
+                    if not (tp_price > entry):
+                        slot["tp_price"] = round(entry * (1.0 + tp_pct / 100.0), 8)
+                        healed = True
+                    if not slot.get("tp2_price"):
+                        slot["tp2_price"] = round(
+                            entry * (1.0 + 2.0 * tp_pct / 100.0), 8)
+                        healed = True
+                else:
+                    if sl_price < entry:
+                        slot["sl_price"] = round(entry * (1.0 + sl_pct / 100.0), 8)
+                        healed = True
+                    if not (0.0 < tp_price < entry):
+                        slot["tp_price"] = round(entry * (1.0 - tp_pct / 100.0), 8)
+                        healed = True
+                    if not slot.get("tp2_price"):
+                        slot["tp2_price"] = round(
+                            entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
+                        healed = True
                 if float(slot.get("sl_pct", 0.0) or 0.0) <= 0:
                     slot["sl_pct"] = sl_pct
                     healed = True
@@ -2445,17 +2690,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not slot.get("be_price"):
                     slot["be_price"] = entry
                     healed = True
-                if not slot.get("tp2_price"):
-                    slot["tp2_price"] = round(
-                        entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
-                    healed = True
                 slot["be_active"] = bool(
                     float(slot.get("sl_price", 0.0) or 0.0) >= entry > 0)
                 if healed:
                     self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
-                slot["unrealized_pnl"] = round(
-                    (entry - price) * size * contract_size, 4)
+                if is_long:
+                    slot["unrealized_pnl"] = round(
+                        (price - entry) * size * contract_size, 4)
+                else:
+                    slot["unrealized_pnl"] = round(
+                        (entry - price) * size * contract_size, 4)
                 slot["last_score"] = score
             # Hold the sleeve only while the market stays bearish. WEAK BEAR
             # still counts as bearish; a fade to NEUTRAL/BULL for a few cycles
@@ -2465,12 +2710,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                              or "bearish").strip().lower()
             has_phase_fields = bool(info) and any(
                 key in info for key in ("supertrend", "ema_bearish", "rsi"))
+            want_bias = "BULLISH" if is_long else "BEARISH"
             if has_phase_fields and hold_phase == "bearish":
                 held_phase, held_bias = self._scan_phase(
                     info, float(cfg.get("min_score", 45.0) or 45.0))
                 slot["phase"] = held_phase
                 slot["bias"] = held_bias
-                if held_bias != "BEARISH":
+                if held_bias != want_bias:
                     slot["phase_fade_count"] = int(
                         slot.get("phase_fade_count", 0) or 0) + 1
                 else:
@@ -2506,7 +2752,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # A stretched bear leg that has flipped Supertrend is no longer a
             # safe short. Exit an existing sleeve before exhaustion becomes a
             # reversal loss.
-            if (info and price > 0
+            if (not is_long and info and price > 0
                     and float(info.get("exhaustion", 0.0) or 0.0)
                     >= min(100.0, float(cfg.get("exhaustion_score", 60.0) or 60.0) + 15.0)
                     and int(float(info.get("supertrend", -1) or -1)) >= 0):
@@ -2515,9 +2761,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if slot.get("paper"):
                 if not info:
                     continue
-                if price >= float(slot.get("sl_price", 0.0) or 0.0):
+                sl_now = float(slot.get("sl_price", 0.0) or 0.0)
+                tp_now = float(slot.get("tp_price", 0.0) or 0.0)
+                if is_long:
+                    hit_sl = price > 0 and sl_now > 0 and price <= sl_now
+                    hit_tp = tp_now > 0 and price >= tp_now
+                else:
+                    hit_sl = price >= sl_now > 0
+                    hit_tp = 0 < price <= tp_now
+                if hit_sl:
                     await self._close_sub_market_slot(slot_no, "SL", price)
-                elif 0 < price <= float(slot.get("tp_price", 0.0) or 0.0):
+                elif hit_tp:
                     await self._close_sub_market_slot(slot_no, "TP", price)
                 elif score < float(cfg["exit_score"]):
                     await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
@@ -2530,7 +2784,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             if not info:
                 continue
-            if 0 < price <= float(slot.get("tp_price", 0.0) or 0.0):
+            tp_now = float(slot.get("tp_price", 0.0) or 0.0)
+            hit_tp = (tp_now > 0 and price >= tp_now) if is_long else (
+                0 < price <= tp_now)
+            if hit_tp:
                 await self._close_sub_market_slot(slot_no, "TP", price)
             elif score < float(cfg["exit_score"]):
                 await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
@@ -2544,12 +2801,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         market = str(slot.get("market", ""))
         size = float(slot.get("size", 0.0) or 0.0)
         sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
         if not market or size <= 0 or sl_price <= 0:
             return False
         try:
             sl_price = float(self.exchange.price_to_precision(market, sl_price))
+            # SHORT: buy-stop above entry. LONG: sell-stop below entry.
+            close_side = "sell" if side == "long" else "buy"
             order = await self.exchange.create_order(
-                market, "market", "buy", size, None,
+                market, "market", close_side, size, None,
                 {"stopLossPrice": sl_price, "reduceOnly": True})
             slot["stop_order_id"] = str(order.get("id") or "")
             self._save_sub_market_slots()
@@ -2595,6 +2856,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         price = float(info.get("price", 0.0) or 0.0)
         if price <= 0:
             return {"status": "error", "message": "No valid market price."}
+        side = str(info.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        is_long = side == "long"
         if not self.dry_run:
             spread_ok, spread_pct, spread_reason = await self._sub_market_spread_ok(
                 market, cfg)
@@ -2620,11 +2884,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         sl_pct = min(float(cfg.get("max_sl_pct", 6.0) or 6.0), sl_pct)
         # Preserve the configured reward:risk ratio after an ATR-widened stop.
         tp_pct = sl_pct * (base_tp_pct / max(base_sl_pct, 1e-9))
-        # Sub-market sleeves are short-only: the buy stop is above entry and
-        # the take-profit is below. Using long-style prices makes Gate reject
-        # the protective trigger and leaves the position unprotected.
-        sl_price = price * (1.0 + sl_pct / 100.0)
-        tp_price = price * (1.0 - tp_pct / 100.0)
+        # Side-aware protective trigger: SHORT stop above / TP below;
+        # LONG stop below / TP above. Wrong-side prices make Gate reject the
+        # trigger and leave the position unprotected.
+        if is_long:
+            sl_price = price * (1.0 - sl_pct / 100.0)
+            tp_price = price * (1.0 + tp_pct / 100.0)
+        else:
+            sl_price = price * (1.0 + sl_pct / 100.0)
+            tp_price = price * (1.0 - tp_pct / 100.0)
         requested_leverage = int(cfg["leverage"])
         governor_leverage = int(info.get("governor_leverage", 0) or 0)
         governor_active = ("governor_level" in info
@@ -2649,6 +2917,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"({budget['budget_pct']:.0f}% of free margin)."),
             }
         signal_fields = {
+            "side": side,
             "strategy": str(info.get("strategy", "") or ""),
             "signal": str(info.get("strategy", "") or ""),
             "entry_type": str(info.get("entry_type", "") or ""),
@@ -2678,8 +2947,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if entry <= 0:
                 return 0.0
             if tp1_r > 0 and tp2_r > tp1_r:
+                if is_long:
+                    tp1_price = entry * (1.0 + tp_pct / 100.0)
+                    return round(entry + (tp1_price - entry) * (tp2_r / tp1_r), 8)
                 tp1_price = entry * (1.0 - tp_pct / 100.0)
                 return round(entry - (entry - tp1_price) * (tp2_r / tp1_r), 8)
+            if is_long:
+                return round(entry * (1.0 + 2.0 * tp_pct / 100.0), 8)
             return round(entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
 
         if self.dry_run:
@@ -2692,7 +2966,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             size = notional / price
             self.sub_market_open_slot(
                 slot_no, market, price, size, sl_price,
-                tp2_price=tp2_for(price), leverage=leverage, be_price=price)
+                tp2_price=tp2_for(price), leverage=leverage, be_price=price,
+                side=side)
             slot = self.sub_market_slots[slot_no]
             slot.update({"tp_price": tp_price, "paper": True,
                          "order_id": f"sub-paper-{slot_no}-{time.time_ns()}",
@@ -2759,7 +3034,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         order = None
         try:
             order = await self.exchange.create_order(
-                market, "market", "sell", size, None, {"reduceOnly": False})
+                market, "market", "buy" if is_long else "sell", size, None,
+                {"reduceOnly": False})
         except Exception as exc:
             return {"status": "error", "message": f"Entry rejected: {exc}"}
         entry_price = float((order or {}).get("average")
@@ -2773,8 +3049,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if slip_pct > max_slip:
                 try:
                     await self.exchange.create_order(
-                        market, "market", "buy", filled, None,
-                        {"reduceOnly": True})
+                        market, "market", "sell" if is_long else "buy", filled,
+                        None, {"reduceOnly": True})
                 except Exception:
                     logger.error(
                         "Sub-market slippage abort close failed for slot %s",
@@ -2790,13 +3066,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot_extra = {"entry_slippage_pct": round(slip_pct, 4)}
         else:
             slot_extra = {}
-        sl_price = entry_price * (1.0 + sl_pct / 100.0)
-        tp_price = entry_price * (1.0 - tp_pct / 100.0)
+        if is_long:
+            sl_price = entry_price * (1.0 - sl_pct / 100.0)
+            tp_price = entry_price * (1.0 + tp_pct / 100.0)
+        else:
+            sl_price = entry_price * (1.0 + sl_pct / 100.0)
+            tp_price = entry_price * (1.0 - tp_pct / 100.0)
         tp2_price = tp2_for(entry_price)
         self.sub_market_open_slot(
             slot_no, market, entry_price, filled, sl_price,
             contract_size=contract_size, tp2_price=tp2_price,
-            leverage=leverage, be_price=entry_price)
+            leverage=leverage, be_price=entry_price, side=side)
         slot = self.sub_market_slots[slot_no]
         slot.update({"tp_price": tp_price, "paper": False,
                      "order_id": str((order or {}).get("id") or ""),
@@ -2814,7 +3094,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             closed_ok = False
             try:
                 await self.exchange.create_order(
-                    market, "market", "buy", filled, None, {"reduceOnly": True})
+                    market, "market", "sell" if is_long else "buy", filled,
+                    None, {"reduceOnly": True})
                 closed_ok = True
             except Exception:
                 logger.error("Sub-market emergency close failed for slot %s", slot_no)
@@ -2831,7 +3112,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if bool(cfg.get("sub_market_exchange_tp", True)) and tp_price > 0:
             try:
                 tp_order = await self.exchange.create_order(
-                    market, "limit", "buy", filled,
+                    market, "limit", "sell" if is_long else "buy", filled,
                     float(self.exchange.price_to_precision(market, tp_price)),
                     {"reduceOnly": True})
                 slot["tp_order_id"] = str((tp_order or {}).get("id") or "")
@@ -2840,8 +3121,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "Sub-market TP order failed for slot %s: %s", slot_no, exc)
         self._save_sub_market_slots()
         dash_logger.info(
-            f"🎯 [{self._sub_slot_name(slot_no)}] SHORT {market} @ ${entry_price:.6g} "
-            f"size {filled:g} SL ${sl_price:.6g} TP ${tp_price:.6g}")
+            f"🎯 [{self._sub_slot_name(slot_no)}] {side.upper()} {market} @ "
+            f"${entry_price:.6g} size {filled:g} SL ${sl_price:.6g} "
+            f"TP ${tp_price:.6g}")
         return {"status": "ok", "slot": slot_no, "market": market}
 
     async def _close_sub_market_slot(self, slot_no: int, reason: str,
@@ -2875,8 +3157,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 except Exception:
                     pass
             try:
+                close_side = "sell" if str(
+                    slot.get("side", SUB_MARKET_SIDE)
+                    or SUB_MARKET_SIDE).lower() == "long" else "buy"
                 order = await self.exchange.create_order(
-                    market, "market", "buy", size, None, {"reduceOnly": True})
+                    market, "market", close_side, size, None, {"reduceOnly": True})
                 exit_price = float((order or {}).get("average")
                                    or (order or {}).get("price") or exit_price or entry)
                 if stop_canceled:
