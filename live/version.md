@@ -1,3 +1,11 @@
+## v14.10.133 — auto-pick prioritizes the opposite main-market phase
+
+- Auto-pick now scores candidates by the *phase* of the main market instead of
+  coarse bias: BEAR <-> BULL is the strongest opposition (WEAK BEAR / NEUTRAL
+  rank between), so each type prefers the market most against the main trend.
+- Ties break on trend strength (distance of the score from neutral), then the
+  picked phase is logged in `SUB_AUTOPICK` for monitoring.
+
 ## v14.10.132 — custom sub-market pick + safe availability fallback
 
 - `sub_markets_mode=custom` is now authoritative: the operator's explicit

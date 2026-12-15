@@ -2289,54 +2289,61 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _auto_pick_sub_markets(
             self, cfg: dict, ranked: dict[str, dict],
-            main_bias: str) -> list[str]:
+            main_bias: str, main_phase: str = "") -> list[str]:
         """Pick the best de-correlated market per type vs. the main market.
 
-        For each candidate pool (metals / company / altcoins_memecoins), choose
-        the market whose trend is most OPPOSITE the main market's bias, so the
-        shared slots can run a LONG hedge while the main book is bearish (or a
-        SHORT while the main book is bullish) instead of idling. Ties break on
-        trend strength. Returns the ordered picked list (one per type).
+        Priority is the *phase* of the main market: for each candidate pool
+        (metals / company / altcoins_memecoins) rank every market by how
+        OPPOSITE its phase is to the main phase, so the shared slots can run a
+        LONG hedge while the main book is bearish (or a SHORT while the main
+        book is bullish) instead of idling. Ties break on trend strength.
         """
         pools = cfg.get("sub_market_candidate_pools") or {}
         if not isinstance(pools, dict) or not pools:
             return list(cfg.get("sub_markets", []) or [])
-        main_bias = str(main_bias or "NEUTRAL").upper()
-        # Bias "distance" from the main trend: opposite = 2, neutral = 1, same = 0.
-        prefer = {"BEARISH": {"BULLISH": 2, "NEUTRAL": 1, "BEARISH": 0},
-                  "BULLISH": {"BEARISH": 2, "NEUTRAL": 1, "BULLISH": 0}}
+        # Directional weight per phase: BEAR -2, WEAK BEAR -1, NEUTRAL 0,
+        # BULL +2. "Against the main phase" means the product of the two signs
+        # is as negative as possible (a full BEAR vs. BULL flip = -4).
+        sign = {"BEAR": -2.0, "BEARISH": -2.0, "WEAK BEAR": -1.0,
+                "WEAK_BEAR": -1.0, "NEUTRAL": 0.0,
+                "BULL": 2.0, "BULLISH": 2.0}
+        main_key = str(main_phase or main_bias or "NEUTRAL").strip().upper()
+        main_sign = sign.get(main_key)
+        if main_sign is None:
+            main_sign = sign.get(str(main_bias or "NEUTRAL").strip().upper(), 0.0)
         picks: list[str] = []
         detail: list[str] = []
         for typ, symbols in pools.items():
             best_sym = ""
-            best_key = -1.0
-            best_bias = ""
+            best_key = float("-inf")
+            best_phase = ""
             for sym in symbols:
                 info = ranked.get(sym)
                 if not isinstance(info, dict):
                     continue
                 phase, bias = self._scan_phase(info, float(cfg.get("min_score", 45)))
-                bias = str(bias or "NEUTRAL").upper()
-                dist = prefer.get(main_bias, {"BULLISH": 1, "BEARISH": 1}).get(bias, 0)
-                # strength: how far the score is from neutral, 0..1
+                phase = str(phase or "NEUTRAL").strip().upper()
+                phase_sign = sign.get(phase, sign.get(
+                    str(bias or "NEUTRAL").strip().upper(), 0.0))
+                # Primary: opposite main phase. Secondary: trend strength.
+                opposition = -(main_sign * phase_sign)
                 score = float(info.get("score", 0.0) or 0.0)
                 strength = min(1.0, abs(score - 50.0) / 50.0)
-                # A truly opposite, strong trend dominates; then strength.
-                key = dist * 10.0 + strength
+                key = opposition * 10.0 + strength
                 if key > best_key:
                     best_key = key
                     best_sym = str(sym)
-                    best_bias = bias
+                    best_phase = phase
             if best_sym:
                 picks.append(best_sym)
-                detail.append(f"{typ}={best_sym.split('/')[0]}({best_bias})")
+                detail.append(f"{typ}={best_sym.split('/')[0]}({best_phase})")
         if picks:
             dash_logger.info(
-                "[SUB AUTOPICK] main=%s -> %s", main_bias, ", ".join(detail))
+                "[SUB AUTOPICK] main=%s -> %s", main_key, ", ".join(detail))
             try:
                 with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
-                    _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK main={main_bias} "
-                              f"{', '.join(detail)}\n")
+                    _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK "
+                              f"main={main_key} {', '.join(detail)}\n")
             except OSError:
                 pass
             cfg["sub_markets"] = picks
@@ -2446,7 +2453,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         main_is_bearish = main_phase == "BEAR"
         # Auto-pick one de-correlated market per type vs. the main trend.
         if auto_pick_active:
-            picked = self._auto_pick_sub_markets(cfg, ranked, main_bias)
+            picked = self._auto_pick_sub_markets(cfg, ranked, main_bias, main_phase)
         elif custom_mode:
             # Re-check against the fresh scan: a market that returned no
             # candles this cycle is disabled instead of erroring.
