@@ -1,3 +1,8 @@
+## v14.10.135 — final manifest consistency
+
+- Recompute the embedded manifest after the v14.10.134 changelog so every
+  `FILES` hash (including `live/version.md`) matches the tree exactly.
+
 ## v14.10.134 — refresh updater release manifest
 
 - Recompute every embedded `FILES` SHA-256 from the current tree so `start.py`
