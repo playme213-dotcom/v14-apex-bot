@@ -1,3 +1,12 @@
+## v14.10.142 — run market setup before trading (fix dead ready gate)
+
+- `_open_sub_market_slot` checked `trade_setup_ready`, but nothing ever set it,
+  so every live sub-market entry aborted with "Trading setup is not ready."
+  Removed the dead gate.
+- Market setup (Hedge Mode, isolated margin, requested leverage) now runs
+  before the entry and marks the engine ready; `SUB_SETUP ok` /
+  `SUB_SETUP_FAIL` are logged with market, side and leverage.
+
 ## v14.10.141 — cap LONG sub-market leverage
 
 - New `sub_market_long_max_leverage` (env `SUB_MARKET_LONG_MAX_LEVERAGE`,

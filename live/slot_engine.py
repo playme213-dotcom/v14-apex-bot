@@ -3246,8 +3246,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
 
-        if not getattr(self, "trade_setup_ready", False):
-            return {"status": "error", "message": "Trading setup is not ready."}
         market_spec = (getattr(self.exchange, "markets", {}) or {}).get(market)
         if (not market_spec or not market_spec.get("active", True)
                 or not market_spec.get("swap")
@@ -3286,11 +3284,27 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         try:
             # Configure the destination market before the entry: Hedge Mode,
-            # isolated margin, and the sleeve's leverage (5x by default).
+            # isolated margin, and the sleeve's leverage.
             from live.copier_trading import prepare_copier_account
             await prepare_copier_account(
                 self.exchange, market, leverage, require_flat=False)
+            self.trade_setup_ready = True
+            self.trade_setup_market = market
+            self.trade_setup_leverage = int(leverage)
+            try:
+                with open("/root/v14-bot/logs/sub_debug.log", "a") as _sf:
+                    _sf.write(f"[DEBUG {time.time()}] SUB_SETUP ok market={market} "
+                              f"side={side} leverage={int(leverage)}x\n")
+            except OSError:
+                pass
         except Exception as exc:
+            try:
+                with open("/root/v14-bot/logs/sub_debug.log", "a") as _ef:
+                    _ef.write(f"[DEBUG {time.time()}] SUB_SETUP_FAIL market={market} "
+                              f"side={side} leverage={int(leverage)}x "
+                              f"reason={type(exc).__name__}: {exc}\n")
+            except OSError:
+                pass
             return {"status": "error",
                     "message": f"Market setup failed: {exc}"}
 
@@ -5577,7 +5591,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "market": str(self.market),
             "position_mode": "hedge",
             "margin_mode": "isolated",
-            "leverage": 5,
+            "leverage": int(getattr(self, "trade_setup_leverage", 5) or 5),
             "ready": setup_ready,
             "state": ("DRY" if self.dry_run else
                       ("READY" if setup_ready else "BLOCKED")),
