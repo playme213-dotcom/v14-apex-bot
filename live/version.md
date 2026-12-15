@@ -1743,3 +1743,9 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Momentum dump detector: ATR > 4% + price down >3% in 5 bars + volume >1.2x avg
   + bearish 1m candle = immediate short entry. Catches panic dumps in progress.
 - Updater manifest hashes refreshed.
+
+## v14.10.126 — early pipeline debug
+
+- Added debug logging at candidate_for entry point to trace where sub-market
+  candidates are filtered (score, phase, RSI, exhaustion, ATR).
+- Helps diagnose why no new sub-market entries fire despite volatile mode.

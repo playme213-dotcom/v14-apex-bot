@@ -2311,8 +2311,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._schedule_sub_market_training(sym, cfg)
                 continue
             strategy_checks += 1
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] REACHES_CANDIDATE_FOR {sym} score={info.get('score',0):.1f} phase={info.get('phase','?')} bias={info.get('bias','?')} rsi={info.get('rsi',0):.1f} exh={info.get('exhaustion',0):.1f} atr={info.get('atr_pct',0):.4f}\n")
             candidate = await candidate_for(sym, info)
             if not candidate:
+                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] NO_CANDIDATE {sym} score={info.get('score',0):.1f} phase={info.get('phase','?')} bias={info.get('bias','?')} rsi={info.get('rsi',0):.1f} exh={info.get('exhaustion',0):.1f} atr={info.get('atr_pct',0):.4f}\n")
                 continue
             dash_logger.info(
                 "[SUB OPEN] %s score %.1f strategy-confirmed passing all filters, opening...",
