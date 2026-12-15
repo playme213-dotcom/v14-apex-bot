@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.121"
+VERSION = "v14.10.122"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -58,7 +58,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '21f1771fbacce318c48d2e2e28db349bda685a1eee5249268a95fd7dcf248c92',
+    'VERSION': 'f38f65518d2a7cc4eb8e855a216c93a91186a720a616fc3b38cc8fc74e48487a',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -84,7 +84,7 @@ FILES: dict[str, str] = {
     'live/strategies/_TEMPLATE.py': 'c81386acd54633eb0593296ca20a9fda8526985b8fca1a3963b206ff3cc64928',
     'live/strategies/_sr_common.py': '789847e199447f822af76787e2bc479c47cfcb626eed96850b25f7ee267f3ad3',
     'live/strategies/_sr_entries.py': 'd9da3cd42fd16f85e8f768f13b61bcdbb89262e166219333e722cfb4eeaeb9c5',
-    'live/strategies/alt_rejection_short.py': '59681cb692bc98e59d6f4ea94c5711129756b2b3e992ec2fd3cf47771aafd47e',
+    'live/strategies/alt_rejection_short.py': 'ed9a3c0af40fe798b4f3f88e4994e66afc036c62492f89c29a203c8264da1778',
     'live/strategies/sr_boll_15m.py': '823a393f22ab56d22fb4c6a185314561effc6d24fe19dc661f05b28c1dcba9e5',
     'live/strategies/sr_boll_1h.py': 'd60eb586f6d2929ac041e8ffc967dd304cb73d3d597f7d2593bdf6d335cf3711',
     'live/strategies/sr_boll_4h.py': '5051d995c5656fe47b87ee5857adc31bcbfe0c0661e053f63070a282e98f773b',
@@ -115,7 +115,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '842d491e23ae327be31c962e2ef7dd997d60e7e19cc022f337c04b6e25a5b9a8',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '73d65c6f7d24cabd4d297395350d76785aac5e905f357a939329f57215685d9e',
+    'live/version.md': '853c4990087c50f82d89c1389fd915e2677fc0830ae856a4d171fd95ce30bf3e',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

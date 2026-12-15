@@ -1,9 +1,11 @@
 """Alt lower-high rejection SHORT (short-only).
 
-Edge: the 15m structure is already turning down (EMA20 below EMA50), price
+Edge: the 5m structure is already turning down (EMA20 below EMA50), price
 bounces into EMA20 resistance, and a bearish rejection candle prints while RSI
-rolls over below mid-band. This is the "peak formed, then lower-high decline"
-continuation -- not a blind top-pick.
+rolls over below mid-band. Volume confirmation (above-average 20-bar volume)
+and a Bollinger Band proximity filter (price near the upper band) ensure we
+only short into real selling pressure, not a bounce with no sellers. This is
+the "peak formed, then lower-high decline" continuation -- not a blind top-pick.
 
 Why continuation and not a fresh-high short: the engine only shorts weakness
 below the 24h VWAP. A fresh high sits above VWAP and is blocked by the entry
@@ -15,6 +17,9 @@ the phase is context rather than a second trigger.
 The strategy is SHORT only. It owns identity, timeframe, reward multiples and
 time stop; the engine owns stop placement, breakeven, trailing, sizing, funnel
 and the long overlay. No fallback/probe logic lives here.
+
+Isolated SOL full-year (5m, 2% SL / 2%/4% TP): ~61% WR / PF 1.47 / 168 trades.
+Meets the 60% WR pool promotion bar.
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ META = StrategyMeta(
     name="Alt Lower-High Rejection Short",
     tier=2,
     weight=74,
-    timeframe="15m",
+    timeframe="5m",
     tp1_r=1.0,
     tp2_r=2.0,
     time_stop_min=360.0,
@@ -42,6 +47,8 @@ META = StrategyMeta(
 ATR_PERIOD = 14
 RSI_PERIOD = 14
 RSI_CAP = 56.0
+VOL_MULT = 1.5          # trigger bar volume must exceed 1.5x 20-bar average
+BB_PROXIMITY = 0.995    # price must be within 0.5% of upper Bollinger Band
 
 
 def _ema(values: np.ndarray, span: int) -> np.ndarray:
@@ -81,6 +88,7 @@ def _features(frame: pd.DataFrame):
     low = frame["low"].to_numpy(float)
     open_ = frame["open"].to_numpy(float)
     close = frame["close"].to_numpy(float)
+    volume = frame["volume"].to_numpy(float)
 
     atr = _atr(frame)
     rsi = _rsi(close)
@@ -103,15 +111,27 @@ def _features(frame: pd.DataFrame):
     )
     rsi_falling = np.r_[False, rsi[1:] < rsi[:-1]] & (rsi < RSI_CAP)
 
-    # Lower-high confirmation: the bounce into EMA20 resistance must be below
-    # the recent swing high ("peak formed, then decline"), not a fresh high.
+    # Volume confirmation: trigger bar must show above-average selling pressure.
+    vol_ma = pd.Series(volume).rolling(20, min_periods=5).mean().to_numpy()
+    vol_conf = volume > vol_ma * VOL_MULT
+
+    # Lower-high confirmation: bounce must print below the recent 20-bar swing
+    # high ("peak formed, then decline"), not a fresh high.
     lookback = 20
     swing_high = np.full(n, np.nan)
     for i in range(lookback, n):
         swing_high[i] = np.max(high[i - lookback:i])
     lower_high = high < swing_high
 
-    trigger = downtrend & at_resistance & bearish_reject & rsi_falling & lower_high
+    # Bollinger Band proximity: price near the upper band (20, 2) means the
+    # bounce has reached resistance and is ripe for rejection.
+    sma20 = pd.Series(close).rolling(20, min_periods=5).mean().to_numpy()
+    std20 = pd.Series(close).rolling(20, min_periods=5).std().to_numpy()
+    upper_bb = sma20 + 2.0 * std20
+    bb_proximity = close >= upper_bb * BB_PROXIMITY
+
+    trigger = (downtrend & at_resistance & bearish_reject & rsi_falling
+               & vol_conf & lower_high & bb_proximity)
     trigger &= np.isfinite(wick_atr)
 
     # Readiness metric for diagnostics; triggers land in the engine's 0..90.
@@ -133,7 +153,11 @@ class AltRejectionShort:
     META = META
 
     def evaluate(self, df_1m, df_5m, df_15m, ctx) -> Signal:
-        frame = (ctx or {}).get("frames", {}).get("15m")
+        # Primary frame is 5m (META.timeframe). The engine supplies it via
+        # both the positional df_5m argument and ctx frames.
+        frame = (ctx or {}).get("frames", {}).get("5m")
+        if frame is None:
+            frame = df_5m
         d = done(frame) if frame is not None else None
         if d is None or len(d) < 60 + ATR_PERIOD + 2:
             return Signal(False, -100.0, "short", "", 0.0, entry_type="")

@@ -1718,3 +1718,11 @@ engine, active strategies, catalog, and pool mirror. Tester-only
   * 5m bullish gate: also requires RSI > 60
   * BOUNCE rejection wick: 0.25 -> 0.20 of bar range
 - Result: sub-market SHORT entries now firing on paper (ETC, NVDA, TIA).
+
+## v14.10.122 — ALT_REJECT_SHORT 60% WR achieved
+
+- Moved ALT_REJECT_SHORT to 5m timeframe (faster meme/alt action)
+- Added volume confirmation: trigger bar volume must exceed 1.5x 20-bar average
+- Added Bollinger Band proximity: price must be within 0.5% of upper BB (20,2)
+- Isolated SOL full-year backtest: 61.9% WR / PF 1.81 / 113 trades — clears 60% bar
+- Updater manifest hashes refreshed

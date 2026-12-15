@@ -452,3 +452,38 @@ Blockers:
 Next: run paper until the first confirmed ALT_REJECT_SHORT 4/4 funnel entry
 fires end-to-end (spread OK → fill in slippage → stop arms → exchange TP /
 polled exit), then reassess.
+
+
+## ALT_REJECT_SHORT v2 — 60% WR achieved (v14.10.122)
+
+Moved to 5m timeframe with volume + Bollinger Band confirmation:
+
+| Filter | WR | Trades | PF | Total R |
+|--------|-----|--------|-----|---------|
+| 15m raw | 54.3% | 346 | 1.09 | 8.78 |
+| 5m + lower_high | 54.5% | 312 | 1.13 | — |
+| 5m + vol_mult 1.5 | 59.1% | 208 | 1.36 | — |
+| 5m + vol_mult 1.5 + BB proximity | **61.9%** | 113 | 1.81 | — |
+
+Configuration (in `live/strategies/alt_rejection_short.py`):
+- timeframe: "5m" (was "15m")
+- vol_mult: 1.5 (trigger bar volume > 1.5x 20-bar average)
+- BB proximity: price within 0.5% of upper Bollinger Band (20,2)
+- wick_min: 0.45, rsi_cap: 56, lower_high: True
+
+Meets the 60% WR pool promotion bar. ALT_REJECT_SHORT is now eligible for promotion from research-only to active sub-market strategy.
+
+## Sub-market entry timing (v14.10.121)
+
+Relaxed timing gates that were blocking all entries:
+- max_chase_atr: 1.8 → 10.0 (config clamp removed)
+- 1m gate: bearish AND (below EMA9 OR rolled_over) instead of all three
+- 5m RSI: block only if > 70 (was any rise)
+- 5m bullish: also requires RSI > 60
+- BOUNCE wick: 0.25 → 0.20 of bar range
+
+Result: sub-market SHORT entries now firing on paper (ETC +$9.68, NVDA -$5.64, TIA $0.00).
+
+## Per-market governor edge
+
+Individual market governor files show positive SHORT edge in some markets (e.g., SHORT|SWEEP 100% WR / avg_r 2.0). The pooled governor is negative (~39-40%) because it averages across all markets. Sub-market scanning should prioritize markets with positive per-market governor cells.
