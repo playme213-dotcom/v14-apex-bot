@@ -1135,6 +1135,11 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(value=str(self.sub_market_config.get("leverage", 5)),
                             id="sub-leverage", placeholder="5")
             with Horizontal(classes="gov-row"):
+                yield Static("SUB LONG MAX LEV")
+                yield Input(value=str(self.sub_market_config.get(
+                    "sub_market_long_max_leverage", 2)),
+                            id="sub-long-max-lev", placeholder="2")
+            with Horizontal(classes="gov-row"):
                 yield Static("EXH SCORE")
                 yield Input(value=str(self.sub_market_config.get("exhaustion_score", 60)),
                             id="sub-exhaustion-score", placeholder="60")
@@ -1235,6 +1240,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-slot-margin-pct", Input).value.strip() or 20)
             sub_config["leverage"] = int(float(
                 self.query_one("#sub-leverage", Input).value.strip() or 5))
+            sub_config["sub_market_long_max_leverage"] = int(float(
+                self.query_one("#sub-long-max-lev", Input).value.strip() or 2))
             sub_config["exhaustion_score"] = float(
                 self.query_one("#sub-exhaustion-score", Input).value.strip() or 60)
             sub_config["atr_sl_mult"] = float(
@@ -1288,6 +1295,14 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             return
         if not 1 <= sub_config["leverage"] <= 20:
             self.notify("SUB leverage must be between 1x and 20x", severity="error")
+            return
+        if not 1 <= sub_config["sub_market_long_max_leverage"] <= 20:
+            self.notify("SUB LONG leverage must be between 1x and 20x",
+                        severity="error")
+            return
+        if sub_config["sub_market_long_max_leverage"] > sub_config["leverage"]:
+            self.notify("SUB LONG max leverage cannot exceed SUB leverage",
+                        severity="error")
             return
         if not 20 <= sub_config["train_days"] <= 120:
             self.notify("SUB training window must be 20-120 days",

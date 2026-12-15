@@ -1,3 +1,11 @@
+## v14.10.141 — cap LONG sub-market leverage
+
+- New `sub_market_long_max_leverage` (env `SUB_MARKET_LONG_MAX_LEVERAGE`,
+  default `2x`). LONG sub sleeves are clamped to it at order time; SHORT
+  sleeves keep the normal `leverage` / governor cap. LONG margin budgeting
+  uses the clamped leverage.
+- TUI adds `SUB LONG MAX LEV`; it must be 1-20 and cannot exceed `SUB LEVERAGE`.
+
 ## v14.10.140 — dual-side score gate (BULL picks can reach candidates)
 
 - The entry loop required bearish `score >= min_score`, which silently

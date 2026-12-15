@@ -2113,6 +2113,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "tp_pct": float(os.getenv("SUB_MARKET_TP_PCT", "4.0") or 4.0),
             "exit_score": float(os.getenv("SUB_MARKET_EXIT_SCORE", "25") or 25),
             "leverage": int(os.getenv("SUB_MARKET_LEVERAGE", "5") or 5),
+            "sub_market_long_max_leverage": int(
+                os.getenv("SUB_MARKET_LONG_MAX_LEVERAGE", "2") or 2),
             "exit_probe": os.getenv("SUB_MARKET_EXIT_PROBE", "0").strip().lower()
                           in ("1", "true", "yes", "on"),
             "entry_timing": os.getenv("SUB_MARKET_ENTRY_TIMING", "1").strip().lower()
@@ -2294,6 +2296,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             cfg.get("sub_market_exchange_tp", True)).strip().lower() not in (
                 "0", "false", "no", "off", "")
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
+        cfg["sub_market_long_max_leverage"] = max(
+            1, min(20, int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
         cfg["strategy_checks"] = max(
             1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
         cfg["entry_timing"] = str(cfg.get("entry_timing", True)).strip().lower() not in (
@@ -3156,6 +3160,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         if governor_leverage > 0 else 1)
         else:
             leverage = requested_leverage
+        # LONG sub-market sleeves are capped lower than shorts: they run
+        # against the main book and are still an unproven edge. Default 2x.
+        if is_long:
+            leverage = max(1, min(leverage,
+                                   int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
         governor_mult = max(
             0.5, min(1.5, float(info.get("governor_size_mult", 1.0) or 1.0)))
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
