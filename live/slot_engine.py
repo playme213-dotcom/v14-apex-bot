@@ -2790,7 +2790,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if not isinstance(_info, dict):
                 continue
             _score = float(_info.get("score", 0.0) or 0.0)
-            if _score < float(cfg["min_score"]):
+            if max(_score, 100.0 - _score) < float(cfg["min_score"]):
                 continue
             pass_score += 1
             if float(_info.get("exhaustion", 0.0) or 0.0) >= exhaustion_thr:
@@ -2819,11 +2819,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             if not isinstance(info, dict):
                 continue
-            if float(info.get("score", 0.0) or 0.0) < float(cfg["min_score"]):
-                continue
-            if (bool(cfg.get("exhaustion_guard", True))
-                    and float(info.get("exhaustion", 0.0) or 0.0)
-                    >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
+            # Dual-side: a market only needs conviction in EITHER direction.
+            # A BULL pick scores ~30 bearish (≈70 bullish), so a flat
+            # "score >= min_score" gate would make every long-side pick
+            # impossible. Exhaustion is side-aware and applied inside
+            # candidate_for; a bear-exhaustion reading must not pre-filter a
+            # BULL long here.
+            _score = float(info.get("score", 0.0) or 0.0)
+            if max(_score, 100.0 - _score) < float(cfg["min_score"]):
                 continue
             last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
             if now - last_exit < float(cfg["cooldown_sec"]):

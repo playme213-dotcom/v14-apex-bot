@@ -1,3 +1,11 @@
+## v14.10.140 — dual-side score gate (BULL picks can reach candidates)
+
+- The entry loop required bearish `score >= min_score`, which silently
+  blocked every auto-picked BULL market (~30 bearish ≈ 70 bullish). It now
+  requires conviction in either direction: `max(score, 100-score) >= min_score`.
+- Removed the side-blind bear-exhaustion pre-filter from the entry loop;
+  exhaustion remains side-aware inside `candidate_for` (shorts only).
+
 ## v14.10.139 — clarify sub-market logs (audit)
 
 - `FUNNEL_FAIL` now shows `min=` and `fresh=`, and says "4/4 but prior bar was
