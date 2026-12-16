@@ -16,6 +16,10 @@ from .test_agent import TestAgent
 from .fix_agent import FixAgent
 from .implement_agent import ImplementAgent
 from .optimize_agent import OptimizeAgent
+from .main_market_agent import MainMarketAgent
+from .sub_market_agent import SubMarketAgent
+from .copy_agent import CopyAgent
+from .client_agent import ClientAgent
 from .strategy_agent import StrategyAgent
 from .telegram_agent import TelegramAgent
 from .planner_agent import PlannerAgent
@@ -34,6 +38,10 @@ class Orchestrator:
         self.fix_agent = FixAgent()
         self.implement_agent = ImplementAgent()
         self.optimize_agent = OptimizeAgent()
+        self.main_market_agent = MainMarketAgent()
+        self.sub_market_agent = SubMarketAgent()
+        self.copy_agent = CopyAgent()
+        self.client_agent = ClientAgent()
         self.strategy_agent = StrategyAgent()
         self.telegram_agent = TelegramAgent()
         self.planner_agent = PlannerAgent()
@@ -108,6 +116,18 @@ class Orchestrator:
                 self._banner("TelegramAgent client/admin audit")
                 telegram = self._run_agent(self.telegram_agent, context)
                 entry["telegram"] = telegram
+                self._banner("MainMarketAgent main-book audit")
+                main_market = self._run_agent(self.main_market_agent, context)
+                entry["main_market"] = main_market
+                self._banner("SubMarketAgent SUB/SWING audit")
+                sub_market = self._run_agent(self.sub_market_agent, context)
+                entry["sub_market"] = sub_market
+                self._banner("CopyAgent client copier mirror audit")
+                copy = self._run_agent(self.copy_agent, context)
+                entry["copy"] = copy
+                self._banner("ClientAgent human TG copier flow")
+                client = self._run_agent(self.client_agent, context)
+                entry["client"] = client
                 self._banner("ImplementAgent contract check")
                 implement = self._run_agent(self.implement_agent, context)
                 entry["implement"] = implement
@@ -122,6 +142,8 @@ class Orchestrator:
                 entry["planner"] = planner
                 entry["plan"] = context.get("planner", {}).get("plan", [])
                 if (self.deploy and planner.ok and telegram.ok
+                        and main_market.ok and sub_market.ok
+                        and copy.ok and client.ok
                         and implement.ok and optimize.ok and strategy.ok):
                     self._banner("DeployAgent Vultr sync")
                     entry["deploy"] = self._run_agent(self.deploy_agent, context)

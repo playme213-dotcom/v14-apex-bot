@@ -1,3 +1,27 @@
+## v14.10.149 — CopyAgent + ClientAgent (TG human copier flow)
+
+- Added CopyAgent: audits the client copier mirror path — rental/billing gate,
+  flat-account preflight, margin-ratio reuse, side mapping, idempotent duplicate
+  orders, protective-order verification, ledger updates, and main-market-only
+  mirror scope. Runs copier trading/exit/wallet tests.
+- Added ClientAgent: acts like a human client through the real Telegram router —
+  /start, admin approval, /menu, rent-without-setup, wallet, Top up prompt,
+  help, and admin broadcast. Uses an isolated temp wallet/vault.
+- Orchestrator order: Suite → Telegram → MainMarket → SubMarket → Copy →
+  Client → Implement → Optimize → Strategy → Planner; deploy gates include both.
+- Updater manifest hashes refreshed.
+
+## v14.10.148 — MainMarketAgent + SubMarketAgent
+
+- Added MainMarketAgent: audits the trained main market, main/auto selector,
+  active-market serialization, main bearish priority, and strategy selection.
+- Added SubMarketAgent: audits slots 11-15 SHORT-only restore/entries, swing
+  16-20 dual-side, training gate, auto/custom selector, and active SUB display;
+  runs `tests/test_sub_market_sleeves.py` and summarises SUB debug-tail counts.
+- Orchestrator order is now Suite → Telegram → MainMarket → SubMarket →
+  Implement → Optimize → Strategy → Planner; deploy requires both market gates.
+- Updater manifest hashes refreshed.
+
 ## v14.10.147 — PlannerAgent + 100% annual target loop
 
 - Added PlannerAgent: compounds the latest backtest to an annual return/PnL
