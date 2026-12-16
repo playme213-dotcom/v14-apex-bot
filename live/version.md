@@ -1,3 +1,19 @@
+## v14.10.144 — swing sleeve pool (slots 16-20, HTF close-of-candle)
+
+- Add swing sleeve engine alongside sub-market scalper: 5 dedicated swing
+  slots (16-20), separate budget (30% free margin default), ATR-multiplied
+  stops (2x SL / 4x TP), LONG leverage capped at 2x.
+- Swing entries evaluate SR strategies on HTF close-of-candle (1h default),
+  not 1m timing, so swing trades ride HTF trends instead of scalping noise.
+- Swing exits: max hold (48h default), SL/TP hits, HTF trend fade (3 scans).
+- Swing auto-pick shares the same candidate pools as sub-market auto-pick,
+  de-correlated vs main market bias.
+- Config: swing_enabled, swing_tf (1h/4h/15m), swing_hold_hours,
+  swing_sl_atr_mult, swing_tp_atr_mult, swing_risk_pct, swing_min_score,
+  swing_budget_pct, swing_slot_margin_pct, swing_leverage,
+  swing_long_max_leverage, swing_pool_limit, swing_max_sl_pct,
+  swing_max_slippage_pct.
+
 ## v14.10.143 — funnel rule tuned to 3/4 with ranked core flags
 
 - Importance ranking: candle trigger > 5m-trend veto > volume confirm > sweep

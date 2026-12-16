@@ -248,6 +248,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'governor_source': '', 'governor_market': '',
                 'paper': False, 'exit_reason': '', 'roll_id': '',
             }
+        # Swing sleeves (slots 16-20): HTF close-of-candle, wider stops.
+        for slot_no in range(16, 21):
+            self.sub_market_slots[slot_no] = {
+                'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
+                'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
+                'unrealized_pnl': 0.0, 'status': 'empty',
+                'opened_at': 0.0, 'sl_price': 0.0,
+                'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
+                'be_price': 0.0, 'be_active': False,
+                'order_id': None, 'stop_order_id': None,
+                'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
+                'strategy': '', 'signal': '', 'entry_type': '',
+                'signal_proximity': 0.0,
+                'entry_timing': '', 'timing_reason': '',
+                'initial_sl_price': 0.0, 'risk_per_unit': 0.0,
+                'entry_margin': 0.0, 'budget_pct': 0.0,
+                'slot_margin_pct': 0.0,
+                'entry_atr_pct': 0.0, 'entry_rsi': 0.0,
+                'entry_supertrend': 0.0, 'entry_volume_ratio': 0.0,
+                'governor_cell': '', 'governor_level': 0,
+                'governor_leverage': 0, 'governor_size_mult': 1.0,
+                'governor_wr': 0.0, 'governor_trades': 0,
+                'governor_source': '', 'governor_market': '',
+                'paper': False, 'exit_reason': '', 'roll_id': '',
+                'type': 'swing', 'tf': '1h',
+            }
         self._load_sub_market_slots()
 
     def _load_sub_market_slots(self) -> None:
@@ -303,9 +329,91 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return slot_no
         return None
 
+    def swing_slot_available(self):
+        for slot_no in range(16, 21):
+            slot = self.sub_market_slots.get(slot_no, {})
+            if slot.get('status') == 'empty':
+                return slot_no
+        return None
+
+    def swing_slot_open_count(self):
+        return sum(1 for s in self.sub_market_slots.values()
+                   if s.get('status') == 'open' and s.get('type') == 'swing')
+
+    def swing_slot_total_notional(self):
+        total = 0.0
+        for slot in self.sub_market_slots.values():
+            if slot.get('status') == 'open' and slot.get('type') == 'swing':
+                total += float(slot.get('notional', 0.0))
+        return total
+
+    def swing_margin_used(self) -> float:
+        used = 0.0
+        for slot in self.sub_market_slots.values():
+            if slot.get('status') != 'open' or slot.get('type') != 'swing':
+                continue
+            notional = float(slot.get('notional', 0.0) or 0.0)
+            leverage = max(1.0, float(slot.get('leverage', 1) or 1))
+            used += notional / leverage
+        return used
+
+    def swing_budget_state(self, free_margin: float, leverage: int,
+                           cfg: dict) -> dict:
+        free = max(0.0, float(free_margin or 0.0))
+        lev = max(1, int(leverage or 1))
+        budget_pct = max(
+            5.0, min(100.0, float(cfg.get("swing_budget_pct", 30.0) or 30.0)))
+        slot_pct = max(
+            1.0, min(100.0, float(cfg.get("swing_slot_margin_pct", 10.0) or 10.0)))
+        total_budget = free * budget_pct / 100.0
+        slot_budget = free * slot_pct / 100.0
+        used = self.swing_margin_used()
+        remaining = max(0.0, total_budget - used)
+        allowed_margin = min(slot_budget, remaining)
+        return {
+            "free_margin": free,
+            "total_budget": total_budget,
+            "slot_budget": slot_budget,
+            "used_margin": used,
+            "remaining_margin": remaining,
+            "allowed_margin": allowed_margin,
+            "notional_cap": allowed_margin * lev,
+            "budget_pct": budget_pct,
+            "slot_margin_pct": slot_pct,
+            "leverage": lev,
+        }
+
     def sub_market_open_slot(self, slot_no, market, entry_price, size, sl_price,
                              contract_size=1.0, tp2_price=0.0, leverage=0,
                              be_price=0.0, side=SUB_MARKET_SIDE):
+        slot = self.sub_market_slots.get(slot_no)
+        if not slot or slot.get('status') != 'empty':
+            return False
+        contract_size = float(contract_size or 1.0)
+        slot['market'] = str(market).upper()
+        slot['side'] = str(side or SUB_MARKET_SIDE).strip().lower()
+        slot['entry_price'] = float(entry_price)
+        slot['size'] = float(size)
+        slot['contract_size'] = contract_size
+        slot['notional'] = round(float(entry_price) * float(size) * contract_size, 4)
+        slot['unrealized_pnl'] = 0.0
+        slot['status'] = 'open'
+        slot['opened_at'] = time.time()
+        slot['roll_id'] = f"R{int(getattr(self, 'sub_market_roll_seq', 0) or 0) + 1:04d}"
+        self.sub_market_roll_seq = int(getattr(self, "sub_market_roll_seq", 0) or 0) + 1
+        slot['sl_price'] = float(sl_price)
+        slot['tp2_price'] = float(tp2_price or 0.0)
+        slot['leverage'] = int(leverage or 0)
+        slot['be_price'] = float(be_price or entry_price)
+        slot['be_active'] = False
+        slot['exit_reason'] = ''
+        self._save_sub_market_slots()
+        return True
+
+    def swing_slot_open_slot(self, slot_no, market, entry_price, size, sl_price,
+                             contract_size=1.0, tp2_price=0.0, leverage=0,
+                             be_price=0.0, side=SUB_MARKET_SIDE):
+        """Open a swing sleeve record (slots 16-20)."""
         slot = self.sub_market_slots.get(slot_no)
         if not slot or slot.get('status') != 'empty':
             return False
@@ -364,7 +472,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          'entry_timing': '', 'timing_reason': '',
                          'entry_margin': 0.0, 'budget_pct': 0.0,
                          'slot_margin_pct': 0.0,
-                         'paper': False, 'exit_reason': '', 'roll_id': ''})
+                         'paper': False, 'exit_reason': '', 'roll_id': '',
+                         'type': slot.get('type', 'sub'), 'tf': slot.get('tf', '1m')})
             self._save_sub_market_slots()
 
     def sub_market_total_notional(self):
@@ -1016,6 +1125,47 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "1d": frames.get("1d"),
             },
             "profile_proximity": 0.0,
+        }
+
+    def _sub_market_swing_context(
+            self, frames: dict[str, pd.DataFrame], info: dict) -> dict | None:
+        """Build strategy context for swing (HTF close-of-candle) entries."""
+        tf = str(info.get("swing_tf", "1h"))
+        df = frames.get(tf)
+        if df is None or len(df) < 60:
+            return None
+        try:
+            from sim.feature_cache import build_feature_cache
+            cache = build_feature_cache(df.reset_index(drop=True))
+        except Exception as exc:
+            logger.debug("Swing feature cache failed: %s", exc)
+            return None
+        price = float(info.get("price", 0.0) or 0.0)
+        if price <= 0:
+            price = float(df["close"].iloc[-1])
+        phase, bias = self._effective_phase(info, 45.0)
+        lookback_high = float(df["high"].tail(120).max())
+        return {
+            "price": price,
+            "lookback_high": lookback_high,
+            "strict": True,
+            "relaxed": True,
+            "macro_pass": True,
+            "bull_regime": bias != "BEARISH",
+            "market_state": 4 if bias == "BEARISH" else 0,
+            "phase": phase,
+            "phase_caps": {
+                "phase": phase,
+                "bias": bias,
+                "short_max": 5 if bias == "BEARISH" else 3,
+                "long_max": 5 if bias != "BEARISH" else 2,
+            },
+            "builtin_triggers": set(),
+            "feature_cache": cache,
+            "tf_sr": {},
+            "frames": frames,
+            "profile_proximity": 0.0,
+            "swing": True,
         }
 
     def _evaluate_sub_market_strategy_frames(
@@ -2347,6 +2497,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
         cfg["sub_market_long_max_leverage"] = max(
             1, min(20, int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
+        # Swing sleeve configuration (slots 16-20, HTF close-of-candle).
+        cfg["swing_enabled"] = str(
+            cfg.get("swing_enabled", False)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["swing_tf"] = str(cfg.get("swing_tf", "1h") or "1h").strip().lower()
+        if cfg["swing_tf"] not in ("1h", "4h", "15m"):
+            cfg["swing_tf"] = "1h"
+        cfg["swing_hold_hours"] = max(
+            1, min(720, int(cfg.get("swing_hold_hours", 48) or 48)))
+        cfg["swing_sl_atr_mult"] = max(
+            0.5, min(10.0, float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0)))
+        cfg["swing_tp_atr_mult"] = max(
+            0.5, min(20.0, float(cfg.get("swing_tp_atr_mult", 4.0) or 4.0)))
+        cfg["swing_risk_pct"] = max(
+            0.05, min(10.0, float(cfg.get("swing_risk_pct", 1.0) or 1.0)))
+        cfg["swing_min_score"] = max(
+            1.0, min(100.0, float(cfg.get("swing_min_score", 45.0) or 45.0)))
+        cfg["swing_auto_pick"] = str(
+            cfg.get("swing_auto_pick", True)).strip().lower() not in (
+                "0", "false", "no", "off", "")
+        cfg["swing_budget_pct"] = max(
+            5.0, min(100.0, float(cfg.get("swing_budget_pct", 30.0) or 30.0)))
+        cfg["swing_slot_margin_pct"] = max(
+            1.0, min(100.0, float(cfg.get("swing_slot_margin_pct", 10.0) or 10.0)))
+        cfg["swing_leverage"] = max(1, min(20, int(cfg.get("swing_leverage", 3) or 3)))
+        cfg["swing_long_max_leverage"] = max(
+            1, min(20, int(cfg.get("swing_long_max_leverage", 2) or 2)))
+        cfg["swing_pool_limit"] = max(
+            1, min(30, int(cfg.get("swing_pool_limit", 10) or 10)))
         cfg["strategy_checks"] = max(
             1, min(40, int(cfg.get("strategy_checks", 12) or 12)))
         cfg["entry_timing"] = str(cfg.get("entry_timing", True)).strip().lower() not in (
@@ -2903,6 +3082,261 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if result.get("status") == "ok":
                 existing.add(sym)
 
+        # ---- Swing sleeve entries (slots 16-20, HTF close-of-candle) ----
+        if bool(cfg.get("swing_enabled", False)):
+            swing_cfg = {
+                "swing_tf": cfg.get("swing_tf", "1h"),
+                "swing_min_score": cfg.get("swing_min_score", 45.0),
+                "swing_pool_limit": cfg.get("swing_pool_limit", 10),
+            }
+            swing_picked = list(picked_set)
+            if cfg.get("swing_auto_pick", True) and pools:
+                limit = int(cfg.get("swing_pool_limit", 10) or 10)
+                extra = []
+                for v in pools.values():
+                    extra.extend((v or [])[:limit])
+                swing_picked = list(dict.fromkeys(list(picked_set) + extra))
+            swing_existing = {
+                str(slot.get("market", ""))
+                for slot in self.sub_market_slots.values()
+                if slot.get("status") == "open" and slot.get("type") == "swing"}
+            swing_checks = 0
+            for sym, info in ordered:
+                if self.swing_slot_available() is None:
+                    break
+                if swing_checks >= int(cfg.get("strategy_checks", 12) or 12):
+                    break
+                if str(sym).upper() not in {m.upper() for m in swing_picked}:
+                    continue
+                if sym in swing_existing or sym == main or sym == str(self.market):
+                    continue
+                if not isinstance(info, dict):
+                    continue
+                _score = float(info.get("score", 0.0) or 0.0)
+                if max(_score, 100.0 - _score) < float(cfg["swing_min_score"]):
+                    continue
+                last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
+                if now - last_exit < float(cfg["cooldown_sec"]):
+                    continue
+                swing_checks += 1
+                candidate = await self._swing_entry_signal(sym, info, cfg)
+                if not candidate:
+                    with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                        _df.write(f"[DEBUG {time.time()}] SWING_NO_CANDIDATE "
+                                  f"{sym} score={info.get('score',0):.1f} "
+                                  f"phase={info.get('phase','?')} "
+                                  f"bias={info.get('bias','?')}\n")
+                    continue
+                dash_logger.info(
+                    "[SWING OPEN] %s score %.1f swing-confirmed, opening...",
+                    sym, candidate.get("score", 0.0))
+                result = await self._open_swing_slot(sym, candidate, cfg)
+                if result.get("status") == "ok":
+                    swing_existing.add(sym)
+
+    async def _swing_entry_signal(
+            self, sym: str, info: dict, cfg: dict) -> dict | None:
+        """Evaluate a swing candidate on HTF close-of-candle confirmation."""
+        tf = str(cfg.get("swing_tf", "1h"))
+        frames = await self._fetch_sub_market_frames(sym)
+        df = frames.get(tf)
+        if df is None or len(df) < 60:
+            return None
+        # Close-of-candle gate: act only on the last *closed* HTF bar.
+        # _fetch_sub_market_frames returns completed candles; the last row
+        # is the most recent closed bar (fetch_ohlcv excludes the live bar).
+        ctx = self._sub_market_swing_context(frames, info)
+        if ctx is None:
+            return None
+        # Pass HTF as the primary timeframe so SR strategies evaluate on it.
+        swing_frames = dict(frames)
+        swing_frames["1m"] = df
+        swing_frames["5m"] = None
+        swing_frames["15m"] = None
+        signal = self._evaluate_sub_market_strategy_frames(swing_frames, info)
+        if not signal:
+            return None
+        side = str(signal.get("side", SUB_MARKET_SIDE)).strip().lower()
+        if side not in ("long", "short"):
+            return None
+        score = float(info.get("score", 0.0) or 0.0)
+        if max(score, 100.0 - score) < float(cfg["swing_min_score"]):
+            return None
+        signal["side"] = side
+        signal["market"] = sym
+        signal["price"] = float(info.get("price", 0.0) or 0.0)
+        signal["tf"] = tf
+        return signal
+
+    async def _open_swing_slot(self, market: str, info: dict,
+                               cfg: dict) -> dict:
+        """Open a swing sleeve (slots 16-20) with HTF-sized SL/TP."""
+        slot_no = self.swing_slot_available()
+        if slot_no is None:
+            return {"status": "error", "message": "No swing slot available."}
+        price = float(info.get("price", 0.0) or 0.0)
+        if price <= 0:
+            return {"status": "error", "message": "No valid market price."}
+        side = str(info.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        is_long = side == "long"
+        atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
+        # Swing stops are ATR-multiplied and wider than scalp stops.
+        sl_pct = atr_pct * float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0) * 100.0
+        sl_pct = max(sl_pct, 1.0)  # floor 1%
+        sl_pct = min(float(cfg.get("swing_max_sl_pct", 10.0) or 10.0), sl_pct)
+        tp_pct = sl_pct * (
+            float(cfg.get("swing_tp_atr_mult", 4.0) or 4.0)
+            / max(float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0), 1e-9))
+        if is_long:
+            sl_price = price * (1.0 - sl_pct / 100.0)
+            tp_price = price * (1.0 + tp_pct / 100.0)
+        else:
+            sl_price = price * (1.0 + sl_pct / 100.0)
+            tp_price = price * (1.0 - tp_pct / 100.0)
+        requested_leverage = int(cfg.get("swing_leverage", 3) or 3)
+        if is_long:
+            requested_leverage = max(
+                1, min(requested_leverage,
+                       int(cfg.get("swing_long_max_leverage", 2) or 2)))
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        free = float(getattr(self, "free_margin", 0.0) or 0.0)
+        budget = self.swing_budget_state(free, requested_leverage, cfg)
+        if budget["notional_cap"] <= 0:
+            return {
+                "status": "error",
+                "message": (
+                    "Shared SWING budget exhausted: "
+                    f"${budget['used_margin']:.2f} used of "
+                    f"${budget['total_budget']:.2f} "
+                    f"({budget['budget_pct']:.0f}% of free margin)."),
+            }
+        risk_usd = max(
+            0.0, equity * float(cfg["swing_risk_pct"]) / 100.0)
+        notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
+                       budget["notional_cap"])
+        if notional <= 0:
+            return {"status": "error", "message": "No swing margin budget."}
+        market_spec = (getattr(self.exchange, "markets", {}) or {}).get(market)
+        contract_size = float(
+            market_spec.get("contractSize") or 1.0) if market_spec else 1.0
+        min_amount = float(
+            ((market_spec.get("limits") or {}).get("amount") or {}).get("min")
+            or 0.0) if market_spec else 0.0
+        raw_amount = notional / max(price * contract_size, 1e-9)
+        try:
+            size = float(self.exchange.amount_to_precision(market, raw_amount))
+            if size < min_amount and min_amount > 0:
+                size = float(self.exchange.amount_to_precision(market, min_amount))
+        except Exception:
+            size = raw_amount
+        if size <= 0:
+            return {"status": "error", "message": "Contract size is invalid."}
+        notional = size * price * contract_size
+        if notional > budget["notional_cap"] * 1.01:
+            return {"status": "error",
+                    "message": "Minimum order exceeds the shared SWING margin cap."}
+        if not self.dry_run:
+            try:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, market, requested_leverage,
+                    require_flat=False)
+                self.trade_setup_ready = True
+                self.trade_setup_market = market
+                self.trade_setup_leverage = int(requested_leverage)
+            except Exception as exc:
+                return {"status": "error",
+                        "message": f"Swing market setup failed: {exc}"}
+        try:
+            order = await self.exchange.create_order(
+                market, "market", "buy" if is_long else "sell", size, None,
+                {"reduceOnly": False})
+        except Exception as exc:
+            return {"status": "error", "message": f"Swing entry rejected: {exc}"}
+        entry_price = float((order or {}).get("average")
+                            or (order or {}).get("price") or price)
+        filled = float((order or {}).get("filled")
+                       or (order or {}).get("amount") or size)
+        if filled <= 0:
+            filled = size
+        slip_pct = abs(entry_price / price - 1.0) * 100.0
+        max_slip = float(cfg.get("swing_max_slippage_pct", 2.0) or 2.0)
+        if slip_pct > max_slip:
+            try:
+                await self.exchange.create_order(
+                    market, "market", "sell" if is_long else "buy", filled,
+                    None, {"reduceOnly": True})
+            except Exception:
+                logger.error("Swing slippage abort close failed for slot %s",
+                             slot_no)
+            self.sub_market_last_exit[market] = time.time()
+            self.swing_slot_clear(slot_no)
+            return {"status": "error",
+                    "message": (f"Swing slippage {slip_pct:.3f}% > "
+                                f"{max_slip:.3f}%; position closed.")}
+        self.swing_slot_open_slot(
+            slot_no, market, entry_price, filled, sl_price,
+            contract_size=contract_size, tp2_price=round(
+                entry_price * (1.0 + 2.0 * tp_pct / 100.0) if is_long
+                else entry_price * (1.0 - 2.0 * tp_pct / 100.0), 8),
+            leverage=requested_leverage, be_price=entry_price, side=side)
+        slot = self.swing_slots[slot_no]
+        slot.update({"tp_price": tp_price, "paper": self.dry_run,
+                     "order_id": str((order or {}).get("id") or ""),
+                     "sl_pct": sl_pct, "last_score": score,
+                     "tp2_price": slot.get("tp2_price"),
+                     "leverage": requested_leverage,
+                     "be_price": entry_price, "be_active": False,
+                     "initial_sl_price": sl_price,
+                     "risk_per_unit": abs(sl_price - entry_price),
+                     "entry_margin": round(notional / max(requested_leverage, 1), 4),
+                     "budget_pct": budget["budget_pct"],
+                     "slot_margin_pct": budget["slot_margin_pct"],
+                     "status": "open",
+                     "strategy": str(info.get("strategy", "") or ""),
+                     "entry_type": str(info.get("entry_type", "") or ""),
+                     "entry_atr_pct": round(atr_pct, 4),
+                     "entry_rsi": float(info.get("rsi", 0.0) or 0.0),
+                     "opened_at": time.time()})
+        self._save_sub_market_slots()
+        try:
+            with open("/root/v14-bot/logs/sub_debug.log", "a") as _sg:
+                _sg.write(f"[DEBUG {time.time()}] SWING_OPEN {market} "
+                          f"side={side} leverage={requested_leverage}x "
+                          f"strategy={slot.get('strategy','')} "
+                          f"entry={slot.get('entry_type','')} "
+                          f"sl_pct={sl_pct:.2f}% tp_pct={tp_pct:.2f}%\n")
+        except OSError:
+            pass
+        return {"status": "ok", "slot": slot_no, "paper": self.dry_run}
+
+    def swing_slot_clear(self, slot_no):
+        slot = self.sub_market_slots.get(slot_no)
+        if slot:
+            slot.update({'market': '', 'side': SUB_MARKET_SIDE,
+                         'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
+                         'unrealized_pnl': 0.0, 'status': 'empty',
+                         'opened_at': 0.0, 'sl_price': 0.0, 'tp_price': 0.0,
+                         'tp2_price': 0.0, 'leverage': 0, 'be_price': 0.0,
+                         'be_active': False, 'order_id': None,
+                         'stop_order_id': None, 'contract_size': 1.0,
+                         'sl_pct': 0.0, 'last_score': 0.0, 'strategy': '',
+                         'signal': '', 'entry_type': '',
+                         'signal_proximity': 0.0, 'entry_timing': '',
+                         'timing_reason': '', 'initial_sl_price': 0.0,
+                         'risk_per_unit': 0.0, 'entry_margin': 0.0,
+                         'budget_pct': 0.0, 'slot_margin_pct': 0.0,
+                         'entry_atr_pct': 0.0, 'entry_rsi': 0.0,
+                         'entry_supertrend': 0.0, 'entry_volume_ratio': 0.0,
+                         'governor_cell': '', 'governor_level': 0,
+                         'governor_leverage': 0, 'governor_size_mult': 1.0,
+                         'governor_wr': 0.0, 'governor_trades': 0,
+                         'governor_source': '', 'governor_market': '',
+                         'paper': False, 'exit_reason': '', 'roll_id': '',
+                         'type': 'swing', 'tf': '1h'})
+            self._save_sub_market_slots()
+
     async def _sub_market_manage_only_tick(self) -> None:
         """Manage already-open sleeves even when auto-snipe is switched off."""
         open_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
@@ -3009,6 +3443,108 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     slot["unrealized_pnl"] = round(
                         (entry - price) * size * contract_size, 4)
                 slot["last_score"] = score
+            # ---- Swing sleeve management (HTF close-of-candle, wider stops) ----
+            if slot.get("type") == "swing":
+                # Max hold: swing_hold_hours
+                max_hold_h = float(cfg.get("swing_hold_hours", 48) or 48)
+                opened_at = float(slot.get("opened_at", 0.0) or 0.0)
+                if max_hold_h > 0 and opened_at > 0:
+                    held_h = (time.time() - opened_at) / 3600.0
+                    if held_h >= max_hold_h:
+                        dash_logger.info(
+                            "[SWING EXIT] %s max hold %.0f h reached — closing "
+                            "to rescan", market, max_hold_h)
+                        await self._close_sub_market_slot(
+                            slot_no, "MAX_HOLD", price or entry)
+                        continue
+                # SL/TP hits (paper and live)
+                sl_now = float(slot.get("sl_price", 0.0) or 0.0)
+                tp_now = float(slot.get("tp_price", 0.0) or 0.0)
+                if price > 0 and entry > 0:
+                    if is_long:
+                        hit_sl = sl_now > 0 and price <= sl_now
+                        hit_tp = tp_now > 0 and price >= tp_now
+                    else:
+                        hit_sl = sl_now > 0 and price >= sl_now
+                        hit_tp = tp_now > 0 and 0 < price <= tp_now
+                    if hit_sl:
+                        await self._close_sub_market_slot(
+                            slot_no, "SL", price)
+                        continue
+                    if hit_tp:
+                        await self._close_sub_market_slot(
+                            slot_no, "TP", price)
+                        continue
+                # Swing trend fade: close when HTF phase flips away from side.
+                # Swing holds through minor noise: 3 scans grace.
+                has_phase = bool(info) and any(
+                    k in info for k in ("supertrend", "ema_bearish", "rsi"))
+                want_bias = "BULLISH" if is_long else "BEARISH"
+                if has_phase:
+                    held_phase, held_bias = self._effective_phase(
+                        info, float(cfg.get("swing_min_score", 45.0) or 45.0))
+                    slot["phase"] = held_phase
+                    slot["bias"] = held_bias
+                    if held_bias != want_bias:
+                        slot["swing_phase_fade_count"] = int(
+                            slot.get("swing_phase_fade_count", 0) or 0) + 1
+                    else:
+                        slot["swing_phase_fade_count"] = 0
+                    if int(slot.get("swing_phase_fade_count", 0) or 0) >= 3:
+                        dash_logger.info(
+                            "[SWING EXIT] %s phase=%s bias=%s after %d scans "
+                            "(HTF trend faded) — closing to rescan",
+                            market, held_phase, held_bias,
+                            int(slot.get("swing_phase_fade_count", 0) or 0))
+                        await self._close_sub_market_slot(
+                            slot_no, f"SWING_PHASE_FADED_{held_phase}",
+                            price or entry)
+                        continue
+                # Repair SL/TP for swing using ATR-multiplied levels
+                atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
+                sl_pct = atr_pct * float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0) * 100.0
+                sl_pct = max(sl_pct, 1.0)
+                if entry > 0:
+                    sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+                    tp_price = float(slot.get("tp_price", 0.0) or 0.0)
+                    healed = False
+                    if is_long:
+                        if not (0.0 < sl_price < entry):
+                            tp_pct2 = sl_pct * (
+                                float(cfg.get("swing_tp_atr_mult", 4.0) or 4.0)
+                                / max(float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0), 1e-9))
+                            slot["sl_price"] = round(
+                                entry * (1.0 - sl_pct / 100.0), 8)
+                            slot["tp_price"] = round(
+                                entry * (1.0 + tp_pct2 / 100.0), 8)
+                            healed = True
+                        if not slot.get("tp2_price"):
+                            tp_pct2 = sl_pct * (
+                                float(cfg.get("swing_tp_atr_mult", 4.0) or 4.0)
+                                / max(float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0), 1e-9))
+                            slot["tp2_price"] = round(
+                                entry * (1.0 + 2.0 * tp_pct2 / 100.0), 8)
+                            healed = True
+                    else:
+                        if sl_price < entry:
+                            tp_pct2 = sl_pct * (
+                                float(cfg.get("swing_tp_atr_mult", 4.0) or 4.0)
+                                / max(float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0), 1e-9))
+                            slot["sl_price"] = round(
+                                entry * (1.0 + sl_pct / 100.0), 8)
+                            slot["tp_price"] = round(
+                                entry * (1.0 - tp_pct2 / 100.0), 8)
+                            healed = True
+                        if not slot.get("tp2_price"):
+                            tp_pct2 = sl_pct * (
+                                float(cfg.get("swing_tp_atr_mult", 4.0) or 4.0)
+                                / max(float(cfg.get("swing_sl_atr_mult", 2.0) or 2.0), 1e-9))
+                            slot["tp2_price"] = round(
+                                entry * (1.0 - 2.0 * tp_pct2 / 100.0), 8)
+                            healed = True
+                    if healed:
+                        self._save_sub_market_slots()
+                continue  # skip scalp-specific exit logic
             # Hold the sleeve only while the market stays bearish. WEAK BEAR
             # still counts as bearish; a fade to NEUTRAL/BULL for a few cycles
             # closes the sleeve so the sniper can rescan for a fresh market.

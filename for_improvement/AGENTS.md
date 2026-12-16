@@ -351,3 +351,18 @@ Ranked: candle trigger > 5m-trend veto > volume confirmation > sweep bonus.
 Entry now needs `3/4` with mandatory core `candle,volume,trend`; the sweep
 alone can complete 4/4 but cannot rescue a missing core flag. Freshness is
 measured against the 3/4 threshold (prior closed bar must be below it).
+
+### Swing sleeve pool (v14.10.144)
+
+- 5 swing slots (16-20), separate budget from sub-market scalper (slots 11-15).
+- Swing entries: HTF close-of-candle (1h default), SR strategy trigger,
+  ATR-multiplied SL/TP (2x SL / 4x TP default), LONG leverage capped at 2x.
+- Swing exits: max hold 48h default, SL/TP hits, HTF trend fade after 3 scans.
+- Swing budget: 30% of free margin default, 10% per-slot cap.
+- Swing auto-pick shares candidate pools with sub-market auto-pick.
+- Config keys: swing_enabled, swing_tf, swing_hold_hours, swing_sl_atr_mult,
+  swing_tp_atr_mult, swing_risk_pct, swing_min_score, swing_auto_pick,
+  swing_budget_pct, swing_slot_margin_pct, swing_leverage,
+  swing_long_max_leverage, swing_pool_limit, swing_max_sl_pct,
+  swing_max_slippage_pct.
+
