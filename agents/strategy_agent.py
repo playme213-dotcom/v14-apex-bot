@@ -7,6 +7,7 @@ is an advisory study written to ``sim/results/strategy_study_latest.json``.
 """
 from __future__ import annotations
 
+import csv
 import json
 import time
 from pathlib import Path
@@ -18,7 +19,81 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "sim" / "results"
 POOL = ROOT / "live" / "strategy_pool"
 STUDY = RESULTS / "strategy_study_latest.json"
+TRADE_DATA = ROOT / "beta" / "trade_data.csv"
 EPSILON = 1e-9
+
+
+def _as_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def strategy_ledger(path: Path | None = None,
+                     run_id: str | None = None) -> list[dict[str, Any]]:
+    """Return per-strategy realised ledger economics for a chosen run.
+
+    Reads ``beta/trade_data.csv`` (when present), keeps the requested run_id
+    (or the run with the newest timestamp), and aggregates each strategy's
+    trades, net PnL, fees, win rate, losing trades and max drawdown.
+    Read-only/advisory: it never touches selection or trading.
+    Sorted worst net PnL first so cuts/promotions are evidence-based.
+    """
+    csv_path = Path(path) if path is not None else TRADE_DATA
+    try:
+        with csv_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+    except (OSError, ValueError, KeyError):
+        return []
+
+    run_ts: dict[str, float] = {}
+    for row in rows:
+        rid = (row.get("run_id") or "").strip()
+        if not rid:
+            continue
+        ts = _as_float(row.get("timestamp"))
+        if rid not in run_ts or ts > run_ts[rid]:
+            run_ts[rid] = ts
+    if not run_ts:
+        return []
+    requested = str(run_id or "").strip()
+    newest = requested if requested in run_ts else max(
+        run_ts, key=lambda key: run_ts[key])
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if (row.get("run_id") or "").strip() != newest:
+            continue
+        strategy = (row.get("strategy") or "unknown").strip() or "unknown"
+        grouped.setdefault(strategy, []).append(row)
+
+    ledger: list[dict[str, Any]] = []
+    for strategy, trades in grouped.items():
+        trades.sort(key=lambda row: _as_float(row.get("timestamp")))
+        pnls = [_as_float(row.get("pnl_usd")) for row in trades]
+        fees = sum(_as_float(row.get("fees_usd")) for row in trades)
+        count = len(pnls)
+        wins = sum(1 for pnl in pnls if pnl > 0)
+        losing = sum(1 for pnl in pnls if pnl < 0)
+        peak = 0.0
+        cumulative = 0.0
+        max_dd = 0.0
+        for pnl in pnls:
+            cumulative += pnl
+            peak = max(peak, cumulative)
+            max_dd = max(max_dd, peak - cumulative)
+        ledger.append({
+            "strategy": strategy,
+            "trades": count,
+            "net_pnl": round(sum(pnls), 6),
+            "fees": round(fees, 6),
+            "win_rate_pct": round(100.0 * wins / count, 2) if count else 0.0,
+            "losing_trades": losing,
+            "max_drawdown_usdt": round(max_dd, 6),
+        })
+    ledger.sort(key=lambda row: row["net_pnl"])
+    return ledger
 
 
 def fee_inclusive_metrics(summary: dict) -> dict[str, Any]:
@@ -67,6 +142,8 @@ def _load(path: Path) -> Any:
 def _summaries(limit: int = 5) -> list[tuple[Path, dict]]:
     rows = []
     for path in RESULTS.glob("offline_summary_*.json"):
+        if path.stem.startswith("offline_summary_codex_"):
+            continue
         data = _load(path)
         if isinstance(data, dict):
             rows.append((path, data))
@@ -124,6 +201,10 @@ class StrategyAgent(Agent):
         positive_cells.sort(key=lambda row: float(row.get("avg_r", 0.0)), reverse=True)
 
         selection = (_load(POOL / "selection.json") or {}).get("enabled") or []
+        # Match the study source run so ledger and backtest describe the same
+        # experiment. Fall back to newest timestamp when it is absent.
+        source_run = latest_path.stem.removeprefix("offline_summary_")
+        ledger_strategies = strategy_ledger(run_id=source_run)
         advice: list[str] = []
         if not eligible:
             advice.append("Backtest is below the active-pool bar: " + ", ".join(reasons))
@@ -170,6 +251,7 @@ class StrategyAgent(Agent):
                 "fee_inclusive_pf": fee_metrics["fee_inclusive_pf"],
             },
             "top_strategies": concentration,
+            "ledger_strategies": ledger_strategies,
             "enabled": selection,
             "positive_governor_cells": positive_cells[:10],
             "advice": advice,

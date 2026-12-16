@@ -31,6 +31,8 @@ def _load(path: Path) -> Any:
 def _latest_summary() -> tuple[Path | None, dict]:
     rows = []
     for path in RESULTS.glob("offline_summary_*.json"):
+        if path.stem.startswith("offline_summary_codex_"):
+            continue
         data = _load(path)
         if isinstance(data, dict):
             rows.append((path, data))

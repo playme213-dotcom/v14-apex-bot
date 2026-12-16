@@ -1,3 +1,17 @@
+## v14.10.163 — evidence-based strategy ledger + probe-proof study
+
+- Added `strategy_ledger()` to `agents/strategy_agent.py`: aggregates realised
+  per-strategy net PnL, fees, win rate, losing trades and max drawdown from
+  `beta/trade_data.csv`, pinned to a specific `run_id` (newest by default) and
+  sorted worst-first so cuts/promotions are evidence-driven.
+- Strategy + Planner studies now ignore ad-hoc `offline_summary_codex_*.json`
+  probes; the study pins the summary run_id and reports `ledger_strategies`.
+- Investigated the proposal to cut `SR_SWING_4H` on a claimed full-year -$6.87.
+  That figure does not reproduce: the ledger shows it net-positive in every
+  loop (+1.43, +0.67, +0.89, +2.78) and the newest run at +2.78 / 24 trades /
+  PF 1.42 / DD 0.70. Decision: KEEP `SR_SWING_4H`; reject the unsupported cut.
+- Focused agent tests: 10 passed. Full suite: 228 passed.
+
 ## v14.10.162 — Codex-native subagent roster + guide
 
 - Mirrored every Python orchestrator agent as a project-scoped Codex subagent
