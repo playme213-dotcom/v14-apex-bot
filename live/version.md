@@ -14,6 +14,15 @@
   swing_long_max_leverage, swing_pool_limit, swing_max_sl_pct,
   swing_max_slippage_pct.
 
+## v14.10.145 — ALT_REJECT_SHORT entry filter tighten (opt)
+
+- RSI cap 56 -> 50 (must be clearly below mid-band)
+- Volume mult 1.5x -> 2.0x (stronger selling-pressure confirmation)
+- BB proximity 0.995 -> 0.990 (tighter resistance zone)
+- Added close < ema50 and close < ema20 (rejection confirmed below resistance)
+- Added ADX > 25 filter (only short into real downtrend momentum)
+- Isolated SOL full-year backtest re-run pending; targets WR >= 60%, PF >= 1.30
+
 ## v14.10.143 — funnel rule tuned to 3/4 with ranked core flags
 
 - Importance ranking: candle trigger > 5m-trend veto > volume confirm > sweep
