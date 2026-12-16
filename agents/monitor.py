@@ -69,6 +69,21 @@ def status_payload() -> dict[str, Any]:
             current = line.removeprefix("=== Orchestrator :: ").removesuffix(" ===")
     planner = _load(PLANNER) or {}
     study = _load(STUDY) or {}
+    active_model = None
+    llm_enabled = False
+    for line in reversed(lines):
+        match = re.search(r"LLM coding (ON|off) \(model=([^,\s]+)", line)
+        if match:
+            llm_enabled = match.group(1) == "ON"
+            active_model = match.group(2)
+            break
+    if active_model is None:
+        for line in reversed(lines):
+            match = re.search(r"OpenRouterAgent coding session model=([^\s]+)", line)
+            if match:
+                llm_enabled = True
+                active_model = match.group(1)
+                break
     stats = {
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "alive": _alive(),
@@ -78,6 +93,8 @@ def status_payload() -> dict[str, Any]:
         "annual_return_pct": (planner.get("annual") or {}).get("annual_return_pct"),
         "annual_pnl_usdt": (planner.get("annual") or {}).get("annual_pnl_usdt"),
         "satisfied": bool(planner.get("satisfied")),
+        "llm_enabled": llm_enabled,
+        "active_model": active_model,
         "plan": planner.get("plan") or [],
         "metrics": study.get("metrics") or planner.get("metrics") or {},
         "positive_cells": (study.get("positive_governor_cells") or [])[:5],
@@ -131,6 +148,8 @@ footer{padding:14px 22px;color:var(--muted);border-top:1px solid var(--line)}
  <section class="card"><h2>Loop</h2>
   <div class="kv"><span>state</span><b id="state">—</b></div>
   <div class="kv"><span>cycle</span><b id="cycle">—</b></div>
+  <div class="kv"><span>llm coding</span><b id="llm">—</b></div>
+  <div class="kv"><span>active model</span><b id="model">—</b></div>
   <div class="kv"><span>step</span><b id="step">—</b></div>
   <div class="kv"><span>log age</span><b id="age">—</b></div>
  </section>
@@ -163,6 +182,9 @@ async function tick(){
   document.getElementById('state').textContent=d.satisfied?'TARGET MET':'RUNNING';
   document.getElementById('state').className=d.satisfied?'ok':'warn';
   document.getElementById('cycle').textContent=d.cycle||'—';
+  document.getElementById('llm').textContent=d.llm_enabled?'ON':'off';
+  document.getElementById('llm').className=d.llm_enabled?'ok':'';
+  document.getElementById('model').textContent=d.active_model||'—';
   document.getElementById('step').textContent=d.current_step||'—';
   document.getElementById('age').textContent=(d.log_age_secs==null?'—':d.log_age_secs+'s');
   document.getElementById('metrics').innerHTML=kv(d.metrics);

@@ -57,6 +57,8 @@ def test_monitor_status_payload_reports_target():
     payload = status_payload()
     assert payload["target_annual_return_pct"] == 100.0
     assert "annual_return_pct" in payload
+    assert "active_model" in payload
+    assert "llm_enabled" in payload
     assert isinstance(payload["log_lines"], list)
 
 

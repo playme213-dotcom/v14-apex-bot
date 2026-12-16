@@ -1,3 +1,9 @@
+## v14.10.157 — active model on monitor
+
+- HTML monitor and `/api/status` now show `llm_enabled` and `active_model`
+  (e.g. `@preset/free-to-paid`), parsed from the orchestrator banner/session log.
+- Monitor restarted; full suite green.
+
 ## v14.10.156 — shared toolbox for all agents
 
 - Added `ToolBox` (`context["toolbox"]`) so every orchestrator agent can call
