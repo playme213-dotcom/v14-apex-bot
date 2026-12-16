@@ -2,9 +2,9 @@
 
 Inner loop: Test → Fix until the suite is green.
 Outer loop: Telegram/Implement/Optimize/Strategy/Planner. The orchestrator does
-NOT stop merely because tests pass; it stops when PlannerAgent reports annual
-PnL >= the operator target (default 100 USDT/year), or when an explicit
-``max_cycles`` bound is reached. ``max_cycles=0`` means run until the target.
+NOT stop merely because tests pass, and a debug cycle bound never ends the run
+before the target. It stops ONLY when PlannerAgent reports annual return >= the
+operator target (default 100%). ``max_cycles`` is diagnostic only.
 """
 from __future__ import annotations
 
@@ -121,8 +121,9 @@ class Orchestrator:
                 self._banner("target not met; continuing improvement loop")
 
             if self.max_cycles and cycle_no >= self.max_cycles:
-                self._banner(f"max_cycles={self.max_cycles} reached")
-                break
+                self._banner(
+                    f"debug max_cycles={self.max_cycles} reached but target is "
+                    "unmet; continuing (target is the only stop condition)")
             if self.cycle_sleep:
                 time.sleep(self.cycle_sleep)
 
