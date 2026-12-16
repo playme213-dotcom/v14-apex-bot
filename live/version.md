@@ -1,3 +1,18 @@
+## v14.10.147 — PlannerAgent + 100% annual target loop
+
+- Added PlannerAgent: compounds the latest backtest to an annual return/PnL
+  estimate, compares it to the operator target (default 100% annual PnL), and
+  writes `sim/results/planner_plan_latest.json`.
+- Orchestrator no longer stops when tests are green. It now keeps cycling
+  Telegram → Implement → Optimize → Strategy → Planner until the target is met
+  (`--max-cycles 0` = unbounded; `--max-cycles N` bounds it).
+- Paper-mode profit pruning: active strategy selection cut to the five
+  net-positive 91-day names (`SR_EMA_15M`, `SR_SWING_4H`, `SR_ORDERBLOCK_4H`,
+  `SR_PIVOT_15M`, `SR_VWAP_1H`) to cut fee drag. Full-year isolated validation
+  is still required before this becomes a live-risk claim.
+- Added `tests/test_agents.py` for the Planner target semantics.
+- Updater manifest hashes refreshed.
+
 ## v14.10.146 — multi-agent orchestrator + TG hardening
 
 - Added job-named agents (`agents/`): TestAgent, FixAgent, ImplementAgent,

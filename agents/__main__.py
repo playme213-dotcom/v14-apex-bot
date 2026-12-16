@@ -12,6 +12,12 @@ def main() -> int:
     parser.add_argument("--deploy", action="store_true",
                         help="sync + restart Vultr after a green suite")
     parser.add_argument("--max-rounds", type=int, default=4)
+    parser.add_argument("--target-annual-return", type=float, default=100.0,
+                        help="stop once annualised return reaches this percent")
+    parser.add_argument("--max-cycles", type=int, default=0,
+                        help="outer cycles; 0 = run until the target is met")
+    parser.add_argument("--cycle-sleep", type=float, default=30.0,
+                        help="seconds between outer cycles")
     parser.add_argument("--tests", nargs="*", default=None,
                         help="pytest targets (default: tests/ testfiles/test_updater.py)")
     parser.add_argument("--json", action="store_true", help="emit JSON report")
@@ -19,14 +25,19 @@ def main() -> int:
 
     report = Orchestrator(deploy=args.deploy,
                           max_rounds=args.max_rounds,
-                          test_targets=args.tests).run()
+                          test_targets=args.tests,
+                          target_annual_return_pct=args.target_annual_return,
+                          max_cycles=args.max_cycles,
+                          cycle_sleep=args.cycle_sleep).run()
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:
         print("\n--- agent log ---")
         for line in report["context"].get("log", []):
             print(line)
-        print(f"\ngreen={report['green']} ok={report.get('ok', False)}")
+        print(f"\ngreen={report['green']} "
+              f"target_met={report.get('satisfied', False)} "
+              f"cycles={len(report.get('cycles') or [])}")
     return 0 if report.get("ok", report["green"]) else 1
 
 
