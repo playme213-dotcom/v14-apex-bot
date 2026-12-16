@@ -3,14 +3,15 @@
   "enabled": [
     "CARTER_SQZ",
     "CVD_ACCEL_SNIPER",
-    "PROP_VWAS",
-    "TAKER_DELTA_BURST",
-    "TREND_KST",
+    "CYCLE_DPO",
+    "DONCHIAN_FAIL",
+    "ELDER_RAY",
     "MOM_PPO",
     "OBI_ROUND_1",
-    "ELDER_RAY",
-    "VOL_SPIKE_FADE",
-    "DONCHIAN_FAIL",
-    "CYCLE_DPO"
+    "PROP_VWAS",
+    "SR_BOLL_4H",
+    "TAKER_DELTA_BURST",
+    "TREND_KST",
+    "VOL_SPIKE_FADE"
   ]
 }

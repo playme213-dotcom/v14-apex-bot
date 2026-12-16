@@ -1,3 +1,22 @@
+## v14.10.166 — promote SR_BOLL_4H (best SR) into the live set
+
+- Ran isolated full-year short replays for every SR candidate on the same SOL
+  1m CSV (2025-11-26 -> 2026-11-24):
+  `SR_BOLL_4H` +$8.22 (+3.73%, 420 trades, WR 47.1%, PF 1.25, DD 1.88%)
+  beat `SR_SWING_4H` (+$5.65, +2.57%, PF 1.17, DD 2.88%).
+  `SR_EMA_4H` +0.12%; `SR_BOLL_1H` -4.20%; `SR_VWAP_1H` -0.22%;
+  `SR_DONCHIAN_1H` -1.23%.
+- Added `SR_BOLL_4H` to `live/strategy_pool/selection.json` (now BOLL_4H +
+  SWING_4H, both 4h shorts) and to the new-strategy seed
+  `strategy_pool/selection.json`.
+- `SR_BOLL_4H` long side is -$7.48 over the year, confirming the short-only
+  default (`SR_LONG_SIDE_ENABLED=false`).
+- Timing diagnosis: 93/137 `SR_SWING_4H` stop-outs never reached +0.5R
+  (median MFE 0.34R) while winners had MAE 0.18R — entries are directionally
+  fine but need a follow-through confirmation, not a lower timeframe.
+- Higher TF is the right call: 4h shorts are positive; 1h BOLL loses -4.2% and
+  lower frames bleed fees. Full suite: 200 passed.
+
 ## v14.10.165 — short-bear priority + 100% target feasibility
 
 - Full-year isolated replay of the only live strategy `SR_SWING_4H` (rule-free
