@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.154` (see `VERSION` file)
+- Local: `v14.10.155` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.
@@ -93,8 +93,8 @@ Job-named Python agents (deterministic, no LLM calls):
 `BASE_URL`/`OPENAI_API_KEY` (default model `@preset/free-to-paid`; override with
 `V14_CODE_MODEL` or `--llm-model`). Tools: `list_files`, `read_file`,
 `search_text`, `replace_in_file`, `write_file`, `compile_files`, `run_tests`,
-`git_diff_stat`, `git_diff`, `git_status`. With the optional colibri backend
-(`V14_AGENT_TOOLS_DIR`, default `/home/local-ai/Desktop/colibri_custom`) it also
+`git_diff_stat`, `git_diff`, `git_status`. With the vendored backend (`agents/agent_tools.py`, plus
+`agents/advanced_tools.py`) it also
 gets atomic `patch_workspace_file` / `edit_workspace_lines`, `grep_workspace`,
 `find_workspace_files`, `check_python_file`, `run_project_checks`, `run_pytest`,
 `inspect_project`, and guarded `execute_terminal`. Repo paths only; `.env`, keys,

@@ -54,3 +54,6 @@ live/strategy_pool/market_settings.json
 live/strategy_pool/sub_market_config.json
 .agents/
 skills-lock.json
+
+# vendored coding-agent runtime shims (regenerated)
+agents/.python_shims/

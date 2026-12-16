@@ -68,8 +68,9 @@ FILES: dict[str, str] = {
 
 
 
+
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': '4fc5b5937b67168d71eb58966d09631fbe7a4ea6bc4f1387284b8281527e11b3',
+    'VERSION': '7e8d3bdc1e31c570c16106f37360691ef01cae90cfb4333c498dfb07eb294514',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -126,7 +127,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '410b79dd674a131d7ac52c742ed5e739342b5a591493facac9ab72e97d3c498c',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': 'b7f793e90802c78d13a31fd68b6895006b6ae4ce29f6360942e9904fdcf9f246',
+    'live/version.md': '7e2b6c1a54f47a9e9b21cda4f98f5d28a030ec13dfcb3db630b8f39224416e1e',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

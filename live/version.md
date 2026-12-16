@@ -1,3 +1,11 @@
+## v14.10.155 — vendored agent tool backend
+
+- Copied `agent_tools.py` and `advanced_tools.py` into `agents/`; the coding
+  agent now imports the local backend first and no longer depends on the
+  colibri install path. `V14_AGENT_TOOLS_DIR` remains an optional fallback.
+- Vendored backend defaults its workspace to this repository.
+- Added runtime shims to `.gitignore`; full suite still green (219 passed).
+
 ## v14.10.154 — full coding-tool backend for OpenRouterAgent
 
 - Imported the colibri `agent_tools` backend when available (env

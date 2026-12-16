@@ -26,18 +26,29 @@ from .base import Agent, AgentResult
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Optional richer tool backend. The orchestrator stays functional without it.
-COLIBRI_DIR = Path(os.getenv("V14_AGENT_TOOLS_DIR",
-                            "/home/local-ai/Desktop/colibri_custom")).expanduser()
+# Vendored richer tool backend (agents/agent_tools.py). The orchestrator stays
+# functional without it; V14_AGENT_TOOLS_DIR is only a fallback location.
+AGENTS_DIR = Path(__file__).resolve().parent
+TOOL_DIRS = [AGENTS_DIR]
+_override = os.getenv("V14_AGENT_TOOLS_DIR", "").strip()
+if _override:
+    TOOL_DIRS.append(Path(_override).expanduser())
 colibri_tools = None
-try:
-    if COLIBRI_DIR.is_dir() and str(COLIBRI_DIR) not in sys.path:
-        sys.path.insert(0, str(COLIBRI_DIR))
-    import agent_tools as colibri_tools  # type: ignore
-    colibri_tools.WORKSPACE_DIR = str(ROOT)
-    colibri_tools.SCREENSHOT_DIR = str(ROOT / "screenshots")
-except Exception:  # noqa: BLE001 - optional dependency
-    colibri_tools = None
+for _tool_dir in TOOL_DIRS:
+    if not _tool_dir.is_dir():
+        continue
+    _inserted = str(_tool_dir) not in sys.path
+    if _inserted:
+        sys.path.insert(0, str(_tool_dir))
+    try:
+        import agent_tools as colibri_tools  # type: ignore
+        colibri_tools.WORKSPACE_DIR = str(ROOT)
+        colibri_tools.SCREENSHOT_DIR = str(ROOT / "screenshots")
+        break
+    except Exception:  # noqa: BLE001 - try the next tool directory
+        colibri_tools = None
+        if _inserted:
+            sys.path.remove(str(_tool_dir))
 BASE_URL = os.getenv("BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 DEFAULT_MODEL = os.getenv("V14_CODE_MODEL", "@preset/free-to-paid")

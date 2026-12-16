@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -117,6 +118,8 @@ def test_orchestrator_wires_agent_and_defaults_off():
 def test_colibri_tools_load_when_available():
     if llm_mod.colibri_tools is None:
         pytest.skip("colibri agent_tools not installed")
+    backend = Path(llm_mod.colibri_tools.__file__).resolve().parent
+    assert backend == Path(llm_mod.__file__).resolve().parent
     agent = OpenRouterAgent()
     assert "success" in agent._colibri_tool(
         "check_python_file", {"path": "agents/llm_code_agent.py"})
