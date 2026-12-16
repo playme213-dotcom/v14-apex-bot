@@ -517,7 +517,8 @@ class OpenRouterAgent(Agent):
                     except ValueError:
                         args = {}
                     result = self._tool(name, args)
-                    self.log(context, f"tool {name} -> {result.splitlines()[0][:120]}")
+                    first_line = (result.splitlines() or ["(no output)"])[0]
+                    self.log(context, f"tool {name} -> {first_line[:120]}")
                     messages.append({
                         "role": "tool", "tool_call_id": str(call.get("id") or ""),
                         "content": result[:MAX_TOOL_RESULT],

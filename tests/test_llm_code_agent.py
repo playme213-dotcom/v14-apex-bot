@@ -167,6 +167,23 @@ def test_colibri_patch_tracks_change_and_rolls_back(tmp_path, monkeypatch):
     assert target.read_text(encoding="utf-8") == "A = 1\n"
 
 
+def test_empty_tool_output_does_not_crash_loop(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(llm_mod, "API_KEY", "test-key")
+    agent = OpenRouterAgent(max_steps=2)
+    replies = [
+        _reply(calls=[{
+            "id": "1", "type": "function",
+            "function": {"name": "git_diff",
+                         "arguments": json.dumps({"paths": []})}}]),
+        _reply(content="FINAL: inspected"),
+    ]
+    monkeypatch.setattr(agent, "_chat", lambda messages, tools: replies.pop(0))
+    result = agent.turn({"llm_code_enabled": True, "llm_task": "inspect"})
+    assert result.ok is True
+    assert "no code changes" in result.message
+
+
 def test_shared_toolbox_is_available_to_every_agent():
     loop = Orchestrator()
     assert "read_file" in loop.toolbox.names

@@ -1,3 +1,9 @@
+## v14.10.158 — coding loop survives empty tool output
+
+- Fixed an IndexError in the OpenRouter tool loop when a tool returned an empty
+  string (`git diff` on a clean tree); logs `(no output)` instead.
+- Added regression test; restarted the resident coding loop.
+
 ## v14.10.157 — active model on monitor
 
 - HTML monitor and `/api/status` now show `llm_enabled` and `active_model`
