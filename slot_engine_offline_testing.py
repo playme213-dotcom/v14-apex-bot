@@ -172,7 +172,7 @@ class OfflineSlotEngine:
         class Engine(base_cls):
             def __init__(self):
                 self.plugin_strategies = plugins
-                super().__init__()
+                super().__init__(plugin_dir)
                 profile_cls = type(next(iter(self.strategy_pool.values())))
                 base_pool = dict(self.strategy_pool)
                 for profile in base_pool.values():
@@ -522,6 +522,7 @@ async def replay(args) -> dict:
 
     cache_atr_4h = cache.get("h4_atr")
 
+    plugin_vectors = {}
     try:
         plugin_vectors = engine.vector_cache(df, shared_cache=cache)
     except Exception as exc:
@@ -1423,14 +1424,40 @@ async def replay_governor(args) -> dict:
 
     # ``vector_cache`` skips keys already present in the shared cache, so read
     # the precomputed vectors straight from the cache instead.
+    # Initialize trig/prox/sides/etypes inside this scope (plugin_vectors and
+    # the per-bar trig/prox dicts are built in the outer runner() function).
+    trig = {}
+    prox = {}
+    sides = {}
+    etypes = {}
+    # Merge cache vectors into trig/prox. Strategies missing from the cache
+    # keep their vector_cache values from the outer scope if present.
     cached_trig = cache.get("triggers") or {}
     cached_prox = cache.get("prox") or {}
     cached_sides = cache.get("sides") or {}
     cached_etypes = cache.get("entry_types") or {}
-    trig = {k: np.asarray(v, dtype=bool) for k, v in cached_trig.items()}
-    prox = {k: np.asarray(v, dtype=float) for k, v in cached_prox.items()}
-    sides = {k: np.asarray(v, dtype=np.int8) for k, v in cached_sides.items()}
-    etypes = {k: np.asarray(v, dtype=np.int8) for k, v in cached_etypes.items()}
+    for _k, _v in cached_trig.items():
+        trig[_k] = np.asarray(_v, dtype=bool)
+    for _k, _v in cached_prox.items():
+        prox[_k] = np.asarray(_v, dtype=float)
+    for _k, _v in cached_sides.items():
+        sides[_k] = np.asarray(_v, dtype=np.int8)
+    for _k, _v in cached_etypes.items():
+        etypes[_k] = np.asarray(_v, dtype=np.int8)
+    # Ensure any strategy requested via --strategy has vectors computed, even
+    # if plugin discovery did not include it (e.g. super().__init__() may have
+    # overwritten plugin_strategies with live/strategies instead of the
+    # requested testing_strategies directory).
+    if args.strategy:
+        for _want in args.strategy:
+            _want = str(_want).strip().upper()
+            if _want not in trig and _want in engine.plugin_strategies:
+                _plugin = engine.plugin_strategies[_want]
+                _vec = _plugin.vectorize(df, shared_cache=cache)
+                trig[_want] = np.asarray(_vec["trigger"], dtype=bool)
+                prox[_want] = np.asarray(_vec["proximity"], dtype=float)
+                sides[_want] = np.zeros(len(cache["close"]), dtype=np.int8)
+                etypes[_want] = np.zeros(len(cache["close"]), dtype=np.int8)
     cache_close = cache["close"]
     cache_vwap = cache["vwap24"]
     cache_atr = cache["atr"]
