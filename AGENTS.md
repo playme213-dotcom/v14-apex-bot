@@ -1,0 +1,103 @@
+# AGENTS.md — V14 Apex Bot (Company-Level Trading Bot)
+
+Scope: the entire repository (`v14-apex-bot`). This is the single source of truth
+for engineers and agents working on this bot. Strategy/engine ownership doctrine
+for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
+the stricter of the two where they overlap.
+
+## Version
+- Local: `v14.10.144` (see `VERSION` file)
+- Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
+  `v14engine` (headless engine) and `v14bot` (Textual Board)
+- `DRY_RUN=true` (paper trade). NOT yet live for real money.
+
+## Repo / Remote access
+- GitHub: https://github.com/playme213-dotcom/v14-apex-bot.git
+- PAT: `$HOME/.v14_github_token` (configured; push access verified against `main`)
+- Branch: `main` — local is ahead of origin; **commit now, push only when told.**
+
+## SSH / Vultr guide (connect.sh)
+Run `./connect.sh` from the repo root. Menu options:
+- `[1]` SSH shell -> `ssh -i ~/.ssh/id_ed25519 root@45.76.202.148`
+- `[2]` Deploy changed files to Vultr (`deploy_local_files`) + validate + show version
+- `[5]` Safe post-trade deploy (interlocks if positions are open)
+- `[6]` Attach Textual Board -> `tmux attach -t v14bot`
+- `[16]` Clean live deploy (wipe `/root/v14-bot`, sync local `live/`, restart)
+- `[10]` Show this PC's SSH public key / authorize on server
+- `[11]` Install this PC's key via root password (one-time bootstrap)
+
+Direct SSH one-liner: `ssh -i ~/.ssh/id_ed25519 root@45.76.202.148`
+
+Authorize this PC's public key on the server (run from a PC that already has access):
+```
+ssh -i /path/to/working/key root@45.76.202.148 \
+  "mkdir -p ~/.ssh && chmod 700 ~/.ssh \
+   && echo '<PUBLIC_KEY>' >> ~/.ssh/authorized_keys \
+   && chmod 600 ~/.ssh/authorized_keys"
+```
+Then test with `./connect.sh` -> option `[1]`. See `connect.sh` option `[10]`/`[11]`
+for the public key text and bootstrap steps.
+
+## __pycache__ clearing rule (non-negotiable)
+After every edit and after every deploy, clear `__pycache__`:
+```
+# Locally (repo root):
+find . -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null
+find . -name "*.pyc" -delete 2>/dev/null
+
+# On Vultr:
+ssh -i ~/.ssh/id_ed25519 root@45.76.202.148 \
+  "find /root/v14-bot -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; \
+   find /root/v14-bot -name '*.pyc' -delete 2>/dev/null"
+```
+Then run `py_compile` on every edited `.py` before deploy:
+`python -m py_compile <file>` (or `./venv/bin/python -m py_compile` on Vultr).
+
+## Deploy workflow (company level)
+1. Edit code locally.
+2. `py_compile` every edited file; clear `__pycache__`.
+3. Commit locally (do not push unless told).
+4. Push to `origin/main` when instructed.
+5. Deploy to Vultr: `./connect.sh` -> `[2]` (or `[5]` safe post-trade, `[16]` clean).
+6. Restart engine: kill tmux `v14engine`/`v14bot`, start `live/start.py` in `v14engine`
+   and `v14_board.py` in `v14bot`.
+7. Confirm `DRY_RUN=true`, no errors, ~60s scan cycles. Append release notes to
+   `live/version.md` and bump `VERSION`.
+
+## Sub-market scalper (slots 11-15)
+- 5 sub-market slots, separate budget.
+- Funnel: entry needs `3/4` with mandatory core `candle,volume,trend`; sweep is
+  optional and only completes `4/4` (cannot rescue a missing core flag).
+- Freshness: prior closed bar must be below the chosen threshold.
+- Volume gate: min ~$10M USDT 24h quote volume (`SUB_VOLUME_LOW` vs
+  `SUB_VOLUME_MISSING`).
+- Phase change confirm: new label in `2/3` of last 3 closed 1h bars, or `4/6` of
+  last 6; otherwise hold previous phase.
+- LONG leverage capped (default `2x`); SHORT keeps normal governor cap.
+- Auto-pick picks de-correlated markets vs main market bias (metals / company /
+  alts). SHORT only on confirmed bearish phase; LONG on bullish.
+
+## Swing sleeve pool (slots 16-20, v14.10.144)
+- 5 swing slots, separate budget (30% of free margin default, 10% per-slot cap).
+- Entries: HTF close-of-candle (1h default), SR strategy trigger — not 1m timing.
+- Stops: ATR-multiplied (`2x` SL / `4x` TP default), LONG leverage capped at `2x`.
+- Exits: max hold 48h default, SL/TP hits, HTF trend fade after 3 scans.
+- Auto-pick shares candidate pools with sub-market, de-correlated vs main market.
+
+## Testing law
+- Test **one strategy per run**; full year (`--start-index 0 --max-bars 0`).
+- Eligibility for active pool: ≥20 closed trades, positive return, WR ≥ 60%,
+  PF ≥ 1.30, max DD ≤ 15% (one-year isolated run).
+- Offline test env knobs:
+  `MARKET_DATA_STALE_SECS=999999999999 VOLUME_LEVEL*_MIN_RVOL=0 ENTRY_GATE_ENABLED=false`
+
+## Monitoring
+- Watch `logs/sub_debug.log` for `NO_CANDIDATE` / `REACHES_CANDIDATE_FOR` /
+  `FUNNEL_FAIL` / `SUB_VOLUME_*`.
+- Confirm swing entries fire (`SWING_OPEN`) and exits work
+  (`SWING_EXIT`, SL/TP, max-hold, trend-fade).
+- Compare swing vs sub-market PnL over several days.
+- Rotate/truncate `logs/sub_debug.log` (unbounded append-only).
+
+## Live-readiness verdict
+Paper/Dry Run only. Reassess live readiness after a meaningful paper sample.

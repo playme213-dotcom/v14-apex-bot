@@ -1,7 +1,8 @@
 # AGENTS.md — Engine Improvement Workspace
 
 Scope: everything under `for_improvement/`. The full doctrine lives in
-`STRATEGY_RULES.md` at repo root; read it first. Current version: `v14.10.126`.
+`STRATEGY_RULES.md` at repo root; read it first. Current version: `v14.10.144`.
+Operational/deploy rules (SSH guide, __pycache__ rule, version/deploy workflow, monitoring, live-readiness verdict) live in the repo-root `AGENTS.md`; read both. This file keeps the engine/strategy ownership doctrine for `for_improvement/`.
 Non-negotiable rules for this folder:
 
 ## Ownership (no overlapping data)
