@@ -1,3 +1,13 @@
+## v14.10.160 — disable SR_PIVOT_15M (worst SR contributor)
+
+- Reviewed the completed SR `loop04_1796970732` trade ledger. Inside the live
+  SR selection, `SR_PIVOT_15M` was the biggest loser: -13.08 USDT across 1,724
+  trades and 14.13 in fees; only `SR_SWING_4H` was positive (+2.78).
+- Removed `SR_PIVOT_15M` from `live/strategy_pool/selection.json` to cut the
+  dominant churn/fee drag. This is the first isolated cut, not a full re-test.
+- Reverted the unrelated LLM edit to the non-live plugin `CYCLE_DPO` pool.
+- Full suite: 223 passed. Codex-owned change; not deployed.
+
 ## v14.10.159 — token-wise coding jobs
 
 - Gated the LLM job: it runs only for an operator task, failing tests, or a

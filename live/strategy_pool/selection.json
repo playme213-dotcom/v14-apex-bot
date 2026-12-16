@@ -4,7 +4,6 @@
     "SR_EMA_15M",
     "SR_SWING_4H",
     "SR_ORDERBLOCK_4H",
-    "SR_PIVOT_15M",
     "SR_VWAP_1H"
   ]
 }
