@@ -1,3 +1,11 @@
+## v14.10.152 — subagent orchestration doctrine
+
+- Documented the main-orchestrator + built-in-subagent workflow in AGENTS.md:
+  disjoint write sets, direct edits, focused tests, full-suite review, manifest
+  refresh, commit/push rules, and resident `v14orchestrator` restart.
+- Documented the unbounded target loop, `--experiments` opt-in, and HTML monitor.
+- Updater manifest hashes refreshed.
+
 ## v14.10.151 — ExperimentAgent + fee-inclusive profitability
 
 - Added ExperimentAgent (built by coding subagent): opt-in controlled offline

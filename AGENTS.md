@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.151` (see `VERSION` file)
+- Local: `v14.10.152` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.
@@ -63,6 +63,43 @@ Then run `py_compile` on every edited `.py` before deploy:
    and `v14_board.py` in `v14bot`.
 7. Confirm `DRY_RUN=true`, no errors, ~60s scan cycles. Append release notes to
    `live/version.md` and bump `VERSION`.
+
+## Agent orchestration (main orchestrator + job subagents)
+The Codex session is the **main orchestrator**. It owns the loop:
+`python3 -m agents` → TestAgent → Telegram/MainMarket/SubMarket/Copy/Client
+→ Implement/Optimize → Strategy → Planner. The resident process is unbounded;
+it stops only when PlannerAgent reports annual return >= the operator target or
+the operator kills the session. Mechanical failures are repaired by FixAgent;
+code changes are delegated to built-in Codex **subagents**.
+
+How to run the loop:
+```
+PYTHONPATH="$PWD/.venv-tui/lib/python3.12/site-packages" \
+  python3 -m agents --target-annual-return 100 --cycle-sleep 120
+# optional controlled offline replays (one strategy per run, ~7-8 min each):
+PYTHONPATH="$PWD/.venv-tui/lib/python3.12/site-packages" \
+  python3 -m agents --target-annual-return 100 --experiments
+```
+Monitor: `python3 -m agents.monitor --host 0.0.0.0 --port 8787` (read-only HTML
+at `/`, JSON at `/api/status`). Resident tmux sessions: `v14orchestrator`,
+`v14monitor`.
+
+Job-named Python agents (deterministic, no LLM calls):
+`TestAgent`, `FixAgent`, `TelegramAgent`, `MainMarketAgent`, `SubMarketAgent`,
+`CopyAgent`, `ClientAgent`, `ImplementAgent`, `OptimizeAgent`,
+`StrategyAgent`, `ExperimentAgent`, `PlannerAgent`, `DeployAgent`.
+
+Codex subagents (built-in `spawn_agent`) are the coders. The main orchestrator
+must:
+1. Write a concrete, bounded job with a **disjoint write set** per subagent.
+2. Tell it to edit files directly, run `py_compile` + focused tests, and list
+   changed files.
+3. Review the patch as the main orchestrator; never let two subagents edit the
+   same file.
+4. Run the full suite, refresh `FILES`/`MANIFEST.sha256`, clear `__pycache__`,
+   commit (push only when told), then restart `v14orchestrator`.
+5. Keep every change paper/DRY_RUN until a full-year walk-forward clears the
+   eligibility law. Subagents never place live orders.
 
 ## Sub-market scalper (slots 11-15)
 - 5 sub-market slots, separate budget.
