@@ -91,6 +91,24 @@ Then run `py_compile` on every edited `.py` before deploy:
 - Offline test env knobs:
   `MARKET_DATA_STALE_SECS=999999999999 VOLUME_LEVEL*_MIN_RVOL=0 ENTRY_GATE_ENABLED=false`
 
+## Local testing (no Vultr needed)
+
+Run the engine locally in paper mode with visible console output:
+```
+V14_CONSOLE_LOG=1 LOG_DIR=logs python3 -u slot_engine.py
+```
+- `V14_CONSOLE_LOG=1` surfaces engine + dashboard messages on stdout
+- `LOG_DIR=logs` writes `sub_debug.log` locally (honours `LOG_DIR` env)
+- Ctrl+C stops; engine connects to Gate.io feed and runs shadow paper trades
+
+Offline single-strategy backtest (full year, SOL 1m CSV):
+```
+MARKET_DATA_STALE_SECS=999999999999 VOLUME_LEVEL1_MIN_RVOL=0 VOLUME_LEVEL2_MIN_RVOL=0 VOLUME_LEVEL3_MIN_RVOL=0 VOLUME_LEVEL4_MIN_RVOL=0 VOLUME_LEVEL5_MIN_RVOL=0 ENTRY_GATE_ENABLED=false python3 -u slot_engine_offline_testing.py --strategy <KEY>   --strategy-dir testing_strategies --start-index 0 --max-bars 0
+```
+Runs ~7-8 min for 524k bars. Results under `sim/results/`.
+Eligibility for active pool: ≥20 closed trades, positive return, WR ≥ 60%,
+PF ≥ 1.30, max DD ≤ 15% (one-year isolated run).
+
 ## Monitoring
 - Watch `logs/sub_debug.log` for `NO_CANDIDATE` / `REACHES_CANDIDATE_FOR` /
   `FUNNEL_FAIL` / `SUB_VOLUME_*`.
