@@ -1,3 +1,14 @@
+## v14.10.150 — HTML orchestrator monitor
+
+- Added `python3 -m agents.monitor --host 0.0.0.0 --port 8787`: zero-dependency
+  dark HTML dashboard with 5s auto-refresh. Shows live orchestrator state,
+  cycle, current step, annual return vs the 100% target, PnL estimate,
+  backtest metrics, planner actions, positive governor cells, strategy
+  concentration, and the last 60 orchestrator log lines.
+- JSON snapshot at `/api/status`; read-only, no trading controls.
+- Resident tmux session `v14monitor` served on port 8787.
+- Updater manifest hashes refreshed.
+
 ## v14.10.149 — CopyAgent + ClientAgent (TG human copier flow)
 
 - Added CopyAgent: audits the client copier mirror path — rental/billing gate,

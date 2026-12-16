@@ -48,3 +48,12 @@ def test_planner_meets_100_percent_target(tmp_path, monkeypatch):
     result = PlannerAgent().turn(context)
     assert result.ok is True
     assert context["planner"]["annual"]["annual_return_pct"] == pytest.approx(150.0, abs=0.1)
+
+
+def test_monitor_status_payload_reports_target():
+    from agents.monitor import status_payload
+
+    payload = status_payload()
+    assert payload["target_annual_return_pct"] == 100.0
+    assert "annual_return_pct" in payload
+    assert isinstance(payload["log_lines"], list)
