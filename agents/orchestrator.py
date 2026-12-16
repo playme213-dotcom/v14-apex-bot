@@ -106,21 +106,36 @@ class Orchestrator:
                 break
         return green, rounds
 
+    def _llm_gate(self, context: dict[str, Any]) -> tuple[bool, str]:
+        """Only spend model tokens when there is a concrete job to do."""
+        if self.llm_task:
+            return True, "operator task"
+        failures = context.get("failures") or []
+        if failures:
+            return True, f"{len(failures)} failing test(s)"
+        plan = (context.get("planner") or {}).get("plan") or []
+        if plan:
+            return True, f"planner action: {str(plan[0])[:100]}"
+        return False, "no failing test or planner action"
+
     def _llm_job(self, context: dict[str, Any]) -> str:
-        """Pick a bounded job from current state unless the operator set one."""
+        """Pick one bounded, action-first job unless the operator set one."""
         if self.llm_task:
             return self.llm_task
         failures = context.get("failures") or []
         if failures:
             names = ", ".join(str(f.get("test") or f.get("name") or f)
                                for f in failures[:12])
-            return f"Fix these failing tests without weakening them: {names}"
+            return (f"Fix these failing tests without weakening them: {names}. "
+                    "Inspect at most 2 files, then edit and verify.")
         plan = (context.get("planner") or {}).get("plan") or []
         metrics = (context.get("strategy_study") or {}).get("metrics") or {}
+        action = str(plan[0]) if plan else "Reduce fee-drag and negative carry."
         return (
-            "Improve the V14 paper bot toward the 100% annual-return target with "
-            "small testable changes. Planner actions: " + " | ".join(plan) +
-            ". Current strategy metrics: " + str(metrics)[:4000])
+            f"Implement exactly this one planner action now: {action}. "
+            "Inspect at most 2 relevant files, then make one minimal testable "
+            "edit, run focused tests, and finish. If no safe change is possible, "
+            "reply FINAL: no change. Metrics: " + str(metrics)[:2000])
 
     def run(self) -> dict[str, Any]:
         context: dict[str, Any] = {
@@ -205,12 +220,17 @@ class Orchestrator:
                 self._banner("target not met; continuing improvement loop")
                 if (self.llm_code_enabled
                         and (cycle_no - 1) % self.llm_every_cycles == 0):
-                    self._banner(
-                        f"OpenRouterAgent coding job "
-                        f"(model={self.llm_code_agent.model})")
-                    context["llm_task"] = self._llm_job(context)
-                    entry["llm_code"] = self._run_agent(
-                        self.llm_code_agent, context)
+                    should_run, reason = self._llm_gate(context)
+                    if should_run:
+                        self._banner(
+                            f"OpenRouterAgent coding job ({reason}; "
+                            f"model={self.llm_code_agent.model})")
+                        context["llm_task"] = self._llm_job(context)
+                        entry["llm_code"] = self._run_agent(
+                            self.llm_code_agent, context)
+                    else:
+                        self._banner(f"LLM job skipped: {reason}")
+                        entry["llm_code"] = {"skipped": reason}
 
             if self.max_cycles and cycle_no >= self.max_cycles:
                 self._banner(

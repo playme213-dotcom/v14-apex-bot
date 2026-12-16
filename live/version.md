@@ -1,3 +1,11 @@
+## v14.10.159 — token-wise coding jobs
+
+- Gated the LLM job: it runs only for an operator task, failing tests, or a
+  planner action; otherwise it logs `LLM job skipped` and costs nothing.
+- Jobs are action-first and capped at two inspection steps before one minimal
+  edit + verification; `FINAL: no change` is the explicit escape.
+- Added gate/job regression tests; full suite green.
+
 ## v14.10.158 — coding loop survives empty tool output
 
 - Fixed an IndexError in the OpenRouter tool loop when a tool returned an empty

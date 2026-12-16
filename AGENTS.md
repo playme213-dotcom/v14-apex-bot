@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.158` (see `VERSION` file)
+- Local: `v14.10.159` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.
@@ -109,7 +109,9 @@ python3 -m agents --llm-code --llm-task "Fix X in agents/foo.py"
 Without `--llm-code` the agent returns "LLM coding disabled" and costs nothing.
 Every agent receives the same repo-scoped tools through
 `context["toolbox"].call(name, args)`; the coding job runs on cycle 1 and then
-every `--llm-every N` cycles.
+every `--llm-every N` cycles, but only when a concrete task exists (operator
+task, failing tests, or a planner action). Jobs are action-first: max two
+inspection steps, then one minimal edit + verification.
 
 Codex subagents (built-in `spawn_agent`) are the coders. The main orchestrator
 must:

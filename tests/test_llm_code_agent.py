@@ -190,3 +190,22 @@ def test_shared_toolbox_is_available_to_every_agent():
     out = loop.toolbox.call("read_file", {"path": "VERSION"})
     assert "v14." in out
     assert loop.toolbox.call("read_file", {"path": ".env"}).startswith("ERROR")
+
+
+def test_llm_gate_only_runs_on_concrete_tasks():
+    loop = Orchestrator()
+    assert loop._llm_gate({}) == (False, "no failing test or planner action")
+    run, reason = loop._llm_gate({"planner": {"plan": ["cut fee drag"]}})
+    assert run is True and "planner action" in reason
+    run, reason = loop._llm_gate({"failures": [{"test": "x"}]})
+    assert run is True and "failing test" in reason
+    fixed = Orchestrator(llm_task="tighten risk")
+    assert fixed._llm_gate({}) == (True, "operator task")
+
+
+def test_llm_job_is_action_first():
+    loop = Orchestrator()
+    job = loop._llm_job({"planner": {"plan": ["cut fee drag"]},
+                         "strategy_study": {"metrics": {"fee_inclusive_pf": -0.8}}})
+    assert "Implement exactly this one planner action now: cut fee drag" in job
+    assert "at most 2 relevant files" in job
