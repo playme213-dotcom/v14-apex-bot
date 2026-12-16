@@ -1378,6 +1378,11 @@ async def replay_governor(args) -> dict:
     exchange.auto_trigger_fills = False
 
     engine = module.PluginSlotEngine(str(strategy_dir))
+    # Honour --strategy: disable every strategy not explicitly requested.
+    if args.strategy:
+        wanted = {str(k).strip().upper() for k in args.strategy if str(k).strip()}
+        for key in list(engine.strategy_pool.keys()):
+            engine.strategy_pool[key].enabled = key in wanted
     engine.exchange = exchange
     engine.stats_file = str(stats_file)
     engine.dry_run = False
@@ -1447,7 +1452,7 @@ async def replay_governor(args) -> dict:
     sr_pre = _precompute_sr(frames, cache_close, cache_ts, lo=start, hi=stop)
     zeros = np.zeros(len(df))
     tf_ind = {}
-    for _tf in ("5m", "15m", "1h", "4h", "1d"):
+    for _tf in ("1m", "5m", "15m", "1h", "4h", "1d"):
         tf_ind[_tf] = {
             "atr": np.asarray(cache.get(f"tf_{_tf}_atr", zeros), dtype=float),
             "rsi": np.asarray(cache.get(f"tf_{_tf}_rsi", zeros), dtype=float),
