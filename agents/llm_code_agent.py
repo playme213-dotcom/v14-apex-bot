@@ -53,8 +53,10 @@ def _safe_path(rel: str) -> Path:
     if not raw or raw.startswith(("/", "~")):
         raise ValueError("path must be repo-relative")
     path = (ROOT / raw).resolve()
-    if not str(path).startswith(str(ROOT.resolve())):
-        raise ValueError("path escapes the repository")
+    try:
+        path.relative_to(ROOT.resolve())
+    except ValueError:
+        raise ValueError("path escapes the repository") from None
     if any(part in DENY_PARTS for part in path.parts):
         raise ValueError("path is in a denied directory")
     if path.name in DENY_NAMES:

@@ -32,7 +32,8 @@ def test_missing_api_key_fails_cleanly(monkeypatch):
 def test_protected_paths_are_denied(monkeypatch):
     monkeypatch.setattr(llm_mod, "API_KEY", "test-key")
     agent = OpenRouterAgent()
-    for path in (".env", ".env.testnet", "id_rsa_key", ".git/config", "~/.ssh"):
+    for path in (".env", ".env.testnet", "id_rsa_key", ".git/config", "~/.ssh",
+                 "../vultr_evil/x.py", "../../etc/passwd"):
         out = agent._tool("read_file", {"path": path})
         assert out.startswith("ERROR:")
 
