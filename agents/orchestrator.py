@@ -48,19 +48,28 @@ class Orchestrator:
     def _banner(self, message: str) -> None:
         print(f"\n=== {self.name} :: {message} ===")
 
+    def _run_agent(self, agent: Any, context: dict[str, Any]) -> AgentResult:
+        """A specialist exception must never end the improvement loop."""
+        try:
+            return agent.turn(context)
+        except Exception as exc:  # noqa: BLE001 - resident loop is resilient
+            self._banner(f"{agent.name} error: {exc}")
+            return AgentResult(agent.name, False, f"error: {exc}",
+                                detail={"error": repr(exc)})
+
     def _green_suite(self, context: dict[str, Any]) -> tuple[bool, list[dict]]:
         rounds: list[dict[str, Any]] = []
         green = False
         for round_no in range(1, self.max_rounds + 1):
             self._banner(f"suite round {round_no}/{self.max_rounds}: TestAgent")
-            test = self.test_agent.turn(context)
+            test = self._run_agent(self.test_agent, context)
             rounds.append({"round": round_no, "test": test})
             if test.ok:
                 green = True
                 break
             self._banner(f"suite round {round_no}: FixAgent "
                          f"({len(context.get('failures') or [])} failures)")
-            fix = self.fix_agent.turn(context)
+            fix = self._run_agent(self.fix_agent, context)
             rounds[-1]["fix"] = fix
             if not fix.ok:
                 self._banner("FixAgent hit a compile error")
@@ -86,31 +95,36 @@ class Orchestrator:
             self._banner(
                 f"cycle {cycle_no} (target {self.target_annual_return_pct:.0f}% "
                 f"annual PnL, max_cycles={self.max_cycles or 'unbounded'})")
-            green, rounds = self._green_suite(context)
+            try:
+                green, rounds = self._green_suite(context)
+            except Exception as exc:  # noqa: BLE001
+                green, rounds = False, [{"error": repr(exc)}]
             entry: dict[str, Any] = {"cycle": cycle_no, "green": green,
                                      "rounds": rounds}
             cycles.append(entry)
+            if not green:
+                self._banner("suite red; continuing without stopping")
             if green:
                 self._banner("TelegramAgent client/admin audit")
-                telegram = self.telegram_agent.turn(context)
+                telegram = self._run_agent(self.telegram_agent, context)
                 entry["telegram"] = telegram
                 self._banner("ImplementAgent contract check")
-                implement = self.implement_agent.turn(context)
+                implement = self._run_agent(self.implement_agent, context)
                 entry["implement"] = implement
                 self._banner("OptimizeAgent quality pass")
-                optimize = self.optimize_agent.turn(context)
+                optimize = self._run_agent(self.optimize_agent, context)
                 entry["optimize"] = optimize
                 self._banner("StrategyAgent profitability study")
-                strategy = self.strategy_agent.turn(context)
+                strategy = self._run_agent(self.strategy_agent, context)
                 entry["strategy"] = strategy
                 self._banner("PlannerAgent target evaluation")
-                planner = self.planner_agent.turn(context)
+                planner = self._run_agent(self.planner_agent, context)
                 entry["planner"] = planner
                 entry["plan"] = context.get("planner", {}).get("plan", [])
                 if (self.deploy and planner.ok and telegram.ok
                         and implement.ok and optimize.ok and strategy.ok):
                     self._banner("DeployAgent Vultr sync")
-                    entry["deploy"] = self.deploy_agent.turn(context)
+                    entry["deploy"] = self._run_agent(self.deploy_agent, context)
                 if planner.ok:
                     satisfied = True
                     self._banner(
