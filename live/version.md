@@ -1,3 +1,18 @@
+## v14.10.165 — short-bear priority + 100% target feasibility
+
+- Full-year isolated replay of the only live strategy `SR_SWING_4H` (rule-free
+  shadow book): short 322 trades +$5.65 (+2.57%, WR 41.9%, PF 1.17, DD 2.9%);
+  long 292 trades -$3.77; all +$1.88. SOL itself fell 48% over the year.
+- Added `SR_LONG_SIDE_ENABLED` (default false): SR long setups are logged and
+  skipped, matching the bot's short/bear doctrine and removing the long drag.
+  Set `SR_LONG_SIDE_ENABLED=true` to re-enable. Engine long overlay untouched.
+- Verified `SR_VWAP_1H` and `SR_DONCHIAN_1H` full-year shorts are negative
+  (-0.48, -2.71) despite positive mid-window scans, so they stay disabled.
+- Documented the 100%/yr math in `docs/PROFIT_TARGET_100.md`: ~38.9x scaling
+  implies ~113% DD, so 100% is unreachable without ruin-level risk. Realistic
+  band at 5x conviction is ~12-18%/yr with a 15-20% DD budget.
+- Focused SR-long tests: 3 passed. Full suite: 200 passed.
+
 ## v14.10.164 — remove legacy Python orchestrator package
 
 - Deleted `agents/` (`python3 -m agents`, `agents.monitor`, OpenRouter coder,

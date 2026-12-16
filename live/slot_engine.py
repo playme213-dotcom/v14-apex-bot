@@ -98,6 +98,19 @@ for _name, _value in SLOT_ENGINE_DEFAULTS.items():
 # Governor cell's average, so cap the ratio at a sane multiple.
 VOLUME_RATIO_CAP = max(0.0, float(os.getenv("VOLUME_RATIO_CAP", "5.0") or 5.0))
 
+# The bot's doctrine is short/bear priority. Full-year SOL replay shows the
+# SR short book is the edge while the long half is a net drag, so SR long
+# setups are skipped unless the operator explicitly opts in.
+SR_LONG_SIDE_ENABLED = os.getenv("SR_LONG_SIDE_ENABLED", "false").lower() in (
+    "1", "true", "yes", "on")
+
+
+def sr_long_side_blocked(strat_key: str, direction: str) -> bool:
+    """True when an SR-family long setup must be skipped."""
+    return (str(direction or "").lower() == "long"
+            and not SR_LONG_SIDE_ENABLED
+            and str(strat_key or "").upper().startswith("SR_"))
+
 
 def _load_base_module():
     os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
@@ -6070,6 +6083,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                  lookback_high, direction="short", **kwargs):
         slot = self.slots[slot_no]
         direction = self._resolve_side(strat_key, direction)
+        if sr_long_side_blocked(strat_key, direction):
+            ENGINE.dash_logger.info(
+                f"\U0001F9ED [{strat_key}] Long setup skipped: SR long side disabled "
+                f"(SR_LONG_SIDE_ENABLED=false).")
+            return
         if not self._slot_is_enabled(slot):
             ENGINE.dash_logger.info(
                 f"⚙️  [{strat_key}] Entry skipped: SLOT-{slot_no:02d} is switched OFF.")
