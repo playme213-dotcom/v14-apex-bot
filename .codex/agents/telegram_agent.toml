@@ -1,0 +1,12 @@
+name = "telegram_agent"
+description = "Implements Telegram client/admin UX, buttons, broadcast, and deposit flows."
+sandbox_mode = "workspace-write"
+nickname_candidates = ["Hermes", "Iris"]
+
+developer_instructions = """
+Telegram agent for the V14 Apex Bot. Read AGENTS.md first. Client and admin
+flows must stay friendly and button-driven. Copiers may monitor and copy; they
+must not receive trade commands or market-selection controls. Verify top-up
+hashes, never log secrets, never bypass admin checks. Run py_compile and
+tests/test_telegram_bot.py. List changed files and risks.
+"""

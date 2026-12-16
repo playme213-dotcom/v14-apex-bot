@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.161` (see `VERSION` file)
+- Local: `v14.10.162` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.
@@ -124,6 +124,83 @@ must:
    commit (push only when told), then restart `v14orchestrator`.
 5. Keep every change paper/DRY_RUN until a full-year walk-forward clears the
    eligibility law. Subagents never place live orders.
+
+### Project subagents (`.codex/agents/*.toml`)
+
+The main Codex session is the orchestrator. Project-scoped subagents are:
+
+| Agent | Mirrors | Sandbox | Job |
+|---|---|---|---|
+| `test_agent` | TestAgent | workspace-write | py_compile + focused/full pytest |
+| `fix_agent` | FixAgent | workspace-write | mechanical compile/test repairs |
+| `telegram_agent` | TelegramAgent | workspace-write | client/admin TG UX, buttons, deposit |
+| `main_market_agent` | MainMarketAgent | read-only | trained main book, selector, priority |
+| `sub_market_agent` | SubMarketAgent | read-only | SUB 11-15, swing 16-20, phase/switch |
+| `copy_agent` | CopyAgent | read-only | copier mirror, side, rental, exits |
+| `client_agent` | ClientAgent | workspace-write | human copier flow through TG |
+| `implement_agent` | ImplementAgent | workspace-write | bounded feature spec |
+| `optimize_agent` | OptimizeAgent | workspace-write | churn, fees, DD, risk tuning |
+| `strategy_agent` | StrategyAgent | read-only | SR profitability and eligibility |
+| `experiment_agent` | ExperimentAgent | workspace-write | full-year offline replays |
+| `planner_agent` | PlannerAgent | read-only | annualise PnL, target verdict, plan |
+| `deploy_agent` | DeployAgent | workspace-write | explicit deploy, sync, restart |
+| `openrouter_agent` | OpenRouterAgent | workspace-write | tool-using coder, bounded edits |
+| `orchestrator` | Orchestrator | read-only | planning; main session owns spawning |
+| `monitor` | monitor.py | read-only | cycle, logs, model, alive status |
+| `reviewer` | extra | read-only | diff/security/regression audit |
+
+Spawn explicitly with a bounded job and a **disjoint write set**, e.g.:
+```
+Spawn `test_agent` to run the full suite after these edits. In parallel, spawn
+`reviewer` to audit only live/strategy_pool/selection.json (read-only).
+```
+Never spawn two writers on the same file. The orchestrator reviews every patch,
+runs the final suite, refreshes `FILES`/`MANIFEST.sha256`, clears
+`__pycache__`, and commits. `max_threads=4`, `max_depth=1` in
+`.codex/config.toml`; subagents may not recursively spawn their own children.
+
+### Codex subagents guide (TOML)
+
+Codex supports custom subagents through TOML files. Scope them globally in
+`~/.codex/agents/<name>.toml` or project-locally in
+`.codex/agents/<name>.toml`. A file named after a built-in role (`default`,
+`worker`, `explorer`) overrides that role. This repo uses project-local files
+so the roster travels with the bot.
+
+Per-agent fields:
+```toml
+name = "reviewer"
+description = "Reviews diffs for bugs, security risks, and regressions."
+model = "gpt-5.3-codex-spark"          # optional; omit to inherit the parent
+model_reasoning_effort = "high"         # optional: low, medium, high
+sandbox_mode = "read-only"              # read-only or workspace-write
+nickname_candidates = ["Atlas", "Echo"]
+
+developer_instructions = """
+Review the requested diff carefully. Do not modify files. Return prioritized
+findings with file/line evidence and a concise verdict.
+"""
+```
+An agent TOML may also carry an `[mcp_servers]` block when only that role needs
+extra tools.
+
+Global limits live in `.codex/config.toml` (or `~/.codex/config.toml`):
+```toml
+[agents]
+enabled = true
+max_threads = 4
+max_depth = 1
+```
+
+Triggering and inspection:
+- Custom agents are not auto-invoked merely because files exist. Name them
+  explicitly: "Spawn `strategy_agent` to rank the SR ledger, and spawn
+  `reviewer` read-only on the resulting diff."
+- Use `/subagents` (or `/agent`) in the CLI to inspect threads, steer a thread,
+  or answer approvals.
+- `spawn_agents_on_csv` can fan out repetitive jobs across multiple agents.
+- `max_depth=1` prevents child agents from spawning their own children, so the
+  main Codex session remains the only orchestrator.
 
 ## Sub-market scalper (slots 11-15)
 - 5 sub-market slots, separate budget.

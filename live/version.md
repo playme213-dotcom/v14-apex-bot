@@ -1,3 +1,15 @@
+## v14.10.162 — Codex-native subagent roster + guide
+
+- Mirrored every Python orchestrator agent as a project-scoped Codex subagent
+  in `.codex/agents/`: test, fix, telegram, main/sub market, copy, client,
+  implement, optimize, strategy, experiment, planner, deploy, openrouter,
+  orchestrator planning, monitor, plus the read-only reviewer.
+- Added `.codex/config.toml` (`max_threads=4`, `max_depth=1`) so the main
+  session remains the sole orchestrator.
+- Documented the TOML subagent guide, roster, disjoint-write-set rule, and
+  explicit spawn/inspect workflow in AGENTS.md.
+- Full suite: 223 passed.
+
 ## v14.10.161 — remove all net-losing SR strategies
 
 - Removed the remaining live strategies with negative net PnL and material

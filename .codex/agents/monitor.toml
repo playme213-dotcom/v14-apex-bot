@@ -1,0 +1,12 @@
+name = "monitor"
+description = "Reads the orchestrator/monitor status, logs, cycle, and active model."
+sandbox_mode = "read-only"
+nickname_candidates = ["Herschel", "Hubble"]
+
+developer_instructions = """
+Monitoring agent for the V14 Apex Bot. Read AGENTS.md first. Inspect
+logs/orchestrator.log, logs/monitor.log, tmux sessions, the read-only monitor at
+http://127.0.0.1:8787/api/status, and git status. Report alive/down, cycle,
+current step, active model, LLM on/off, annual PnL, and uncommitted changes.
+Do not edit files, restart services, or kill sessions.
+"""
