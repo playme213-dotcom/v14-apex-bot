@@ -1,3 +1,14 @@
+## v14.10.169 — trade_data management CLI
+
+- Added `scripts/manage_trade_data.py`: `stats` (rows/dupes/modes/schema),
+  `dedupe` (mode|strategy|entry_ts|slot_no), `prune-low` (drop low-|R| shadow
+  noise, live rows protected) and `compact` (canonical order + atomic rewrite
+  with `.bak`). Never touches live dispatch.
+- Audit: `beta/trade_data.csv` 9,746 rows / 12 dupes (9,186 shadow, 560 live);
+  `live/trade_data.csv` 9,722 / 0 dupes; legacy root `trade_data.csv` 188 rows
+  / 59 dupes / 24-col schema -> use `compact` then `dedupe` when migrating.
+- Focused test added. Engine cap/eviction (MAX_TRADE_DATA_ROWS) unchanged.
+
 ## v14.10.168 — rebuild: SR shadow trainers, filtered live, shared Governor
 
 - Moved all 15 SR plugins + helpers to `live/shadow_strategies/`. The engine

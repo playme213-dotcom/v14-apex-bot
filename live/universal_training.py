@@ -15,6 +15,7 @@ from live.sub_market_training import build_prior_cells
 
 SCHEMA = "vultr.sub-market-priors.v1"
 CAP_N = 120
+MIN_ABS_R = 0.10  # drop scratch / time-stop noise from the training pool
 
 
 def is_sr_strategy(key: str) -> bool:
@@ -45,13 +46,16 @@ def best_journal_per_strategy(paths: Iterable[str | Path]) -> dict[str, dict]:
     return best
 
 
-def _records(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _records(rows: Iterable[Mapping[str, Any]],
+             min_abs_r: float = MIN_ABS_R) -> list[dict[str, Any]]:
     out = []
     for row in rows or ():
         try:
             reward = float(row.get("reward_r") or 0.0)
         except (TypeError, ValueError):
             reward = 0.0
+        if abs(reward) < abs(float(min_abs_r or 0.0)):
+            continue
         out.append({
             "side": str(row.get("side") or "short").lower(),
             "entry_type": str(row.get("entry_type") or "").upper(),
@@ -80,14 +84,20 @@ def side_fallback_cells(records: Iterable[Mapping[str, Any]],
 
 
 def build_universal_scenario(paths: Iterable[str | Path],
-                             cap_n: int = CAP_N) -> dict:
-    """Aggregate several SR journals into one universal prior payload."""
+                             cap_n: int = CAP_N,
+                             min_abs_r: float = MIN_ABS_R) -> dict:
+    """Aggregate several SR journals into one universal prior payload.
+
+    Trades whose realised ``|reward_r|`` is below ``min_abs_r`` are discarded:
+    they are scratch / time-stop noise and should not teach the shared cells.
+    """
     best = best_journal_per_strategy(paths)
+    total_rows = sum(len(entry["rows"]) for entry in best.values())
     records: list[dict[str, Any]] = []
     strategies: dict[str, dict] = {}
     stamps: list[float] = []
     for key, entry in best.items():
-        recs = _records(entry["rows"])
+        recs = _records(entry["rows"], min_abs_r=min_abs_r)
         records.extend(recs)
         strategies[key] = {"trades": len(recs),
                            "journal": Path(entry["path"]).name}
@@ -108,6 +118,8 @@ def build_universal_scenario(paths: Iterable[str | Path],
                  "side|entry_type behaviour transfers."),
         "strategies": strategies,
         "trades": len(records),
+        "min_abs_r": float(min_abs_r),
+        "dropped_low_r": int(total_rows - len(records)),
         "window": {
             "start_ts": int(min(stamps)) if stamps else 0,
             "end_ts": int(max(stamps)) if stamps else 0,

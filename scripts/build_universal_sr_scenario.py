@@ -7,6 +7,7 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -20,9 +21,9 @@ from live.universal_training import (build_universal_scenario,  # noqa: E402
 OUT = ROOT / "live" / "strategy_pool" / "sub_market_priors.json"
 
 
-def main(paths: list[str]) -> int:
+def main(paths: list[str], min_abs_r: float = 0.10) -> int:
     journals = paths or default_journal_paths(ROOT)
-    payload = build_universal_scenario(journals)
+    payload = build_universal_scenario(journals, min_abs_r=min_abs_r)
     if not payload.get("cells"):
         raise SystemExit("no SR journals with closed trades found")
     write_scenario(OUT, payload)
@@ -33,4 +34,9 @@ def main(paths: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("journals", nargs="*")
+    ap.add_argument("--min-abs-r", type=float, default=0.10,
+                    help="drop trades with |reward_r| below this (default 0.10R)")
+    args = ap.parse_args()
+    raise SystemExit(main(args.journals, args.min_abs_r))

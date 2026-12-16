@@ -78,7 +78,7 @@ FILES: dict[str, str] = {
 
 
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'dba5aabeacc16d0b7c1b25ab8bcdd75251655c9b38114236e670aed932a1ebad',
+    'VERSION': 'a46532b96dada44152280059b6627f492e6509944c22caa87e078201c43cc9e5',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -134,7 +134,7 @@ FILES: dict[str, str] = {
     'live/strategy_pool/catalog.json': 'e4b4f1bb1ea53896f28cabfbed6a4334843da5a611647e3989a63b747e034168',
     'live/strategy_pool/governor_priors.json': 'd7692951828b13c4f5a9726aeb2b384244fa9d2bb8b058def21b1513615d85ca',
     'live/strategy_pool/master.json': '4c7f95565b18b067b7c91295d81c5e936029b58640c92341db8dc591bff40cc8',
-    'live/strategy_pool/sub_market_priors.json': 'e3c7b354ad7502afeaf8fe9ce01daf26b9930f8ec9df98ec68eea71bb7fa60e3',
+    'live/strategy_pool/sub_market_priors.json': '4ba33ea1da34d349d02acdbd0eab0837d50956ad03de215f4286fd36bddfb936',
     'live/sub_market_training.py': '23820ed47132785d6a90e05f5da9a830bba10f68cbb8606640ccedce87b1c1fa',
     'live/telegram_alerts.py': 'f20de5836039665d932e588d969109816b5e89ba80bb25a6f56b1496acdbc213',
     'live/telegram_bot.py': 'ba31c5af66025649b61c75d770bd200aeeb6c36878758407eaaaa7e05e9f903b',
@@ -143,7 +143,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '410b79dd674a131d7ac52c742ed5e739342b5a591493facac9ab72e97d3c498c',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': 'a4b49dcca86564da3d83745fbe8783b354835bb94effc57ef472482439e735e1',
+    'live/version.md': '3e8cd5097dc74959a0d5b30558b7bf4b09804490e8d649b7f47e8d63134c3826',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',
