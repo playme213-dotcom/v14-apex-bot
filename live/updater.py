@@ -57,12 +57,16 @@ REQUIRED_MODULES = {
 # absent: updater.py is fetched separately by start.py and the other two are
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
+
+
+
+
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'e0747c20a1779e1bbc2dad75ead569d545be45eb4e33bcbd92ec617531f5064c',
+    'VERSION': '5ff1aad96ce29641e4c30109a0ba9cb2afc2d859a497f6f19e435bb850a4046a',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
-    'for_improvement/slot_engine.py': '361281d223ae59fe4309432cfd608f38a7533114d1aafb57674a41b4b2ecbf48',
+    'for_improvement/slot_engine.py': '782cff4626f86a8f45ac428ce8cfac6f68eee7ac9ff16e8650343b74ff9f0159',
     'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
     'live/app.py': '77057d4449bddbf6168d1eda5f7acba5743a8cfeafeee939f37f185b4c3e78bc',
     'live/board.tcss': '17ad50bd6807fd06d6356dadccc8230aec1ee43cd634fa8408dec4621fbf9f47',
@@ -77,7 +81,7 @@ FILES: dict[str, str] = {
     'live/paths.py': '3a978b25dd6b66038704183f5f06e28323bc6bc1a6ce8958eee0a3f489f7dfa6',
     'live/pool/catalog.json': 'c3bd116de6701226d876bd9e42878d01637004e1c728d61609f862b253eeec27',
     'live/pool/eligibility_audit.json': 'd25cb3de783683d7f8924c816837135812e6e742c518508870d7eb4cd41efe03',
-    'live/slot_engine.py': '49150bafcd446279ee8d5acffcde0da51f0dbee16e027019a0862b4bc4f56fbc',
+    'live/slot_engine.py': '49be446874f2432d008856facf01e3d351dafc63139e45cf743cbc95189e81a4',
     'live/sr_levels.py': '0003335076fede02773e00bb814d117a37ff73efcea2ff3486be090b3b9d80f5',
     'live/start.py': 'ed617d0f7ebd930f85d4c028a735bb88c3a7d4472ab9e5ebe757475ca594fdc6',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
@@ -109,13 +113,13 @@ FILES: dict[str, str] = {
     'live/strategy_pool/sub_market_priors.json': '6196c1269495ba99a8fed3b551674dd95a634fe603d726f6d7e56a87db984cd1',
     'live/sub_market_training.py': '23820ed47132785d6a90e05f5da9a830bba10f68cbb8606640ccedce87b1c1fa',
     'live/telegram_alerts.py': 'f20de5836039665d932e588d969109816b5e89ba80bb25a6f56b1496acdbc213',
-    'live/telegram_bot.py': '39561cca10b1a54f1c14177ab2d804e35b094ce4274c0b9763d32e7da3bfe89c',
+    'live/telegram_bot.py': 'ba31c5af66025649b61c75d770bd200aeeb6c36878758407eaaaa7e05e9f903b',
     'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
     'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     'live/tui/app.py': '410b79dd674a131d7ac52c742ed5e739342b5a591493facac9ab72e97d3c498c',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': '5266611e7bfb3ca949ab06c68669166ae3a26c97eb7cb996fb0a990c348573cc',
+    'live/version.md': '6f1bce1909e12a0f969bc4f1d21a4f32c00ba2875e1f1991449b2ea26c3bfbb2',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'sim/feature_cache.py': '948c9e93fc9232d16a8e219cee9bf48ba7bba3f1ad1a3b773697f45e52b6e3bf',
     'sim/replay_market.py': '98dad32100c41a565a4845c80bc4269ff47a5005a0574e7ac48f569b5850369a',

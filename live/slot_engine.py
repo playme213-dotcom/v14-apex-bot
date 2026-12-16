@@ -296,10 +296,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not isinstance(slot, dict) or not isinstance(row, dict):
                     continue
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
-                # Preserve the persisted side (dual-side book); only repair
-                # invalid values back to the SHORT default.
-                _side = str(slot.get('side') or SUB_MARKET_SIDE).strip().lower()
-                slot['side'] = _side if _side in ('long', 'short') else SUB_MARKET_SIDE
+                # SUB scalper slots (11-15) are SHORT-only; swing sleeves
+                # (16-20) keep a dual-side book.
+                if 11 <= slot_no <= 15:
+                    slot['side'] = SUB_MARKET_SIDE
+                else:
+                    _side = str(slot.get('side') or SUB_MARKET_SIDE).strip().lower()
+                    slot['side'] = _side if _side in ('long', 'short') else SUB_MARKET_SIDE
             highest = 0
             for slot in self.sub_market_slots.values():
                 roll_id = str(slot.get("roll_id") or "")
@@ -1171,13 +1174,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }
 
     def _evaluate_sub_market_strategy_frames(
-            self, frames: dict[str, pd.DataFrame], info: dict) -> dict | None:
+            self, frames: dict[str, pd.DataFrame], info: dict,
+            allow_long: bool = False) -> dict | None:
         """Run the enabled strategy pool and return the best trigger.
 
-        The sub-market book is dual-side: it accepts both SHORT and LONG
-        signals (same rule set as the main market). Each strategy's side is
-        preserved on the candidate so entry, funnel, timing, SL/TP and exit
-        management can adapt per side.
+        SUB scalper sleeves (11-15) are SHORT-only: LONG triggers are
+        ignored. Swing sleeves (16-20) call with ``allow_long=True`` and keep a
+        dual-side book. Each accepted strategy's side is preserved on the
+        candidate so entry, timing, SL/TP and exits adapt per side.
         """
         ctx = self._sub_market_strategy_context(frames, info)
         if ctx is None:
@@ -1216,6 +1220,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if not bool(getattr(signal, "trigger", False)):
                 continue
             if side not in ("long", "short"):
+                continue
+            if side == "long" and not allow_long:
                 continue
             desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
             if desirability <= 0.0:
@@ -1438,7 +1444,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Chase guard: don't enter when price already ran far in the trade's
         # direction. SHORT measures drop from the recent high; LONG measures
         # the run-up from the recent low.
-        max_chase = float(cfg.get("max_chase_atr", 10.0) or 10.0)
+        max_chase = float(cfg.get("max_chase_atr", 1.8) or 1.8)
         if is_long:
             recent_low = float(l1.tail(20).min())
             chase = max(0.0, last_close - recent_low)
@@ -2319,7 +2325,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_GOVERNOR_MIN_OWN_TRADES", "5") or 5),
             "volatility_guard": os.getenv("SUB_MARKET_VOLATILITY_GUARD", "1").strip().lower()
                                 in ("1", "true", "yes", "on"),
-            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "8.0") or 8.0),
+            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "2.5") or 2.5),
             "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
@@ -2846,6 +2852,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
         main_phase, main_bias = self._effective_phase(main_info, float(cfg["min_score"]))
         main_is_bearish = main_phase == "BEAR"
+        # Strong bearish main market owns the book: SUB scalper sleeves are
+        # SHORT-only and would crowd the same falling tape, so flatten them and
+        # yield priority back to the trained main market.
+        if main_is_bearish:
+            released = []
+            for slot_no, slot in list(self.sub_market_slots.items()):
+                if slot.get("status") != "open" or slot.get("type") == "swing":
+                    continue
+                sym_close = str(slot.get("market", ""))
+                close_info = ranked.get(sym_close, {}) if isinstance(ranked, dict) else {}
+                cur_price = float((close_info or {}).get("price", 0.0) or 0.0)
+                if cur_price <= 0:
+                    cur_price = float(slot.get("entry_price", 0.0) or 0.0)
+                await self._close_sub_market_slot(
+                    int(slot_no), "MAIN_BEARISH_PRIORITY", cur_price)
+                released.append(int(slot_no))
+            if released:
+                dash_logger.info(
+                    "[SUB PRIORITY] main %s strong BEAR; released SUB slots %s",
+                    main, released)
+            dash_logger.info(
+                "[SUB SNIPER] main market strong bearish priority; SUB entries paused")
+            return
         # Auto-pick one de-correlated market per type vs. the main trend.
         if auto_pick_active:
             picked = self._auto_pick_sub_markets(cfg, ranked, main_bias, main_phase)
@@ -3155,7 +3184,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         swing_frames["1m"] = df
         swing_frames["5m"] = None
         swing_frames["15m"] = None
-        signal = self._evaluate_sub_market_strategy_frames(swing_frames, info)
+        signal = self._evaluate_sub_market_strategy_frames(
+            swing_frames, info, allow_long=True)
         if not signal:
             return None
         side = str(signal.get("side", SUB_MARKET_SIDE)).strip().lower()

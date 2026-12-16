@@ -1,3 +1,22 @@
+## v14.10.146 — multi-agent orchestrator + TG hardening
+
+- Added job-named agents (`agents/`): TestAgent, FixAgent, ImplementAgent,
+  OptimizeAgent, StrategyAgent, TelegramAgent, DeployAgent, Orchestrator.
+  `python3 -m agents` loops Test -> Fix until green, then audits TG/features,
+  studies strategy profitability, and optionally deploys.
+- StrategyAgent reads the newest offline summaries + governor priors, applies
+  the active-pool eligibility law, and writes `sim/results/strategy_study_latest.json`
+  with concentration and profitability advice.
+- SUB scalper slots 11-15 are SHORT-only again; swing sleeves 16-20 keep the
+  dual-side book via `allow_long=True`.
+- Strong bearish main market now releases SUB sleeves (`MAIN_BEARISH_PRIORITY`)
+  and pauses new SUB entries.
+- Restored conservative SUB defaults: `max_atr_pct=2.5`, `max_chase_atr=1.8`.
+- Telegram bot: honest broadcast delivery counts, inline "Top up (TRX)" button
+  with a `/deposit HASH` prompt. Tron hash verification unchanged and covered
+  by `tests/test_tron_payments.py`.
+- Updater manifest hashes refreshed.
+
 ## v14.10.144 — swing sleeve pool (slots 16-20, HTF close-of-candle)
 
 - Add swing sleeve engine alongside sub-market scalper: 5 dedicated swing

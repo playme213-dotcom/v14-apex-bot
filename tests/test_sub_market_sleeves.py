@@ -25,6 +25,13 @@ class FakeSleeveEngine(slot_engine.PluginSlotEngine):
         self._cfg = cfg
         self.opened = []
         self.closed = []
+        self.dry_run = True
+        self.account_equity = 1000.0
+        self.free_margin = 1000.0
+        self.max_portfolio_notional_pct = 5.0
+        self.base_leverage = 5
+        self.trade_setup_ready = True
+        self.exchange = None
         self.sub_market_slots = {}
         self._init_sub_market_slots()
 
@@ -238,6 +245,8 @@ class SleeveOpenEngine(slot_engine.PluginSlotEngine):
         self.dry_run = True
         self.account_equity = 1000.0
         self.free_margin = 1000.0
+        self.max_portfolio_notional_pct = 5.0
+        self.base_leverage = 5
         self.settle = "USDT"
         self.sub_market_last_exit = {}
 
@@ -258,6 +267,9 @@ class LiveSleeveExchange:
 
     async def fetch_balance(self, params=None):
         return {"USDT": {"free": 1000.0, "total": 1000.0}}
+
+    async def fetch_order_book(self, market, limit=5):
+        return {"bids": [[99.99, 10.0]], "asks": [[100.01, 10.0]]}
 
     async def create_order(self, market, kind, side, amount, price=None, params=None):
         order_id = f"order-{len(self.orders) + 1}"

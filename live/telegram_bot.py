@@ -373,6 +373,7 @@ class TelegramBot:
             lines.append("")
             lines.append("TRX deposits are not configured yet. Contact the admin.")
         buttons = [
+            [_button("➕ Top up (TRX)", f"{CB_MENU}:deposit")],
             [_button("📊 My status", f"{CB_MENU}:status")],
             [_button("◀ Back", f"{CB_MENU}:home")],
         ]
@@ -474,13 +475,14 @@ class TelegramBot:
         sent = 0
         for target_uid in targets:
             try:
-                await self.send_text(
+                delivered = await self.send_text(
                     f"📣 Broadcast from admin\n\n{message}",
                     chat_id=target_uid,
                     key=f"broadcast:{target_uid}",
                     force=True,
                 )
-                sent += 1
+                if delivered:
+                    sent += 1
             except Exception:
                 pass
         await self.send_text(
@@ -569,6 +571,24 @@ class TelegramBot:
             return
         if data == f"{CB_MENU}:wallet":
             await self.handle_wallet(chat_id, uid)
+            return
+        if data == f"{CB_MENU}:deposit":
+            address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+            if not address:
+                text = ("TRX deposits are not configured yet. Contact the admin.")
+            else:
+                text = (
+                    "➕ <b>Top up with TRX</b>\n\n"
+                    "1. Send native TRX to this TRON address:\n"
+                    f"<code>{address}</code>\n\n"
+                    "2. Submit the transaction hash exactly like this:\n"
+                    "<code>/deposit YOUR_TRANSACTION_HASH</code>\n\n"
+                    "Credits appear after the transfer is confirmed."
+                )
+            await self.send_text(
+                text, chat_id=chat_id,
+                buttons=[[_button("◀ Back", f"{CB_MENU}:wallet")]],
+                key=f"deposit:prompt:{uid}", force=True)
             return
         if data == f"{CB_MENU}:rent":
             await self.handle_rent(chat_id, uid)

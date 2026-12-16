@@ -1,0 +1,131 @@
+"""StrategyAgent: study realised strategy/governor evidence for profitability.
+
+It reads the newest offline backtest summaries plus the live strategy selection
+and governor priors, then scores strategies against the company eligibility
+law (>=20 trades, return > 0, WR >= 60%, PF >= 1.30, max DD <= 15%). The output
+is an advisory study written to ``sim/results/strategy_study_latest.json``.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from .base import Agent, AgentResult
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULTS = ROOT / "sim" / "results"
+POOL = ROOT / "live" / "strategy_pool"
+STUDY = RESULTS / "strategy_study_latest.json"
+
+
+def _load(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _summaries(limit: int = 5) -> list[tuple[Path, dict]]:
+    rows = []
+    for path in RESULTS.glob("offline_summary_*.json"):
+        data = _load(path)
+        if isinstance(data, dict):
+            rows.append((path, data))
+    rows.sort(key=lambda item: item[0].stat().st_mtime, reverse=True)
+    return rows[:limit]
+
+
+def _eligible(summary: dict) -> tuple[bool, list[str]]:
+    reasons = []
+    if float(summary.get("closed_trades", 0) or 0) < 20:
+        reasons.append("closed_trades < 20")
+    if float(summary.get("return_pct", 0.0) or 0.0) <= 0:
+        reasons.append("return_pct <= 0")
+    if float(summary.get("win_rate_pct", 0.0) or 0.0) < 60.0:
+        reasons.append("win_rate < 60%")
+    if float(summary.get("profit_factor", 0.0) or 0.0) < 1.30:
+        reasons.append("profit_factor < 1.30")
+    if float(summary.get("max_drawdown_pct", 0.0) or 0.0) > 15.0:
+        reasons.append("max_drawdown > 15%")
+    return not reasons, reasons
+
+
+class StrategyAgent(Agent):
+    name = "StrategyAgent"
+
+    def turn(self, context: dict[str, Any]) -> AgentResult:
+        summaries = _summaries()
+        if not summaries:
+            self.log(context, "no offline summaries yet; study skipped")
+            return AgentResult(self.name, True, "no backtest evidence yet",
+                                detail={"summaries": 0})
+
+        latest_path, latest = summaries[0]
+        eligible, reasons = _eligible(latest)
+        entries = latest.get("entries_by_strategy") or {}
+        total_entries = sum(int(v or 0) for v in entries.values()) or 1
+        ranked = sorted(
+            entries.items(),
+            key=lambda kv: int(kv[1] or 0), reverse=True)
+        concentration = [(k, round(100.0 * int(v or 0) / total_entries, 1))
+                         for k, v in ranked[:5]]
+
+        priors = _load(POOL / "governor_priors.json") or {}
+        cells = priors.get("cells") or {}
+        positive_cells = [
+            {"cell": key, "n": cell.get("n"), "wr": cell.get("wr"),
+             "avg_r": cell.get("avg_r")}
+            for key, cell in cells.items()
+            if isinstance(cell, dict)
+            and float(cell.get("n", 0) or 0) >= 5
+            and float(cell.get("avg_r", 0.0) or 0.0) > 0
+            and float(cell.get("wr", 0.0) or 0.0) >= 50.0
+        ]
+        positive_cells.sort(key=lambda row: float(row.get("avg_r", 0.0)), reverse=True)
+
+        selection = (_load(POOL / "selection.json") or {}).get("enabled") or []
+        advice: list[str] = []
+        if not eligible:
+            advice.append("Backtest is below the active-pool bar: " + ", ".join(reasons))
+        if float(latest.get("profit_factor", 0.0) or 0.0) < 1.0:
+            advice.append("PF < 1.0: disable the weakest strategy, not the pool")
+        if float(latest.get("win_rate_pct", 0.0) or 0.0) >= 60.0 and \
+                float(latest.get("return_pct", 0.0) or 0.0) < 0:
+            advice.append("High WR but negative return: fees/trade frequency are "
+                          "eating edge; widen TP or raise entry selectivity")
+        if concentration and concentration[0][1] > 45.0:
+            advice.append(
+                f"{concentration[0][0]} supplies {concentration[0][1]}% of entries; "
+                "test it isolated before scaling risk")
+        if positive_cells:
+            advice.append("Prefer governor cells: " + ", ".join(
+                f"{row['cell']} (WR {row['wr']:.1f}%, R {row['avg_r']:.2f})"
+                for row in positive_cells[:3]))
+        else:
+            advice.append("No positive governor cell with n>=5; stay paper and gather evidence")
+
+        study = {
+            "generated_at": time.time(),
+            "source": str(latest_path.relative_to(ROOT)),
+            "eligible": eligible,
+            "eligibility_blockers": reasons,
+            "metrics": {k: latest.get(k) for k in (
+                "return_pct", "closed_trades", "win_rate_pct", "profit_factor",
+                "max_drawdown_pct", "annual_trade_freq", "fees_paid")},
+            "top_strategies": concentration,
+            "enabled": selection,
+            "positive_governor_cells": positive_cells[:10],
+            "advice": advice,
+        }
+        try:
+            STUDY.write_text(json.dumps(study, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        self.log(context, ("eligible" if eligible else "not eligible") +
+                 f"; {len(selection)} strategies; {len(positive_cells)} positive cells")
+        context["strategy_study"] = study
+        return AgentResult(self.name, True,
+                            "study written to sim/results/strategy_study_latest.json",
+                            detail=study)
