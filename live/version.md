@@ -1,3 +1,15 @@
+## v14.10.164 — remove legacy Python orchestrator package
+
+- Deleted `agents/` (`python3 -m agents`, `agents.monitor`, OpenRouter coder,
+  vendored tool backends) now that all orchestration/coding runs through
+  Codex-native subagents in `.codex/agents/*.toml`.
+- Removed the three agent tests that imported the deleted package
+  (`test_agents.py`, `test_experiment_agent.py`, `test_llm_code_agent.py`).
+- Updated `AGENTS.md` orchestration section: no resident Python loop,
+  `v14orchestrator`/`v14monitor` retired; main Codex session is the orchestrator.
+- Updater manifest did not track `agents/`, so no deploy coupling.
+- Full suite: 197 passed (31 removed agent tests).
+
 ## v14.10.163 — evidence-based strategy ledger + probe-proof study
 
 - Added `strategy_ledger()` to `agents/strategy_agent.py`: aggregates realised

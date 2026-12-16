@@ -64,54 +64,11 @@ Then run `py_compile` on every edited `.py` before deploy:
 7. Confirm `DRY_RUN=true`, no errors, ~60s scan cycles. Append release notes to
    `live/version.md` and bump `VERSION`.
 
-## Agent orchestration (main orchestrator + job subagents)
-The Codex session is the **main orchestrator**. It owns the loop:
-`python3 -m agents` → TestAgent → Telegram/MainMarket/SubMarket/Copy/Client
-→ Implement/Optimize → Strategy → Planner. The resident process is unbounded;
-it stops only when PlannerAgent reports annual return >= the operator target or
-the operator kills the session. Mechanical failures are repaired by FixAgent;
-code changes are delegated to built-in Codex **subagents**.
-
-How to run the loop:
-```
-PYTHONPATH="$PWD/.venv-tui/lib/python3.12/site-packages" \
-  python3 -m agents --target-annual-return 100 --cycle-sleep 120
-# optional controlled offline replays (one strategy per run, ~7-8 min each):
-PYTHONPATH="$PWD/.venv-tui/lib/python3.12/site-packages" \
-  python3 -m agents --target-annual-return 100 --experiments
-```
-Monitor: `python3 -m agents.monitor --host 0.0.0.0 --port 8787` (read-only HTML
-at `/`, JSON at `/api/status`). Resident tmux sessions: `v14orchestrator`,
-`v14monitor`.
-
-Job-named Python agents (deterministic, no LLM calls):
-`TestAgent`, `FixAgent`, `TelegramAgent`, `MainMarketAgent`, `SubMarketAgent`,
-`CopyAgent`, `ClientAgent`, `ImplementAgent`, `OptimizeAgent`,
-`StrategyAgent`, `ExperimentAgent`, `PlannerAgent`, `DeployAgent`.
-
-`OpenRouterAgent` is the opt-in LLM coder. It calls OpenRouter through
-`BASE_URL`/`OPENAI_API_KEY` (default model `@preset/free-to-paid`; override with
-`V14_CODE_MODEL` or `--llm-model`). Tools: `list_files`, `read_file`,
-`search_text`, `replace_in_file`, `write_file`, `compile_files`, `run_tests`,
-`git_diff_stat`, `git_diff`, `git_status`. With the vendored backend (`agents/agent_tools.py`, plus
-`agents/advanced_tools.py`) it also
-gets atomic `patch_workspace_file` / `edit_workspace_lines`, `grep_workspace`,
-`find_workspace_files`, `check_python_file`, `run_project_checks`, `run_pytest`,
-`inspect_project`, and guarded `execute_terminal`. Repo paths only; `.env`, keys,
-`.git`, venvs and `__pycache__` are denied, and risky shell commands return
-`confirmation_required` without running. Touched files are backed up and
-rolled back when compile/focused tests fail. Enable explicitly:
-```
-python3 -m agents --llm-code --llm-model @preset/free-to-paid --llm-every 3
-# fixed job instead of the auto planner job:
-python3 -m agents --llm-code --llm-task "Fix X in agents/foo.py"
-```
-Without `--llm-code` the agent returns "LLM coding disabled" and costs nothing.
-Every agent receives the same repo-scoped tools through
-`context["toolbox"].call(name, args)`; the coding job runs on cycle 1 and then
-every `--llm-every N` cycles, but only when a concrete task exists (operator
-task, failing tests, or a planner action). Jobs are action-first: max two
-inspection steps, then one minimal edit + verification.
+## Agent orchestration (Codex-native)
+The Codex session is the **main orchestrator**. The legacy Python orchestrator
+package (`agents/`, `python3 -m agents`, `agents.monitor`, `v14orchestrator`,
+`v14monitor`) has been removed. All work now runs through project-scoped Codex
+subagents defined in `.codex/agents/*.toml`; there is no resident Python loop.
 
 Codex subagents (built-in `spawn_agent`) are the coders. The main orchestrator
 must:
@@ -121,7 +78,7 @@ must:
 3. Review the patch as the main orchestrator; never let two subagents edit the
    same file.
 4. Run the full suite, refresh `FILES`/`MANIFEST.sha256`, clear `__pycache__`,
-   commit (push only when told), then restart `v14orchestrator`.
+   commit (push only when told), then restart the live engine if asked.
 5. Keep every change paper/DRY_RUN until a full-year walk-forward clears the
    eligibility law. Subagents never place live orders.
 
