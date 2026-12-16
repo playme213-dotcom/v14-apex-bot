@@ -43,6 +43,8 @@ else:
 
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
+# Sub-market debug log: honours LOG_DIR so local testing works outside Vultr.
+SUB_DEBUG_LOG = Path(os.getenv("LOG_DIR", str(ROOT / "logs"))) / "sub_debug.log"
 BASE_ENGINE = find_base_engine()
 DEFAULT_MARKET = os.getenv("MARKET", "SOL/USDT:USDT")
 MARKET_SETTINGS_FILE = PKG_DIR / "strategy_pool" / "market_settings.json"
@@ -1001,7 +1003,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         try:
             sample = ", ".join(f"{k}={v}" for k, v in
                                list(scan_errors.items())[:4])
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _sf:
+            with open(str(SUB_DEBUG_LOG), "a") as _sf:
                 _sf.write(f"[DEBUG {time.time()}] SUB_SCAN attempted={len(symbols)} "
                           f"ok={len(results)} errors={len(scan_errors)}"
                           f" sample=[{sample}]\n")
@@ -2196,7 +2198,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return None
         timing = self._sub_market_entry_timing(frames, candidate, signal, cfg)
         if not timing.get("ok"):
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] TIMING_FAIL {market} reason={timing.get('reason')}\n")
             logger.debug(
                 "Sub-market %s entry delayed: %s", market, timing.get("reason"))
@@ -2211,7 +2213,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             funnel.get("meta", {}).get("funnel_min_score", 4),
             funnel.get("ok"), funnel.get("reason"))
         if not funnel.get("ok"):
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _meta = funnel.get("meta", {}) or {}
                 _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {market} "
                           f"score={_meta.get('funnel_score',0)}/4 "
@@ -2225,7 +2227,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return None
         try:
             _fm = funnel.get("meta") or {}
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _pf:
+            with open(str(SUB_DEBUG_LOG), "a") as _pf:
                 _pf.write(f"[DEBUG {time.time()}] SUB_FUNNEL_OK {market} "
                           f"side={str(signal.get('side','')).lower()} "
                           f"strategy={signal.get('strategy','')} "
@@ -2243,7 +2245,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if (bool(cfg.get("volatility_guard", True))
                 and float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
                 > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] VOL_GUARD_FAIL {market} atr={float(snapshot.get('atr_pct', 0.0) or 0.0) * 100.0:.2f}%\n")
             logger.info(
                 "Sub-market %s skipped: 1m ATR %.2f%% > %.2f%%",
@@ -2254,7 +2256,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             market, str(signal.get("strategy", "") or ""),
             str(signal.get("entry_type", "") or ""), cfg, signal)
         if verdict is not None:
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] GOVERNOR {market} cell={verdict.cell} level={verdict.level} wr={verdict.wr} avg_r={getattr(verdict,'avg_r','?')}\n")
             signal.update({
                 "governor_cell": str(verdict.cell),
@@ -2598,14 +2600,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             dash_logger.warning(
                 "[SUB VOLUME] below $%.0fM 24h volume (swap these out): %s",
                 min_vol / 1e6, payload)
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_LOW {payload}\n")
         if missing:
             payload = ", ".join(missing)
             dash_logger.warning(
                 "[SUB VOLUME] missing from scan (not tradeable this cycle): %s",
                 payload)
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] SUB_VOLUME_MISSING {payload}\n")
 
     def _sub_market_is_available(
@@ -2657,7 +2659,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "[SUB CUSTOM] unavailable/inactive markets disabled: %s",
                 ", ".join(disabled))
             try:
-                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
                     _df.write(
                         f"[DEBUG {time.time()}] SUB_CUSTOM_DISABLED "
                         f"{', '.join(disabled)} usable="
@@ -2720,7 +2722,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             dash_logger.info(
                 "[SUB AUTOPICK] main=%s -> %s", main_key, ", ".join(detail))
             try:
-                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
                     _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK "
                               f"main={main_key} {', '.join(detail)}\n")
             except OSError:
@@ -2728,7 +2730,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             cfg["sub_markets"] = picks
         else:
             try:
-                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
                     _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK_EMPTY "
                               f"main={main_key} ranked={len(ranked)} "
                               f"pools={len(pools)}\n")
@@ -2772,7 +2774,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 dash_logger.error("sub-market sniper loop error", exc_info=True)
                 try:
                     import traceback as _tb
-                    with open("/root/v14-bot/logs/sub_debug.log", "a") as _ef:
+                    with open(str(SUB_DEBUG_LOG), "a") as _ef:
                         _ef.write(f"[DEBUG {time.time()}] SUB_LOOP_ERROR "
                                   f"{type(exc).__name__}: {exc}\n")
                         _ef.write(_tb.format_exc() + "\n")
@@ -2789,7 +2791,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """
         dash_logger.info("[SUB SNIPER] autopilot tick start enabled=%s", 
                          bool(self._sub_market_config().get("enabled", False)))
-        with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+        with open(str(SUB_DEBUG_LOG), "a") as _df:
             _df.write(f"[DEBUG {time.time()}] autopilot tick start enabled={bool(self._sub_market_config().get('enabled', False))}\n")
         cfg = self._sub_market_config()
         main = self.sub_market_main_market or DEFAULT_MARKET
@@ -3068,11 +3070,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._schedule_sub_market_training(sym, cfg)
                 continue
             strategy_checks += 1
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] REACHES_CANDIDATE_FOR {sym} score={info.get('score',0):.1f} phase={info.get('phase','?')} bias={info.get('bias','?')} rsi={info.get('rsi',0):.1f} exh={info.get('exhaustion',0):.1f} atr={info.get('atr_pct',0):.4f}\n")
             candidate = await candidate_for(sym, info)
             if not candidate:
-                with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
                     _df.write(f"[DEBUG {time.time()}] NO_CANDIDATE {sym} score={info.get('score',0):.1f} phase={info.get('phase','?')} bias={info.get('bias','?')} rsi={info.get('rsi',0):.1f} exh={info.get('exhaustion',0):.1f} atr={info.get('atr_pct',0):.4f}\n")
                 continue
             dash_logger.info(
@@ -3121,7 +3123,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 swing_checks += 1
                 candidate = await self._swing_entry_signal(sym, info, cfg)
                 if not candidate:
-                    with open("/root/v14-bot/logs/sub_debug.log", "a") as _df:
+                    with open(str(SUB_DEBUG_LOG), "a") as _df:
                         _df.write(f"[DEBUG {time.time()}] SWING_NO_CANDIDATE "
                                   f"{sym} score={info.get('score',0):.1f} "
                                   f"phase={info.get('phase','?')} "
@@ -3301,7 +3303,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      "opened_at": time.time()})
         self._save_sub_market_slots()
         try:
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _sg:
+            with open(str(SUB_DEBUG_LOG), "a") as _sg:
                 _sg.write(f"[DEBUG {time.time()}] SWING_OPEN {market} "
                           f"side={side} leverage={requested_leverage}x "
                           f"strategy={slot.get('strategy','')} "
@@ -3751,7 +3753,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             leverage = max(1, min(leverage,
                                    int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
         try:
-            with open("/root/v14-bot/logs/sub_debug.log", "a") as _sg:
+            with open(str(SUB_DEBUG_LOG), "a") as _sg:
                 _sg.write(f"[DEBUG {time.time()}] SUB_SIGNAL {market} "
                           f"side={side} leverage={int(leverage)}x "
                           f"strategy={info.get('strategy','')} "
@@ -3888,14 +3890,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.trade_setup_market = market
             self.trade_setup_leverage = int(leverage)
             try:
-                with open("/root/v14-bot/logs/sub_debug.log", "a") as _sf:
+                with open(str(SUB_DEBUG_LOG), "a") as _sf:
                     _sf.write(f"[DEBUG {time.time()}] SUB_SETUP ok market={market} "
                               f"side={side} leverage={int(leverage)}x\n")
             except OSError:
                 pass
         except Exception as exc:
             try:
-                with open("/root/v14-bot/logs/sub_debug.log", "a") as _ef:
+                with open(str(SUB_DEBUG_LOG), "a") as _ef:
                     _ef.write(f"[DEBUG {time.time()}] SUB_SETUP_FAIL market={market} "
                               f"side={side} leverage={int(leverage)}x "
                               f"reason={type(exc).__name__}: {exc}\n")

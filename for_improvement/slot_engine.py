@@ -743,6 +743,17 @@ s_handler.setFormatter(logging.Formatter("%(message)s"))
 s_handler.addFilter(_DashboardTerminalFilter())
 dash_logger.addHandler(s_handler)
 
+# Local console logging for observability when testing outside Vultr.
+# Vultr headless runs keep file-only logging unless V14_CONSOLE_LOG=1.
+if os.getenv("V14_CONSOLE_LOG", "").lower() in ("1", "true", "yes"):
+    c_handler = logging.StreamHandler(sys.stdout)
+    c_handler.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s: %(message)s"))
+    logger.addHandler(c_handler)
+    # Also surface operational (non-dashboard) messages on stdout locally.
+    dc_handler = logging.StreamHandler(sys.stdout)
+    dc_handler.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s: %(message)s"))
+    dash_logger.addHandler(dc_handler)
+
 
 @dataclass
 class PhysicalSlot:
