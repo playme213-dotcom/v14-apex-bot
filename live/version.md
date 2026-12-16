@@ -1,3 +1,17 @@
+## v14.10.151 — ExperimentAgent + fee-inclusive profitability
+
+- Added ExperimentAgent (built by coding subagent): opt-in controlled offline
+  replays per selected strategy with timeout, summary parsing, fee-inclusive PF,
+  recommendations, and `sim/results/experiment_latest.json`. Enable with
+  `python3 -m agents --experiments` (off by default; real replays are ~7-8 min).
+- StrategyAgent now exposes both the reported PF and a fee-inclusive metric
+  (`net_pnl = gross_pnl - fees_paid`) without overwriting the reported number.
+- PlannerAgent records the fee-inclusive metric and blocks the target when fees
+  erase gross profit, adding a fee-drag action to the plan.
+- Added focused mocked tests (`tests/test_experiment_agent.py` + agent tests).
+- Main orchestrator integrated coding-subagent patches; suite 207 passed.
+- Updater manifest hashes refreshed.
+
 ## v14.10.150 — HTML orchestrator monitor
 
 - Added `python3 -m agents.monitor --host 0.0.0.0 --port 8787`: zero-dependency

@@ -10,6 +10,7 @@ Agents are named according to their jobs:
   - CopyAgent    : audits the client copier mirror/side/rental path
   - ClientAgent  : drives the copier program like a human via Telegram
   - StrategyAgent: studies backtests/governor cells for profitability
+  - ExperimentAgent: opt-in controlled offline replays per candidate key
   - PlannerAgent : annualises PnL and decides when the target is met
   - TelegramAgent: client/admin TG bot, buttons, broadcast, /deposit audit
   - DeployAgent  : compiles, syncs to Vultr, restarts tmux sessions
@@ -25,6 +26,7 @@ from .sub_market_agent import SubMarketAgent
 from .copy_agent import CopyAgent
 from .client_agent import ClientAgent
 from .strategy_agent import StrategyAgent
+from .experiment_agent import ExperimentAgent
 from .planner_agent import PlannerAgent
 from .telegram_agent import TelegramAgent
 from .deploy_agent import DeployAgent
@@ -34,6 +36,7 @@ __all__ = [
     "Agent", "AgentResult",
     "TestAgent", "FixAgent", "ImplementAgent", "OptimizeAgent",
     "MainMarketAgent", "SubMarketAgent", "CopyAgent", "ClientAgent",
-    "StrategyAgent", "PlannerAgent", "TelegramAgent", "DeployAgent",
+    "StrategyAgent", "ExperimentAgent", "PlannerAgent", "TelegramAgent",
+    "DeployAgent",
     "Orchestrator",
 ]

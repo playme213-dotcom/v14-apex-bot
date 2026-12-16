@@ -18,6 +18,43 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "sim" / "results"
 POOL = ROOT / "live" / "strategy_pool"
 STUDY = RESULTS / "strategy_study_latest.json"
+EPSILON = 1e-9
+
+
+def fee_inclusive_metrics(summary: dict) -> dict[str, Any]:
+    """Return fee-inclusive profitability metrics for a backtest summary.
+
+    The summary exposes the *net* ``gross_pnl``, ``fees_paid`` and the
+    broker-reported ``profit_factor``. The textbook PF (gross win / gross loss)
+    cannot be rebuilt from those fields, so we expose a clearly-labelled proxy
+    instead of quietly overwriting the reported PF:
+
+        net_pnl = gross_pnl - fees_paid
+        fee_inclusive_pf = net_pnl / max(fees_paid, EPSILON)
+
+    This proxy is the fee-inclusive net edge earned per unit of fees paid.
+    Values < 0 mean fees erase all gross profit; values > 1 mean the net edge
+    exceeds fees. The original ``profit_factor`` is preserved separately.
+    """
+    try:
+        gross = float(summary.get("gross_pnl", 0.0) or 0.0)
+        fees = float(summary.get("fees_paid", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        gross, fees = 0.0, 0.0
+    net = gross - fees
+    proxy = net / max(fees, EPSILON)
+    reported = summary.get("profit_factor")
+    return {
+        "gross_pnl": gross,
+        "fees_paid": fees,
+        "net_pnl": net,
+        "fee_inclusive_pf": proxy,
+        "reported_profit_factor": reported,
+        "definition": ("fee_inclusive_pf = (gross_pnl - fees_paid) / "
+                       "max(fees_paid, epsilon); a net-PnL-to-fees coverage "
+                       "proxy, NOT the classic gross-win/gross-loss PF"),
+        "reported_is_fee_exclusive": True,
+    }
 
 
 def _load(path: Path) -> Any:
@@ -64,6 +101,7 @@ class StrategyAgent(Agent):
 
         latest_path, latest = summaries[0]
         eligible, reasons = _eligible(latest)
+        fee_metrics = fee_inclusive_metrics(latest)
         entries = latest.get("entries_by_strategy") or {}
         total_entries = sum(int(v or 0) for v in entries.values()) or 1
         ranked = sorted(
@@ -91,6 +129,12 @@ class StrategyAgent(Agent):
             advice.append("Backtest is below the active-pool bar: " + ", ".join(reasons))
         if float(latest.get("profit_factor", 0.0) or 0.0) < 1.0:
             advice.append("PF < 1.0: disable the weakest strategy, not the pool")
+        if fee_metrics["fees_paid"] > 0 and fee_metrics["fee_inclusive_pf"] < 0:
+            advice.append(
+                f"Fee-inclusive edge is negative (net PnL "
+                f"{fee_metrics['net_pnl']:.2f} after {fee_metrics['fees_paid']:.2f} "
+                f"fees): reported PF {fee_metrics['reported_profit_factor']} is "
+                "fee-exclusive; cut fee drag before scaling.")
         if float(latest.get("win_rate_pct", 0.0) or 0.0) >= 60.0 and \
                 float(latest.get("return_pct", 0.0) or 0.0) < 0:
             advice.append("High WR but negative return: fees/trade frequency are "
@@ -111,9 +155,20 @@ class StrategyAgent(Agent):
             "source": str(latest_path.relative_to(ROOT)),
             "eligible": eligible,
             "eligibility_blockers": reasons,
-            "metrics": {k: latest.get(k) for k in (
-                "return_pct", "closed_trades", "win_rate_pct", "profit_factor",
-                "max_drawdown_pct", "annual_trade_freq", "fees_paid")},
+            "metrics": {
+                **{k: latest.get(k) for k in (
+                    "return_pct", "closed_trades", "win_rate_pct",
+                    "profit_factor", "max_drawdown_pct", "annual_trade_freq")},
+                "gross_pnl": fee_metrics["gross_pnl"],
+                "fees_paid": fee_metrics["fees_paid"],
+                "net_pnl": fee_metrics["net_pnl"],
+                "fee_inclusive_pf": fee_metrics["fee_inclusive_pf"],
+            },
+            "fee_inclusive": {
+                **fee_metrics,
+                "net_pnl": fee_metrics["net_pnl"],
+                "fee_inclusive_pf": fee_metrics["fee_inclusive_pf"],
+            },
             "top_strategies": concentration,
             "enabled": selection,
             "positive_governor_cells": positive_cells[:10],

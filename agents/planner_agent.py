@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import Agent, AgentResult
+from .strategy_agent import fee_inclusive_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "sim" / "results"
@@ -81,6 +82,8 @@ def annualise(summary: dict) -> dict[str, float]:
 def build_plan(study: dict, metrics: dict, target: float) -> list[str]:
     plan: list[str] = []
     pf = float(metrics.get("profit_factor", 0.0) or 0.0)
+    fee_pf = metrics.get("fee_inclusive_pf")
+    fees = float(metrics.get("fees_paid", 0.0) or 0.0)
     wr = float(metrics.get("win_rate_pct", 0.0) or 0.0)
     dd = float(metrics.get("max_drawdown_pct", 0.0) or 0.0)
     ret = float(metrics.get("return_pct", 0.0) or 0.0)
@@ -90,6 +93,17 @@ def build_plan(study: dict, metrics: dict, target: float) -> list[str]:
     if pf < 1.30:
         plan.append("Raise entry selectivity (score/funnel) until PF >= 1.30 "
                     "before increasing risk.")
+    if fees > 0 and fee_pf is not None:
+        if float(fee_pf) < 0:
+            plan.append(
+                f"Fee-inclusive PF is {float(fee_pf):.3f} (<0): fees erase gross "
+                f"Pnl (net {metrics.get('net_pnl', 0.0):.2f} after {fees:.2f} "
+                "fees). The reported PF is fee-exclusive; cut churn before "
+                "increasing risk.")
+        elif float(fee_pf) < 1.0:
+            plan.append(
+                f"Fee-inclusive PF is {float(fee_pf):.3f} (<1.0): net edge is "
+                "thin relative to fees; phase out the highest-turnover strategy.")
     if wr >= 60.0 and ret < 0:
         plan.append("High WR + negative return: reduce trade frequency and widen "
                     "TP to stop fees eating the edge.")
@@ -123,13 +137,22 @@ class PlannerAgent(Agent):
                                         "plan": plan})
 
         annual = annualise(summary)
+        fee_metrics = fee_inclusive_metrics(summary)
         metrics = study.get("metrics") or {
             "return_pct": summary.get("return_pct"),
             "profit_factor": summary.get("profit_factor"),
             "win_rate_pct": summary.get("win_rate_pct"),
             "max_drawdown_pct": summary.get("max_drawdown_pct"),
         }
-        satisfied = annual["annual_return_pct"] >= target_pct
+        metrics = {**metrics,
+                   "gross_pnl": fee_metrics["gross_pnl"],
+                   "fees_paid": fee_metrics["fees_paid"],
+                   "net_pnl": fee_metrics["net_pnl"],
+                   "fee_inclusive_pf": fee_metrics["fee_inclusive_pf"]}
+        fee_blocked = (fee_metrics["fees_paid"] > 0
+                       and fee_metrics["fee_inclusive_pf"] < 0)
+        satisfied = (annual["annual_return_pct"] >= target_pct
+                     and not fee_blocked)
         plan = build_plan(study, metrics, target_pct)
         record = {
             "generated_at": time.time(),
@@ -138,6 +161,8 @@ class PlannerAgent(Agent):
             "source": _rel(source),
             "annual": annual,
             "metrics": metrics,
+            "fee_inclusive": fee_metrics,
+            "fee_inclusive_blocked": fee_blocked,
             "plan": plan,
         }
         try:
@@ -145,7 +170,10 @@ class PlannerAgent(Agent):
         except OSError:
             pass
         context["planner"] = record
+        fee_note = (f"; fee-inclusive PF {fee_metrics['fee_inclusive_pf']:.3f}"
+                    if fee_metrics["fees_paid"] > 0 else "; no fees reported")
         msg = (f"annual return {annual['annual_return_pct']:.2f}% / target "
-               f"{target_pct:.2f}% — {'MET' if satisfied else 'not met, continue'}")
+               f"{target_pct:.2f}% — {'MET' if satisfied else 'not met, continue'}"
+               + fee_note)
         self.log(context, msg)
         return AgentResult(self.name, satisfied, msg, detail=record)

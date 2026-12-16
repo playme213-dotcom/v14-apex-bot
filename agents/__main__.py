@@ -20,6 +20,10 @@ def main() -> int:
                         help="seconds between outer cycles")
     parser.add_argument("--tests", nargs="*", default=None,
                         help="pytest targets (default: tests/ testfiles/test_updater.py)")
+    parser.add_argument("--experiments", action="store_true",
+                        help="opt-in ExperimentAgent offline replays")
+    parser.add_argument("--experiment-timeout", type=float, default=900.0,
+                        help="per-strategy backtest timeout in seconds")
     parser.add_argument("--json", action="store_true", help="emit JSON report")
     args = parser.parse_args()
 
@@ -28,7 +32,9 @@ def main() -> int:
                           test_targets=args.tests,
                           target_annual_return_pct=args.target_annual_return,
                           max_cycles=args.max_cycles,
-                          cycle_sleep=args.cycle_sleep).run()
+                          cycle_sleep=args.cycle_sleep,
+                          experiments_enabled=args.experiments,
+                          experiment_timeout=args.experiment_timeout).run()
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:

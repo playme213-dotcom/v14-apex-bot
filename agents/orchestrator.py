@@ -21,6 +21,7 @@ from .sub_market_agent import SubMarketAgent
 from .copy_agent import CopyAgent
 from .client_agent import ClientAgent
 from .strategy_agent import StrategyAgent
+from .experiment_agent import ExperimentAgent
 from .telegram_agent import TelegramAgent
 from .planner_agent import PlannerAgent
 from .deploy_agent import DeployAgent
@@ -33,7 +34,9 @@ class Orchestrator:
                  test_targets: list[str] | None = None,
                  target_annual_return_pct: float = 100.0,
                  max_cycles: int = 0,
-                 cycle_sleep: float = 30.0) -> None:
+                 cycle_sleep: float = 30.0,
+                 experiments_enabled: bool = False,
+                 experiment_timeout: float = 900.0) -> None:
         self.test_agent = TestAgent()
         self.fix_agent = FixAgent()
         self.implement_agent = ImplementAgent()
@@ -43,6 +46,7 @@ class Orchestrator:
         self.copy_agent = CopyAgent()
         self.client_agent = ClientAgent()
         self.strategy_agent = StrategyAgent()
+        self.experiment_agent = ExperimentAgent(timeout=experiment_timeout)
         self.telegram_agent = TelegramAgent()
         self.planner_agent = PlannerAgent()
         self.deploy_agent = DeployAgent()
@@ -52,6 +56,8 @@ class Orchestrator:
         self.target_annual_return_pct = float(target_annual_return_pct)
         self.max_cycles = max(0, int(max_cycles))
         self.cycle_sleep = max(0.0, float(cycle_sleep))
+        self.experiments_enabled = bool(experiments_enabled)
+        self.experiment_timeout = max(1.0, float(experiment_timeout))
 
     def _banner(self, message: str) -> None:
         print(f"\n=== {self.name} :: {message} ===")
@@ -94,6 +100,8 @@ class Orchestrator:
             "edited_files": [],
             "deploy": self.deploy,
             "target_annual_return_pct": self.target_annual_return_pct,
+            "experiments_enabled": self.experiments_enabled,
+            "experiment_timeout": self.experiment_timeout,
         }
         cycles: list[dict[str, Any]] = []
         satisfied = False
@@ -140,6 +148,10 @@ class Orchestrator:
                 self._banner("PlannerAgent target evaluation")
                 planner = self._run_agent(self.planner_agent, context)
                 entry["planner"] = planner
+                if context.get("experiments_enabled"):
+                    self._banner("ExperimentAgent controlled offline replays")
+                    experiment = self._run_agent(self.experiment_agent, context)
+                    entry["experiment"] = experiment
                 entry["plan"] = context.get("planner", {}).get("plan", [])
                 if (self.deploy and planner.ok and telegram.ok
                         and main_market.ok and sub_market.ok
