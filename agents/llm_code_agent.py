@@ -206,6 +206,24 @@ COLIBRI_TOOL_NAMES = {
 }
 
 
+class ToolBox:
+    """Shared repo-scoped tool access any orchestrator agent can call.
+
+    The toolbox is intentionally thin: the same guards, backup/rollback and
+    verification used by OpenRouterAgent apply to every caller.
+    """
+
+    def __init__(self, agent: "OpenRouterAgent") -> None:
+        self.agent = agent
+
+    @property
+    def names(self) -> list[str]:
+        return [t["function"]["name"] for t in TOOLS]
+
+    def call(self, name: str, args: dict[str, Any] | None = None) -> str:
+        return self.agent._tool(name, args or {})
+
+
 class OpenRouterAgent(Agent):
     name = "OpenRouterAgent"
 

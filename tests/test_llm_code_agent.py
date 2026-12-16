@@ -165,3 +165,11 @@ def test_colibri_patch_tracks_change_and_rolls_back(tmp_path, monkeypatch):
     result = agent.turn({"llm_code_enabled": True, "llm_task": "patch"})
     assert result.ok is False
     assert target.read_text(encoding="utf-8") == "A = 1\n"
+
+
+def test_shared_toolbox_is_available_to_every_agent():
+    loop = Orchestrator()
+    assert "read_file" in loop.toolbox.names
+    out = loop.toolbox.call("read_file", {"path": "VERSION"})
+    assert "v14." in out
+    assert loop.toolbox.call("read_file", {"path": ".env"}).startswith("ERROR")

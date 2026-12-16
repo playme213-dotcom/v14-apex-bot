@@ -1,3 +1,10 @@
+## v14.10.156 — shared toolbox for all agents
+
+- Added `ToolBox` (`context["toolbox"]`) so every orchestrator agent can call
+  the same guarded repo tools.
+- The LLM coding job now fires on cycle 1, then every `--llm-every N` cycles.
+- Added toolbox coverage; full suite 220 passed.
+
 ## v14.10.155 — vendored agent tool backend
 
 - Copied `agent_tools.py` and `advanced_tools.py` into `agents/`; the coding

@@ -25,7 +25,7 @@ from .experiment_agent import ExperimentAgent
 from .telegram_agent import TelegramAgent
 from .planner_agent import PlannerAgent
 from .deploy_agent import DeployAgent
-from .llm_code_agent import OpenRouterAgent, DEFAULT_MODEL
+from .llm_code_agent import OpenRouterAgent, ToolBox, DEFAULT_MODEL
 
 
 class Orchestrator:
@@ -59,6 +59,7 @@ class Orchestrator:
         self.llm_code_agent = OpenRouterAgent(
             model=llm_model or DEFAULT_MODEL,
             max_steps=llm_max_steps)
+        self.toolbox = ToolBox(self.llm_code_agent)
         self.deploy = deploy
         self.max_rounds = max(1, int(max_rounds))
         self.test_targets = test_targets
@@ -132,7 +133,12 @@ class Orchestrator:
             "experiment_timeout": self.experiment_timeout,
             "llm_code_enabled": self.llm_code_enabled,
             "llm_task": self.llm_task,
+            "toolbox": self.toolbox,
         }
+        self._banner(
+            f"LLM coding {'ON' if self.llm_code_enabled else 'off'} "
+            f"(model={self.llm_code_agent.model}, every={self.llm_every_cycles} "
+            f"cycles, max_steps={self.llm_code_agent.max_steps})")
         cycles: list[dict[str, Any]] = []
         satisfied = False
         cycle_no = 0
@@ -198,7 +204,7 @@ class Orchestrator:
                     break
                 self._banner("target not met; continuing improvement loop")
                 if (self.llm_code_enabled
-                        and cycle_no % self.llm_every_cycles == 0):
+                        and (cycle_no - 1) % self.llm_every_cycles == 0):
                     self._banner(
                         f"OpenRouterAgent coding job "
                         f"(model={self.llm_code_agent.model})")
