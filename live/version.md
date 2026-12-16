@@ -1,3 +1,25 @@
+## v14.10.154 — full coding-tool backend for OpenRouterAgent
+
+- Imported the colibri `agent_tools` backend when available (env
+  `V14_AGENT_TOOLS_DIR`), pinned to the repo root.
+- Added atomic patch/line-edit, grep/find, AST check, project checks, pytest, and
+  guarded shell tools; `execute_terminal` never auto-confirms destructive
+  commands and secret-target commands are rejected.
+- Kept repo backups and rollback-on-failed-verification for all edit tools.
+- Analysis-only FINAL jobs now report success with no changes instead of a
+  failure. Added colibri integration tests; full suite green.
+
+## v14.10.153 — OpenRouter coding agent wired into the orchestrator
+
+- Added `OpenRouterAgent` to the orchestrator with repo-scoped tools
+  (`list_files`, `read_file`, `search_text`, `replace_in_file`, `write_file`,
+  `compile_files`, `run_tests`, `git_diff_stat`, `git_diff`, `git_status`).
+- Operator controls: `--llm-code`, `--llm-model`, `--llm-max-steps`,
+  `--llm-task`, `--llm-every`; default is off and free.
+- Default model preset is `@preset/free-to-paid` (verified live). Secret paths
+  are denied; changes are backed up and rolled back on failed verification.
+- Added `tests/test_llm_code_agent.py`; full suite green.
+
 ## v14.10.152 — subagent orchestration doctrine
 
 - Documented the main-orchestrator + built-in-subagent workflow in AGENTS.md:

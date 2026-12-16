@@ -24,6 +24,16 @@ def main() -> int:
                         help="opt-in ExperimentAgent offline replays")
     parser.add_argument("--experiment-timeout", type=float, default=900.0,
                         help="per-strategy backtest timeout in seconds")
+    parser.add_argument("--llm-code", action="store_true",
+                        help="enable the OpenRouter coding agent (costs tokens)")
+    parser.add_argument("--llm-model", default=None,
+                        help="OpenRouter model or @preset/slug")
+    parser.add_argument("--llm-max-steps", type=int, default=10,
+                        help="tool-call budget per LLM coding job")
+    parser.add_argument("--llm-task", default="",
+                        help="fixed coding job; empty = auto from planner")
+    parser.add_argument("--llm-every", type=int, default=1,
+                        help="run the LLM coding job every N green cycles")
     parser.add_argument("--json", action="store_true", help="emit JSON report")
     args = parser.parse_args()
 
@@ -34,7 +44,12 @@ def main() -> int:
                           max_cycles=args.max_cycles,
                           cycle_sleep=args.cycle_sleep,
                           experiments_enabled=args.experiments,
-                          experiment_timeout=args.experiment_timeout).run()
+                          experiment_timeout=args.experiment_timeout,
+                          llm_code_enabled=args.llm_code,
+                          llm_model=args.llm_model,
+                          llm_max_steps=args.llm_max_steps,
+                          llm_task=args.llm_task,
+                          llm_every_cycles=args.llm_every).run()
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:

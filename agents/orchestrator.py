@@ -25,6 +25,7 @@ from .experiment_agent import ExperimentAgent
 from .telegram_agent import TelegramAgent
 from .planner_agent import PlannerAgent
 from .deploy_agent import DeployAgent
+from .llm_code_agent import OpenRouterAgent, DEFAULT_MODEL
 
 
 class Orchestrator:
@@ -36,7 +37,12 @@ class Orchestrator:
                  max_cycles: int = 0,
                  cycle_sleep: float = 30.0,
                  experiments_enabled: bool = False,
-                 experiment_timeout: float = 900.0) -> None:
+                 experiment_timeout: float = 900.0,
+                 llm_code_enabled: bool = False,
+                 llm_model: str | None = None,
+                 llm_max_steps: int = 10,
+                 llm_task: str = "",
+                 llm_every_cycles: int = 1) -> None:
         self.test_agent = TestAgent()
         self.fix_agent = FixAgent()
         self.implement_agent = ImplementAgent()
@@ -50,6 +56,9 @@ class Orchestrator:
         self.telegram_agent = TelegramAgent()
         self.planner_agent = PlannerAgent()
         self.deploy_agent = DeployAgent()
+        self.llm_code_agent = OpenRouterAgent(
+            model=llm_model or DEFAULT_MODEL,
+            max_steps=llm_max_steps)
         self.deploy = deploy
         self.max_rounds = max(1, int(max_rounds))
         self.test_targets = test_targets
@@ -58,6 +67,9 @@ class Orchestrator:
         self.cycle_sleep = max(0.0, float(cycle_sleep))
         self.experiments_enabled = bool(experiments_enabled)
         self.experiment_timeout = max(1.0, float(experiment_timeout))
+        self.llm_code_enabled = bool(llm_code_enabled)
+        self.llm_task = str(llm_task or "").strip()
+        self.llm_every_cycles = max(1, int(llm_every_cycles))
 
     def _banner(self, message: str) -> None:
         print(f"\n=== {self.name} :: {message} ===")
@@ -93,6 +105,22 @@ class Orchestrator:
                 break
         return green, rounds
 
+    def _llm_job(self, context: dict[str, Any]) -> str:
+        """Pick a bounded job from current state unless the operator set one."""
+        if self.llm_task:
+            return self.llm_task
+        failures = context.get("failures") or []
+        if failures:
+            names = ", ".join(str(f.get("test") or f.get("name") or f)
+                               for f in failures[:12])
+            return f"Fix these failing tests without weakening them: {names}"
+        plan = (context.get("planner") or {}).get("plan") or []
+        metrics = (context.get("strategy_study") or {}).get("metrics") or {}
+        return (
+            "Improve the V14 paper bot toward the 100% annual-return target with "
+            "small testable changes. Planner actions: " + " | ".join(plan) +
+            ". Current strategy metrics: " + str(metrics)[:4000])
+
     def run(self) -> dict[str, Any]:
         context: dict[str, Any] = {
             "log": [],
@@ -102,6 +130,8 @@ class Orchestrator:
             "target_annual_return_pct": self.target_annual_return_pct,
             "experiments_enabled": self.experiments_enabled,
             "experiment_timeout": self.experiment_timeout,
+            "llm_code_enabled": self.llm_code_enabled,
+            "llm_task": self.llm_task,
         }
         cycles: list[dict[str, Any]] = []
         satisfied = False
@@ -167,6 +197,14 @@ class Orchestrator:
                         f">= {self.target_annual_return_pct:.2f}%")
                     break
                 self._banner("target not met; continuing improvement loop")
+                if (self.llm_code_enabled
+                        and cycle_no % self.llm_every_cycles == 0):
+                    self._banner(
+                        f"OpenRouterAgent coding job "
+                        f"(model={self.llm_code_agent.model})")
+                    context["llm_task"] = self._llm_job(context)
+                    entry["llm_code"] = self._run_agent(
+                        self.llm_code_agent, context)
 
             if self.max_cycles and cycle_no >= self.max_cycles:
                 self._banner(

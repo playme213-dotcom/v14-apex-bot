@@ -14,6 +14,7 @@ Agents are named according to their jobs:
   - PlannerAgent : annualises PnL and decides when the target is met
   - TelegramAgent: client/admin TG bot, buttons, broadcast, /deposit audit
   - DeployAgent  : compiles, syncs to Vultr, restarts tmux sessions
+  - OpenRouterAgent: opt-in LLM coding agent with repo read/write/test tools
   - Orchestrator : drives the fix/test loop until green or max iterations
 """
 from .base import Agent, AgentResult
@@ -30,6 +31,7 @@ from .experiment_agent import ExperimentAgent
 from .planner_agent import PlannerAgent
 from .telegram_agent import TelegramAgent
 from .deploy_agent import DeployAgent
+from .llm_code_agent import OpenRouterAgent
 from .orchestrator import Orchestrator
 
 __all__ = [
@@ -37,6 +39,6 @@ __all__ = [
     "TestAgent", "FixAgent", "ImplementAgent", "OptimizeAgent",
     "MainMarketAgent", "SubMarketAgent", "CopyAgent", "ClientAgent",
     "StrategyAgent", "ExperimentAgent", "PlannerAgent", "TelegramAgent",
-    "DeployAgent",
+    "DeployAgent", "OpenRouterAgent",
     "Orchestrator",
 ]
