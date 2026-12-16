@@ -27,6 +27,30 @@ import numpy as np
 import pandas as pd
 
 from live.strategy_api import Signal, StrategyMeta, clip_proximity
+
+try:
+    from live.strategies._sr_common import adx
+except Exception:
+    def adx(high, low, close, period=14):
+        import numpy as np
+        import pandas as pd
+        high = pd.Series(high, dtype=float)
+        low = pd.Series(low, dtype=float)
+        close = pd.Series(close, dtype=float)
+        up_move = high.diff()
+        down_move = low.diff().abs()
+        plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+        minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+        tr = pd.concat([
+            high - low,
+            (high - close.shift()).abs(),
+            (low - close.shift()).abs(),
+        ], axis=1).max(axis=1)
+        atr = tr.ewm(span=period, adjust=False).mean()
+        plus_di = 100 * pd.Series(plus_dm).ewm(span=period, adjust=False).mean() / atr
+        minus_di = 100 * pd.Series(minus_dm).ewm(span=period, adjust=False).mean() / atr
+        dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di + 1e-9)
+        return dx.ewm(span=period, adjust=False).mean().to_numpy(float)
 from live.strategies._sr_common import done
 
 META = StrategyMeta(
@@ -47,8 +71,8 @@ META = StrategyMeta(
 ATR_PERIOD = 14
 RSI_PERIOD = 14
 RSI_CAP = 56.0
-VOL_MULT = 1.5          # trigger bar volume must exceed 1.5x 20-bar average
-BB_PROXIMITY = 0.995    # price must be within 0.5% of upper Bollinger Band
+VOL_MULT = 2.0          # trigger bar volume must exceed 2.0x 20-bar average (stronger confirmation)
+BB_PROXIMITY = 0.990    # price must be within 1.0% of upper Bollinger Band (tighter resistance zone)
 
 
 def _ema(values: np.ndarray, span: int) -> np.ndarray:
@@ -96,9 +120,11 @@ def _features(frame: pd.DataFrame):
     ema50 = _ema(close, 50)
 
     atr_safe = np.where(np.isfinite(atr) & (atr > 0), atr, np.nan)
-    downtrend = np.isfinite(ema50) & (ema20 < ema50)
-    # Bounce up into the falling EMA20 acts as dynamic resistance.
-    at_resistance = np.isfinite(ema20) & (high >= ema20)
+    # Stronger downtrend: price below EMA50 AND EMA20 below EMA50.
+    downtrend = np.isfinite(ema50) & (ema20 < ema50) & (close < ema50)
+    # Bounce up into the falling EMA20 acts as dynamic resistance;
+    # close must be below EMA20 (rejection confirmed, not just wick touch).
+    at_resistance = np.isfinite(ema20) & (high >= ema20) & (close < ema20)
 
     rng = np.maximum(high - low, 1e-9)
     upper_wick = high - np.maximum(open_, close)
@@ -130,8 +156,12 @@ def _features(frame: pd.DataFrame):
     upper_bb = sma20 + 2.0 * std20
     bb_proximity = close >= upper_bb * BB_PROXIMITY
 
+    # ADX trend strength: only short when the downtrend has real momentum.
+    adx_val = adx(high, low, close)
+    strong_trend = np.isfinite(adx_val) & (adx_val > 25.0)
+
     trigger = (downtrend & at_resistance & bearish_reject & rsi_falling
-               & vol_conf & lower_high & bb_proximity)
+               & vol_conf & lower_high & bb_proximity & strong_trend)
     trigger &= np.isfinite(wick_atr)
 
     # Readiness metric for diagnostics; triggers land in the engine's 0..90.
