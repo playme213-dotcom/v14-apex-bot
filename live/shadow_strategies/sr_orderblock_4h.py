@@ -10,8 +10,8 @@ from __future__ import annotations
 import numpy as np
 
 from live.strategy_api import Signal, StrategyMeta
-from live.strategies._sr_common import done, atr
-from live.strategies._sr_entries import classify, proximity_pct
+from live.shadow_strategies._sr_common import done, atr
+from live.shadow_strategies._sr_entries import classify, proximity_pct
 
 META = StrategyMeta(
     key="SR_ORDERBLOCK_4H", name="4h Order Block S/R",

@@ -82,6 +82,21 @@ must:
 5. Keep every change paper/DRY_RUN until a full-year walk-forward clears the
    eligibility law. Subagents never place live orders.
 
+### Training vs live (shared evidence)
+
+- All SR plugins live in `live/shadow_strategies/` and are **shadow-only**:
+  they feed the rule-free shadow journal and the universal scenario, never the
+  live book.
+- `live/strategies/` is the filtered live set. Only `enabled` keys there may
+  dispatch orders.
+- Build the universal scenario from multiple SR journals:
+  `python3 scripts/build_universal_sr_scenario.py` -> updates
+  `live/strategy_pool/sub_market_priors.json`.
+- The Governor is **shared**: cells are keyed `SIDE|ENTRY_TYPE` only, never by
+  strategy or timeframe. SR shadow seeds those cells as *priors*; live
+  strategies then contribute their own **live** closes to the same pooled
+  cells. Shadow closes never write live buckets. This is the overfitting guard.
+
 ### Project subagents (`.codex/agents/*.toml`)
 
 The main Codex session is the orchestrator. Project-scoped subagents are:

@@ -1,41 +1,156 @@
 {
   "schema": "vultr.sub-market-priors.v1",
-  "source": "SOL/USDT:USDT",
-  "note": "Universal S/R entry-type priors from a causal SOL backtest. Price levels stay market-local; only side|entry_type behavior transfers.",
-  "window": {
-    "bars": 524161,
-    "coverage_pct": 100.0,
-    "start_ts": 1764028800000,
-    "end_ts": 1795478400000,
-    "coverage_days": 120,
-    "days": 364.0
+  "source": "multi-SR",
+  "note": "Universal S/R entry-type priors pooled from multiple SR strategy journals. Price levels stay market-local; only side|entry_type behaviour transfers.",
+  "strategies": {
+    "SR_BREAK_5M": {
+      "trades": 27786,
+      "journal": "trade_journal_offline_stats_base1y.csv"
+    },
+    "SR_BOUNCE_LONG_1H": {
+      "trades": 17625,
+      "journal": "trade_journal_offline_stats_base1y.csv"
+    },
+    "SR_REJECT_15M": {
+      "trades": 38348,
+      "journal": "trade_journal_offline_stats_base1y.csv"
+    },
+    "SR_FADE_1H": {
+      "trades": 13052,
+      "journal": "trade_journal_offline_stats_base1y.csv"
+    },
+    "SR_SWING_4H": {
+      "trades": 9277,
+      "journal": "trade_journal_offline_stats_base1y.csv"
+    },
+    "SR_LEVEL_1D": {
+      "trades": 8432,
+      "journal": "trade_journal_offline_stats_base1y.csv"
+    },
+    "SR_PIVOT_15M": {
+      "trades": 25404,
+      "journal": "trade_journal_offline_stats_codex_sr_pivot_1797415135.csv"
+    },
+    "SR_BOLL_15M": {
+      "trades": 3199,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_VWAP_1H": {
+      "trades": 330,
+      "journal": "trade_journal_offline_stats_gov_1797431722.csv"
+    },
+    "SR_EMA_1H": {
+      "trades": 588,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_DONCHIAN_1H": {
+      "trades": 2376,
+      "journal": "trade_journal_offline_stats_gov_1797432037.csv"
+    },
+    "SR_ORDERBLOCK_4H": {
+      "trades": 204,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_BOLL_5M": {
+      "trades": 9189,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_DONCHIAN_5M": {
+      "trades": 6952,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_EMA_15M": {
+      "trades": 2706,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_PIVOT_1H": {
+      "trades": 1248,
+      "journal": "trade_journal_offline_stats_loop01_1796936648.csv"
+    },
+    "SR_BOLL_1H": {
+      "trades": 3228,
+      "journal": "trade_journal_offline_stats_sr_boll_1h_full.csv"
+    },
+    "SR_VWAP_4H": {
+      "trades": 86,
+      "journal": "trade_journal_offline_stats_gov_1797430190.csv"
+    },
+    "SR_EMA_4H": {
+      "trades": 709,
+      "journal": "trade_journal_offline_stats_sr_ema_4h_full.csv"
+    },
+    "SR_BOLL_4H": {
+      "trades": 798,
+      "journal": "trade_journal_offline_stats_sr_boll_4h_full.csv"
+    }
   },
-  "trades": 385,
+  "trades": 171537,
+  "window": {
+    "start_ts": 1764033660,
+    "end_ts": 1795478400,
+    "coverage_days": 363.94
+  },
   "cells": {
+    "LONG|-": {
+      "n": 120,
+      "raw_n": 40281,
+      "wr": 39.714,
+      "avg_r": -0.085
+    },
+    "LONG|BOUNCE": {
+      "n": 120,
+      "raw_n": 3336,
+      "wr": 39.868,
+      "avg_r": -0.1329
+    },
+    "LONG|BREAKOUT": {
+      "n": 120,
+      "raw_n": 12549,
+      "wr": 38.242,
+      "avg_r": -0.1615
+    },
+    "LONG|RETEST": {
+      "n": 120,
+      "raw_n": 10105,
+      "wr": 40.129,
+      "avg_r": -0.1307
+    },
+    "LONG|SWEEP": {
+      "n": 120,
+      "raw_n": 1180,
+      "wr": 38.22,
+      "avg_r": -0.1541
+    },
+    "SHORT|-": {
+      "n": 120,
+      "raw_n": 74239,
+      "wr": 42.703,
+      "avg_r": -0.0208
+    },
     "SHORT|BOUNCE": {
-      "n": 47,
-      "raw_n": 47,
-      "wr": 34.043,
-      "avg_r": -0.0482
+      "n": 120,
+      "raw_n": 4604,
+      "wr": 41.03,
+      "avg_r": -0.1045
     },
     "SHORT|BREAKOUT": {
-      "n": 75,
-      "raw_n": 75,
-      "wr": 38.667,
-      "avg_r": -0.1282
+      "n": 120,
+      "raw_n": 13285,
+      "wr": 40.715,
+      "avg_r": -0.1002
     },
     "SHORT|RETEST": {
       "n": 120,
-      "raw_n": 250,
-      "wr": 44.0,
-      "avg_r": 0.0484
+      "raw_n": 10762,
+      "wr": 41.377,
+      "avg_r": -0.0929
     },
     "SHORT|SWEEP": {
-      "n": 13,
-      "raw_n": 13,
-      "wr": 30.769,
-      "avg_r": -0.1577
+      "n": 120,
+      "raw_n": 1196,
+      "wr": 40.803,
+      "avg_r": -0.1034
     }
   },
-  "generated_at": 1797193223.627234
+  "generated_at": 1797436829.9140575
 }

@@ -1,40 +1,48 @@
-"""1h Donchian Channels S/R — all five entry point types.
+"""1h EMA S/R — all five entry point types.
 
-20-period highest high / lowest low form dynamic resistance/support.
-Any of the 5 entry types can fire: BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP.
+EMA20 acts as dynamic support in an uptrend (price above EMA50) and
+dynamic resistance in a downtrend (price below EMA50). Any of the 5 entry
+types can fire: BOUNCE / BREAKOUT / RETEST / FAKEOUT / SWEEP.
 """
 from __future__ import annotations
 
 import numpy as np
 
 from live.strategy_api import Signal, StrategyMeta
-from live.strategies._sr_common import done, atr
-from live.strategies._sr_entries import classify, proximity_pct
+from live.shadow_strategies._sr_common import done, atr, ema
+from live.shadow_strategies._sr_entries import classify, proximity_pct
 
 META = StrategyMeta(
-    key="SR_DONCHIAN_1H", name="1h Donchian S/R",
-    tier=3, weight=50, timeframe="1h",
-    tp1_r=1.8, tp2_r=3.6, time_stop_min=480.0, default_enabled=True,
-    description="20-period high=resistance / low=support; all 5 entry types",
+    key="SR_EMA_1H", name="1h EMA S/R",
+    tier=3, weight=51, timeframe="1h",
+    tp1_r=1.7, tp2_r=3.4, time_stop_min=450.0, default_enabled=True,
+    description="EMA20 support (uptrend) / resistance (downtrend); all 5 entry types",
 )
 
 
-class SRDonchian1h:
+class SREma1h:
     META = META
 
     def evaluate_sr(self, df_1m, df_5m, df_15m, ctx) -> Signal:
         frames = (ctx or {}).get("frames") or {}
         df_1h = frames.get("1h")
         d = done(df_1h)
-        if d is None or len(d) < 25:
+        if d is None or len(d) < 55:
             return Signal(False, -100.0, "short", "", 0.0, entry_type="")
-        label = "DON"
-        upper = float(d["high"].iloc[-21:-1].max()) if len(d) >= 22 else float(d["high"].max())
-        lower = float(d["low"].iloc[-21:-1].min()) if len(d) >= 22 else float(d["low"].min())
+        label = "EMA"
+        e20 = ema(d["close"], 20).to_numpy(float)
+        e50 = ema(d["close"], 50).to_numpy(float)
         atr_val = float(atr(d).to_numpy(float)[-1])
         atr_val = atr_val if np.isfinite(atr_val) and atr_val > 0 else 0.0
-        supports = [lower]
-        resistances = [upper]
+        # Dynamic S/R: EMA20 is the level; side bias from EMA50 relationship.
+        if e20[-1] > e50[-1]:
+            # uptrend: EMA20 = support
+            supports = [float(e20[-1])]
+            resistances = []
+        else:
+            # downtrend: EMA20 = resistance
+            supports = []
+            resistances = [float(e20[-1])]
         res = classify(d, supports, resistances, atr_val)
         if res is None:
             prox = proximity_pct(float(d["close"].iloc[-1]), supports + resistances, atr_val)

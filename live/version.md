@@ -1,3 +1,20 @@
+## v14.10.168 — rebuild: SR shadow trainers, filtered live, shared Governor
+
+- Moved all 15 SR plugins + helpers to `live/shadow_strategies/`. The engine
+  discovers both folders; SR profiles exist for signals but never dispatch.
+- `live/strategies/` now holds only the filtered live picks (6 pool) plus the
+  alt plugin. Selection: `enabled` = filtered picks, `shadow_only` = 15 SR.
+- Shadow closes no longer write Governor cells. The Governor is strictly shared
+  by `SIDE|ENTRY_TYPE`; live strategies train it from their own live closes,
+  SR shadow only seeds the universal priors. This is the overfitting guard.
+- Main Governor now loads the universal SR priors
+  (`sub_market_priors.json`) instead of only the legacy embedded set.
+- Added `live/universal_training.py` + `scripts/build_universal_sr_scenario.py`
+  to pool multiple SR journals into one scenario (171k shadow rows, shared
+  entry-type behaviour only).
+- Added `training_agent` and documented the training/live split in AGENTS.md.
+- Full suite: 200 passed.
+
 ## v14.10.167 — promote top old-pool strategies (v14.19/live/pool)
 
 - Audited the 25 old strategies in `v14.19/live/pool/strategies`; they are

@@ -6,8 +6,23 @@
     "MOM_PPO",
     "OBI_ROUND_1",
     "PROP_VWAS",
-    "SR_BOLL_4H",
-    "SR_SWING_4H",
     "TREND_KST"
+  ],
+  "shadow_only": [
+    "SR_BOLL_15M",
+    "SR_BOLL_1H",
+    "SR_BOLL_4H",
+    "SR_BOLL_5M",
+    "SR_DONCHIAN_1H",
+    "SR_DONCHIAN_5M",
+    "SR_EMA_15M",
+    "SR_EMA_1H",
+    "SR_EMA_4H",
+    "SR_ORDERBLOCK_4H",
+    "SR_PIVOT_15M",
+    "SR_PIVOT_1H",
+    "SR_SWING_4H",
+    "SR_VWAP_1H",
+    "SR_VWAP_4H"
   ]
 }

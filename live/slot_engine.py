@@ -43,6 +43,7 @@ else:
 
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
+SHADOW_STRATEGY_DIR = PKG_DIR / "shadow_strategies"
 # Sub-market debug log: honours LOG_DIR so local testing works outside Vultr.
 SUB_DEBUG_LOG = Path(os.getenv("LOG_DIR", str(ROOT / "logs"))) / "sub_debug.log"
 BASE_ENGINE = find_base_engine()
@@ -183,6 +184,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def __init__(self, plugin_dir: Optional[str] = None):
         self.plugin_dir = Path(plugin_dir).resolve() if plugin_dir else None
         self.plugin_strategies = discover_strategies(plugin_dir)
+        # SR trainers live in a separate shadow folder; they feed the shadow
+        # book but are never dispatched live.
+        for key, plugin in discover_strategies(SHADOW_STRATEGY_DIR).items():
+            self.plugin_strategies.setdefault(key, plugin)
         if not self.plugin_strategies:
             raise RuntimeError("no strategy plugins discovered")
         super().__init__()
@@ -4138,6 +4143,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         priors = (PKG_DIR / "strategy_pool" / "governor_priors.json"
                   if default_market else None)
         self.governor = Governor.from_priors(priors)
+        try:
+            self.governor.priors.update(self._universal_sub_priors())
+        except Exception:
+            pass
         legacy_state = PKG_DIR / "strategy_pool" / "governor_state.json"
         state_path = (legacy_state if default_market else
                       self._market_data_dir / "governor_state.json")
@@ -5632,24 +5641,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mae_r=round(float(pos.get("mae_r", 0.0)), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow telemetry close failed: {exc}")
-        # Shadow is rule-free for *entry*, but its completed outcome is still
-        # evidence. Feed it into the same pooled Governor cells so a fresh live
-        # book can learn before it is allowed to take a full-size trade.
-        try:
-            verdict = self.governor.record(
-                str(pos.get("side", "")),
-                str(pos.get("tf", "")),
-                str(pos.get("entry_type", "") or ""),
-                float(pnl / max(dist * size, 1e-9)),
-                atr=float(pos.get("atr", 0.0) or 0.0),
-                rsi=float(pos.get("rsi", 0.0) or 0.0),
-                supertrend=float(pos.get("supertrend", 0.0) or 0.0),
-                volume=float(pos.get("volume", 0.0) or 0.0),
-                price=entry)
-            self.governor.record_warning(verdict)
-            self._governor_persist()
-        except Exception as exc:
-            ENGINE.logger.debug(f"shadow governor record failed: {exc}")
+        # Shadow outcomes never touch the live Governor cells. The shadow
+        # journal is aggregated offline into the universal SR scenario, which
+        # seeds fresh live cells as *priors*; live strategies then train on
+        # their own live closes only. This keeps live sizing from overfitting
+        # to rule-free shadow evidence.
         ENGINE.dash_logger.info(
             f"👻 [SHADOW CLOSE] #{pos['id']} {pos['strategy']} "
             f"{pos['side'].upper()} {reason} ${pnl:+.2f} "
@@ -5916,7 +5912,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         lookback_high = best or price
         strict = bool(getattr(self, "funnel_pass_strict", False))
         relaxed = bool(getattr(self, "funnel_pass_relaxed", False))
-        for key, plugin in list(self._enabled_plugins()):
+        for key, plugin in list(self._shadow_plugins()):
             profile = self.strategy_pool[key]
             try:
                 signal = self._strategy_signal(
@@ -6907,10 +6903,38 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         for key, plugin in self.plugin_strategies.items():
             if self.strategy_pool[key].enabled:
                 yield key, plugin
+    def _shadow_only_keys(self) -> set[str]:
+        cache = getattr(self, "_shadow_only_cache", None)
+        if cache is not None:
+            return cache
+        raw = os.getenv("SHADOW_ONLY_STRATEGIES", "").strip()
+        if raw:
+            keys = {part.strip().upper() for part in raw.split(",")
+                    if part.strip()}
+        else:
+            try:
+                from live.strategy_pool import load_shadow_only
+                keys = set(load_shadow_only())
+            except Exception:
+                keys = set()
+        self._shadow_only_cache = keys
+        return keys
+
+    def _shadow_plugins(self) -> Iterable[tuple[str, Any]]:
+        """Enabled live strategies plus shadow-only SR trainers."""
+        seen: set[str] = set()
+        for key, plugin in self._enabled_plugins():
+            seen.add(key)
+            yield key, plugin
+        for key, plugin in self.plugin_strategies.items():
+            if key in seen or key not in self._shadow_only_keys():
+                continue
+            yield key, plugin
 
     def _refresh_plugin_strategies(self) -> None:
         """Pick up strategy files added after the engine started."""
         refreshed = discover_strategies(self.plugin_dir)
+        refreshed.update(discover_strategies(SHADOW_STRATEGY_DIR))
         for key, plugin in refreshed.items():
             if key in self.plugin_strategies:
                 continue

@@ -332,6 +332,15 @@ def load_selection() -> list[str]:
     return sorted({str(x).strip() for x in values or [] if str(x).strip()})
 
 
+def load_shadow_only() -> list[str]:
+    """Strategies that feed the shadow training book but never trade live."""
+    raw = _read_json(SELECTION_FILE, {})
+    values = raw.get("shadow_only", []) if isinstance(raw, dict) else []
+    if isinstance(values, str):
+        values = values.split(",")
+    return sorted({str(x).strip() for x in values or [] if str(x).strip()})
+
+
 def save_selection(keys: Iterable[str], *, all_off: bool = False) -> list[str]:
     """Persist the active set.
 
@@ -345,6 +354,12 @@ def save_selection(keys: Iterable[str], *, all_off: bool = False) -> list[str]:
             f"received {len(selected)}")
     POOL_DIR.mkdir(parents=True, exist_ok=True)
     payload = {"schema": "vultr.strategy_selection.v1", "enabled": selected}
+    previous = _read_json(SELECTION_FILE, {})
+    shadow = (previous.get("shadow_only", [])
+              if isinstance(previous, dict) else [])
+    if shadow:
+        payload["shadow_only"] = sorted({str(x).strip()
+                                         for x in shadow if str(x).strip()})
     if all_off:
         payload["all_off"] = True
     SELECTION_FILE.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
