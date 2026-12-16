@@ -1,7 +1,13 @@
 {
   "schema": "vultr.strategy_selection.v1",
   "enabled": [
+    "CARTER_SQZ",
+    "CVD_ACCEL_SNIPER",
+    "MOM_PPO",
+    "OBI_ROUND_1",
+    "PROP_VWAS",
     "SR_BOLL_4H",
-    "SR_SWING_4H"
+    "SR_SWING_4H",
+    "TREND_KST"
   ]
 }

@@ -1,3 +1,21 @@
+## v14.10.167 — promote top old-pool strategies (v14.19/live/pool)
+
+- Audited the 25 old strategies in `v14.19/live/pool/strategies`; they are
+  byte-identical to `pool/strategies`, and 12 already hold eligible full-year
+  isolated metrics (WR >= 60%, PF >= 1.30, DD <= 15%, > 0 return).
+- Installed the top 6 by risk-adjusted return (return / max DD) into
+  `live/strategies` and enabled them in `live/strategy_pool/selection.json`:
+  `PROP_VWAS` +26.66% (PF 2.61, DD 4.07), `OBI_ROUND_1` +18.15% (PF 1.78,
+  DD 5.42), `TREND_KST` +23.15% (PF 2.02, DD 7.12), `CVD_ACCEL_SNIPER` +10.96%
+  (PF 1.96, DD 4.55), `MOM_PPO` +20.38% (PF 1.61, DD 10.05), `CARTER_SQZ`
+  +12.75% (PF 1.73, DD 8.12).
+- Live book is now 8 strategies: those six plus `SR_BOLL_4H` / `SR_SWING_4H`
+  (short-only). All load and validate (`validate_selection=True`).
+- Registered the six plugin files in `live/updater.py` FILES so deploys fetch
+  them, refreshed MANIFEST/hashes.
+- Note: these pool strategies are lower-TF (1m/5m/15m) specialists; their full
+  year WR/PF justifies the frame. Full suite: 200 passed.
+
 ## v14.10.166 — promote SR_BOLL_4H (best SR) into the live set
 
 - Ran isolated full-year short replays for every SR candidate on the same SOL
