@@ -1,3 +1,13 @@
+## v14.10.161 — remove all net-losing SR strategies
+
+- Removed the remaining live strategies with negative net PnL and material
+  drawdown: `SR_EMA_15M` (-5.10, DD 7.05), `SR_ORDERBLOCK_4H` (-1.29),
+  `SR_VWAP_1H` (-0.46), measured on the completed SR `loop04` ledger.
+- Live SR selection now contains only `SR_SWING_4H` (+2.78, DD 0.70).
+- This is deliberately aggressive churn reduction; promote replacements only
+  after an isolated full-year replay clears the eligibility law.
+- Full suite: 223 passed. Not deployed.
+
 ## v14.10.160 — disable SR_PIVOT_15M (worst SR contributor)
 
 - Reviewed the completed SR `loop04_1796970732` trade ledger. Inside the live

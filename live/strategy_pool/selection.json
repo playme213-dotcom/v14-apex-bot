@@ -1,9 +1,6 @@
 {
   "schema": "vultr.strategy_selection.v1",
   "enabled": [
-    "SR_EMA_15M",
-    "SR_SWING_4H",
-    "SR_ORDERBLOCK_4H",
-    "SR_VWAP_1H"
+    "SR_SWING_4H"
   ]
 }
