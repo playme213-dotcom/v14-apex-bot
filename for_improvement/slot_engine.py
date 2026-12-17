@@ -423,6 +423,11 @@ TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.2"))
 # price (a full 1R is locked even if the runner then fails) and the runner
 # keeps going to TP2 with the tightening trail.
 TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
+# Time-stop multiplier applied to each strategy's time_stop_min when the slot
+# is configured. With a 10x-ATR stop, 1R is a wide move; the 360-min default
+# often expires before TP1 (the median exit is the time stop). Raise this so
+# the trade has time to reach a 1:1 TP1. 1.0 = unchanged.
+TIME_STOP_MULT = max(0.0, float(os.getenv("TIME_STOP_MULT", "1.0")))
 POST_TP1_BE_LOCK_DELAY_MIN = float(
     os.getenv("POST_TP1_BE_LOCK_DELAY_MIN", "30"))
 # Tightening trail used after TP1: distance shrinks from START to END (in R)
@@ -6341,7 +6346,7 @@ class V14MultiSlotPortfolioEngine:
         # time stop. The engine keeps its own BE/trailing/SL policy on the slot.
         slot.tp1_r = _tp1_target_r(strat.tp1_r)
         slot.tp2_r = strat.tp2_r
-        slot.time_stop_min = strat.time_stop_min
+        slot.time_stop_min = strat.time_stop_min * TIME_STOP_MULT
         # Consolidation / ranging phase: tighten exits so a quick reversal does
         # not give back gains. Early BE at +CONSOL_BE_R and early TP targets.
         consol = int(getattr(self, "market_state", 0)) == 2
