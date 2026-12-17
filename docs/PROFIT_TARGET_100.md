@@ -76,3 +76,16 @@ At the measured ~14% DD the return is ~+26%/yr — still well short of 100%.
 The 100% figure remains reachable only by scaling notional into ruin-level
 drawdown, which this repo declines to do. The remaining durable levers are the
 same: raise PF/WR, add verified strategies, or size to an explicit DD budget.
+
+### Stop-multiple extension (12x / 14x)
+
+| 4h ATR stop | Return | PF | Max DD | Trades | Return/DD |
+|---|---|---|---|---|---|
+| **10x** | **+25.59%** | 1.371 | 13.59% | 2,727 | **1.88** |
+| 12x | +24.61% | 1.394 | 11.18% | 2,639 | **2.20** |
+| 14x | +19.24% | 1.343 | 9.58% | 2,590 | 2.01 |
+
+10x stays the default because it maximises raw (cumulative) return, which is
+the stated target. 12x is the better *risk-adjusted* setting (Calmar 2.20 vs
+1.88) and can be selected when a tighter DD budget is required. Beyond 12x the
+edge decays: fewer trades, lower win rate, lower return.
