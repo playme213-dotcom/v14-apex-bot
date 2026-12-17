@@ -55,3 +55,24 @@ execution size.
 - Trade the short side only by default; long setups are logged and skipped.
 - Report the realistic band (~12–18%/yr at 5x conviction with a 15–20% DD cap)
   rather than promising 100%.
+
+## Update — 9-strategy live set at 10x ATR (v14.10.170)
+
+The edge is materially better than the single-SR study above. The filtered
+9-strategy live set (`BB_UPPER_REJECT, CARTER_SQZ, CVD_ACCEL_SNIPER,
+DONCHIAN_FAIL, OBI_ROUND_25, PROP_VWAS, TAKER_DELTA_BURST, FT_STOCH,
+HILBERT_CREST`) was replayed full-year through the live Governor engine:
+
+| 4h ATR stop | Return | PF | Max DD | Trades | Fees |
+|---|---|---|---|---|---|
+| 8x | +22.39% | 1.327 | 15.48% | 2,908 | $1,449 |
+| **10x** | **+25.59%** | **1.371** | **13.59%** | 2,727 | $1,353 |
+
+Widening the stop keeps cutting the documented SL leak: return rises while
+drawdown *falls*. A 1h re-entry cooldown was tested and is worse
+(+8.75%, PF 1.20, DD 22.16%); the 15m cooldown stays.
+
+At the measured ~14% DD the return is ~+26%/yr — still well short of 100%.
+The 100% figure remains reachable only by scaling notional into ruin-level
+drawdown, which this repo declines to do. The remaining durable levers are the
+same: raise PF/WR, add verified strategies, or size to an explicit DD budget.
