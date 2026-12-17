@@ -148,6 +148,14 @@ MAX_TRADE_RISK_PCT = float(os.getenv("MAX_TRADE_RISK_PCT", "2.25")) / 100.0     
 MAX_COMBINED_RISK_PCT = float(os.getenv("MAX_COMBINED_RISK_PCT", "6.5")) / 100.0  # all open SLs hit together
 MAX_STOPS_PER_CLUSTER = int(os.getenv("MAX_STOPS_PER_CLUSTER", "3"))              # max slots with SLs bunched together
 STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))         # "bunched" = within 0.25 x 1H ATR
+# Entry spacing: give each trade room. Reject a new entry when an open
+# position on the same side entered within ENTRY_MIN_SPACING_ATR x ATR of the
+# current price — avoid piling several entries at nearly the same price
+# (all-in in one spot). The ATR is the same reference the stop uses, so the
+# default 5.0 = half the 10x-ATR stop: two entries sit at least half a stop
+# apart, enough that a normal SOL wick cannot stack the book at one price.
+# 0 disables the check.
+ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "5.0"))
 EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
 # Hedge mode requires side-specific protective orders: one aggregate buy stop
 # cannot protect shorts and longs at the same time. The live plugin enables
@@ -406,6 +414,23 @@ TRAIL_TIGHTEN_AT_R = max(0.0, float(os.getenv("TRAIL_TIGHTEN_AT_R", "3.0")))
 TRAIL_ARM_WITH_BE = os.getenv("TRAIL_ARM_WITH_BE", "false").lower() in ("1", "true", "yes", "on")
 # After TP1 the stop locks in +0.2R of profit for every strategy.
 TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.2"))
+# --- Fee-fighting exit ladder (post-TP1) --------------------------------
+# TP1 is taken at 1:1 with the wide ATR stop (tp1_r = 1.0) when this is on,
+# so the first target is as wide as the risk and fees are paid on far fewer
+# round trips. After TP1 the trade is NOT closed: the stop moves to BE and
+# waits a delay (time to breathe), while a tightening trailing stop follows
+# the price above entry. When the delay expires the stop snaps up to the TP1
+# price (a full 1R is locked even if the runner then fails) and the runner
+# keeps going to TP2 with the tightening trail.
+TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
+POST_TP1_BE_LOCK_DELAY_MIN = float(
+    os.getenv("POST_TP1_BE_LOCK_DELAY_MIN", "30"))
+# Tightening trail used after TP1: distance shrinks from START to END (in R)
+# as favourable excursion grows from 1R to TRAIL_TIGHTEN_AT_R.
+POST_TP1_TRAIL_DIST_START_R = max(
+    0.0, float(os.getenv("POST_TP1_TRAIL_DIST_START_R", "0.8")))
+POST_TP1_TRAIL_DIST_END_R = max(
+    0.0, float(os.getenv("POST_TP1_TRAIL_DIST_END_R", "0.25")))
 # Universal post-TP1 trailing: distance = the TP1 distance (entry -> TP1).
 POST_TP1_TRAIL_START_R = float(os.getenv("POST_TP1_TRAIL_START_R", "0.5"))
 # Stage-2 (full slot leverage) is only for strict 4/4 funnel signals. These
@@ -507,32 +532,39 @@ BROKER_CONSENSUS_TRAIL_DISTANCE_R = max(
     0.0, float(os.getenv("BROKER_CONSENSUS_TRAIL_DISTANCE_R", "0.75")))
 BROKER_CONSENSUS_TIME_STOP_MIN = max(
     1.0, float(os.getenv("BROKER_CONSENSUS_TIME_STOP_MIN", "360")))
+def _tp1_target_r(configured: float) -> float:
+    """TP1 distance in R. When TP1_1TO1 is on, TP1 is 1:1 with the wide ATR
+    stop so the first target is as wide as the risk (fewer round trips, less
+    fee drag). Set TP1_1TO1=false to keep the per-profile value."""
+    return 1.0 if TP1_1TO1 else configured
+
+
 # Broker-owned trade policy by conviction. A single signal is enough to enter;
 # conviction decides which slot and which SL/TP/BE profile it leases.
 CONVICTION_PROFILES = {
     "RISKY": {
-        "tp1_r": float(os.getenv("CONVICTION_RISKY_TP1_R", "1.6")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_RISKY_TP1_R", "1.6"))),
         "tp2_r": float(os.getenv("CONVICTION_RISKY_TP2_R", "3.2")),
         "be_r": float(os.getenv("CONVICTION_RISKY_BE_R", "0.9")),
         "sl_atr_mult": float(os.getenv("CONVICTION_RISKY_SL_ATR", "1.0")),
         "time_stop_min": float(os.getenv("CONVICTION_RISKY_TIME_STOP", "360")),
     },
     "BALANCED": {
-        "tp1_r": float(os.getenv("CONVICTION_BALANCED_TP1_R", "1.6")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_BALANCED_TP1_R", "1.6"))),
         "tp2_r": float(os.getenv("CONVICTION_BALANCED_TP2_R", "3.2")),
         "be_r": float(os.getenv("CONVICTION_BALANCED_BE_R", "0.9")),
         "sl_atr_mult": float(os.getenv("CONVICTION_BALANCED_SL_ATR", "1.0")),
         "time_stop_min": float(os.getenv("CONVICTION_BALANCED_TIME_STOP", "360")),
     },
     "NORMAL": {
-        "tp1_r": float(os.getenv("CONVICTION_NORMAL_TP1_R", "1.6")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_NORMAL_TP1_R", "1.6"))),
         "tp2_r": float(os.getenv("CONVICTION_NORMAL_TP2_R", "3.2")),
         "be_r": float(os.getenv("CONVICTION_NORMAL_BE_R", "0.9")),
         "sl_atr_mult": float(os.getenv("CONVICTION_NORMAL_SL_ATR", "1.1")),
         "time_stop_min": float(os.getenv("CONVICTION_NORMAL_TIME_STOP", "360")),
     },
     "HIGH": {
-        "tp1_r": float(os.getenv("CONVICTION_HIGH_TP1_R", "1.8")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_HIGH_TP1_R", "1.8"))),
         "tp2_r": float(os.getenv("CONVICTION_HIGH_TP2_R", "3.8")),
         "be_r": float(os.getenv("CONVICTION_HIGH_BE_R", "1.0")),
         "sl_atr_mult": float(os.getenv("CONVICTION_HIGH_SL_ATR", "1.2")),
@@ -796,6 +828,7 @@ class PhysicalSlot:
     size: float = 0.0
     entry_time: float = 0.0
     tp1_hit: bool = False
+    tp1_hit_time: float = 0.0
     tp1_realized_usd: float = 0.0
     be_active: bool = False
     vol_locked: bool = False
@@ -839,6 +872,7 @@ class PhysicalSlot:
         self.size = 0.0
         self.entry_time = 0.0
         self.tp1_hit = False
+        self.tp1_hit_time = 0.0
         self.tp1_realized_usd = 0.0
         self.be_active = False
         self.vol_locked = False
@@ -5961,6 +5995,7 @@ class V14MultiSlotPortfolioEngine:
                 trail_active = True
                 trail_start_r = s.trailing_start_r
             if (trail_active and s.sl_dist > 0
+                    and not (TP1_1TO1 and s.tp1_hit)
                     and TRAIL_DISTANCE_START_R > 0 and favorable_r >= trail_start_r):
                 span = max(TRAIL_TIGHTEN_AT_R - trail_start_r, 1e-9)
                 frac = min(1.0, max(0.0, (favorable_r - trail_start_r) / span))
@@ -5986,20 +6021,48 @@ class V14MultiSlotPortfolioEngine:
                     _better = (tighten_price > s.sl_price) if _sign(s) > 0 else (tighten_price < s.sl_price)
                     if _better:
                         s.sl_price = tighten_price
-            # Universal post-TP1 trailing: once TP1 is hit the runner trails by
-            # exactly the TP1 distance (entry -> TP1), for every strategy.
+            # Post-TP1 ladder (fee-fighting). While the BE delay is running
+            # the stop stays at entry (BE) and a trail follows price above
+            # entry; the trail distance keeps TIGHTENING as favourable
+            # excursion grows. When the delay expires the stop snaps up to the
+            # TP1 price (locks a full 1R) and the runner keeps going to TP2.
             if s.tp1_hit and s.tp1_price > 0:
                 tp1_dist = abs(s.entry_price - s.tp1_price)
-                trail_start = max(POST_TP1_TRAIL_START_R * s.sl_dist, tp1_dist)
                 favorable_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
-                if favorable_r * s.sl_dist >= trail_start:
-                    trail_price = round(tick_price - _sign(s) * tp1_dist, 2)
+                delay_elapsed = (not TP1_1TO1 or s.tp1_hit_time <= 0
+                                 or (time.time() - s.tp1_hit_time) >= POST_TP1_BE_LOCK_DELAY_MIN * 60.0)
+                if TP1_1TO1 and delay_elapsed and s.sl_price != round(s.tp1_price, 2):
+                    # Lock the TP1 price: the runner can no longer lose the
+                    # first target even if it reverses completely.
+                    _lock = round(s.tp1_price, 2)
+                    if _sign(s) > 0:
+                        s.sl_price = max(s.sl_price, _lock)
+                    else:
+                        s.sl_price = min(s.sl_price, _lock)
+                if TP1_1TO1:
+                    # Tightening trail: distance shrinks from START to END as
+                    # favourable excursion grows from 1R to TRAIL_TIGHTEN_AT_R.
+                    span = max(TRAIL_TIGHTEN_AT_R - 1.0, 1e-9)
+                    frac = min(1.0, max(0.0, (favorable_r - 1.0) / span))
+                    dist_r = (POST_TP1_TRAIL_DIST_START_R
+                              + (POST_TP1_TRAIL_DIST_END_R - POST_TP1_TRAIL_DIST_START_R) * frac)
+                    trail_price = round(tick_price - _sign(s) * dist_r * s.sl_dist, 2)
                     _better = (trail_price > s.sl_price) if _sign(s) > 0 else (trail_price < s.sl_price)
                     if _better:
                         s.sl_price = trail_price
                         dash_logger.info(
                             f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] POST-TP1 TRAIL "
-                            f"dist ${tp1_dist:.2f} ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
+                            f"dist {dist_r:.2f}R ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
+                else:
+                    trail_start = max(POST_TP1_TRAIL_START_R * s.sl_dist, tp1_dist)
+                    if favorable_r * s.sl_dist >= trail_start:
+                        trail_price = round(tick_price - _sign(s) * tp1_dist, 2)
+                        _better = (trail_price > s.sl_price) if _sign(s) > 0 else (trail_price < s.sl_price)
+                        if _better:
+                            s.sl_price = trail_price
+                            dash_logger.info(
+                                f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] POST-TP1 TRAIL "
+                                f"dist ${tp1_dist:.2f} ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
 
             # Individual Stop Loss
             _sl_hit = (tick_price <= s.sl_price) if _sign(s) > 0 else (tick_price >= s.sl_price)
@@ -6052,10 +6115,25 @@ class V14MultiSlotPortfolioEngine:
                         source_trade_id=f"slot:{s.slot_no}")
                 s.size = rem_size
                 s.tp1_hit = True
+                s.tp1_hit_time = time.time()
                 s.be_active = True
-                # Universal: lock +TP1_LOCK_R (0.2R) of profit after TP1.
-                # Shorts profit as price falls, so the locked stop sits BELOW entry.
-                s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
+                # Fee-fighting ladder: on TP1 the stop moves to BREAKEVEN
+                # (entry), not to the TP1 price. A delay starts while a
+                # tightening trail follows price above entry; once the delay
+                # elapses the stop snaps up to the TP1 price (a full 1R is
+                # locked) and the runner continues to TP2. TP1_1TO1=false
+                # restores the legacy +TP1_LOCK_R lock.
+                if TP1_1TO1:
+                    # Move the stop to BREAKEVEN (entry) but never loosen an
+                    # existing tighter stop (BE auto-arm may already sit above
+                    # entry). The delay + trail then ratchet it to TP1 price.
+                    _be = round(s.entry_price, 2)
+                    if _sign(s) > 0:
+                        s.sl_price = max(s.sl_price, _be)
+                    else:
+                        s.sl_price = min(s.sl_price, _be)
+                else:
+                    s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
                 await self.arm_slot_exchange_stop(s)
                 if self.dry_run and getattr(self, "copy_paper_signals", False):
                     await self._mirror_paper_slot_protection(s)
@@ -6261,7 +6339,7 @@ class V14MultiSlotPortfolioEngine:
         """Apply strategy-preferred exit policy to a leased slot."""
         # Disjoint ownership: the strategy supplies its reward multiples and its
         # time stop. The engine keeps its own BE/trailing/SL policy on the slot.
-        slot.tp1_r = strat.tp1_r
+        slot.tp1_r = _tp1_target_r(strat.tp1_r)
         slot.tp2_r = strat.tp2_r
         slot.time_stop_min = strat.time_stop_min
         # Consolidation / ranging phase: tighten exits so a quick reversal does
@@ -6279,7 +6357,7 @@ class V14MultiSlotPortfolioEngine:
 
     def _configure_consensus_slot(self, slot: "PhysicalSlot") -> None:
         """Apply broker-owned exits to a consensus fallback entry."""
-        slot.tp1_r = max(BROKER_CONSENSUS_TP1_R, 1e-9)
+        slot.tp1_r = _tp1_target_r(max(BROKER_CONSENSUS_TP1_R, 1e-9))
         slot.tp2_r = max(BROKER_CONSENSUS_TP2_R, slot.tp1_r)
         slot.be_r = BROKER_CONSENSUS_BE_R
         slot.time_stop_min = BROKER_CONSENSUS_TIME_STOP_MIN
@@ -8283,6 +8361,24 @@ class V14MultiSlotPortfolioEngine:
         if len(clustered_slots) >= MAX_STOPS_PER_CLUSTER:
             dash_logger.info(f"🛑 [STOP CLUSTER REJECT] {len(clustered_slots)} slots already have stops clustered within +/-${cluster_band:.2f} of ${sl_price:.2f}. Blocking [{strat_key}] to prevent domino stops.")
             return
+
+        # 3b. Entry spacing: keep distance between same-side entries so SOL
+        #     wicks don't stack the book at one price (no all-in at one spot).
+        if ENTRY_MIN_SPACING_ATR > 0 and atr_ref > 0:
+            spacing = ENTRY_MIN_SPACING_ATR * atr_ref
+            for _s in self.slots.values():
+                if (not _s.occupied or _s is slot
+                        or str(getattr(_s, "direction", "short")) != str(direction or "short")):
+                    continue
+                _ep = float(getattr(_s, "entry_price", 0.0) or 0.0)
+                if _ep > 0 and abs(current_price - _ep) < spacing:
+                    self.entry_spacing_blocks = int(getattr(self, "entry_spacing_blocks", 0)) + 1
+                    dash_logger.info(
+                        f"🛑 [{strat_key}] Entry Blocked: too close to open "
+                        f"{direction} entry ${_ep:.2f} (gap "
+                        f"${abs(current_price - _ep):.2f} < ${spacing:.2f} = "
+                        f"{ENTRY_MIN_SPACING_ATR:.2f}x ATR). Give it room.")
+                    return
 
         # Sizing determination:
         # If strategy is reduced: probe 1x only (never scale in)

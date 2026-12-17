@@ -1079,6 +1079,7 @@ async def replay(args) -> dict:
     }
 
     blocked_counts["fee_gate"] = int(getattr(engine, "fee_gate_blocks", 0))
+    blocked_counts["entry_spacing"] = int(getattr(engine, "entry_spacing_blocks", 0))
     summary = {
         "runner": "slot_engine_offline_testing.py",
         "engine": str(BASE_ENGINE),
@@ -1824,6 +1825,7 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
                     live_rows += 1
 
     blocked_counts["fee_gate"] = int(getattr(engine, "fee_gate_blocks", 0))
+    blocked_counts["entry_spacing"] = int(getattr(engine, "entry_spacing_blocks", 0))
     summary = {
         "runner": "slot_engine_offline_testing.py",
         "engine": str(engine_path),
