@@ -801,6 +801,72 @@ if os.getenv("V14_CONSOLE_LOG", "").lower() in ("1", "true", "yes"):
     dash_logger.addHandler(dc_handler)
 
 
+# --- Decision trace (structured JSONL) -------------------------------------
+# One JSON line per decision the strategy/exit logic makes, written to
+# ``$V14_TRACE_LOG`` (default ``$LOG_DIR/decision_trace.jsonl``). It is the
+# fastest way to see *why* the book did or did not do something without
+# grepping free-text logs: every fee-gate reject, entry-spacing reject, TP1
+# hit, post-TP1 lock, time stop and entry is one record with its numbers.
+# Disabled with V14_TRACE=0. Failures never raise into the engine.
+TRACE_ENABLED = os.getenv("V14_TRACE", "1").lower() not in ("0", "false", "no", "off")
+TRACE_LOG_PATH = os.getenv("V14_TRACE_LOG")
+
+def trace(event: str, **fields: Any) -> None:
+    """Append one structured decision record to the trace JSONL."""
+    if not TRACE_ENABLED:
+        return
+    try:
+        import json as _json
+        path = TRACE_LOG_PATH or os.path.join(LOG_DIR, "decision_trace.jsonl")
+        rec = {"ts": round(time.time(), 3), "event": str(event)}
+        for key, value in fields.items():
+            if isinstance(value, float):
+                rec[key] = round(value, 6)
+            else:
+                rec[key] = value
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(_json.dumps(rec, default=str) + "\n")
+    except Exception:
+        pass
+
+
+def trace_metrics(prefix: str = "") -> Dict[str, float]:
+    """Aggregate the trace file into per-event counts and numeric summaries.
+
+    Returns ``{"<prefix>event.count": n, "<prefix>event.<field>.mean": v, ...}``
+    so a replay/summary can embed it without parsing JSONL again.
+    """
+    path = TRACE_LOG_PATH or os.path.join(LOG_DIR, "decision_trace.jsonl")
+    out: Dict[str, float] = {}
+    try:
+        sums: Dict[tuple, float] = {}
+        counts: Dict[str, int] = {}
+        numeric: Dict[tuple, int] = {}
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                ev = str(rec.get("event") or "")
+                if not ev:
+                    continue
+                counts[ev] = counts.get(ev, 0) + 1
+                for key, value in rec.items():
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        sums[(ev, key)] = sums.get((ev, key), 0.0) + float(value)
+                        numeric[(ev, key)] = numeric.get((ev, key), 0) + 1
+        for ev, n in counts.items():
+            out[f"{prefix}{ev}.count"] = float(n)
+        for (ev, key), total in sums.items():
+            n = numeric[(ev, key)]
+            if n:
+                out[f"{prefix}{ev}.{key}.mean"] = round(total / n, 6)
+    except OSError:
+        pass
+    return out
+
+
 @dataclass
 class PhysicalSlot:
     """Fixed Sovereign Physical Slot holding dedicated margin budget & leverage."""
@@ -6044,6 +6110,9 @@ class V14MultiSlotPortfolioEngine:
                         s.sl_price = max(s.sl_price, _lock)
                     else:
                         s.sl_price = min(s.sl_price, _lock)
+                    trace("post_tp1_lock", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, tp1=s.tp1_price, sl_now=s.sl_price,
+                          delay_min=POST_TP1_BE_LOCK_DELAY_MIN)
                 if TP1_1TO1:
                     # Tightening trail: distance shrinks from START to END as
                     # favourable excursion grows from 1R to TRAIL_TIGHTEN_AT_R.
@@ -6073,6 +6142,9 @@ class V14MultiSlotPortfolioEngine:
             _sl_hit = (tick_price <= s.sl_price) if _sign(s) > 0 else (tick_price >= s.sl_price)
             if _sl_hit:
                 dash_logger.info(f"🛑 [SLOT-{s.slot_no:02d} | {strat.key}] STOP LOSS HIT: Price ${tick_price:.2f} vs SL ${s.sl_price:.2f}. Liquidating share of {s.size:.2f} SOL.")
+                trace("stop_loss", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      price=tick_price, sl=s.sl_price, entry=s.entry_price,
+                      tp1_hit=s.tp1_hit)
                 await self.close_slot(s, reason="SL")
                 need_master_rearm = True
                 continue
@@ -6091,6 +6163,8 @@ class V14MultiSlotPortfolioEngine:
                 # (never attempt a sub-0.1 dust order that the exchange rejects).
                 if scale_qty < 0.1 or rem_size < 0.1:
                     dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Clean full exit ({s.size:.1f} SOL) at ${tick_price:.2f} (position <= 0.2 SOL).")
+                    trace("tp1_full_clean", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, price=tick_price, size=s.size)
                     await self.close_slot(s, reason="TP1_FULL_CLEAN")
                     need_master_rearm = True
                     continue
@@ -6139,6 +6213,10 @@ class V14MultiSlotPortfolioEngine:
                         s.sl_price = min(s.sl_price, _be)
                 else:
                     s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
+                trace("tp1_hit", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      entry=s.entry_price, tp1=s.tp1_price, price=tick_price,
+                      sl_dist=s.sl_dist, tp1_r=s.tp1_r,
+                      scale_qty=scale_qty, sl_after=s.sl_price)
                 await self.arm_slot_exchange_stop(s)
                 if self.dry_run and getattr(self, "copy_paper_signals", False):
                     await self._mirror_paper_slot_protection(s)
@@ -6147,6 +6225,8 @@ class V14MultiSlotPortfolioEngine:
             # TP2 Full Target Runner
             elif ((tick_price >= s.tp2_price) if _sign(s) > 0 else (tick_price <= s.tp2_price)):
                 dash_logger.info(f"🏆 [SLOT-{s.slot_no:02d} | {strat.key}] TP2 RUNNER HIT! Full target reached at ${tick_price:.2f} <= ${s.tp2_price:.2f}. Liquidating remaining share.")
+                trace("tp2_hit", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      price=tick_price, tp2=s.tp2_price, entry=s.entry_price)
                 await self.close_slot(s, reason="TP2")
                 need_master_rearm = True
                 continue
@@ -6154,6 +6234,8 @@ class V14MultiSlotPortfolioEngine:
             # Stagnation time stop (slot-owned conviction profile)
             elif not s.tp1_hit and ((elapsed_mins >= EARLY_TIME_STOP_MINUTES and _fav(s, tick_price) <= -0.30 * s.sl_dist) or elapsed_mins >= s.time_stop_min):
                 dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] STAGNATION TIME STOP: {elapsed_mins:.0f} mins elapsed without TP1. Closing trade.")
+                trace("time_stop", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      holding_min=elapsed_mins, favorable_r=_fav(s, tick_price) / max(s.sl_dist, 1e-9))
                 await self.close_slot(s, reason="TIME_STOP")
                 need_master_rearm = True
                 continue
@@ -8353,6 +8435,9 @@ class V14MultiSlotPortfolioEngine:
             fee_frac = round_trip_fee / stop_pct if stop_pct > 0 else 0.0
             if fee_frac > FEE_STOP_GATE_FRAC:
                 self.fee_gate_blocks = int(getattr(self, "fee_gate_blocks", 0)) + 1
+                trace("fee_gate_reject", strat=strat_key, side=direction,
+                      price=current_price, stop_pct=stop_pct,
+                      fee_frac=fee_frac, threshold=FEE_STOP_GATE_FRAC)
                 dash_logger.info(
                     f"🛑 [{strat_key}] Entry Blocked: fee drag "
                     f"{fee_frac*100:.1f}% of stop > "
@@ -8378,6 +8463,10 @@ class V14MultiSlotPortfolioEngine:
                 _ep = float(getattr(_s, "entry_price", 0.0) or 0.0)
                 if _ep > 0 and abs(current_price - _ep) < spacing:
                     self.entry_spacing_blocks = int(getattr(self, "entry_spacing_blocks", 0)) + 1
+                    trace("entry_spacing_reject", strat=strat_key, side=direction,
+                          price=current_price, open_entry=_ep,
+                          gap=abs(current_price - _ep), spacing=spacing,
+                          spacing_atr=ENTRY_MIN_SPACING_ATR)
                     dash_logger.info(
                         f"🛑 [{strat_key}] Entry Blocked: too close to open "
                         f"{direction} entry ${_ep:.2f} (gap "
@@ -8775,6 +8864,11 @@ class V14MultiSlotPortfolioEngine:
         # Risk, margin, and notional caps can reduce the requested sizing tier.
         slot.entry_lev = target_notional / max(allocated_margin, 1e-9)
         slot.order_id = order_id
+        trace("entry", strat=strat_key, slot=slot.slot_no, side=direction,
+              price=current_price, qty=target_qty, notional=target_notional,
+              lev=slot.entry_lev, sl_dist=safe_sl_dist, tp1=slot.tp1_price,
+              tp2=slot.tp2_price, tp1_r=slot.tp1_r, stage=stage_num,
+              time_stop_min=slot.time_stop_min)
         self.record_notional_peak(current_price)
 
         # Mark strategy as active in this slot

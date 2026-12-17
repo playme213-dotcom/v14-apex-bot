@@ -219,9 +219,30 @@ Runs ~7-8 min for 524k bars. Results under `sim/results/`.
 Eligibility for active pool: ≥20 closed trades, positive return, WR ≥ 60%,
 PF ≥ 1.30, max DD ≤ 15% (one-year isolated run).
 
+## Decision trace / metrics (non-negotiable)
+Every decision the strategy/exit logic makes must leave a **structured record**
+so a failure is debuggable from data, not by grepping free-text logs.
+- `trace(event, **fields)` in `for_improvement/slot_engine.py` appends one JSON
+  line to `$V14_TRACE_LOG` (default `$LOG_DIR/decision_trace.jsonl`; disabled
+  with `V14_TRACE=0`). It never raises. Call it wherever a gate rejects or the
+  exit ladder acts. Current events: `entry`, `fee_gate_reject`,
+  `entry_spacing_reject`, `tp1_hit`, `tp1_full_clean`, `post_tp1_lock`,
+  `tp2_hit`, `stop_loss`, `time_stop`.
+- Each replay writes its own `sim/results/decision_trace_<run_id>.jsonl` and
+  embeds `trace_metrics` (per-event count + field means) and `trace_log` in
+  `offline_summary_<run_id>.json`.
+- Quick view: `python3 sim/trace_report.py [file]` (defaults to the newest
+  trace) — prints event counts, per-strategy breakdown and field means.
+- **Rule:** when a reject/exit/gate is added or changed, also `trace()` it and
+  keep the event name + fields stable; the trace is how sweeps are explained.
+
 ## Monitoring
 - Watch `logs/sub_debug.log` for `NO_CANDIDATE` / `REACHES_CANDIDATE_FOR` /
   `FUNNEL_FAIL` / `SUB_VOLUME_*`.
+- Watch the decision trace for the main book: `python3 sim/trace_report.py`
+  (or `tail -f logs/decision_trace.jsonl` live) for which gate is blocking and
+  how the exit ladder is firing (`tp1_hit`, `post_tp1_lock`, `stop_loss`,
+  `time_stop`).
 - Confirm swing entries fire (`SWING_OPEN`) and exits work
   (`SWING_EXIT`, SL/TP, max-hold, trend-fade).
 - Compare swing vs sub-market PnL over several days.

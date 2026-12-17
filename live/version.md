@@ -1,3 +1,33 @@
+## v14.10.172 — decision trace + metrics, fee-honest sim, exit ladder, entry spacing
+
+- **Decision trace** (`trace()` / `trace_metrics()` in `for_improvement/slot_engine.py`):
+  every gate/exit decision writes one JSON line to `$V14_TRACE_LOG`
+  (default `$LOG_DIR/decision_trace.jsonl`, `V14_TRACE=0` disables). Events:
+  `entry`, `fee_gate_reject`, `entry_spacing_reject`, `tp1_hit`,
+  `tp1_full_clean`, `post_tp1_lock`, `tp2_hit`, `stop_loss`, `time_stop`.
+  Each replay writes `sim/results/decision_trace_<run_id>.jsonl` and embeds
+  `trace_metrics` + `trace_log` in the summary; `python3 sim/trace_report.py`
+  prints counts, per-strategy breakdown and field means.
+- **Fee-honest sim** (`simulator.py`): market entries now pay the taker fee
+  (limit/post-only still pay maker). The previous replay charged maker on every
+  entry regardless of order type. True fee-honest baseline (legacy exits):
+  **+17.54%, PF 1.351, DD 16.31%, fees $1,870** (was +25.59% maker-entry).
+- **Fee-fighting exit ladder**: `TP1_1TO1` (TP1 = 1.0R), on TP1 the stop goes to
+  BE, a delay (`POST_TP1_BE_LOCK_DELAY_MIN=30`) runs while a tightening trail
+  (0.8R->0.25R) follows price above entry, then the stop locks the TP1 price
+  and the runner continues to TP2. `TIME_STOP_MULT` (env, default 1.0) lets the
+  1:1 TP1 reach; probe mult=4 -> payoff 1.63 vs 0.88.
+- **Entry spacing**: `ENTRY_MIN_SPACING_ATR=5.0` (0.5x the 10xATR stop) rejects
+  a same-side entry within k*ATR of an open entry; probe 0/2/5/10 ->
+  -1.76/-1.26/-0.81/-0.84%.
+- Full-year ladder5 (honest + TP1 1:1 + spacing 5): **+5.76%, PF 1.401,
+  DD 5.49%, 623 trades, fees $469** (vs honest baseline +17.54%, DD 16.31%):
+  more efficient, far lower DD, but the 5-ATR spacing gate blocked 110,757
+  entries (4.4x fewer trades) -> less absolute return.
+- AGENTS.md: added the "Decision trace / metrics (non-negotiable)" rule and
+  a Monitoring pointer to `sim/trace_report.py`.
+- `VERSION` -> v14.10.172; updater FILES + MANIFEST refreshed (82 verify).
+
 ## v14.10.171 — honest live fee model + fee-aware entry gate + grid study
 
 - **Honest live fees**: the live order path (Swing + sub-market entry/TP1/

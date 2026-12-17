@@ -511,6 +511,14 @@ async def replay(args) -> dict:
         raise SystemExit("liquidation guard enabled but no hourly data loaded")
     market = SynchronizedMarket(df)
     clock = ReplayClock(float(market.ts[start]), speed=args.speed)
+    # One structured decision-trace file per replay run (see the base engine's
+    # trace() helper). Kept in result_dir so sweeps do not interleave.
+    trace_file = result_dir / f"decision_trace_{run_id}.jsonl"
+    try:
+        trace_file.unlink()
+    except OSError:
+        pass
+    os.environ["V14_TRACE_LOG"] = str(trace_file)
     module = load_base_engine(clock, stats_file)
     import logging
     module.dash_logger.setLevel(getattr(
@@ -1179,6 +1187,9 @@ async def replay(args) -> dict:
         "event_log": str(events_file),
         "portfolio_curve": curve,
         "elapsed_secs": round(time.time() - t0, 2),
+        "trace_metrics": (module.trace_metrics()
+                          if hasattr(module, "trace_metrics") else {}),
+        "trace_log": str(trace_file),
     }
     summary_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["summary_file"] = str(summary_file)
@@ -1413,6 +1424,13 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     for path in (stats_file, events_file):
         if path.exists():
             path.unlink()
+    # Per-run structured decision trace (base engine trace() helper).
+    trace_file = OUT_DIR / f"decision_trace_{run_id}.jsonl"
+    try:
+        trace_file.unlink()
+    except OSError:
+        pass
+    os.environ["V14_TRACE_LOG"] = str(trace_file)
 
     cache = ensure_cache(csv_path, cache_path, args.build_cache, df)
     market = SynchronizedMarket(df)
@@ -1865,6 +1883,10 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
         "event_log": str(events_file),
         "portfolio_curve": curve,
         "elapsed_secs": round(time.time() - t0, 2),
+        "trace_metrics": (module.ENGINE.trace_metrics()
+                          if hasattr(getattr(module, "ENGINE", None),
+                                     "trace_metrics") else {}),
+        "trace_log": str(trace_file),
     }
     summary_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["summary_file"] = str(summary_file)
