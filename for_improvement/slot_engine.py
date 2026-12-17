@@ -428,6 +428,10 @@ TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
 # often expires before TP1 (the median exit is the time stop). Raise this so
 # the trade has time to reach a 1:1 TP1. 1.0 = unchanged.
 TIME_STOP_MULT = max(0.0, float(os.getenv("TIME_STOP_MULT", "1.0")))
+# Explicit TP1 distance in R (0 = off). Lets a sweep test a TP1 that the 6h
+# time stop can actually reach (the trace shows time-stopped trades top out
+# near 0.87R, so a 1.0R TP1 barely fires).
+TP1_R_OVERRIDE = max(0.0, float(os.getenv("TP1_R_OVERRIDE", "0")))
 POST_TP1_BE_LOCK_DELAY_MIN = float(
     os.getenv("POST_TP1_BE_LOCK_DELAY_MIN", "30"))
 # Tightening trail used after TP1: distance shrinks from START to END (in R)
@@ -540,7 +544,11 @@ BROKER_CONSENSUS_TIME_STOP_MIN = max(
 def _tp1_target_r(configured: float) -> float:
     """TP1 distance in R. When TP1_1TO1 is on, TP1 is 1:1 with the wide ATR
     stop so the first target is as wide as the risk (fewer round trips, less
-    fee drag). Set TP1_1TO1=false to keep the per-profile value."""
+    fee drag). TP1_R_OVERRIDE (env, >0) wins over both and sets an explicit
+    TP1 distance (e.g. 0.5 = half an R, reachable in the 6h time stop).
+    Set TP1_1TO1=false to keep the per-profile value."""
+    if TP1_R_OVERRIDE > 0:
+        return TP1_R_OVERRIDE
     return 1.0 if TP1_1TO1 else configured
 
 
@@ -900,6 +908,7 @@ class PhysicalSlot:
     entry_time: float = 0.0
     tp1_hit: bool = False
     tp1_hit_time: float = 0.0
+    tp1_locked: bool = False
     tp1_realized_usd: float = 0.0
     be_active: bool = False
     vol_locked: bool = False
@@ -944,6 +953,7 @@ class PhysicalSlot:
         self.entry_time = 0.0
         self.tp1_hit = False
         self.tp1_hit_time = 0.0
+        self.tp1_locked = False
         self.tp1_realized_usd = 0.0
         self.be_active = False
         self.vol_locked = False
@@ -6102,14 +6112,15 @@ class V14MultiSlotPortfolioEngine:
                 favorable_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
                 delay_elapsed = (not TP1_1TO1 or s.tp1_hit_time <= 0
                                  or (time.time() - s.tp1_hit_time) >= POST_TP1_BE_LOCK_DELAY_MIN * 60.0)
-                if TP1_1TO1 and delay_elapsed and s.sl_price != round(s.tp1_price, 2):
+                if TP1_1TO1 and delay_elapsed and not s.tp1_locked:
                     # Lock the TP1 price: the runner can no longer lose the
-                    # first target even if it reverses completely.
+                    # first target even if it reverses completely. Fires once.
                     _lock = round(s.tp1_price, 2)
                     if _sign(s) > 0:
                         s.sl_price = max(s.sl_price, _lock)
                     else:
                         s.sl_price = min(s.sl_price, _lock)
+                    s.tp1_locked = True
                     trace("post_tp1_lock", strat=strat.key, slot=s.slot_no,
                           side=s.direction, tp1=s.tp1_price, sl_now=s.sl_price,
                           delay_min=POST_TP1_BE_LOCK_DELAY_MIN)
@@ -8858,6 +8869,7 @@ class V14MultiSlotPortfolioEngine:
         slot.size = target_qty
         slot.entry_time = now
         slot.tp1_hit = False
+        slot.tp1_locked = False
         slot.be_active = False
         slot.scale_stage = stage_num
         # Store the leverage represented by the final, post-cap order size.
