@@ -1,3 +1,30 @@
+## v14.10.171 — honest live fee model + fee-aware entry gate + grid study
+
+- **Honest live fees**: the live order path (Swing + sub-market entry/TP1/
+  close) submits `market` orders, so entry is a taker fill. `live/slot_engine.py`
+  now charges `TAKER_FEE_PCT` on entry (`ENGINE.MAKER_FEE_PCT = TAKER_FEE_PCT`)
+  unless `LIVE_MAKER_ENTRY=true`. The base engine's maker-entry assumption
+  understated every PnL/CAPITAL/BROKER number.
+- **Fee-aware entry gate** (`for_improvement/slot_engine.py`): new
+  `FEE_STOP_GATE_FRAC` (default 0.10, env-overridable, 0 disables). Rejects an
+  entry when `(MAKER+TAKER) / stop_distance_pct` exceeds the threshold, i.e.
+  when round-trip fees are >10% of 1R. Cheap anti-churn fix.
+- Full-year 9-strategy honest-fee replay (`honest_takerentry`): **+26.51%**,
+  PF 1.394, DD 12.64%, 2,730 trades, fees $1,332 — beats the old maker-entry
+  baseline (+25.59%, PF 1.371, DD 13.59%) because the gate removes fee-heavy
+  tight-stop trades. Baseline `offline_summary_live9_10x.json` is superseded.
+- **Grid study** (`sim/grid_study.py`, `sim/priority_grid.py`,
+  `docs/GRID_STUDY.md`): an infinite grid on SOL's −48% year is a **snowball**
+  and is not profitable at any depth/fee/gap tested. Naive long-infinite grid
+  +6,697 realized but 48 lots open → −1.75%, 65% DD. Priority ATR-adaptive grid
+  (75/25 short/long, one-sided, fixed size, ATR gap + per-rung TP, wide SL,
+  liquidation-safe SL clamp, margin maintenance): −1.5% to −22% depending on
+  depth; 0 exchange liquidations. Short-only grid is the only positive one
+  (+4.1%, 0.9% DD). Do not ship a grid as the primary book.
+- `VERSION` → v14.10.171; `live/updater.py` FILES + `live/MANIFEST.sha256`
+  refreshed for `live/slot_engine.py`, `for_improvement/slot_engine.py`, and
+  `VERSION`.
+
 ## v14.10.170 — 10x ATR short stop + Governor conviction ladder + selection fix
 
 - Full-year 9-strategy replay (`SOL_USDT`, $10k, Governor): widening the short

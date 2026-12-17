@@ -128,6 +128,21 @@ ENGINE = _load_base_module()
 logger = ENGINE.logger
 dash_logger = ENGINE.dash_logger
 
+# --- Honest live fee model -------------------------------------------------
+# The base engine assumes a maker (limit) entry at MAKER_FEE_PCT and a taker
+# exit. Every live order path here (Swing entry/TP1/close, sub-market
+# entry/TP1/close) submits ``create_order(..., "market", ...)``, so the real
+# entry is a TAKER fill. Charging the maker rate on entry understates cost and
+# inflates every PnL, CAPITAL and BROKER number the board shows.
+# Default: market entries pay the taker rate. Set LIVE_MAKER_ENTRY=true only if
+# post-only/limit entries are actually implemented on the live order path.
+LIVE_MAKER_ENTRY = os.getenv("LIVE_MAKER_ENTRY", "false").lower() in (
+    "1", "true", "yes", "on")
+if not LIVE_MAKER_ENTRY:
+    ENGINE.MAKER_FEE_PCT = float(ENGINE.TAKER_FEE_PCT)
+    logger.info("live fee model: market entry, charging taker on entry "
+                "(maker=taker=%.5f)", ENGINE.TAKER_FEE_PCT)
+
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
 from live import bottom_detector  # noqa: E402

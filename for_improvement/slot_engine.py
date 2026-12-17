@@ -169,12 +169,16 @@ ENTRY_REJECT_BACKOFF_SECS = float(os.getenv("ENTRY_REJECT_BACKOFF_SECS", "300"))
 # cooldown; this is the primary anti-churn control.
 STRATEGY_REENTRY_COOLDOWN_SECS = max(
     0.0, float(os.getenv("STRATEGY_REENTRY_COOLDOWN_SECS", "900")))
-CONFIRM_WINDOW_SECS = 3.0
+CONFIRM_WINDOW_SECS = 3.0                                                     # keyboard: press twice to confirm
 # Gate.io taker/maker fee schedule applied to UPNL so the dashboard shows
 # net proceeds after paying maker on entry and taker on exit.
 MAKER_FEE_PCT = float(os.getenv("MAKER_FEE_PCT", "0.0002"))   # 0.02% entry
 TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0005"))   # 0.05% exit
-                                                         # keyboard: press twice to confirm
+# Fee-aware entry gate. Round-trip fee drag on a trade is
+# ``2 * fee_rate / stop_distance_pct``; once that exceeds a fraction of 1R the
+# setup is too noisy for the edge. Reject entries where the round-trip fee
+# exceeds FEE_STOP_GATE_FRAC of the stop distance. 0 disables the gate.
+FEE_STOP_GATE_FRAC = float(os.getenv("FEE_STOP_GATE_FRAC", "0.10"))
 
 # Fear & Greed conviction/size throttle (offline tester & dashboard)
 FNG_ENABLED = os.getenv("FNG_ENABLED", "false").lower() in ("1", "true", "yes", "on")
@@ -8256,6 +8260,21 @@ class V14MultiSlotPortfolioEngine:
             sl_price = round(current_price - safe_sl_dist, 2)
         else:
             sl_price = round(current_price + safe_sl_dist, 2)
+
+        # Fee-aware stop gate: reject setups where the round-trip fee is too
+        # large a fraction of 1R. Churn on tight stops is where fees eat the
+        # edge; a wider stop (or fewer trades) is preferred over paying fees.
+        if FEE_STOP_GATE_FRAC > 0 and current_price > 0 and safe_sl_dist > 0:
+            stop_pct = safe_sl_dist / current_price
+            round_trip_fee = float(MAKER_FEE_PCT) + float(TAKER_FEE_PCT)
+            fee_frac = round_trip_fee / stop_pct if stop_pct > 0 else 0.0
+            if fee_frac > FEE_STOP_GATE_FRAC:
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Entry Blocked: fee drag "
+                    f"{fee_frac*100:.1f}% of stop > "
+                    f"{FEE_STOP_GATE_FRAC*100:.1f}% (stop "
+                    f"{stop_pct*100:.2f}%, fee {round_trip_fee*100:.3f}%).")
+                return
 
         # 3. Stop Clustering Check (Domino Stop Prevention)
         cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
