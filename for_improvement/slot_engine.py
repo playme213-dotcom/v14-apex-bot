@@ -8269,6 +8269,7 @@ class V14MultiSlotPortfolioEngine:
             round_trip_fee = float(MAKER_FEE_PCT) + float(TAKER_FEE_PCT)
             fee_frac = round_trip_fee / stop_pct if stop_pct > 0 else 0.0
             if fee_frac > FEE_STOP_GATE_FRAC:
+                self.fee_gate_blocks = int(getattr(self, "fee_gate_blocks", 0)) + 1
                 dash_logger.info(
                     f"🛑 [{strat_key}] Entry Blocked: fee drag "
                     f"{fee_frac*100:.1f}% of stop > "

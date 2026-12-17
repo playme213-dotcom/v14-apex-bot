@@ -1078,6 +1078,7 @@ async def replay(args) -> dict:
         "long_x2": long_entries["x2"],
     }
 
+    blocked_counts["fee_gate"] = int(getattr(engine, "fee_gate_blocks", 0))
     summary = {
         "runner": "slot_engine_offline_testing.py",
         "engine": str(BASE_ENGINE),
@@ -1822,6 +1823,7 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
                 else:
                     live_rows += 1
 
+    blocked_counts["fee_gate"] = int(getattr(engine, "fee_gate_blocks", 0))
     summary = {
         "runner": "slot_engine_offline_testing.py",
         "engine": str(engine_path),
