@@ -30,6 +30,16 @@
   axis: +$488 gross on the same fee base. Best measured book so far. The
   spacing gate is a DD/return trade-off (5 ATR -> DD 5.5%, return 5.8%)
   not a free win.
+- **2-hourly trade re-check** (`RECHECK_EVERY_MIN`, default **0 = off**):
+  every N minutes an open slot asks whether the trade is still good and
+  closes it (`RECHECK_EXIT`) when the gate no longer allows the side or the
+  vote is opposed (and favorable_r <= `RECHECK_MIN_R`). Traced (`recheck`,
+  `recheck_exit`). **Probes say it hurts**: re-check exits average ~-$1.5 and
+  the 30k-bar window goes -0.81% -> -1.34% (vote) / -1.99% (gate) because the
+  vote flips ~50% of the time and the trades recover. Shipped off by default;
+  set `RECHECK_EVERY_MIN=120` to enable.
+- `TP1_R_OVERRIDE` (env, >0) for TP1-distance sweeps (0.5R probe was worse:
+  -4.03% vs -0.81%). `post_tp1_lock` trace now fires once (`tp1_locked`).
 - AGENTS.md: added the "Decision trace / metrics (non-negotiable)" rule and
   a Monitoring pointer to `sim/trace_report.py`.
 - `VERSION` -> v14.10.172; updater FILES + MANIFEST refreshed (82 verify).

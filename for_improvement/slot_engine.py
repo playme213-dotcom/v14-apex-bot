@@ -618,6 +618,22 @@ VOTE_CONVICTION_OPPOSED = float(os.getenv("VOTE_CONVICTION_OPPOSED", "-6.0")) # 
 VOTE_PREEMPT_BONUS = float(os.getenv("VOTE_PREEMPT_BONUS", "5.0"))  # preemption edge when aligned
 VOTE_EXIT_TIGHTEN = os.getenv("VOTE_EXIT_TIGHTEN", "true").lower() in ("1", "true", "yes", "on")
 VOTE_EXIT_TIGHTEN_FACTOR = float(os.getenv("VOTE_EXIT_TIGHTEN_FACTOR", "0.5"))  # trail distance x
+# Periodic trade re-check: every RECHECK_EVERY_MIN minutes an open slot asks
+# "is this trade still good?" (gate-consistent: would a new entry on this
+# side still be allowed, or is the raw vote opposed) and closes the slot
+# (reason RECHECK_EXIT) when the market has flipped against it. Probes show
+# closing on a re-check HURTS this book (recheck exits average ~-$1.5,
+# 30k-bar window -0.81% -> -1.34% vote / -1.99% gate) — the vote flips ~50%
+# of the time and the trades recover. DEFAULT 0 (off); set 120 to enable the
+# 2-hourly check.
+RECHECK_EVERY_MIN = float(os.getenv("RECHECK_EVERY_MIN", "0"))
+RECHECK_CLOSE_ON_OPPOSED = os.getenv(
+    "RECHECK_CLOSE_ON_OPPOSED", "true").lower() in ("1", "true", "yes", "on")
+# Only close on an opposed re-check when the trade is not already working:
+# favorable excursion <= RECHECK_MIN_R (R). The vote is noisy (opposed ~50% at
+# re-checks), so closing every opposed re-check churns flat trades. 0 = close
+# only when the trade is at or below breakeven.
+RECHECK_MIN_R = float(os.getenv("RECHECK_MIN_R", "0.0"))
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
@@ -909,6 +925,7 @@ class PhysicalSlot:
     tp1_hit: bool = False
     tp1_hit_time: float = 0.0
     tp1_locked: bool = False
+    last_recheck_time: float = 0.0
     tp1_realized_usd: float = 0.0
     be_active: bool = False
     vol_locked: bool = False
@@ -954,6 +971,7 @@ class PhysicalSlot:
         self.tp1_hit = False
         self.tp1_hit_time = 0.0
         self.tp1_locked = False
+        self.last_recheck_time = 0.0
         self.tp1_realized_usd = 0.0
         self.be_active = False
         self.vol_locked = False
@@ -6023,6 +6041,42 @@ class V14MultiSlotPortfolioEngine:
             s.mfe = max(s.mfe, _mv)
             s.mae = max(s.mae, -_mv)
 
+            # Periodic re-check every RECHECK_EVERY_MIN minutes: is the trade
+            # still good? Ask the current directional vote. If the market has
+            # flipped against this side ("opposed") close the slot; otherwise
+            # record the check and let it run. Fires on the clock, not per tick.
+            if (RECHECK_EVERY_MIN > 0
+                    and (cur_time - (s.last_recheck_time or s.entry_time))
+                    >= RECHECK_EVERY_MIN * 60.0):
+                s.last_recheck_time = cur_time
+                _align = self.vote_alignment(s.direction)
+                # Gate-consistent test: would a NEW entry on this side still be
+                # allowed now? (entry_direction_gate is the real execute gate;
+                # the raw vote alone is noisy — ~50% opposed at rechecks.)
+                try:
+                    _gate_now = self.entry_direction_gate(s.direction, tick_price)
+                    _gate_ok = bool(_gate_now.get("allowed", True))
+                except Exception:
+                    _gate_ok = True
+                _fav_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
+                _do_close = ((not _gate_ok) or (_align == "opposed" and RECHECK_CLOSE_ON_OPPOSED))
+                _do_close = _do_close and _fav_r <= RECHECK_MIN_R
+                trace("recheck", strat=strat.key, slot=s.slot_no,
+                      side=s.direction, alignment=_align, gate_ok=_gate_ok,
+                      holding_min=elapsed_mins, favorable_r=_fav_r,
+                      close=_do_close)
+                if _do_close:
+                    dash_logger.info(
+                        f"🔍 [SLOT-{s.slot_no:02d} | {strat.key}] RECHECK @ "
+                        f"{elapsed_mins:.0f}m: market vote is now OPPOSED to "
+                        f"the {s.direction} trade -> closing (RECHECK_EXIT).")
+                    trace("recheck_exit", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, holding_min=elapsed_mins,
+                          favorable_r=_fav_r)
+                    await self.close_slot(s, reason="RECHECK_EXIT")
+                    need_master_rearm = True
+                    continue
+
             # TELEMETRY EARLY EXIT (short): if price rises more than
             # SHORT_EARLY_EXIT_ADV_PCT above entry within the first
             # SHORT_EARLY_EXIT_MINS, cut the loss before the stop/time-stop
@@ -8870,6 +8924,7 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_time = now
         slot.tp1_hit = False
         slot.tp1_locked = False
+        slot.last_recheck_time = now
         slot.be_active = False
         slot.scale_stage = stage_num
         # Store the leverage represented by the final, post-cap order size.
