@@ -42,17 +42,27 @@ AUDITOR_BLOCKING = "NO"  # informational only, matching the v12 branch
 # tolerance admits near-miss 48-50% cells that still have positive expectancy.
 GOVERNOR_TOL = float(os.getenv("GOVERNOR_TOL", "1.5"))
 
-# Governor level == leverage. Every level requires the same 5-sample minimum;
-# only the win-rate floor rises with the tier. A cell earns the highest level
-# whose requirements are met; that level is its leverage cap. Levels beyond 5
-# are not offered (cap at 5x).
+# Governor level == leverage. L1-L5 keep the original 5-sample floors so the
+# default (5x) book is byte-for-byte unchanged. L6-L10 are the *conviction*
+# extension: they demand strictly more samples AND a higher win rate, so only a
+# sustained winning cell can earn above 5x. They are inert unless the engine
+# raises its ceiling via ``GOVERNOR_MAX_LEVEL`` (default 5).
 LEVEL_REQS: Dict[int, Tuple[int, float]] = {
     1: (5, 25.0),   # 5 trades, 25%+ WR -> 1x (optimized: profitability > WR)
     2: (5, 30.0),   # 5 trades, 30%+ WR -> 2x
     3: (5, 35.0),   # 5 trades, 35%+ WR -> 3x
     4: (5, 40.0),   # 5 trades, 40%+ WR -> 4x
     5: (5, 45.0),   # 5 trades, 45%+ WR -> 5x
+    6: (12, 50.0),  # 12 trades, 50%+ WR -> 6x
+    7: (20, 52.0),  # 20 trades, 52%+ WR -> 7x
+    8: (30, 54.0),  # 30 trades, 54%+ WR -> 8x
+    9: (40, 56.0),  # 40 trades, 56%+ WR -> 9x
+    10: (50, 58.0), # 50 trades, 58%+ WR -> 10x
 }
+
+# Highest leverage the Governor may award. The engine also caps via its phase
+# limits and per-slot ceiling; this only controls the Governor's own ladder.
+GOVERNOR_MAX_LEVEL = max(5, min(10, int(os.getenv("GOVERNOR_MAX_LEVEL", "5") or 5)))
 
 
 def default_config() -> dict:
@@ -84,7 +94,9 @@ def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
         pass
     levels = payload.get("levels")
     if isinstance(levels, Mapping):
-        for level in range(1, 6):
+        for level in range(1, GOVERNOR_MAX_LEVEL + 1):
+            if level not in LEVEL_REQS:
+                continue
             raw = levels.get(str(level), levels.get(level))
             if not isinstance(raw, Mapping):
                 continue
@@ -114,7 +126,8 @@ def load_config(path: Optional[str | Path]) -> dict:
 
 def wr_floor_for_level(level: int) -> float:
     """Configured WR floor for a tier, already reduced by the tolerance."""
-    req = LEVEL_REQS.get(max(1, min(5, int(level))), LEVEL_REQS[1])
+    req = LEVEL_REQS.get(max(1, min(GOVERNOR_MAX_LEVEL, int(level))),
+                         LEVEL_REQS[1])
     return max(0.0, float(req[1]) - float(GOVERNOR_TOL))
 
 # Cumulative filters. L1 is the simple evidence filter; every higher level adds
@@ -164,7 +177,7 @@ def governor_leverage_for_wr(level: int, wr: float,
     """
     wr = 0.0 if wr is None else float(wr)
     best = 0
-    cap = max(1, min(5, int(level)))
+    cap = max(1, min(GOVERNOR_MAX_LEVEL, int(level)))
     for lev in range(cap, 0, -1):
         req_trades, req_wr = LEVEL_REQS[lev]
         if min_trades >= req_trades and wr >= req_wr - GOVERNOR_TOL:
@@ -444,7 +457,15 @@ class Governor:
                                    indicator_filters=passed)
         # Evidence level from sample count + win rate.
         base_lev = int(governor_leverage_for_wr(max_leverage, wr, min_trades=n))
-        level = max(0, min(int(max_leverage), base_lev, filter_lev))
+        # L1-L5 keep the original "lower of evidence and filters" rule. Above
+        # 5x (the conviction extension) the indicator ladder has no extra
+        # rungs, so a cell must clear the FULL L5 filter set and then rely on
+        # sustained evidence alone. This means extra leverage is earned only by
+        # a cell that is both fully confirmed *and* a repeatable winner.
+        if base_lev > 5 and filter_lev >= 5:
+            level = max(0, min(int(max_leverage), base_lev))
+        else:
+            level = max(0, min(int(max_leverage), base_lev, filter_lev))
         lev = float(level)
         if base_lev and filter_lev < base_lev:
             warnings.append(
@@ -481,7 +502,8 @@ class Governor:
         atr_pct = (float(atr) / float(price)) if (atr and price and price > 0) else 0.0
         bucket.add(reward_r, atr=atr_pct, rsi=rsi, supertrend=supertrend,
                    volume=volume)
-        return self.evaluate(side, timeframe, entry_type, max_leverage=5.0,
+        return self.evaluate(side, timeframe, entry_type,
+                             max_leverage=float(GOVERNOR_MAX_LEVEL),
                              atr_pct=atr_pct, rsi=rsi,
                              supertrend=supertrend, volume=volume)
 

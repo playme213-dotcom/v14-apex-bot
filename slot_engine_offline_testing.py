@@ -36,7 +36,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "sim"))
 
 from clock_patch import patch_module_clock  # noqa: E402
-from feature_cache import build_feature_cache, load_cache, save_cache  # noqa: E402
+from feature_cache import (build_feature_cache, load_cache, save_cache,  # noqa: E402
+                           _tf_completed_arrays)
 from replay_market import SynchronizedMarket  # noqa: E402
 from sim.fng_loader import load_fear_greed_map, fng_for_ts  # noqa: E402
 from sim.liquidation_loader import load_liquidation_map, rolling_liquidation_totals  # noqa: E402
@@ -116,6 +117,60 @@ def _plugin_profile(meta: StrategyMeta, profile_cls):
 def _occupied_short_slots(engine) -> int:
     """Count occupied short slots, never the total pool capacity."""
     return sum(1 for slot in engine.short_slots() if slot.occupied)
+
+
+def _reentry_cooldown_secs() -> float:
+    """Match the live engine's same-strategy re-entry cooldown."""
+    return max(0.0, float(os.getenv("STRATEGY_REENTRY_COOLDOWN_SECS", "900")))
+
+
+def _neutralize_exchange_stops(engine) -> None:
+    """Disarm Gate-only protective-stop plumbing in a simulated replay.
+
+    The replay keeps ``dry_run=False`` so simulated market orders fill, but the
+    base engine still tries to arm conditional stops through native Gate
+    endpoints. ``SimulatedExchange`` has no price-order book, so the verification
+    step fails and sets the "protective stop was not verified" safety halt,
+    blocking every later entry. The replay's own SL/TP exit manager owns stops;
+    these three hooks must be no-ops.
+    """
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    engine.arm_slot_exchange_stop = _noop
+    engine.arm_long_exchange_stop = _noop
+    engine.rearm_exchange_master_stop_loss = _noop
+
+
+def _isolate_trade_data(run_id: str) -> None:
+    """Write replay evidence to a per-run CSV, not the deployed shared feed.
+
+    Markets in one live/paper instance share ``trade_data.csv``; an offline
+    historical audit is a separate research run and must not grow or skew the
+    feed the deployed Governor rebuilds from.
+    """
+    if os.getenv("V14_TRADE_DATA_PATH"):
+        return
+    os.environ["V14_TRADE_DATA_PATH"] = str(
+        STATE_DIR / f"trade_data_{run_id}.csv")
+
+
+def _isolate_governor_state(run_id: str, legacy: Path) -> None:
+    """Give each replay its own Governor file, seeded from the live state.
+
+    Offline audits must not write their simulated cells back into the
+    Governor that live trading reads, and two parallel audits must not race
+    on the same JSON file.
+    """
+    if os.getenv("V14_GOVERNOR_STATE_PATH"):
+        return
+    target = STATE_DIR / f"{run_id}_governor.json"
+    try:
+        if legacy.is_file():
+            target.write_bytes(legacy.read_bytes())
+    except OSError:
+        pass
+    os.environ["V14_GOVERNOR_STATE_PATH"] = str(target)
 
 
 def normalise_plugin_vectors(key: str, vectors: Mapping, bars: Optional[int]) -> dict:
@@ -437,6 +492,9 @@ async def replay(args) -> dict:
     for directory in (result_dir, LOG_DIR, STATE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or f"offline_{int(time.time())}"
+    _isolate_governor_state(
+        run_id, ROOT / "for_improvement" / "strategy_pool" / "governor_state.json")
+    _isolate_trade_data(run_id)
     stats_file = STATE_DIR / f"offline_stats_{run_id}.json"
     events_file = result_dir / f"offline_events_{run_id}.jsonl"
     summary_file = result_dir / f"offline_summary_{run_id}.json"
@@ -468,14 +526,25 @@ async def replay(args) -> dict:
 
     engine = Engine()
     engine.exchange = exchange
+    _neutralize_exchange_stops(engine)
     engine.stats_file = str(stats_file)
     engine.dry_run = False
+    # Simulated fills are paper evidence, never live: the shared trade feed
+    # must keep live buckets free of replay rows.
+    engine._journal_mode = "paper"
+    engine._journal_mode_cached = None
+    engine._journal_path = None
     engine.account_equity = float(args.equity)
     engine.free_margin = float(args.equity)
     # PnL% basis: the capital the run started with. Matches the live engine's
     # start_equity baseline so reports are consistent.
     engine.start_equity = float(args.equity)
     engine.start_equity_set = True
+    # The CSV feed replaces ``evaluate_and_route_signals``, so the base
+    # engine's freshness stamp would otherwise stay at 0 and every dispatched
+    # entry would be rejected as stale market data before the Governor is asked.
+    engine.last_market_data_time = float(market.ts[start])
+    engine.trade_setup_ready = True
     engine.sock_path = str(STATE_DIR / f"{run_id}.sock")
     engine.cmd_server = None
     engine.save_statistics = lambda: None
@@ -508,7 +577,6 @@ async def replay(args) -> dict:
             exchange.pending_exit_entry_time = old_entry_time
 
     engine.close_slot = close_slot_logged
-
     conviction_log = []
     _orig_conviction = engine.conviction_for_signal
     def _conviction_logged(*a, **k):
@@ -640,6 +708,10 @@ async def replay(args) -> dict:
         if cache_vp_poc_prev is not None:
             engine.volume_profile_poc_prev_1h = float(cache_vp_poc_prev[i])
         engine.rolling_vwap_24h = float(cache_vwap[i])
+        _vol_ratio = float(cache.get("volume_ratio", np.ones(len(df)))[i])
+        engine.entry_volume_ratio = _vol_ratio
+        engine.funnel_volume_ok = bool(_vol_ratio >= 0.85)
+        engine.funnel_volume_ok_long = bool(_vol_ratio >= 0.85)
         if "rsi" in cache:
             engine.rsi_1h = float(cache["rsi"][i])
         if "atr_ratio" in cache:
@@ -832,7 +904,7 @@ async def replay(args) -> dict:
                     continue
                 if p > 90.0 or p < 0.0:
                     continue
-                if clock.time() - strat.last_exit_time < 900:
+                if clock.time() - strat.last_exit_time < _reentry_cooldown_secs():
                     blocked_counts["cooldown"] += 1
                     continue
                 if key not in ("OBI_ROUND_25", "OBI_ROUND_1") and not (strict or relaxed):
@@ -855,7 +927,7 @@ async def replay(args) -> dict:
                 consensus_keys.sort(key=lambda k: engine.strategy_pool[k].weight, reverse=True)
                 for key in consensus_keys:
                     strat = engine.strategy_pool[key]
-                    if clock.time() - strat.last_exit_time < 900:
+                    if clock.time() - strat.last_exit_time < _reentry_cooldown_secs():
                         continue
                     if not engine.has_free_short_slot():
                         break
@@ -910,7 +982,7 @@ async def replay(args) -> dict:
                             blocked_counts["pacing"] += 1
                             break
                         strat = engine.strategy_pool[key]
-                        if clock.time() - strat.last_exit_time < 900:
+                        if clock.time() - strat.last_exit_time < _reentry_cooldown_secs():
                             continue
                         if not entry_filter_ok:
                             blocked_counts["vwap"] += 1
@@ -1069,6 +1141,9 @@ async def replay(args) -> dict:
         "fee_per_side": args.fee,
         "slippage_bps": args.slippage_bps,
         "start_equity": args.equity,
+        "sl_atr_mult_override": float(
+            getattr(engine, "sl_atr_mult_override", 0.0) or 0.0),
+        "sl_atr_exact": bool(getattr(engine, "sl_atr_exact", False)),
         "end_equity": round(exchange.equity(), 2),
         "return_pct": round((exchange.equity() / args.equity - 1.0) * 100.0, 2),
         "closed_trades": closed,
@@ -1274,10 +1349,12 @@ def _sr_side_level(key: str, sr_pre: dict, i: int, tf: str,
 def _slice_frames(frames: dict, upto_ts: int, cache: dict | None = None) -> dict:
     """Return each TF frame truncated to candles completed at ``upto_ts``.
 
-    ``frame.iloc[:end]`` copies the cumulative frame, which is O(n^2) if called
-    on every 1m bar. Frames only grow when a candle completes, so slices are
-    memoised per ``(tf, end)`` and reused within a candle.
+    The live engine only ever receives a bounded fetch (288 5m bars, 120 1h
+    bars, and so on). Reproducing that window keeps each slice O(window)
+    instead of copying the cumulative frame on every 1m bar, and the memo is
+    keyed by timeframe so memory cannot grow with replay length.
     """
+    windows = {"5m": 288, "15m": 300, "1h": 120, "4h": 120, "1d": 40}
     out = {}
     for tf, frame in frames.items():
         end = int(np.searchsorted(frame["timestamp"].to_numpy(np.int64),
@@ -1285,19 +1362,21 @@ def _slice_frames(frames: dict, upto_ts: int, cache: dict | None = None) -> dict
         if end <= 0:
             out[tf] = None
             continue
+        start = max(0, end - int(windows.get(tf, 300)))
         if cache is not None:
-            key = (tf, end)
-            hit = cache.get(key)
-            if hit is None:
-                hit = frame.iloc[:end]
-                cache[key] = hit
-            out[tf] = hit
+            hit = cache.get(tf)
+            if hit is not None and hit[0] == end:
+                out[tf] = hit[1]
+            else:
+                sliced = frame.iloc[start:end]
+                cache[tf] = (end, sliced)
+                out[tf] = sliced
         else:
-            out[tf] = frame.iloc[:end]
+            out[tf] = frame.iloc[start:end]
     return out
 
 
-async def replay_governor(args) -> dict:
+async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     """Replay the v14.10 beta Governor engine with the CSV in place of the feed.
 
     Both books are recorded on every run:
@@ -1323,6 +1402,9 @@ async def replay_governor(args) -> dict:
     for directory in (OUT_DIR, LOG_DIR, STATE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or f"gov_{int(time.time())}"
+    _isolate_governor_state(
+        run_id, ROOT / "beta" / "strategy_pool" / "governor_state.json")
+    _isolate_trade_data(run_id)
     stats_file = STATE_DIR / f"offline_stats_{run_id}.json"
     events_file = OUT_DIR / f"offline_events_{run_id}.jsonl"
     summary_file = OUT_DIR / f"offline_summary_{run_id}.json"
@@ -1352,10 +1434,11 @@ async def replay_governor(args) -> dict:
     # O(rows^2) and stalls a one-year pass. The learn_loop rebuilds the state
     # between cycles, so keep the in-run cleaner out of the hot path.
     os.environ.setdefault("LEARNING_CLEAN_INTERVAL_SECS", "999999999")
+    engine_path = Path(engine_path or (ROOT / "beta" / "slot_engine.py"))
     spec = importlib.util.spec_from_file_location(
-        "v14_gov_engine", ROOT / "beta" / "slot_engine.py")
+        "v14_gov_engine", engine_path)
     if spec is None or spec.loader is None:
-        raise ImportError("cannot load beta/slot_engine.py")
+        raise ImportError(f"cannot load {engine_path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -1367,10 +1450,18 @@ async def replay_governor(args) -> dict:
     base_mod = sys.modules.get("v14_slot_engine_base")
     if base_mod is not None:
         patch_module_clock(base_mod, clock)
-    module.ENGINE.dash_logger.setLevel(getattr(
-        __import__("logging"),
-        os.getenv("V14_DASH_LOG_LEVEL", "CRITICAL").upper(),
-        __import__("logging").CRITICAL))
+    import logging as _logging
+    _level = getattr(_logging, os.getenv("V14_DASH_LOG_LEVEL", "CRITICAL").upper(),
+                     _logging.CRITICAL)
+    module.ENGINE.dash_logger.setLevel(_level)
+    if _level <= _logging.INFO and not any(
+            isinstance(handler, _logging.StreamHandler)
+            and getattr(handler, "stream", None) in (sys.stdout, sys.stderr)
+            for handler in module.ENGINE.dash_logger.handlers):
+        # The live dashboard logger normally writes to an ANSI/file sink. In an
+        # offline replay a caller asking for INFO/DEBUG wants those reasons in
+        # the terminal, so attach one stream handler.
+        module.ENGINE.dash_logger.addHandler(_logging.StreamHandler())
 
     exchange = SimulatedExchange(df, clock, fee=args.fee, start_equity=args.equity,
                                  event_log=events_file, market=market,
@@ -1385,8 +1476,14 @@ async def replay_governor(args) -> dict:
         for key in list(engine.strategy_pool.keys()):
             engine.strategy_pool[key].enabled = key in wanted
     engine.exchange = exchange
+    _neutralize_exchange_stops(engine)
     engine.stats_file = str(stats_file)
     engine.dry_run = False
+    # Simulated fills are paper evidence, never live: the shared trade feed
+    # must keep live buckets free of replay rows.
+    engine._journal_mode = "paper"
+    engine._journal_mode_cached = None
+    engine._journal_path = None
     engine.account_equity = float(args.equity)
     engine.free_margin = float(args.equity)
     engine.start_equity = float(args.equity)
@@ -1421,6 +1518,7 @@ async def replay_governor(args) -> dict:
              exchange.pending_exit_entry_time) = old
 
     engine.close_slot = close_slot_logged
+
 
     # ``vector_cache`` skips keys already present in the shared cache, so read
     # the precomputed vectors straight from the cache instead.
@@ -1479,12 +1577,40 @@ async def replay_governor(args) -> dict:
     sr_pre = _precompute_sr(frames, cache_close, cache_ts, lo=start, hi=stop)
     zeros = np.zeros(len(df))
     tf_ind = {}
-    for _tf in ("1m", "5m", "15m", "1h", "4h", "1d"):
+    needed_tfs = {engine._strategy_timeframe(key)
+                  for key, profile in engine.strategy_pool.items()
+                  if profile.enabled}
+    market_tf = None
+    if any(_tf not in ("1m", "5m", "15m", "1h", "4h", "1d")
+           for _tf in needed_tfs):
+        market_tf = SynchronizedMarket(df)
+    for _tf in ("1m", "5m", "15m", "1h", "4h", "1d", *sorted(needed_tfs)):
+        values = {
+            "atr": cache.get(f"tf_{_tf}_atr"),
+            "rsi": cache.get(f"tf_{_tf}_rsi"),
+            "st": cache.get(f"tf_{_tf}_st"),
+            "vol": cache.get(f"tf_{_tf}_vol"),
+        }
+        if (market_tf is not None
+                and any(value is None for value in values.values())
+                and _tf != "1m"):
+            # The shared cache only stores the four original decision
+            # timeframes. A strategy may declare 30m/2h/6h/12h, so compute the
+            # same completed-TF indicators and project them onto the 1m clock.
+            projected = _tf_completed_arrays(market_tf, _tf) or {}
+            values["atr"] = projected.get("atr")
+            values["rsi"] = projected.get("rsi")
+            values["st"] = projected.get("supertrend")
+            values["vol"] = projected.get("volume")
         tf_ind[_tf] = {
-            "atr": np.asarray(cache.get(f"tf_{_tf}_atr", zeros), dtype=float),
-            "rsi": np.asarray(cache.get(f"tf_{_tf}_rsi", zeros), dtype=float),
-            "st": np.asarray(cache.get(f"tf_{_tf}_st", zeros), dtype=float),
-            "vol": np.asarray(cache.get(f"tf_{_tf}_vol", zeros), dtype=float),
+            "atr": np.asarray(values["atr"] if values["atr"] is not None else zeros,
+                             dtype=float),
+            "rsi": np.asarray(values["rsi"] if values["rsi"] is not None else zeros,
+                             dtype=float),
+            "st": np.asarray(values["st"] if values["st"] is not None else zeros,
+                            dtype=float),
+            "vol": np.asarray(values["vol"] if values["vol"] is not None else zeros,
+                             dtype=float),
         }
     curve = []
     slice_cache: dict = {}
@@ -1492,7 +1618,9 @@ async def replay_governor(args) -> dict:
     max_dd = 0.0
     dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
     blocked_counts = {"macro": 0, "governor": 0, "spread": 0, "tp_room": 0,
-                      "cooldown": 0, "no_slot": 0, "vwap": 0, "prox": 0}
+                      "cooldown": 0, "no_slot": 0, "vwap": 0, "prox": 0,
+                      "in_position": 0, "live_signals": 0, "live_dispatches": 0,
+                      "gate": 0, "safety_halt": 0}
     entries_seen = 0
     t0 = time.time()
 
@@ -1519,6 +1647,10 @@ async def replay_governor(args) -> dict:
             engine.market_state = int(cache_state[i])
         engine.macro_atr_1h = float(cache_atr[i])
         engine.rolling_vwap_24h = float(cache_vwap[i])
+        _vol_ratio = float(cache.get("volume_ratio", np.ones(len(df)))[i])
+        engine.entry_volume_ratio = _vol_ratio
+        engine.funnel_volume_ok = bool(_vol_ratio >= 0.85)
+        engine.funnel_volume_ok_long = bool(_vol_ratio >= 0.85)
         if "rsi" in cache:
             engine.rsi_1h = float(cache["rsi"][i])
         if liq_map:
@@ -1553,6 +1685,10 @@ async def replay_governor(args) -> dict:
         engine._live_df_15m = sliced["15m"]
 
         now = clock.time()
+        # The simulated clock advances to the decision timestamp; stamp the
+        # freshness immediately before dispatch so the stale-data guard sees a
+        # fresh feed exactly like the live websocket path.
+        engine.last_market_data_time = float(now)
         strict = bool(funnel_strict[i])
         relaxed = bool(funnel_relaxed[i])
         prox_now = {k: float(a[i]) for k, a in prox.items()}
@@ -1585,14 +1721,16 @@ async def replay_governor(args) -> dict:
             arr = trig.get(key)
             if arr is None or not bool(arr[i]):
                 continue
+            blocked_counts["live_signals"] += 1
             profile = engine.strategy_pool[key]
             if profile.in_position:
+                blocked_counts["in_position"] += 1
                 continue
             p = prox_now.get(key, -100.0)
             if not np.isfinite(p):
                 blocked_counts["prox"] += 1
                 continue
-            if now - profile.last_exit_time < 900.0:
+            if now - profile.last_exit_time < _reentry_cooldown_secs():
                 blocked_counts["cooldown"] += 1
                 continue
             # Side + S/R cell come from the live S/R ladder for this bar, the
@@ -1616,6 +1754,15 @@ async def replay_governor(args) -> dict:
             if target is None:
                 blocked_counts["no_slot"] += 1
                 continue
+            blocked_counts["live_dispatches"] += 1
+            if getattr(engine, "safety_halt", False):
+                blocked_counts["safety_halt"] += 1
+            try:
+                _gate = engine.entry_direction_gate(side, close_px)
+                if not _gate.get("allowed", True):
+                    blocked_counts["gate"] += 1
+            except Exception:
+                pass
             exchange.pending_entry_strategy = key
             exchange.pending_entry_time = now
             try:
@@ -1677,7 +1824,7 @@ async def replay_governor(args) -> dict:
 
     summary = {
         "runner": "slot_engine_offline_testing.py",
-        "engine": str(ROOT / "beta" / "slot_engine.py"),
+        "engine": str(engine_path),
         "mode": "governor",
         "strategy_dir": str(strategy_dir),
         "strategies": sorted(engine.plugin_strategies),
@@ -1689,6 +1836,9 @@ async def replay_governor(args) -> dict:
         "start": str(df["datetime"].iloc[start]),
         "end": str(df["datetime"].iloc[stop]),
         "start_equity": args.equity,
+        "sl_atr_mult_override": float(
+            getattr(engine, "sl_atr_mult_override", 0.0) or 0.0),
+        "sl_atr_exact": bool(getattr(engine, "sl_atr_exact", False)),
         "end_equity": round(exchange.equity(), 2),
         "return_pct": round((exchange.equity() / args.equity - 1.0) * 100.0, 2),
         "closed_trades": closed,
@@ -1852,7 +2002,7 @@ def main() -> None:
     ap.add_argument("--long-time-stop-min", type=float, default=720.0)
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--quiet", action="store_true")
-    ap.add_argument("--engine", choices=("base", "governor"), default="governor",
+    ap.add_argument("--engine", choices=("base", "governor", "live"), default="governor",
                     help="governor = v14.10 beta engine (live + shadow recording)")
     args = ap.parse_args()
     if args.strategy_timeframe:
@@ -1893,8 +2043,13 @@ def main() -> None:
     args.long_session_start = int(args.long_session_start)
     args.long_session_end = int(args.long_session_end)
     args.long_min_adx = float(args.long_min_adx)
-    runner = replay_governor if args.engine == "governor" else replay
-    summary = asyncio.run(runner(args))
+    if args.engine == "base":
+        summary = asyncio.run(replay(args))
+    elif args.engine == "live":
+        summary = asyncio.run(
+            replay_governor(args, ROOT / "live" / "slot_engine.py"))
+    else:
+        summary = asyncio.run(replay_governor(args))
     if not args.quiet:
         print(json.dumps({k: v for k, v in summary.items() if k != "portfolio_curve"}, indent=2))
     print(format_report(summary), flush=True)

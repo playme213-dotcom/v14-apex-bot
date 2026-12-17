@@ -1497,24 +1497,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mae_r=round(float(pos.get("mae_r", 0.0)), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow telemetry close failed: {exc}")
-        # Shadow is rule-free for *entry*, but its completed outcome is still
-        # evidence. Feed it into the same pooled Governor cells so a fresh live
-        # book can learn before it is allowed to take a full-size trade.
-        try:
-            verdict = self.governor.record(
-                str(pos.get("side", "")),
-                str(pos.get("tf", "")),
-                str(pos.get("entry_type", "") or ""),
-                float(pnl / max(dist * size, 1e-9)),
-                atr=float(pos.get("atr", 0.0) or 0.0),
-                rsi=float(pos.get("rsi", 0.0) or 0.0),
-                supertrend=float(pos.get("supertrend", 0.0) or 0.0),
-                volume=float(pos.get("volume", 0.0) or 0.0),
-                price=entry)
-            self.governor.record_warning(verdict)
-            self._governor_persist()
-        except Exception as exc:
-            ENGINE.logger.debug(f"shadow governor record failed: {exc}")
+        # Shadow outcomes never touch the live Governor cells. The shadow
+        # journal is aggregated offline into the universal SR scenario, which
+        # seeds fresh live cells as *priors*; live strategies then train on
+        # their own live closes only.
         ENGINE.dash_logger.info(
             f"👻 [SHADOW CLOSE] #{pos['id']} {pos['strategy']} "
             f"{pos['side'].upper()} {reason} ${pnl:+.2f} "
@@ -1572,7 +1558,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # The base engine reads these off the instance at entry time.
         self.sl_atr_exact = True
         self.sl_atr_mult_override = float(
-            os.getenv("BETA_SL_ATR_MULT", "1.35"))
+            os.getenv("BETA_SL_ATR_MULT", "10.0"))
         self.sl_atr_source = "1h"
         # The legacy 30-min adverse cut read this module global directly.
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0

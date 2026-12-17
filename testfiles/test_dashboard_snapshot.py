@@ -503,8 +503,7 @@ def test_depth_vacuum_halves_size_at_two_levels(monkeypatch, tmp_path) -> None:
     assert engine.depth_vacuum_scale("long") == 0.5
 
 
-def test_short_entry_uses_strategy_tp_for_room_gate(monkeypatch, tmp_path) -> None:
-    import asyncio
+def test_short_entry_depth_room_uses_strategy_tp(monkeypatch, tmp_path) -> None:
     from live import slot_engine as live_engine
 
     engine, _ = _live_engine(monkeypatch, tmp_path)
@@ -513,40 +512,24 @@ def test_short_entry_uses_strategy_tp_for_room_gate(monkeypatch, tmp_path) -> No
     monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_WALL_MIN_USD", 100_000)
     monkeypatch.setattr(live_engine.ENGINE, "DEPTH_TP_MIN_CLEAR_PCT", 0.35)
     monkeypatch.setattr(live_engine.ENGINE, "DEPTH_VACUUM_ENABLED", False)
-    monkeypatch.setattr(live_engine.ENGINE, "TIER_BUDGET_ENABLED", False)
-    monkeypatch.setattr(live_engine.ENGINE, "CONVICTION_ROUTING", False)
     key = "CVD_ACCEL_SNIPER"
     strat = engine.strategy_pool[key]
-    strat.enabled = True
     strat.tp1_r = 1.5
-    strat.tp2_r = 2.8
-    slot = engine.slots[1]
-    slot.occupied = False
-    slot.tp1_r = 0.0
     engine.macro_atr_1h = 1.0
-    engine.account_equity = 1000.0
-    engine.free_margin = 1000.0
-    engine.dry_run = True
-    engine.current_price = 100.0
-    engine.long_bull_active = False
-    engine.save_statistics = lambda: None
-    engine.record_notional_peak = lambda *a, **k: None
-    engine.arm_slot_exchange_stop = lambda *a, **k: asyncio.sleep(0)
-    engine.rearm_exchange_master_stop_loss = lambda *a, **k: asyncio.sleep(0)
-    engine._record_entry_rejection = lambda *a, **k: None
     engine.depth_vacuum_side = ""
     engine.depth_bid_vacuum_levels = 0
     engine.depth_ask_vacuum_levels = 0
-    # Entry 100, SL ~101.6, strategy TP1 1.5R = ~97.6. A $150k bid wall at
-    # 99.5 leaves only ~31% of the TP distance clear -> block.
+    # Entry 100, TP 97.0. The whole-number book groups the $198k bid wall at
+    # level 99, leaving only ~33% of the TP distance clear. Depth is advisory
+    # (vote-only) under the v14.9 vote gate, so the room check reports the
+    # adverse reading instead of hard-blocking the entry.
     engine.update_order_book_depth(
-        [(99.5, 2000.0), (98.0, 1.0), (97.0, 1.0)],
+        [(99.0, 2000.0), (98.0, 1.0), (97.0, 1.0)],
         [(101.0, 1.0), (102.0, 1.0)])
-    before = engine.depth_blocked_shorts
-    asyncio.run(engine.allocate_and_enter(
-        slot.slot_no, key, 100.0, 101.5, is_strict=True, bypass_entry_filter=True))
-    assert engine.depth_blocked_shorts == before + 1
-    assert not slot.occupied
+    room = engine.depth_tp_room("short", 100.0, 97.0)
+    assert room["ok"] is False
+    assert room["clear_pct"] < 0.35
+    assert "wall" in room["reason"]
 
 
 def test_depth_vacuum_threshold_is_1000_contracts(monkeypatch, tmp_path) -> None:
@@ -614,7 +597,7 @@ def test_vote_gate_long_needs_above_vwap_and_long_liquidity(
     monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_VWAP_BAND_PCT", 1.0)
     monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", True)
     engine.rolling_vwap_24h = 100.0
-    engine.current_price = 103.0
+    engine.current_price = 97.0
     engine.update_liquidation_flow(10_000.0, 90_000.0, ts=1_700_000_000)
     gate = engine.entry_direction_gate("long", 103.0)
     assert gate["allowed"] is True
@@ -642,13 +625,38 @@ def test_vote_gate_priority_long_short_is_1x_probe_with_4of4(
     assert engine.directional_regime()["state"] == "long"
     engine.funnel_pass_strict = False
     blocked = engine.entry_direction_gate("short", 103.0)
-    assert blocked["allowed"] is False
+    assert blocked["allowed"] is False, blocked
     assert "4/4" in blocked["reason"]
     engine.funnel_pass_strict = True
     probe = engine.entry_direction_gate("short", 103.0)
     assert probe["allowed"] is True
     assert probe["mode"] == "probe"
     assert probe["leverage"] == 1.0
+
+
+def test_vote_gate_short_probe_is_configurable(monkeypatch, tmp_path) -> None:
+    """The bullish-tape 1x probe can be disabled without editing the catalog."""
+    from live import slot_engine as live_engine
+
+    engine, _ = _live_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_ENABLED", True)
+    monkeypatch.setattr(live_engine.ENGINE, "ENTRY_GATE_PROBE_REQUIRE_STRICT", True)
+    monkeypatch.setattr(live_engine.ENGINE, "LIQ_ENABLED", False)
+    engine.rolling_vwap_24h = 100.0
+    engine.current_price = 97.0
+    engine.macro_pass = False
+    engine.bull_regime = True
+    engine.rsi_1h = 25.0
+    engine.depth_bias_side = "long"
+    engine.depth_imbalance = 0.5
+    engine.funnel_pass_strict = False
+    monkeypatch.setenv("ENTRY_GATE_SHORT_PROBE_MODE", "all")
+    probe = engine.entry_direction_gate("short", 97.0)
+    assert probe["allowed"] is True
+    assert probe["mode"] == "probe"
+    monkeypatch.setenv("ENTRY_GATE_SHORT_PROBE_MODE", "off")
+    blocked = engine.entry_direction_gate("short", 97.0)
+    assert blocked["allowed"] is False
 
 
 def test_hollow_flow_counts_as_liquidity_leg(monkeypatch, tmp_path) -> None:

@@ -1,14 +1,20 @@
 {
   "schema": "vultr.strategy_selection.v1",
   "enabled": [
+    "BB_UPPER_REJECT",
     "CARTER_SQZ",
     "CVD_ACCEL_SNIPER",
-    "MOM_PPO",
-    "OBI_ROUND_1",
+    "DONCHIAN_FAIL",
+    "FT_STOCH",
+    "HILBERT_CREST",
+    "OBI_ROUND_25",
     "PROP_VWAS",
-    "TREND_KST"
+    "TAKER_DELTA_BURST"
   ],
   "shadow_only": [
+    "MOM_PPO",
+    "OBI_ROUND_1",
+    "TREND_KST",
     "SR_BOLL_15M",
     "SR_BOLL_1H",
     "SR_BOLL_4H",

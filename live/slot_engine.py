@@ -130,6 +130,7 @@ dash_logger = ENGINE.dash_logger
 
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
+from live import bottom_detector  # noqa: E402
 from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live import sub_market_training as sub_training  # noqa: E402
@@ -4101,6 +4102,39 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         closed = self.sub_market_close_slot(slot_no, float(exit_price))
         pnl = float((closed or {}).get("unrealized_pnl", 0.0) or 0.0)
         self._sub_market_governor_record(dict(slot), float(exit_price))
+        try:
+            risk_per_unit = float(slot.get("risk_per_unit", 0.0) or 0.0)
+            if risk_per_unit <= 0:
+                initial_sl = float(slot.get("initial_sl_price", 0.0) or 0.0)
+                risk_per_unit = (abs(initial_sl - entry) if initial_sl > 0
+                                 else entry * float(slot.get("sl_pct", 0.0) or 0.0)
+                                 / 100.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            risk_usd = max(risk_per_unit * size * contract_size, 1e-9)
+            fees = (entry * size * contract_size * float(ENGINE.MAKER_FEE_PCT)
+                    + float(exit_price) * size * contract_size
+                    * float(ENGINE.TAKER_FEE_PCT))
+            strategy_key = str(slot.get("strategy", "") or "SUB_AUTO")
+            tf = str(slot.get("tf", "") or "1h")
+            mode = "paper" if bool(slot.get("paper", False)) else "live"
+            self._journal_trade(
+                strategy=strategy_key, side=str(slot.get(
+                    "side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE),
+                tf=tf, sr_level="",
+                entry=entry, exit_price=float(exit_price), size=size,
+                sl_dist=risk_per_unit, gross_usd=pnl, fees_usd=fees,
+                mfe_r=0.0, mae_r=0.0, pnl_usd=pnl - fees,
+                exit_reason=str(reason or "SUB_EXIT"),
+                entry_ts=float(slot.get("opened_at", 0.0) or 0.0),
+                exit_ts=time.time(), slot_no=int(slot_no),
+                mode=mode,
+                atr=float(slot.get("entry_atr_pct", 0.0) or 0.0) * entry,
+                rsi=float(slot.get("entry_rsi", 0.0) or 0.0),
+                supertrend=float(slot.get("entry_supertrend", 0.0) or 0.0),
+                volume=float(slot.get("entry_volume_ratio", 0.0) or 0.0),
+                entry_type=str(slot.get("entry_type", "") or ""))
+        except Exception as exc:
+            ENGINE.logger.debug(f"sub-market shared journal failed: {exc}")
         self.sub_market_last_exit[market] = time.time()
         self.sub_market_slot_clear(slot_no)
         dash_logger.info(
@@ -4201,10 +4235,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return PKG_DIR / "market_data" / self._market_slug(market)
 
     def _root_trade_data_path(self) -> Path:
-        if str(getattr(self, "market", "")) == DEFAULT_MARKET:
-            return Path(os.getenv("V14_TRADE_DATA_PATH")
-                        or (PKG_DIR / "trade_data.csv"))
-        return self._market_data_directory(self.market) / "trade_data.csv"
+        # Shared learning feed: main and sub markets all append to one
+        # canonical trade_data.csv. Governor/slot state stays per market, but
+        # strategy evidence must be universal so a market switch cannot fork
+        # the data the next cycle trains on.
+        return Path(os.getenv("V14_TRADE_DATA_PATH")
+                    or (PKG_DIR / "trade_data.csv"))
 
     def _reload_governor_config(self, force: bool = False) -> dict:
         """Reload operator-edited WR tiers when the config file changes."""
@@ -4401,19 +4437,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         net = float(regime.get("net", 0.0) or 0.0)
         if self.vwap_side(px) != "below":
             return gate
-        if state == "long":
+        # ``all`` preserves the original behaviour (probe on long or neutral),
+        # ``long`` keeps the S/R exception for a bullish vote only, and ``off``
+        # restores the base hard gate. This lets a replay measure probe churn
+        # without editing the strategy catalog.
+        probe_mode = os.getenv("ENTRY_GATE_SHORT_PROBE_MODE", "all").strip().lower()
+        if state == "long" and probe_mode in ("all", "long"):
             return {"allowed": True, "mode": "probe",
                     "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
                     "reason": (f"short 1x probe vs long vote {net:+.2f} "
                                f"(S/R trigger armed)"),
                     "vwap_side": "below", "vote_state": state, "net": net,
                     "max_lev": max_lev}
-        return {"allowed": True, "mode": "probe",
-                "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
-                "reason": (f"short 1x probe (vote {state} {net:+.2f}, "
-                           f"S/R trigger armed)"),
-                "vwap_side": "below", "vote_state": state, "net": net,
-                "max_lev": max_lev}
+        if state == "neutral" and probe_mode == "all":
+            return {"allowed": True, "mode": "probe",
+                    "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
+                    "reason": (f"short 1x probe (vote {state} {net:+.2f}, "
+                               f"S/R trigger armed)"),
+                    "vwap_side": "below", "vote_state": state, "net": net,
+                    "max_lev": max_lev}
+        return gate
 
     def _snapshot_entry_meta(self, strat_key: str,
                              side: Optional[str] = None) -> None:
@@ -4579,9 +4622,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _journal_obj(self, mode: Optional[str] = None) -> TradeJournal:
         """Journal placed beside the run's stats file (isolated per replay)."""
         mode = str(mode or self._journal_mode)
-        journal_stats = (self._market_data_directory(self.market) / "stats.json"
-                         if str(getattr(self, "market", "")) != DEFAULT_MARKET
-                         else getattr(self, "stats_file", None))
+        # The journal is part of the shared learning feed too; keep it beside
+        # the canonical stats file so every market writes the same rows.
+        journal_stats = getattr(self, "stats_file", None)
         path = journal_path_for(journal_stats, mode)
         if (self._journal_path is None or str(path) != self._journal_path
                 or getattr(self, "_journal_mode_cached", None) != mode):
@@ -5703,7 +5746,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # The base engine reads these off the instance at entry time.
         self.sl_atr_exact = True
         self.sl_atr_mult_override = float(
-            os.getenv("BETA_SL_ATR_MULT", "1.35"))
+            os.getenv("BETA_SL_ATR_MULT", "10.0"))
         self.sl_atr_source = "1h"
         # The legacy 30-min adverse cut read this module global directly.
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
@@ -5944,14 +5987,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """
         state = int(getattr(self, "market_state", 0) or 0)
         bullish = bool(getattr(self, "bull_regime", False))
+        gov_max = float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5)
         if bullish:
             return {"phase": "BULL", "bias": "BULLISH",
                     "short_max": 1.0, "long_max": 2.0}
         if state == 2:
             return {"phase": "CONSOLIDATION", "bias": "NEUTRAL",
-                    "short_max": 5.0, "long_max": 2.0}
+                    "short_max": gov_max, "long_max": 2.0}
         return {"phase": "BEAR", "bias": "BEARISH",
-                "short_max": 5.0, "long_max": 1.0}
+                "short_max": gov_max, "long_max": 1.0}
 
     # ------------------------------------------------------------------
     # Governor hooks into dispatch/sizing
@@ -5991,7 +6035,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         strat = self.strategy_pool[strat_key]
         base = float(getattr(strat, "last_conviction_score", 0.0) or 0.0)
         side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "short")
-        verdict = self._governor_verdict(side, strat_key, 5.0, price=price)
+        verdict = self._governor_verdict(
+            side, strat_key,
+            float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5),
+            price=price)
         n = int(getattr(verdict, "trades", 0) or 0)
         wr = float(getattr(verdict, "wr", 0.0) or 0.0)
         level = int(getattr(verdict, "level", 0) or 0)
@@ -6075,10 +6122,61 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         side = meta_side or str(direction or "short")
         return "long" if side.lower() == "long" else "short"
 
+    def bottom_exhaustion(self) -> dict:
+        """Score the last completed 4h bar for bottom-exhaustion evidence.
+
+        Cached by (bar count, last stamp) so every entry attempt in one scan
+        reuses the same read. The book half stays optional: the replay feed has
+        no depth history, while the live ticker populates ``depth_*``.
+        """
+        df = getattr(self, "cached_df_4h", None)
+        if df is None or len(df) < 30:
+            return {"ok": False, "reason": "insufficient 4h history",
+                    "score": 0.0, "label": "NO DATA", "evidence": ""}
+        book = None
+        depth_ts = float(getattr(self, "depth_last_update", 0.0) or 0.0)
+        bid_usd = float(getattr(self, "depth_bid_usd", 0.0) or 0.0)
+        ask_usd = float(getattr(self, "depth_ask_usd", 0.0) or 0.0)
+        if depth_ts > 0 and bid_usd > 0 and ask_usd > 0:
+            book = {
+                "imbalance": float(getattr(self, "depth_imbalance", 0.0) or 0.0),
+                "bid_usd": bid_usd,
+                "ask_usd": ask_usd,
+                "bid_wall_usd": float(getattr(self, "depth_bid_wall", 0.0) or 0.0),
+                "ask_wall_usd": float(getattr(self, "depth_ask_wall", 0.0) or 0.0),
+            }
+        try:
+            key = (len(df), int(df["timestamp"].iloc[-1]), int(depth_ts))
+        except Exception:
+            key = (len(df), 0, int(depth_ts))
+        cached = getattr(self, "_bottom_cache", None)
+        if cached and cached[0] == key:
+            return cached[1]
+        try:
+            result = bottom_detector.evaluate_frame(df, book=book)
+        except Exception as exc:
+            ENGINE.logger.debug(f"bottom detector failed: {exc}")
+            result = {"ok": False, "reason": str(exc),
+                      "score": 0.0, "label": "NO DATA", "evidence": ""}
+        self._bottom_cache = (key, result)
+        self.bottom_state = result
+        return result
+
     async def allocate_and_enter(self, slot_no, strat_key, current_price,
                                  lookback_high, direction="short", **kwargs):
         slot = self.slots[slot_no]
         direction = self._resolve_side(strat_key, direction)
+        if direction == "short":
+            bottom = self.bottom_exhaustion()
+            block_score = float(os.getenv("BOTTOM_SHORT_BLOCK_SCORE", "65"))
+            if (bottom.get("ok")
+                    and bool(bottom.get("recovered", False))
+                    and float(bottom.get("score", 0.0)) >= block_score):
+                ENGINE.dash_logger.info(
+                    f"\U0001F50B [{strat_key}] Short held: 4h bottom cluster "
+                    f"{float(bottom['score']):.0f}/100 "
+                    f"({bottom.get('evidence') or 'oversold cluster'}).")
+                return
         if sr_long_side_blocked(strat_key, direction):
             ENGINE.dash_logger.info(
                 f"\U0001F9ED [{strat_key}] Long setup skipped: SR long side disabled "
@@ -6172,6 +6270,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if tf_atr > 0:
             self.macro_atr_1h = tf_atr
         try:
+            # ``bypass_entry_filter`` belongs to this override, not the base
+            # dispatch: forwarding it twice raises TypeError on any caller
+            # that passes it explicitly (probe entries, tests).
+            kwargs.pop("bypass_entry_filter", None)
             ENGINE.dash_logger.info(
                 f"🧭 [GOVERNOR] {strat_key} cell {verdict.cell} "
                 f"L{verdict.level} (filters L{getattr(verdict, 'indicator_level', 0)}) "

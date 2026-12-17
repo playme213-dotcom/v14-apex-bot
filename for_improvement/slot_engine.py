@@ -222,14 +222,19 @@ DEPTH_TP_ROOM_ENABLED = os.getenv("DEPTH_TP_ROOM_ENABLED", "true").lower() in ("
 DEPTH_TP_MIN_CLEAR_PCT = float(os.getenv("DEPTH_TP_MIN_CLEAR_PCT", "0.35"))
 DEPTH_TP_FULL_CLEAR_PCT = float(os.getenv("DEPTH_TP_FULL_CLEAR_PCT", "0.70"))
 DEPTH_TP_MIN_SCALE = float(os.getenv("DEPTH_TP_MIN_SCALE", "0.25"))
-DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "250000"))
+# Gate's interval=1 ladder groups thousands of orders into one integer level,
+# so most levels near SOL's touch clear $250k. A wall must be material at book
+# scale; $2M is roughly a 5% share of one side inside the 20% band.
+DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "2000000"))
 # Liquidity-vacuum guard. A whole-number level is hollow when it holds less
-# than 1000 contracts (or no order at all). A whale can sweep a run of those
+# than 10,000 contracts (or no order at all). A whale can sweep a run of those
 # and print a violent candle. Count consecutive hollow levels from the touch
-# and block/scale.
+# and block/scale. SOL's touch level routinely holds 100k+ contracts, so the
+# former 1,000,000 default marked every level hollow and pinned entries to the
+# 0.1 SOL minimum size.
 DEPTH_VACUUM_ENABLED = os.getenv("DEPTH_VACUUM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_VACUUM_BAND_PCT = float(os.getenv("DEPTH_VACUUM_BAND_PCT", "0.02"))
-DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "1000000"))
+DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "10000"))
 DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
 DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
@@ -936,10 +941,15 @@ class V14MultiSlotPortfolioEngine:
         default_layout = "governor5" if CONVICTION_ROUTING else "10"
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
         budget_scale = float(os.getenv("SLOT_BUDGET_SCALE", "1.0"))
+        # Leverage ceiling the Governor may award (default 5x). Raising this
+        # only lifts the slots that already carry the top ceiling; lower tiers
+        # keep their conservative 4x/3x/2x/1x caps so risk stays tier-graded.
+        gov_ceil = max(5.0, min(10.0, float(
+            os.getenv("GOVERNOR_MAX_LEVEL", "5") or 5)))
         if layout in ("conviction", "conviction7", "conviction-7", "7",
                       "7slot", "7-slot"):
             specs = [
-                (1, 1, 5.0, 0.155, "HIGH"),
+                (1, 1, gov_ceil, 0.155, "HIGH"),
                 (2, 2, 4.0, 0.120, "NORMAL"),
                 (3, 3, 3.0, 0.082, "NORMAL"),
                 (4, 4, 2.0, 0.082, "BALANCED"),
@@ -974,11 +984,11 @@ class V14MultiSlotPortfolioEngine:
             # ceiling: 20% margin at 5x = 1/5 of the 5x book (one equity unit
             # of notional). The Governor caps leverage per entry.
             specs = [
-                (1, 1, 5.0, 0.20, "HIGH"),
-                (2, 2, 5.0, 0.20, "NORMAL"),
-                (3, 3, 5.0, 0.20, "NORMAL"),
-                (4, 4, 5.0, 0.20, "BALANCED"),
-                (5, 5, 5.0, 0.20, "RISKY"),
+                (1, 1, gov_ceil, 0.20, "HIGH"),
+                (2, 2, gov_ceil, 0.20, "NORMAL"),
+                (3, 3, gov_ceil, 0.20, "NORMAL"),
+                (4, 4, gov_ceil, 0.20, "BALANCED"),
+                (5, 5, gov_ceil, 0.20, "RISKY"),
             ]
         elif layout in ("4", "4slot", "4-slot", "compact"):
             specs = [

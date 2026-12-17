@@ -1,3 +1,25 @@
+## v14.10.170 — 10x ATR short stop + Governor conviction ladder + selection fix
+
+- Full-year 9-strategy replay (`SOL_USDT`, $10k, Governor): widening the short
+  stop from 8x to **10x ATR** improves every axis — return **+22.39% -> +25.59%**,
+  PF **1.327 -> 1.371**, max DD **15.48% -> 13.59%**, trades 2,908 -> 2,727,
+  fees $1,449 -> $1,353. `BETA_SL_ATR_MULT` default is now 10x (env-overridable).
+- A 1h re-entry cooldown was tested and **rejected**: +8.75%, PF 1.20, DD 22.16%.
+  The 15m cooldown stays.
+- Fixed a production/config defect: `live/strategy_pool/selection.json` and
+  `strategy_pool/selection.json` enabled only 7 strategies. `FT_STOCH` and
+  `HILBERT_CREST` (the two validated additions, +$1,139 gross combined) were
+  silently dropped in production. Both selections now list the 9-strategy set
+  the replay actually validates.
+- Fixed `slot_engine_offline_testing.py` summary metadata: it hard-coded
+  `engine=beta/slot_engine.py` even under `--engine live`; it now reports the
+  engine path it actually loaded.
+- Governor conviction ladder: L6-L10 added (12/20/30/40/50 trades with rising
+  WR floors). Above 5x a cell must clear the FULL L5 indicator set *and* the
+  higher evidence bar. Inert unless `GOVERNOR_MAX_LEVEL` is raised (default 5).
+  Phase caps and the conviction slot ceiling follow the same env.
+- New focused test `tests/test_governor_conviction.py`; full suite 190 passed.
+
 ## v14.10.169 — trade_data management CLI
 
 - Added `scripts/manage_trade_data.py`: `stats` (rows/dupes/modes/schema),
