@@ -24,6 +24,12 @@
   DD 5.49%, 623 trades, fees $469** (vs honest baseline +17.54%, DD 16.31%):
   more efficient, far lower DD, but the 5-ATR spacing gate blocked 110,757
   entries (4.4x fewer trades) -> less absolute return.
+- **Full-year ladder_nosp (honest + TP1 1:1 ladder, spacing 0)**: **+22.53%,
+  PF 1.41, DD 14.53%, WR 53.1%, 2,812 trades, fees $1,860**. The exit ladder
+  alone beats the honest baseline (+17.54%, PF 1.351, DD 16.31%) on every
+  axis: +$488 gross on the same fee base. Best measured book so far. The
+  spacing gate is a DD/return trade-off (5 ATR -> DD 5.5%, return 5.8%)
+  not a free win.
 - AGENTS.md: added the "Decision trace / metrics (non-negotiable)" rule and
   a Monitoring pointer to `sim/trace_report.py`.
 - `VERSION` -> v14.10.172; updater FILES + MANIFEST refreshed (82 verify).

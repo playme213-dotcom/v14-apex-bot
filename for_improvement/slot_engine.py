@@ -151,11 +151,11 @@ STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))       
 # Entry spacing: give each trade room. Reject a new entry when an open
 # position on the same side entered within ENTRY_MIN_SPACING_ATR x ATR of the
 # current price — avoid piling several entries at nearly the same price
-# (all-in in one spot). The ATR is the same reference the stop uses, so the
-# default 5.0 = half the 10x-ATR stop: two entries sit at least half a stop
-# apart, enough that a normal SOL wick cannot stack the book at one price.
-# 0 disables the check.
-ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "5.0"))
+# (all-in in one spot). The ATR is the same reference the stop uses, so 5.0 =
+# half the 10x-ATR stop; 0 disables the check. DEFAULT 0: full-year replay
+# shows spacing 5 ATR cuts return 22.5% -> 5.8% (DD 14.5% -> 5.5%) — a DD/
+# return trade-off, not a free win. Set e.g. 2-5 to trade return for lower DD.
+ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "0"))
 EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
 # Hedge mode requires side-specific protective orders: one aggregate buy stop
 # cannot protect shorts and longs at the same time. The live plugin enables
