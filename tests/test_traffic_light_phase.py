@@ -178,6 +178,7 @@ def test_3_to_2_uses_kdj_continuation_or_exhaustion():
     assert continued["retest_from_green"] is True
     assert continued["kdj_continuation"] is True
     assert continued["kdj_j"] == 62.0
+    assert continued["raw_phase"] == "WEAK BEAR"
     assert "3 -> 2" in continued["reason"]
     assert "continuation" in continued["reason"]
 
@@ -246,6 +247,21 @@ def test_main_update_uses_kdj_for_3_to_2_transition(monkeypatch):
     assert state["light"] == "ORANGE"
     assert state["transition"] == "3->2"
     assert state["kdj_continuation"] is True
+
+
+def test_main_macro_phase_is_owned_by_macro_gates_not_kdj():
+    engine, _slot = _engine()
+    engine.market_state = 1
+    engine.bull_regime = False
+    engine.d1_valid = False
+    engine.h4_valid = True
+    engine.h1_valid = False
+    engine.macro_pass = False
+
+    assert engine._main_macro_phase() == ("WEAK BEAR", "BEARISH")
+
+    engine.bull_regime = True
+    assert engine._main_macro_phase() == ("BULL", "BULLISH")
 
 
 def test_traffic_kdj_helper_is_causal_and_classifies_continuation(monkeypatch):

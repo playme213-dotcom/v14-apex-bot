@@ -47,6 +47,10 @@ def _button(text: str, callback_data: str) -> dict[str, str]:
     return {"text": text, "callback_data": callback_data}
 
 
+def _url_button(text: str, url: str) -> dict[str, str]:
+    return {"text": text, "url": url}
+
+
 def _row(*buttons: dict[str, str]) -> list[dict[str, str]]:
     return list(buttons)
 
@@ -54,11 +58,13 @@ def _row(*buttons: dict[str, str]) -> list[dict[str, str]]:
 class TelegramBot:
     """Inline-keyboard Telegram bot for copier rental (client) and admin control."""
 
-    def __init__(self, alerter: TelegramAlerter | None = None) -> None:
+    def __init__(self, alerter: TelegramAlerter | None = None,
+                 https_available=None) -> None:
         self.alerter = alerter or TelegramAlerter()
         self.admin_chat_id = os.getenv(
             "TELEGRAM_ADMIN_CHAT_ID", self.alerter.chat_id
         ).strip()
+        self._https_available = https_available
         self._running = False
         self._last_update_id = 0
         self._awaiting_broadcast: set[str] = set()
@@ -131,6 +137,37 @@ class TelegramBot:
         except Exception:
             return False
 
+    def _https_ready(self) -> bool:
+        origin = os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/")
+        if not origin.startswith("https://"):
+            return False
+        if self._https_available is None:
+            return True
+        try:
+            return bool(self._https_available())
+        except Exception:
+            return False
+
+    def _topup_https_link(self, uid: str) -> str | None:
+        if not self._https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_topup_link
+            return issue_topup_link(
+                str(uid), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
+    def _monitor_https_link(self, uid: str) -> str | None:
+        if not self._https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_monitor_link
+            return issue_monitor_link(
+                str(uid), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
     # ------------------------------------------------------------- menus
 
     def client_menu_buttons(self) -> list[list[dict[str, str]]]:
@@ -147,6 +184,7 @@ class TelegramBot:
             _row(_button("👥 List users", f"{CB_ADMIN}:users")),
             _row(_button("🎫 Assign / unassign slot", f"{CB_ADMIN}:slots")),
             _row(_button("📣 Broadcast", f"{CB_ADMIN}:broadcast")),
+            _row(_button("🌐 HTTPS monitor", f"{CB_ADMIN}:monitor")),
             _row(_button("🏠 Home", f"{CB_ADMIN}:home")),
         ]
 
@@ -156,6 +194,7 @@ class TelegramBot:
             _row(_button("👥 List users", f"{CB_ADMIN}:users")),
             _row(_button("🎫 Manage slots", f"{CB_ADMIN}:slots")),
             _row(_button("📣 Broadcast", f"{CB_ADMIN}:broadcast")),
+            _row(_button("🌐 HTTPS monitor", f"{CB_ADMIN}:monitor")),
         ]
 
     def rent_buttons(self) -> list[list[dict[str, str]]]:
@@ -331,11 +370,34 @@ class TelegramBot:
             "❓ <b>Help</b>\n\n"
             "• <b>My status</b> — view your copier seat and rental.\n"
             "• <b>Rent / extend slot</b> — get or renew a copier seat (admin approves).\n"
+            "• <b>Top up</b> — open HTTPS QR top-up, or use /deposit TRANSACTION_HASH as backup.\n"
             "• Admin can approve applications, assign slots, and broadcast.\n\n"
             "Commands: /start  /menu  /status  /wallet  /deposit  /help\n"
-            "Admin: /admin\n"
+            "Admin: /admin  /monitor\n"
         )
         await self.send_text(text, chat_id=chat_id, buttons=self.client_menu_buttons(), key="help", force=True)
+
+    async def handle_monitor(self, chat_id: object) -> None:
+        if not self._is_admin(chat_id):
+            await self.send_text(
+                "🚫 Admin-only command.", chat_id=chat_id,
+                key=f"monitor:deny:{chat_id}", force=True)
+            return
+        link = self._monitor_https_link(str(chat_id))
+        if not link:
+            await self.send_text(
+                "🌐 The HTTPS remote monitor is not configured or its service is offline. "
+                "Use /status in Telegram and ask the administrator to check the HTTPS service.",
+                chat_id=chat_id, key=f"monitor:offline:{chat_id}", force=True)
+            return
+        await self.send_text(
+            "🌐 <b>V14 Remote Monitor</b>\n\n"
+            "Open this short-lived HTTPS link from any browser. It is read-only: "
+            "no trade, market, configuration, or API credential controls.\n"
+            "Never forward the link.\n\n" + link,
+            chat_id=chat_id,
+            buttons=[[_url_button("🌐 Open remote monitor", link)]],
+            key=f"monitor:link:{chat_id}", force=True)
 
     async def handle_status(self, chat_id: object, uid: str) -> None:
         registry = self.alerter.load_user_registry()
@@ -358,6 +420,7 @@ class TelegramBot:
         seat_text = f"Slot {slot}" if slot is not None else "not assigned"
         status = str(row.get("status", "not registered")).upper()
         address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+        topup_link = self._topup_https_link(uid) if address else None
         lines = [
             f"💳 Copier rental wallet — {uid}",
             f"Balance: {balance:.6f} credits (1 credit = 1 USDT)",
@@ -365,18 +428,30 @@ class TelegramBot:
         ]
         if address:
             lines.append("")
-            lines.append(
-                "Deposit native TRX to this TRON address, then submit /deposit TRANSACTION_HASH:\n"
-                + address
-            )
+            lines.append("Deposit native TRX on the TRON network to this address:\n" + address)
+            if topup_link:
+                lines.append(
+                    "\nTap HTTPS top-up for a QR code and on-site confirmation. "
+                    "If HTTPS is unavailable, send /deposit TRANSACTION_HASH here in Telegram."
+                )
+            else:
+                lines.append(
+                    "\nAfter the transfer confirms, submit /deposit TRANSACTION_HASH. "
+                    "HTTPS top-up is currently unavailable, so Telegram confirmation remains the backup."
+                )
         else:
             lines.append("")
             lines.append("TRX deposits are not configured yet. Contact the admin.")
-        buttons = [
-            [_button("➕ Top up (TRX)", f"{CB_MENU}:deposit")],
+        buttons = []
+        if topup_link:
+            buttons.append([_url_button("🌐 HTTPS top-up + QR", topup_link)])
+            buttons.append([_button("📋 Telegram hash fallback", f"{CB_MENU}:deposit")])
+        else:
+            buttons.append([_button("➕ Top up (TRX)", f"{CB_MENU}:deposit")])
+        buttons.extend([
             [_button("📊 My status", f"{CB_MENU}:status")],
             [_button("◀ Back", f"{CB_MENU}:home")],
-        ]
+        ])
         return "\n".join(lines), buttons
 
     async def handle_wallet(self, chat_id: object, uid: str) -> None:
@@ -385,16 +460,54 @@ class TelegramBot:
             text, chat_id=chat_id, buttons=buttons, key=f"wallet:{uid}", force=True
         )
 
+    async def _send_deposit_prompt(self, chat_id: object, uid: str) -> None:
+        address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+        if not address:
+            await self.send_text(
+                "TRX deposits are not configured yet. Contact the admin.",
+                chat_id=chat_id,
+                buttons=[[_button("◀ Back", f"{CB_MENU}:wallet")]],
+                key=f"deposit:prompt:{uid}",
+                force=True,
+            )
+            return
+        topup_link = self._topup_https_link(uid)
+        if topup_link:
+            text = (
+                "➕ <b>Top up with TRX</b>\n\n"
+                "1. Tap <b>Open HTTPS top-up</b> for the QR code, address, and on-site confirmation.\n"
+                "2. Send native TRX on the TRON network only.\n"
+                "3. Paste the transaction hash on the HTTPS page.\n\n"
+                "<b>Telegram backup:</b> if HTTPS is unavailable, send\n"
+                "<code>/deposit YOUR_TRANSACTION_HASH</code>\n\n"
+                f"TRON address:\n<code>{address}</code>\n\n"
+                "Credits appear only after the transfer is confirmed."
+            )
+            buttons = [
+                [_url_button("🌐 Open HTTPS top-up", topup_link)],
+                [_button("◀ Back", f"{CB_MENU}:wallet")],
+            ]
+        else:
+            text = (
+                "➕ <b>Top up with TRX</b>\n\n"
+                "1. Send native TRX on the TRON network to this address:\n"
+                f"<code>{address}</code>\n\n"
+                "2. Submit the transaction hash exactly like this:\n"
+                "<code>/deposit YOUR_TRANSACTION_HASH</code>\n\n"
+                "HTTPS top-up is unavailable right now; Telegram hash confirmation is the backup via "
+                "<code>/deposit TRANSACTION_HASH</code>. "
+                "Credits appear after the transfer is confirmed."
+            )
+            buttons = [[_button("◀ Back", f"{CB_MENU}:wallet")]]
+        await self.send_text(
+            text, chat_id=chat_id, buttons=buttons,
+            key=f"deposit:prompt:{uid}", force=True)
+
     async def handle_deposit(
         self, chat_id: object, uid: str, txid: str | None
     ) -> None:
         if not txid:
-            await self.send_text(
-                "Usage: /deposit TRANSACTION_HASH",
-                chat_id=chat_id,
-                key=f"deposit:usage:{uid}",
-                force=True,
-            )
+            await self._send_deposit_prompt(chat_id, uid)
             return
         registry = self.alerter.load_user_registry()
         row = registry.get(uid, {})
@@ -573,22 +686,7 @@ class TelegramBot:
             await self.handle_wallet(chat_id, uid)
             return
         if data == f"{CB_MENU}:deposit":
-            address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
-            if not address:
-                text = ("TRX deposits are not configured yet. Contact the admin.")
-            else:
-                text = (
-                    "➕ <b>Top up with TRX</b>\n\n"
-                    "1. Send native TRX to this TRON address:\n"
-                    f"<code>{address}</code>\n\n"
-                    "2. Submit the transaction hash exactly like this:\n"
-                    "<code>/deposit YOUR_TRANSACTION_HASH</code>\n\n"
-                    "Credits appear after the transfer is confirmed."
-                )
-            await self.send_text(
-                text, chat_id=chat_id,
-                buttons=[[_button("◀ Back", f"{CB_MENU}:wallet")]],
-                key=f"deposit:prompt:{uid}", force=True)
+            await self._send_deposit_prompt(chat_id, uid)
             return
         if data == f"{CB_MENU}:rent":
             await self.handle_rent(chat_id, uid)
@@ -611,6 +709,9 @@ class TelegramBot:
         if data == f"{CB_ADMIN}:home" or data == f"{CB_ADMIN}:panel":
             text, buttons = self.render_admin_panel()
             await self.send_text(text, chat_id=chat_id, buttons=buttons, key="admin:home", force=True)
+            return
+        if data == f"{CB_ADMIN}:monitor":
+            await self.handle_monitor(chat_id)
             return
         if data == f"{CB_ADMIN}:pending":
             registry = self.alerter.load_user_registry()
@@ -868,7 +969,7 @@ class TelegramBot:
         if not text:
             return False
         command = text.split()[0].lower()
-        if command in ("/menu", "/admin", "/broadcast", "/deposit"):
+        if command in ("/menu", "/admin", "/monitor", "/broadcast", "/deposit"):
             return True
         chat_id = (message.get("chat") or {}).get("id")
         return (str(chat_id) in self._awaiting_broadcast
@@ -917,6 +1018,8 @@ class TelegramBot:
                 else:
                     message = " ".join(text.split()[1:])
                     await self.handle_broadcast(chat_id, message)
+            elif command == "/monitor":
+                await self.handle_monitor(chat_id)
             elif command == "/admin":
                 if not self._is_admin(chat_id):
                     await self.send_text(
@@ -953,6 +1056,7 @@ class TelegramBot:
             {"command": "deposit", "description": "Credit a TRX top-up by transaction hash"},
             {"command": "help", "description": "Show help"},
             {"command": "admin", "description": "Admin panel (admin only)"},
+            {"command": "monitor", "description": "Open HTTPS read-only monitor (admin only)"},
         ]
         await self.alerter.set_commands(commands)
 

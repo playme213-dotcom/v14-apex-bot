@@ -1,3 +1,43 @@
+## v14.10.183 — SUB leverage steering + 1:1 SL/TP1 floor
+
+- **Rotating SUB phase panel**: the Textual board now receives three engine
+  phase views (`METALS`, `COMPANY`, `ALT / MEMES`) and cycles the SUB PHASE
+  panel every 3 seconds, including active market, traffic light, KDJ, strategy,
+  exhaustion, and slot information.
+- **Explicit LIVE override**: the DRY -> LIVE dialog can explicitly allow an
+  existing untracked Gate position/order to remain unmanaged, instead of
+  blocking the mode switch.
+- **HTTPS copier services**: added a QR-based TRX top-up page with on-site hash
+  confirmation and a read-only remote monitor for copier-facing HTTPS access.
+- **Real leverage follows the traffic light**: SUB entries still open on a
+  real `1x` isolated probe. Once GREEN confirms the bear continuation, the
+  scale-in step now calls Gate `set_leverage` up to the Governor-approved cap
+  before adding size; a failed leverage change or scale order leaves the probe
+  and stop intact.
+- **Visible leverage plan**: SUB slot rows show `entry/cap` leverage during the
+  probe (for example `1/5x`) and collapse to the active multiple after scaling.
+  `market_leverage` is persisted with the slot for restart/audit clarity.
+- **TP1 aligned with the stop floor**: with the 5% minimum movement active,
+  SUB TP1 is now at least 5% and never closer than SL, so the current `2%/4%`
+  config no longer turns a 5% stop into a 10% TP1. TP2 remains the runner.
+- **SHORT-only confirmation**: SUB discovery, strategy evaluation, entry,
+  restored state, and scale-in all reject non-SHORT signals; the sleeve
+  actively scans only markets eligible for a bearish SHORT setup.
+- **Validation**: full maintained suite passes **282 tests**.
+
+## v14.10.182 — macro-owned MAIN phase
+
+- **Single phase owner**: MAIN phase now comes only from the 1D/4H/1H macro
+  gates. KDJ never creates or replaces the macro phase; it only confirms or
+  rejects `3 -> 2` and `3 -> 2 -> 3` traffic-light transitions.
+- **Phase panel consistency**: the MAIN Phase panel now displays the macro
+  phase and keeps the 1H bearish scan score as a separate diagnostic. A macro
+  `BULL` phase therefore displays RED instead of an unexplained yellow lamp.
+- **SUB de-correlation**: automatic SUB selection now uses the same macro-owned
+  MAIN phase/bias as the traffic light instead of the scanner's 1H label.
+- **Regression coverage**: added tests proving KDJ cannot change the raw macro
+  phase and that snapshot/scanner labels cannot override the Phase panel.
+
 ## v14.10.181 — KDJ live dependency + traffic-light phase gates
 
 - **Hard phase traffic light**: MAIN and SUB markets now require the ordered

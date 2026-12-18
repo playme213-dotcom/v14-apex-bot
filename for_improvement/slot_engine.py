@@ -1734,6 +1734,31 @@ class V14MultiSlotPortfolioEngine:
                 "engine configures dual-side mode and the required leverage. This one-time HTTPS "
                 "link expires in 15 minutes:\n" + link)
 
+    def _telegram_https_ready(self) -> bool:
+        thread = getattr(self, "_follower_https_thread", None)
+        return bool(thread is not None and thread.is_alive()
+                    and os.getenv("FOLLOWER_SETUP_ORIGIN", "").startswith("https://"))
+
+    def _telegram_topup_link(self, chat_id) -> str | None:
+        if not self._telegram_https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_topup_link
+            return issue_topup_link(
+                str(chat_id), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
+    def _telegram_monitor_link(self, chat_id) -> str | None:
+        if not self._telegram_https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_monitor_link
+            return issue_monitor_link(
+                str(chat_id), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
     async def _telegram_wallet_menu(self, chat_id: object) -> tuple[str, list[list[dict]] | None]:
         from live.copier_wallet import CopierWallet, fetch_trx_prices
         wallet = CopierWallet()
@@ -1787,9 +1812,16 @@ class V14MultiSlotPortfolioEngine:
             text += ("\n\nSave your verified API credentials through secure HTTPS before "
                      "selecting a seat. You can top up rental credit here first.")
         if address:
+            topup_link = self._telegram_topup_link(chat_id)
             text += ("\n\nDeposit native TRX on the TRON network to this address:\n" +
                      address + "\nAfter it confirms, submit /deposit TRANSACTION_HASH. "
                      "The confirmed TRX amount is converted to USDT credits using a fresh price quote.")
+            if topup_link:
+                text += ("\n\nHTTPS top-up with QR code and on-site confirmation is available. "
+                         "If HTTPS is unavailable, use /deposit TRANSACTION_HASH as the Telegram backup.")
+            else:
+                text += ("\n\nHTTPS top-up is currently unavailable; Telegram /deposit "
+                         "TRANSACTION_HASH remains the backup confirmation path.")
         else:
             text += "\n\nTRX deposits are not configured yet."
         from live.copier_wallet import rental_minute_cost
@@ -1805,6 +1837,8 @@ class V14MultiSlotPortfolioEngine:
             label = "Resume rental" if action == "resume_rental" else "Stop rental"
             buttons.append([{"text": label, "callback_data": action}])
         buttons.append([{"text": "Refresh wallet", "callback_data": "wallet_menu"}])
+        if address and topup_link:
+            buttons.insert(0, [{"text": "🌐 HTTPS top-up + QR", "url": topup_link}])
         if address:
             buttons.append([{"text": "📖 GCash / GCrypto top-up guide",
                              "callback_data": "topup_guide"}])
@@ -2176,7 +2210,10 @@ class V14MultiSlotPortfolioEngine:
         # /menu, /admin, and /broadcast (plus the broadcast text reply).
         try:
             from live.telegram_bot import TelegramBot
-            self._friendly_telegram_bot = TelegramBot(self.telegram)
+            self._friendly_telegram_bot = TelegramBot(
+                self.telegram,
+                https_available=self._telegram_https_ready,
+            )
         except Exception:
             self._friendly_telegram_bot = None
             logger.exception("Friendly Telegram menu failed to initialize")
@@ -2190,6 +2227,7 @@ class V14MultiSlotPortfolioEngine:
             {"command": "api_setup", "description": "View secure setup status"},
             {"command": "menu", "description": "Open the button menu"},
             {"command": "help", "description": "Show available commands"},
+            {"command": "monitor", "description": "Open HTTPS read-only monitor (admin only)"},
         ]
         admin_commands = copier_commands + [
             {"command": "admin", "description": "Open the admin button menu"},
@@ -2352,7 +2390,9 @@ class V14MultiSlotPortfolioEngine:
                             buttons=[[{"text": "Applications / users",
                                        "callback_data": "admin_users"}],
                                      [{"text": "Source bot status",
-                                       "callback_data": "admin_status"}]])
+                                       "callback_data": "admin_status"}],
+                                     [{"text": "🌐 HTTPS monitor",
+                                       "callback_data": "admin_monitor"}]])
                         self._ack_telegram_update(telegram_update_id)
                         continue
                     if text == "/start" and not self.telegram.status_chat_allowed(chat_id):
@@ -2644,6 +2684,22 @@ class V14MultiSlotPortfolioEngine:
                                                  force=True, chat_id=chat_id)
                         self._ack_telegram_update(telegram_update_id)
                         continue
+                    if text == "/monitor":
+                        if not is_admin:
+                            reply = "This HTTPS monitor command is admin-only."
+                        else:
+                            monitor_link = self._telegram_monitor_link(chat_id)
+                            reply = (
+                                "🌐 V14 Remote Monitor (read-only, no trading controls). "
+                                "Open from any browser and do not forward the link:\n\n" + monitor_link
+                                if monitor_link else
+                                "The HTTPS remote monitor is unavailable. Check that the HTTPS service is running."
+                            )
+                        await self.telegram.send(
+                            reply, key=f"monitor:{chat_id}", force=True, chat_id=chat_id,
+                        )
+                        self._ack_telegram_update(telegram_update_id)
+                        continue
                     if text in ("/wallet", "/slot") and not is_admin:
                         wallet_text, wallet_buttons = await self._telegram_wallet_menu(chat_id)
                         await self.telegram.send(wallet_text, key=f"wallet:{chat_id}",
@@ -2666,7 +2722,14 @@ class V14MultiSlotPortfolioEngine:
                         elif not receiver:
                             result = "TRX deposits are not configured. Contact the administrator."
                         elif len(command_parts) != 2:
-                            result = "Usage: /deposit TRANSACTION_HASH"
+                            topup_link = self._telegram_topup_link(chat_id)
+                            result = (
+                                "Open the HTTPS top-up page for the QR code and on-site confirmation. "
+                                "If HTTPS is unavailable, save your transaction hash and use the backup "
+                                "command /deposit TRANSACTION_HASH.\n\n" + topup_link
+                                if topup_link else
+                                "HTTPS top-up is unavailable. Backup command: /deposit TRANSACTION_HASH"
+                            )
                         else:
                             try:
                                 from live.tron_payments import verify_trx_payment
@@ -2747,7 +2810,9 @@ class V14MultiSlotPortfolioEngine:
                                 buttons=[[{"text": "Registration requests",
                                            "callback_data": "admin_users"}],
                                          [{"text": "Bot status",
-                                           "callback_data": "admin_status"}]])
+                                           "callback_data": "admin_status"}],
+                                         [{"text": "🌐 HTTPS monitor",
+                                           "callback_data": "admin_monitor"}]])
                             self._ack_telegram_update(telegram_update_id)
                             continue
                         await self.telegram.send(
@@ -3044,6 +3109,18 @@ class V14MultiSlotPortfolioEngine:
                                 self._telegram_status_text(callback_chat, "MASTER ADMIN"),
                                 key=f"admin_status:{callback_chat}", force=True,
                                 chat_id=callback_chat)
+                        elif (callback.get("data") == "admin_monitor" and is_admin):
+                            monitor_link = self._telegram_monitor_link(callback_chat)
+                            reply = (
+                                "🌐 V14 Remote Monitor (read-only). Open from any browser and do not forward the link:\n\n" + monitor_link
+                                if monitor_link else
+                                "The HTTPS remote monitor is unavailable. Check that the HTTPS service is running."
+                            )
+                            await self.telegram.send(
+                                reply, key=f"admin_monitor:{callback_chat}", force=True,
+                                chat_id=callback_chat,
+                                buttons=([[{"text": "🌐 Open remote monitor", "url": monitor_link}]]
+                                         if monitor_link else None))
                         elif (callback.get("data") == "api_setup"
                                 and self.telegram.status_chat_allowed(callback_chat)):
                             if not is_admin and user_record.get("status") != "approved":
@@ -9329,10 +9406,15 @@ class V14MultiSlotPortfolioEngine:
                     "message": "conditional order cancelled" if ok else "cancel failed"}
 
         if action == "set_mode":
+            override = action_data.get("allow_existing_exposure", False)
+            allow_existing_exposure = (
+                override is True or str(override).strip().lower()
+                in ("1", "true", "yes", "on"))
             return await self.set_run_mode(
                 str(action_data.get("mode", "")).strip().lower(),
                 str(action_data.get("api_key", "")).strip(),
-                str(action_data.get("api_secret", "")).strip())
+                str(action_data.get("api_secret", "")).strip(),
+                allow_existing_exposure=allow_existing_exposure)
 
         if action == "close_long":
             if not self.long_bull_active:
@@ -9521,12 +9603,15 @@ class V14MultiSlotPortfolioEngine:
         return await asyncio.to_thread(check)
 
     async def set_run_mode(self, mode: str, api_key: str = "",
-                           api_secret: str = "") -> dict:
+                           api_secret: str = "", *,
+                           allow_existing_exposure: bool = False) -> dict:
         """Switch DRY/LIVE, flattening paper positions before going live.
 
         A DRY->LIVE switch cannot leak simulated slots into production, so any
         dry-run exposure is closed automatically. LIVE->DRY still refuses to
         switch while real positions are open; those must be closed explicitly.
+        ``allow_existing_exposure`` is an explicit operator override for an
+        external Gate position/order; the bot never adopts or manages it.
         """
         if mode in ("dry", "dry_run", "paper", "paper_trading"):
             target_live = False
@@ -9550,6 +9635,11 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(
                 "🟢 [MODE] Closed dry-run positions before switching to LIVE")
 
+        if was_dry_run and target_live and allow_existing_exposure:
+            dash_logger.info(
+                "⚠️ [MODE] Existing Gate exposure override enabled; "
+                "untracked positions and orders will not be adopted or managed by the bot.")
+
         if target_live:
             key = api_key or os.getenv("GATE_API_KEY", "") or getattr(
                 self.exchange, "apiKey", "") or ""
@@ -9569,21 +9659,33 @@ class V14MultiSlotPortfolioEngine:
                 self.exchange.secret = secret
                 from live.copier_trading import prepare_copier_account
                 await prepare_copier_account(
-                    self.exchange, self.market, 5)
+                    self.exchange, self.market, 5,
+                    require_flat=not bool(allow_existing_exposure))
                 self.trade_setup_ready = True
                 self.dry_run = False
                 await self.update_account_balance()
             except Exception as exc:
                 self.dry_run = True
                 self.trade_setup_ready = False
+                message = f"LIVE switch failed: {exc}"
+                detail = str(exc).lower()
+                if ("untracked open position" in detail
+                        or "untracked open orders" in detail):
+                    message += (
+                        ". To proceed with existing Gate exposure, enable the "
+                        "LIVE override checkbox and retry; that exposure will remain unmanaged.")
                 return {"status": "error",
-                        "message": f"LIVE switch failed: {exc}"}
+                        "message": message}
             os.environ["DRY_RUN"] = "false"
             os.environ["GATE_API_KEY"] = key
             os.environ["GATE_API_SECRET"] = secret
             self._persist_run_mode(True, key, secret)
             dash_logger.info("🔴 [MODE] Dashboard switched to LIVE production")
-            return {"status": "ok", "message": "LIVE mode enabled; credentials verified"}
+            message = "LIVE mode enabled; credentials verified"
+            if allow_existing_exposure:
+                message += (
+                    "; existing Gate exposure left untouched and is not managed by the bot")
+            return {"status": "ok", "message": message}
 
         try:
             await self.cleanup_all_exchange_triggers()

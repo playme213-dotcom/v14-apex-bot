@@ -21,8 +21,8 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
-from textual.widgets import (Button, DataTable, Header, Input, Static,
-                             Select, TabbedContent, TabPane)
+from textual.widgets import (Button, Checkbox, DataTable, Header, Input,
+                             Static, Select, TabbedContent, TabPane)
 
 from .client import DEFAULT_SOCKET, mode_request, request, snapshot
 
@@ -106,6 +106,20 @@ def _slot_entry_notional(slot: dict[str, Any], occupied: bool = True) -> float:
 def _slot_notional_text(slot: dict[str, Any], occupied: bool = True) -> str:
     value = _slot_entry_notional(slot, occupied)
     return _money(value, digits=0) if value > 0 else "—"
+
+
+def _sub_slot_leverage_text(slot: dict[str, Any],
+                            occupied: bool = True) -> str:
+    """Show active SUB leverage and the GREEN scale cap when they differ."""
+    if not occupied:
+        return "—"
+    entry = _number(slot.get("entry_lev") or slot.get("leverage"), 0.0)
+    cap = _number(slot.get("entry_cap") or slot.get("governor_leverage"), 0.0)
+    if entry <= 0:
+        return "—"
+    if cap > entry + 0.05:
+        return f"{entry:g}/{cap:g}x"
+    return f"{entry:g}x"
 
 
 def _sub_training_line(sm: dict[str, Any]) -> str:
@@ -245,6 +259,25 @@ def _phase_kdj_line(payload: dict[str, Any], prefix: str = "kdj_") -> str:
         verdict, color = "NO EDGE", STATUS_WHITE
     return (f"[#738794]KDJ[/] J {j_value:.1f} {direction} "
             f"[{color}]{verdict}[/]")
+
+
+def _rotating_phase_view(sub_market: dict[str, Any], *,
+                         now: float | None = None) -> tuple[
+                             dict[str, Any] | None, int, int]:
+    """Select the active SUB phase view and rotate each configured interval."""
+    payload = sub_market if isinstance(sub_market, dict) else {}
+    views = [row for row in (payload.get("phase_views") or [])
+             if isinstance(row, dict)]
+    if not views:
+        return None, 0, 0
+    try:
+        interval = max(0.25, float(
+            payload.get("phase_view_interval_sec", 3.0) or 3.0))
+    except (TypeError, ValueError):
+        interval = 3.0
+    current = time.monotonic() if now is None else float(now)
+    index = int(current // interval) % len(views)
+    return views[index], index, len(views)
 
 
 def _chart_markup(rows: list[list[Any]]) -> str:
@@ -654,6 +687,32 @@ def _phase_context(data: dict[str, Any]) -> tuple[str, str]:
     return "CONSOLIDATION", STATUS_WHITE
 
 
+def _main_macro_panel_phase(data: dict[str, Any]) -> tuple[str, str, str]:
+    """Return the macro-owned MAIN phase shown by the Phase panel."""
+    payload = data if isinstance(data, dict) else {}
+    confirm = payload.get("phase_confirmation") or {}
+    sm = payload.get("sub_market") or {}
+    phase = str(confirm.get("raw_phase") or sm.get("main_phase") or "").strip().upper()
+    if phase == "WEAKBEAR":
+        phase = "WEAK BEAR"
+    if phase not in ("BEAR", "WEAK BEAR", "CONSOLIDATION", "BULL", "NEUTRAL"):
+        phase, _ = _phase_context(payload)
+    color = {
+        "BEAR": STATUS_BLUE,
+        "WEAK BEAR": STATUS_ORANGE,
+        "CONSOLIDATION": STATUS_WHITE,
+        "BULL": STATUS_BLUE,
+    }.get(phase, STATUS_WHITE)
+    detail = {
+        "BEAR": "Macro bear confirmed; GREEN controls scale-in.",
+        "WEAK BEAR": "Macro weak-bear transition; KDJ confirms the 3 -> 2 move.",
+        "CONSOLIDATION": "Macro range/consolidation; traffic light stays RED.",
+        "BULL": "Macro bullish; SHORT entries are blocked and the light is RED.",
+        "NEUTRAL": "Macro has no directional edge; traffic light stays RED.",
+    }.get(phase, "Macro phase unavailable.")
+    return phase, color, detail
+
+
 def _gov_evidence_level(row: dict[str, Any] | None,
                         levels: dict[str, Any], tol: float) -> int:
     """Highest Governor tier the cell's samples + WR satisfy (L1..L5)."""
@@ -940,18 +999,19 @@ class StrategyTable(DataTable):
                 event.stop()
 
 
-class ModeScreen(ModalScreen[dict[str, str] | None]):
+class ModeScreen(ModalScreen[dict[str, Any] | None]):
     """Confirm a Live/Dry switch and collect credentials when needed."""
 
     CSS = """
     ModeScreen { align: center middle; background: #0b0f14 70%; }
     #mode-dialog {
-        width: 68; height: auto; max-height: 16;
+        width: 72; height: auto; max-height: 22;
         padding: 1 2; border: thick #2b6f92; background: #0e151c;
     }
     #mode-title { color: #8fd7ff; text-style: bold; }
     #mode-copy { color: #d6e2ea; height: auto; }
     #mode-dialog Input { margin: 1 0 0 0; }
+    #allow-existing { margin-top: 1; height: auto; }
     #mode-buttons { height: 3; margin-top: 1; }
     #mode-buttons Button { margin-right: 1; min-width: 10; }
     """
@@ -970,12 +1030,16 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
                       if self.target else "")
             yield Static(
                 f"Current: {self.current_mode}. {prompt}Switching is refused "
-                "while a position is open. LIVE requires valid Gate credentials.",
+                "while a bot-tracked position is open. LIVE normally requires a flat Gate "
+                "account; the override allows existing Gate exposure to stay unmanaged.",
                 id="mode-copy", markup=False)
             yield Input(placeholder="Gate API key (blank = use saved .env)",
                         id="api-key")
             yield Input(placeholder="Gate API secret (blank = use saved .env)",
                         id="api-secret", password=True)
+            yield Checkbox(
+                "LIVE override: allow existing Gate exposure (not managed by the bot)",
+                id="allow-existing")
             with Horizontal(id="mode-buttons"):
                 yield Button("LIVE", id="live", variant="error")
                 yield Button("DRY RUN", id="dry")
@@ -996,6 +1060,8 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
             "mode": "live" if event.button.id == "live" else "dry",
             "api_key": self.query_one("#api-key", Input).value.strip(),
             "api_secret": self.query_one("#api-secret", Input).value.strip(),
+            "allow_existing_exposure": bool(
+                self.query_one("#allow-existing", Checkbox).value),
         })
 
     def action_cancel(self) -> None:
@@ -2522,10 +2588,7 @@ class Board(App):
                 sl = _money(slot.get("sl_price"))
                 tp1 = _money(slot.get("tp_price"))
                 tp2 = _money(slot.get("tp2_price")) if slot.get("tp2_price") else "—"
-                lev = float(slot.get("leverage") or 0.0)
-                gov_level = int(slot.get("governor_level") or 0)
-                lev_text = ((f"{lev:.0f}xG{gov_level}" if gov_level else
-                             f"{lev:.0f}x") if lev > 0 else "—")
+                lev_text = _sub_slot_leverage_text(slot, True)
                 be = "YES" if slot.get("be_active") else "no"
                 pnl_text = f"{_pct(pnl_pct)} {_money(pnl_usd, True)}"
                 opened = float(slot.get("opened_at") or 0.0)
@@ -2566,30 +2629,14 @@ class Board(App):
         decision for the trained main market, plus a separate phase read for
         the currently picked/open sub-market sleeve.
         """
-        ticker = data.get("ticker") or {}
-        text = str(ticker.get("text", "") or "")
-        kind = str(ticker.get("kind", "resting"))
-        color = {
-            "short_ready": STATUS_BLUE, "short_probe": STATUS_WHITE,
-            "long_ready": STATUS_BLUE, "long_probe": STATUS_WHITE,
-            "in_position": "#d68cff", "waiting": STATUS_WHITE,
-            "consolidation": "#e0b84c", "resting": STATUS_WHITE,
-        }.get(kind, STATUS_WHITE)
-        # Headline = phase name; rest of the ticker is the explanation.
-        head, _, tail = text.partition(" - ")
-        for sep in (" — ", " ("):
-            if not tail and sep in text:
-                head, _, tail = text.partition(sep)
-                tail = sep.strip() + tail if sep == "(" else tail
-                break
-        body = (f"\n[#738794]{tail.strip()}[/]" if tail.strip() else "")
+        main_confirm = data.get("phase_confirmation") or {}
+        main_phase, macro_color, macro_detail = _main_macro_panel_phase(data)
         sm = data.get("sub_market") or {}
         main_market = str(sm.get("main_market") or data.get("market") or "—")
-        main_phase = str(sm.get("main_phase") or _phase_context(data)[0])
         main_score = float(sm.get("main_score", 0.0) or 0.0)
         main_line = (f"[#738794]MAIN[/] {main_market}  "
-                     f"[#738794]SCAN[/] {main_phase} {main_score:.0f}")
-        main_confirm = data.get("phase_confirmation") or {}
+                     f"[#738794]MACRO[/] {main_phase}  "
+                     f"[#738794]SCAN SCORE[/] {main_score:.0f}")
         main_light = str(main_confirm.get("light") or "RED")
         main_action, main_action_col = _phase_light_status(
             bool(main_confirm.get("entry_allowed", False)),
@@ -2614,54 +2661,92 @@ class Board(App):
                 f"{float(setup.get('leverage', 5) or 5):.0f}x · ISOLATED · "
                 f"[{setup_col}]{setup_state}[/]")
         self._query_text("phase", Text.from_markup(
-            f"[bold {color}]{head.strip()}[/]{body}\n{main_line}{setup_line}"))
+            f"[bold {macro_color}]{main_phase}[/]\n"
+            f"[#738794]{macro_detail}[/]\n{main_line}{setup_line}"))
 
-        picked = str(sm.get("picked_market") or "")
-        sub_phase = str(sm.get("picked_phase") or "NEUTRAL")
-        sub_score = float(sm.get("picked_score", 0.0) or 0.0)
+        view, view_index, view_count = _rotating_phase_view(sm)
+        view_label = ""
+        info: dict[str, Any] = {}
+        if view is not None:
+            view_label = str(view.get("label") or view.get("type") or "SUB")
+            picked = str(view.get("market") or "")
+            sub_phase = str(view.get("phase") or "NEUTRAL")
+            sub_score = float(view.get("score", 0.0) or 0.0)
+            picked_light = str(view.get("light") or "RED")
+            entry_allowed = bool(view.get("entry_allowed", False))
+            scale_allowed = bool(view.get("scale_allowed", False))
+            sub_reason = _markup(view.get("reason") or "")
+            sub_kdj = _phase_kdj_line(view)
+            info = view
+            signal = str(view.get("strategy") or "WAIT")[:18]
+            sub_id = str(view.get("slot_id") or "—")
+            roll_id = (str(sm.get("active_roll_id") or "—")
+                       if view.get("active") else "—")
+            exh = float(view.get("exhaustion", 0.0) or 0.0)
+            exhausted = bool(view.get("exhausted", False))
+            exh_reasons = ", ".join(
+                str(item) for item in (view.get("exhaust_reasons") or []))
+        else:
+            picked = str(sm.get("picked_market") or "")
+            sub_phase = str(sm.get("picked_phase") or "NEUTRAL")
+            sub_score = float(sm.get("picked_score", 0.0) or 0.0)
+            picked_light = str(sm.get("picked_light") or "RED")
+            entry_allowed = bool(sm.get("picked_entry_allowed", False))
+            scale_allowed = bool(sm.get("picked_scale_allowed", False))
+            sub_reason = _markup(sm.get("picked_light_reason") or "")
+            sub_kdj = _phase_kdj_line(sm, prefix="picked_kdj_")
+            if picked:
+                info = ((sm.get("scan") or {}).get(picked) or {})
+                info = info if isinstance(info, dict) else {}
+            signal = str(sm.get("picked_strategy") or "WAIT")[:18]
+            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
+            roll_id = str(sm.get("active_roll_id") or "—")
+            exh = float(sm.get("picked_exhaustion", 0.0) or 0.0)
+            exhausted = bool(sm.get("picked_exhausted"))
+            exh_reasons = ", ".join(
+                str(item) for item in (sm.get("picked_exhaust_reasons") or []))
         sub_color = {"BEAR": STATUS_BLUE, "WEAK BEAR": STATUS_WHITE,
                      "BULL": STATUS_RED}.get(sub_phase, STATUS_WHITE)
-        picked_light = str(sm.get("picked_light") or "RED")
         sub_action, sub_action_col = _phase_light_status(
-            bool(sm.get("picked_entry_allowed", False)),
-            bool(sm.get("picked_scale_allowed", False)))
+            entry_allowed, scale_allowed)
         sub_light_line = (f"[#738794]TRAFFIC[/] "
                           f"{_phase_light_line(picked_light)}  "
                           f"[{sub_action_col}]{sub_action}[/]")
-        sub_reason = _markup(sm.get("picked_light_reason") or "")
-        sub_kdj = _phase_kdj_line(sm, prefix="picked_kdj_")
+        view_prefix = (
+            f"[#738794]VIEW[/] {view_index + 1}/{view_count}  "
+            f"[bold]{_markup(view_label)}[/]\n" if view is not None else "")
         if not picked:
-            sub_text = (f"[bold {STATUS_WHITE}]WAITING[/]\n"
-                        "[#738794]No sub-market picked yet.[/]\n"
+            empty_line = ("[#738794]No scanned market in this SUB view.[/]\n"
+                          if view is not None else
+                          "[#738794]No sub-market picked yet.[/]\n")
+            sub_text = (f"{view_prefix}[bold {STATUS_WHITE}]WAITING[/]\n"
+                        f"{empty_line}"
                         "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]\n"
                         f"{sub_light_line}\n{sub_kdj}")
         else:
-            info = ((sm.get("scan") or {}).get(picked) or {})
-            info = info if isinstance(info, dict) else {}
             rsi = float(info.get("rsi", 0.0) or 0.0)
             st = int(float(info.get("supertrend", 0) or 0))
             adx = float(info.get("adx", 0.0) or 0.0)
             drop = float(info.get("drop_pct", 0.0) or 0.0)
             snipe = "AUTO" if sm.get("auto_snipe") else "MANUAL"
-            signal = str(sm.get("picked_strategy") or "WAIT")[:18]
-            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
-            roll_id = str(sm.get("active_roll_id") or "—")
-            exh = float(sm.get("picked_exhaustion", info.get("exhaustion", 0.0)) or 0.0)
-            exhausted = bool(sm.get("picked_exhausted") or info.get("exhausted"))
+            if view is None:
+                exh = float(sm.get(
+                    "picked_exhaustion", info.get("exhaustion", 0.0)) or 0.0)
+                exhausted = bool(sm.get("picked_exhausted")
+                                 or info.get("exhausted"))
             exh_col = STATUS_RED if exhausted else STATUS_WHITE
-            exh_reasons = ", ".join(str(x) for x in (sm.get("picked_exhaust_reasons") or []))
             used_margin = float(sm.get("margin_used", 0.0) or 0.0)
             margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
             sub_text = (
-                f"[bold {sub_color}]{sub_phase}[/]  "
+                f"{view_prefix}[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
                 f"{sub_light_line}\n"
                 f"{sub_kdj}\n"
                 f"[#738794]SLOT[/] {sub_id} {roll_id}  "
-                f"[#738794]PICKED[/] {picked}\n"
+                f"[#738794]PICKED[/] {_markup(picked)}\n"
                 f"[#738794]EXH[/] [{exh_col}]{exh:.0f}"
                 f"{' ⚠' if exhausted else ''}[/]"
-                f"{(' ' + exh_reasons) if exh_reasons else ''}\n"
+                f"{(' ' + _markup(exh_reasons)) if exh_reasons else ''}\n"
                 f"[#738794]RSI[/] {rsi:.0f}  "
                 f"[#738794]ST[/] {st:+d}  "
                 f"[#738794]ADX[/] {adx:.0f}  "
@@ -3200,15 +3285,17 @@ class Board(App):
         current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
         self.push_screen(ModeScreen(current, target), self._mode_selected)
 
-    def _mode_selected(self, result: dict[str, str] | None) -> None:
+    def _mode_selected(self, result: dict[str, Any] | None) -> None:
         if result:
             self.run_worker(self._apply_mode(result), exclusive=True)
 
-    async def _apply_mode(self, result: dict[str, str]) -> None:
+    async def _apply_mode(self, result: dict[str, Any]) -> None:
         target = result.get("mode", "dry")
         response = await asyncio.to_thread(
             mode_request, target, self.sock_path,
-            result.get("api_key", ""), result.get("api_secret", ""))
+            result.get("api_key", ""), result.get("api_secret", ""),
+            allow_existing_exposure=bool(
+                result.get("allow_existing_exposure", False)))
         message = str(response.get("message", response.get("status", "")))
         self.notify(message, severity="warning" if response.get("status") != "ok"
                     else "information")

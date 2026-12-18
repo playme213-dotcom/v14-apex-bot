@@ -175,6 +175,12 @@ def test_autopilot_closes_sleeves_when_main_turns_bearish(tmp_path, monkeypatch)
         "ETH/USDT:USDT": {"score": 70.0, "price": 50.0},
     }
     engine = FakeSleeveEngine(ranked, _cfg())
+    engine.market_state = 1
+    engine.bull_regime = False
+    engine.d1_valid = True
+    engine.h4_valid = True
+    engine.h1_valid = True
+    engine.macro_pass = True
     engine.sub_market_open_slot(11, "ETH/USDT:USDT", 50.0, 1.0, 49.0)
     engine.sub_market_slots[11]["status"] = "open"
     asyncio.run(engine._sub_market_autopilot_tick())
@@ -195,6 +201,12 @@ def test_weak_bearish_main_does_not_block_sniping(tmp_path, monkeypatch):
                                               "side": "short"}},
     }
     engine = FakeSleeveEngine(ranked, _cfg())
+    engine.market_state = 1
+    engine.bull_regime = False
+    engine.d1_valid = False
+    engine.h4_valid = True
+    engine.h1_valid = False
+    engine.macro_pass = False
     asyncio.run(engine._sub_market_autopilot_tick())
     assert engine.opened == ["ETH/USDT:USDT"]
     assert engine.closed == []
@@ -309,6 +321,7 @@ class LiveSleeveExchange:
             "contractSize": 1.0, "limits": {"amount": {"min": 0.001}},
         }}
         self.orders = []
+        self.cancelled = []
 
     def amount_to_precision(self, market, amount):
         return f"{float(amount):.3f}"
@@ -321,6 +334,10 @@ class LiveSleeveExchange:
 
     async def fetch_order_book(self, market, limit=5):
         return {"bids": [[99.99, 10.0]], "asks": [[100.01, 10.0]]}
+
+    async def cancel_order(self, order_id, market=None, params=None):
+        self.cancelled.append((order_id, market, params))
+        return {"id": order_id}
 
     async def create_order(self, market, kind, side, amount, price=None, params=None):
         order_id = f"order-{len(self.orders) + 1}"
@@ -417,8 +434,10 @@ def test_sub_market_live_entry_runs_full_account_preflight(
         _cfg()))
 
     assert result["status"] == "ok"
-    assert calls == [(engine.exchange, "BTC/USDT:USDT", 3, False)]
+    assert calls == [(engine.exchange, "BTC/USDT:USDT", 1, False)]
     assert engine.sub_market_slots[11]["order_id"] == "order-1"
+    assert engine.sub_market_slots[11]["market_leverage"] == 1
+    assert engine.sub_market_slots[11]["entry_cap"] == 3
 
 
 def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
@@ -434,7 +453,7 @@ def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
     slot = engine.sub_market_slots[11]
     assert slot["sl_pct"] == 5.0
     assert slot["sl_price"] == 105.0
-    assert slot["tp_price"] == 90.0
+    assert slot["tp_price"] == 95.0
 
     blocked = asyncio.run(engine._open_sub_market_slot(
         "SOL/USDT:USDT",
@@ -693,8 +712,8 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
     slot = engine.sub_market_slots[11]
     assert slot["side"] == "short"
     assert slot["sl_price"] == 105.0
-    assert slot["tp_price"] == 90.0
-    assert slot["tp2_price"] == 80.0
+    assert slot["tp_price"] == 95.0
+    assert slot["tp2_price"] == 90.0
     assert slot["leverage"] == 1
     assert slot["entry_lev"] == 1
     assert slot["entry_cap"] == 3
@@ -771,6 +790,45 @@ def test_sub_market_scale_requires_green_after_orange(tmp_path, monkeypatch):
     assert slot["scale_stage"] == 2
     assert slot["size"] == pytest.approx(3.0)
     assert slot["entry_lev"] == pytest.approx(3.0)
+
+
+def test_sub_market_live_scale_drives_exchange_leverage_to_cap(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    leverage_calls = []
+
+    async def fake_prepare(exchange, market, leverage, *, require_flat=True):
+        leverage_calls.append((exchange, market, leverage, require_flat))
+
+    monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.exchange = LiveSleeveExchange()
+    engine._phase_sequences = {}
+    engine._save_sub_market_slots = lambda: None
+    engine.portfolio_notional_limit = lambda: 100000.0
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "BTC/USDT:USDT", "side": "short",
+        "entry_price": 100.0, "size": 2.0, "notional": 200.0,
+        "contract_size": 1.0, "entry_lev": 1.0, "entry_cap": 3.0,
+        "market_leverage": 1.0, "leverage": 1.0, "scale_stage": 1,
+        "entry_margin": 100.0, "paper": False, "sl_price": 105.0,
+        "tp_price": 95.0, "stop_order_id": "stop-1", "tp_order_id": "tp-1",
+    })
+    slot = engine.sub_market_slots[11]
+
+    engine._phase_sequence("SUB:BTC/USDT:USDT", "BULL", advance=True)
+    engine._phase_sequence("SUB:BTC/USDT:USDT", "WEAK BEAR", advance=True)
+    scaled = asyncio.run(engine._scale_sub_market_slot(
+        11, 100.0, {"phase": "BEAR", "rsi": 65.0}, _cfg(leverage=3)))
+
+    assert scaled is True
+    assert leverage_calls == [
+        (engine.exchange, "BTC/USDT:USDT", 3, False)]
+    assert slot["market_leverage"] == 3.0
+    assert slot["entry_lev"] == pytest.approx(3.0)
+    assert slot["size"] == pytest.approx(3.0)
+    assert engine.trade_setup_leverage == 3
 
 
 def test_bear_exhaustion_flags_stretched_oversold_leg():

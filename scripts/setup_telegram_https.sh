@@ -113,6 +113,7 @@ values = {
     'FOLLOWER_VAULT_KEY_FILE': '/root/v14-bot/secrets/follower_vault.key',
     'FOLLOWER_VAULT_FILE': '/root/v14-bot/state/follower_credentials.enc.json',
     'FOLLOWER_ENROLLMENT_TOKEN_FILE': '/root/v14-bot/state/follower_enrollment_tokens.json',
+    'FOLLOWER_PORTAL_TOKEN_FILE': '/root/v14-bot/state/follower_portal_tokens.json',
     'TELEGRAM_MAX_COPIER_SLOTS': '5',
 }
 for key, value in values.items():

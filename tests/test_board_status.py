@@ -3,10 +3,12 @@
 from types import SimpleNamespace
 
 from live.slot_engine import PluginSlotEngine
-from live.tui.app import (_phase_kdj_line, _phase_light_line,
-                          _phase_light_status,
+from live.tui.app import (Board, _main_macro_panel_phase, _phase_kdj_line,
+                          _rotating_phase_view,
+                          _phase_light_line, _phase_light_status,
                           _signal_summary_line, _strategy_detail_lines,
                           _slot_entry_notional, _slot_notional_text,
+                          _sub_slot_leverage_text,
                           _strategy_state_compact, _strategy_status)
 
 
@@ -140,6 +142,15 @@ def test_slot_notional_uses_snapshot_or_size_times_entry():
     assert _slot_notional_text({"notional": 0.0}, False) == "—"
 
 
+def test_sub_slot_leverage_shows_probe_and_scale_cap():
+    assert _sub_slot_leverage_text(
+        {"entry_lev": 1.0, "entry_cap": 5.0}, True) == "1/5x"
+    assert _sub_slot_leverage_text(
+        {"entry_lev": 5.0, "entry_cap": 5.0}, True) == "5x"
+    assert _sub_slot_leverage_text(
+        {"entry_lev": 1.0, "entry_cap": 5.0}, False) == "—"
+
+
 def test_phase_traffic_light_marks_only_the_active_stage():
     orange = _phase_light_line("ORANGE")
     assert "● ORANGE" in orange
@@ -172,3 +183,76 @@ def test_phase_panel_kdj_line_shows_continuation_and_exhaustion():
     assert "BEAR EXHAUSTION" in exhaustion
 
     assert "NO DATA" in _phase_kdj_line({})
+
+
+def test_main_phase_panel_uses_macro_phase_not_scan_label():
+    phase, _color, detail = _main_macro_panel_phase({
+        "phase_confirmation": {"raw_phase": "WEAK BEAR"},
+        "sub_market": {"main_phase": "BULL"},
+    })
+    assert phase == "WEAK BEAR"
+    assert "KDJ confirms" in detail
+
+    phase, _color, detail = _main_macro_panel_phase({
+        "phase_confirmation": {"raw_phase": "BULL"},
+        "sub_market": {"main_phase": "WEAK BEAR"},
+    })
+    assert phase == "BULL"
+    assert "SHORT entries are blocked" in detail
+
+
+def test_rotating_sub_phase_view_cycles_each_pool_and_wraps():
+    views = [
+        {"label": "METALS", "market": "XAU/USDT:USDT"},
+        {"label": "COMPANY", "market": "NVDA/USDT:USDT"},
+        {"label": "ALT / MEMES", "market": "XRP/USDT:USDT"},
+    ]
+    sub_market = {"phase_views": views, "phase_view_interval_sec": 3}
+
+    assert _rotating_phase_view(sub_market, now=0.1)[0]["label"] == "METALS"
+    assert _rotating_phase_view(sub_market, now=3.1)[0]["label"] == "COMPANY"
+    assert _rotating_phase_view(sub_market, now=6.1)[0]["label"] == "ALT / MEMES"
+    assert _rotating_phase_view(sub_market, now=9.1)[0]["label"] == "METALS"
+
+
+def test_sub_phase_panel_renders_the_selected_rotating_view(monkeypatch):
+    monkeypatch.setattr("live.tui.app.time.monotonic", lambda: 3.2)
+    views = [
+        {"label": "METALS", "market": "XAU/USDT:USDT", "phase": "BEAR",
+         "score": 81, "light": "GREEN", "entry_allowed": False,
+         "scale_allowed": True, "kdj_state": "BEAR_CONTINUATION",
+         "kdj_j": 60.0, "kdj_slope": -2.0, "kdj_continuation": True},
+        {"label": "COMPANY", "market": "NVDA/USDT:USDT", "phase": "WEAK BEAR",
+         "score": 74, "light": "ORANGE", "entry_allowed": True,
+         "scale_allowed": False, "kdj_state": "BEAR_CONTINUATION",
+         "kdj_j": 58.0, "kdj_slope": -1.0, "kdj_continuation": True,
+         "strategy": "SR_BREAKOUT_1H", "entry_type": "BREAKOUT",
+         "rsi": 64.0, "supertrend": -1, "adx": 27.0, "drop_pct": 4.2},
+        {"label": "ALT / MEMES", "market": "XRP/USDT:USDT", "phase": "BEAR",
+         "score": 70, "light": "RED"},
+    ]
+    data = {
+        "market": "SOL/USDT:USDT",
+        "phase_confirmation": {"raw_phase": "WEAK BEAR", "light": "ORANGE"},
+        "sub_market": {
+            "main_market": "SOL/USDT:USDT",
+            "phase_views": views,
+            "phase_view_interval_sec": 3,
+        },
+    }
+
+    class FakeBoard:
+        rendered: dict[str, str] = {}
+
+        def _query_text(self, widget_id: str, value: object) -> None:
+            self.rendered[widget_id] = str(value)
+
+    board = FakeBoard()
+    Board._render_phase(board, data)
+
+    text = board.rendered["phase-sub"]
+    assert "VIEW 2/3" in text
+    assert "COMPANY" in text
+    assert "NVDA/USDT:USDT" in text
+    assert "WEAK BEAR" in text
+    assert "SR_BREAKOUT_1H" in text

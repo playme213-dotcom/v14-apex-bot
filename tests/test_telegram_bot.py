@@ -344,12 +344,16 @@ def test_client_wallet_renders(monkeypatch):
     assert msg["buttons"] is not None
 
 
-def test_deposit_usage_when_no_txid():
+def test_deposit_no_txid_shows_telegram_backup_prompt(monkeypatch):
     alerter = FakeAlerter()
     bot = bot_with(alerter)
+    monkeypatch.delenv("FOLLOWER_SETUP_ORIGIN", raising=False)
+    monkeypatch.setenv("COPIER_TRON_RECEIVING_ADDRESS", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
     run(bot.handle_deposit(chat_id="101", uid="101", txid=None))
     msg = last_sent(bot)
-    assert "Usage:" in msg["text"]
+    assert "Telegram hash confirmation is the backup" in msg["text"]
+    assert "/deposit TRANSACTION_HASH" in msg["text"]
+    assert "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t" in msg["text"]
 
 
 def test_deposit_rejects_unapproved_user():
@@ -574,6 +578,7 @@ def test_owns_only_friendly_menu_namespaces():
     assert not bot.owns_update({"callback_query": {"data": "admin_approve:100"}})
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/menu"}})
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/admin"}})
+    assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/monitor"}})
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/broadcast hello"}})
     assert bot.owns_update({"message": {"chat": {"id": 1}, "text": "/deposit abc"}})
     # Regular engine commands keep flowing through the legacy handler.
@@ -587,3 +592,61 @@ def test_owns_pending_broadcast_text_only_for_admin():
     assert not bot.owns_update({"message": {"chat": {"id": "100"}, "text": "hello"}})
     # Slash commands are never swallowed as broadcast text.
     assert not bot.owns_update({"message": {"chat": {"id": "admin"}, "text": "/status"}})
+
+
+def test_https_topup_button_keeps_telegram_hash_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOLLOWER_SETUP_ORIGIN", "https://copy.example.test")
+    monkeypatch.setenv("FOLLOWER_PORTAL_TOKEN_FILE", str(tmp_path / "portal_tokens.json"))
+    monkeypatch.setenv("COPIER_TRON_RECEIVING_ADDRESS", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+    bot = TelegramBot(FakeAlerter(), https_available=lambda: True)
+
+    run(bot.handle_deposit(chat_id="101", uid="101", txid=None))
+    message = last_sent(bot)
+    assert "on-site confirmation" in message["text"]
+    assert "/deposit YOUR_TRANSACTION_HASH" in message["text"]
+    url_buttons = [button for row in message["buttons"] for button in row if button.get("url")]
+    assert len(url_buttons) == 1
+    assert url_buttons[0]["url"].startswith("https://copy.example.test/topup#token=")
+    token = url_buttons[0]["url"].split("#token=", 1)[1]
+    assert (tmp_path / "portal_tokens.json").exists()
+    assert token not in message["text"]
+
+
+def test_https_topup_button_absent_when_service_is_down(monkeypatch):
+    monkeypatch.setenv("FOLLOWER_SETUP_ORIGIN", "https://copy.example.test")
+    monkeypatch.setenv("COPIER_TRON_RECEIVING_ADDRESS", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+    bot = TelegramBot(FakeAlerter(), https_available=lambda: False)
+
+    run(bot.handle_deposit(chat_id="101", uid="101", txid=None))
+    message = last_sent(bot)
+    assert "HTTPS top-up is unavailable right now" in message["text"]
+    assert "/deposit YOUR_TRANSACTION_HASH" in message["text"]
+    assert not any(button.get("url") for row in message["buttons"] for button in row)
+
+
+def test_monitor_command_is_admin_only_and_issues_https_link(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOLLOWER_SETUP_ORIGIN", "https://copy.example.test")
+    monkeypatch.setenv("FOLLOWER_PORTAL_TOKEN_FILE", str(tmp_path / "portal_tokens.json"))
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "900")
+    bot = TelegramBot(FakeAlerter(), https_available=lambda: True)
+
+    run(bot.handle_update({
+        "message": {
+            "chat": {"id": "900"},
+            "from": {"id": "900", "first_name": "Admin"},
+            "text": "/monitor",
+        }
+    }))
+    admin_message = last_sent(bot)
+    assert "read-only" in admin_message["text"].lower()
+    url_buttons = [button for row in admin_message["buttons"] for button in row if button.get("url")]
+    assert url_buttons[0]["url"].startswith("https://copy.example.test/monitor#token=")
+
+    run(bot.handle_update({
+        "message": {
+            "chat": {"id": "101"},
+            "from": {"id": "101", "first_name": "Bob"},
+            "text": "/monitor",
+        }
+    }))
+    assert "admin-only" in last_sent(bot)["text"].lower()
