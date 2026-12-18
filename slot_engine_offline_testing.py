@@ -1579,7 +1579,17 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     cache_close = cache["close"]
     cache_vwap = cache["vwap24"]
     cache_atr = cache["atr"]
+    cache_atr_4h = cache.get("h4_atr")
     cache_macro = cache["macro_pass"]
+    # Production evaluate_and_route_signals gates shorts on the completed 12h
+    # Supertrend (period 30, multiplier 4) via ``self.supertrend_4h``. Build
+    # the same bearish mask once so the offline replay matches production.
+    _prod_gates_on = os.getenv("V14_REPLAY_PRODUCTION_GATES", "1").lower() in (
+        "1", "true", "yes", "on")
+    prod_st_bear = None
+    if _prod_gates_on and os.getenv("SUPERTREND_FILTER_ENABLED", "true").lower() in (
+            "1", "true", "yes", "on"):
+        prod_st_bear = build_supertrend_filter(df, "12h", 30, 4.0)
     cache_bull = cache.get("bull_regime")
     cache_state = cache.get("market_state_code")
     lookback = cache["lookback_high"]
@@ -1640,7 +1650,20 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     blocked_counts = {"macro": 0, "governor": 0, "spread": 0, "tp_room": 0,
                       "cooldown": 0, "no_slot": 0, "vwap": 0, "prox": 0,
                       "in_position": 0, "live_signals": 0, "live_dispatches": 0,
-                      "gate": 0, "safety_halt": 0}
+                      "gate": 0, "safety_halt": 0, "supertrend": 0,
+                      "funnel": 0}
+    if getattr(args, "filter_4h_supertrend", False):
+        filter_timeframe = getattr(args, "filter_supertrend_timeframe", "4h")
+        trend_filter = build_supertrend_filter(
+            df, filter_timeframe, getattr(args, "filter_4h_st_period", 20),
+            getattr(args, "filter_4h_st_multiplier", 3.0))
+        confirm_timeframe = getattr(args, "filter_supertrend_confirm_timeframe", None)
+        if confirm_timeframe:
+            trend_filter &= build_supertrend_filter(
+                df, confirm_timeframe, getattr(args, "filter_4h_st_period", 20),
+                getattr(args, "filter_4h_st_multiplier", 3.0))
+        engine._supertrend_filter = trend_filter
+        install_supertrend_entry_filter(engine, engine._supertrend_filter, blocked_counts)
     entries_seen = 0
     t0 = time.time()
 
@@ -1666,6 +1689,8 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
         if cache_state is not None:
             engine.market_state = int(cache_state[i])
         engine.macro_atr_1h = float(cache_atr[i])
+        if cache_atr_4h is not None:
+            engine.macro_atr_4h = float(cache_atr_4h[i])
         engine.rolling_vwap_24h = float(cache_vwap[i])
         _vol_ratio = float(cache.get("volume_ratio", np.ones(len(df)))[i])
         engine.entry_volume_ratio = _vol_ratio
@@ -1713,6 +1738,35 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
         relaxed = bool(funnel_relaxed[i])
         prox_now = {k: float(a[i]) for k, a in prox.items()}
 
+        # ---- Mirror the production evaluate_and_route_signals gates ----
+        _short_regime_ok = True
+        _prod_st_ok = True
+        _oversold_probe = False
+        if _prod_gates_on:
+            engine.funnel_pass_strict = strict
+            engine.funnel_pass_relaxed = relaxed
+            if cache.get("h4_e20") is not None and cache.get("h4_e50") is not None:
+                engine.h4_valid = bool(
+                    float(cache["h4_e20"][i]) <= float(cache["h4_e50"][i]) * 1.015
+                    and float(cache.get("h4_slope", zeros)[i]) <= 0.02)
+            engine.macro_adx_1h = float(cache.get("adx", zeros)[i])
+            _short_dec = engine.short_entry_decision(close_px)
+            _short_ok = _short_dec["mode"] != "block"
+            engine.volume_probe_active = (_short_dec["mode"] == "volume_probe")
+            _rsi_now = float(cache["rsi"][i]) if "rsi" in cache else 50.0
+            _rsi_mode = engine.update_rsi_short_policy(
+                _rsi_now, _short_ok, strict, relaxed)
+            _oversold_probe = _rsi_mode in ("probe_down", "probe_up")
+            engine.oversold_probe_only = _oversold_probe
+            # Production short_entry_decision is vote-only (logged, not a hard
+            # block); macro_pass already carries the 4H/1D/1H/VWAP regime.
+            _short_regime_ok = bool(cache_macro[i])
+            if _rsi_mode == "block":
+                _short_regime_ok = False
+            elif _oversold_probe:
+                _short_regime_ok = True
+            _prod_st_ok = bool(prod_st_bear[i]) if prod_st_bear is not None else True
+
         # SHADOW: rule-free book opens from every raw signal. Side/level come
         # from the strategy's own S/R evaluation, but the trigger/proximity are
         # the precomputed vectors so a 1-year replay stays fast.
@@ -1736,7 +1790,6 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
                 except Exception:
                     pass
 
-        start_fills = len(exchange.fills)
         for key in short_keys:
             arr = trig.get(key)
             if arr is None or not bool(arr[i]):
@@ -1753,6 +1806,16 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
             if now - profile.last_exit_time < _reentry_cooldown_secs():
                 blocked_counts["cooldown"] += 1
                 continue
+            if _prod_gates_on:
+                if not _short_regime_ok:
+                    blocked_counts["macro"] += 1
+                    continue
+                if not _prod_st_ok and not _oversold_probe:
+                    blocked_counts["supertrend"] += 1
+                    continue
+                if not (strict or relaxed):
+                    blocked_counts["funnel"] += 1
+                    continue
             # Side + S/R cell come from the live S/R ladder for this bar, the
             # same resolution the shadow book uses, so a bull setup is never
             # dispatched as a short.
@@ -1785,6 +1848,7 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
                 pass
             exchange.pending_entry_strategy = key
             exchange.pending_entry_time = now
+            fills_before = len(exchange.fills)
             try:
                 await engine.allocate_and_enter(
                     target.slot_no, key, close_px, float(lookback[i]),
@@ -1792,7 +1856,7 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
             finally:
                 exchange.pending_entry_strategy = None
                 exchange.pending_entry_time = None
-            if len(exchange.fills) > start_fills:
+            if len(exchange.fills) > fills_before:
                 dispatch_counts[key] = dispatch_counts.get(key, 0) + 1
                 entries_seen += 1
 
@@ -1875,6 +1939,18 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
         "entry_fills": entries_seen,
         "entries_by_strategy": dispatch_counts,
         "blocked_checks": blocked_counts,
+        "production_gates": bool(_prod_gates_on),
+        "supertrend_filter": {
+            "enabled": bool(getattr(args, "filter_4h_supertrend", False)),
+            "timeframe": (getattr(args, "filter_supertrend_timeframe", "4h")
+                          if getattr(args, "filter_4h_supertrend", False) else None),
+            "confirm_timeframe": (getattr(args, "filter_supertrend_confirm_timeframe", None)
+                                  if getattr(args, "filter_4h_supertrend", False) else None),
+            "period": (getattr(args, "filter_4h_st_period", 20)
+                       if getattr(args, "filter_4h_supertrend", False) else None),
+            "multiplier": (getattr(args, "filter_4h_st_multiplier", 3.0)
+                           if getattr(args, "filter_4h_supertrend", False) else None),
+        },
         "shadow_book": {"closed": int(engine._shadow_closed),
                         "wins": int(engine._shadow_wins)},
         "trade_data_csv": str(root_csv),

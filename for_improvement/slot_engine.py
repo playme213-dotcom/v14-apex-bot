@@ -151,11 +151,47 @@ STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))       
 # Entry spacing: give each trade room. Reject a new entry when an open
 # position on the same side entered within ENTRY_MIN_SPACING_ATR x ATR of the
 # current price — avoid piling several entries at nearly the same price
-# (all-in in one spot). The ATR is the same reference the stop uses, so 5.0 =
-# half the 10x-ATR stop; 0 disables the check. DEFAULT 0: full-year replay
-# shows spacing 5 ATR cuts return 22.5% -> 5.8% (DD 14.5% -> 5.5%) — a DD/
-# return trade-off, not a free win. Set e.g. 2-5 to trade return for lower DD.
-ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "0"))
+# (all-in in one spot). The ATR is the same reference the stop uses. DEFAULT
+# 2.0 with a trend staircase: SHORT rungs must be >= 2x 4H ATR below the
+# lowest open short (bearish pyramiding); LONG rungs must be >= 2x 4H ATR
+# above the highest open long. Set ENTRY_SPACING_MODE=both for an absolute
+# ±ATR guard, classic for the opposite directional grid, or 0 ATR to disable.
+ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "2.0"))
+ENTRY_SPACING_MODE = os.getenv("ENTRY_SPACING_MODE", "trend").strip().lower()
+
+
+def entry_spacing_check(current_price: float, entries: list[float],
+                        spacing: float, direction: str,
+                        mode: str = "trend") -> tuple[bool, float, float]:
+    """Return (blocked, reference_entry, grid_limit) for same-side rung spacing."""
+    entries = [float(ep) for ep in entries if float(ep) > 0]
+    if not entries or spacing <= 0:
+        return False, 0.0, 0.0
+    side = str(direction or "short").lower()
+    mode = str(mode or "trend").lower()
+    if mode == "both":
+        too_close = [ep for ep in entries if abs(current_price - ep) < spacing]
+        if not too_close:
+            return False, 0.0, 0.0
+        ref = min(too_close, key=lambda ep: abs(current_price - ep))
+        return True, ref, 0.0
+    if mode == "classic":
+        if side == "short":
+            ref = max(entries)
+            limit = ref + spacing
+            return current_price < limit, ref, limit
+        ref = min(entries)
+        limit = ref - spacing
+        return current_price > limit, ref, limit
+    if side == "short":
+        ref = min(entries)
+        limit = ref - spacing
+        return current_price > limit, ref, limit
+    ref = max(entries)
+    limit = ref + spacing
+    return current_price < limit, ref, limit
+
+
 EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
 # Hedge mode requires side-specific protective orders: one aggregate buy stop
 # cannot protect shorts and longs at the same time. The live plugin enables
@@ -429,10 +465,15 @@ TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
 # the trade has time to reach a 1:1 TP1. 1.0 = unchanged.
 TIME_STOP_MULT = max(0.0, float(os.getenv("TIME_STOP_MULT", "1.0")))
 
-# Minimum stop-loss as a fraction of price. Do not enter a trade whose wide
-# ATR stop (e.g. 10x ATR) is tighter than this floor - a stop that tight is
-# noise, not a defined risk, and gets whipsawed by normal SOL wicks.
+# Minimum SL/TP1 movement as a fraction of price. TP1 is 1R (same distance
+# as SL) when TP1_1TO1 is on, so a 5% floor means SL >= 5% and TP1 >= 5%.
+# Runner TP2 remains protected by BE + trailing stop after TP1 fills.
 ENTRY_MIN_SL_PCT = max(0.0, float(os.getenv("ENTRY_MIN_SL_PCT", "0.05")))  # 5% default
+
+
+def enforce_entry_min_sl(sl_dist: float, price: float) -> float:
+    """Apply the minimum stop room (5% of price) to every entry path."""
+    return round(max(float(sl_dist), 0.60, float(price) * ENTRY_MIN_SL_PCT), 2)
 # Dual-signal entry timing: the 4H regime sets the DIRECTION (slow, doesn't
 # flip), then a lower-TF strategy signal times the ENTRY. Require the 4H
 # bias to agree with the trade side before entering, so we never short into a
@@ -564,6 +605,16 @@ def _tp1_target_r(configured: float) -> float:
     if TP1_R_OVERRIDE > 0:
         return TP1_R_OVERRIDE
     return 1.0 if TP1_1TO1 else configured
+
+
+def effective_tp1_r(tp1_r: float, stage_num: int = 2) -> float:
+    """Apply probe sizing and keep TP1 at least 1R under the SL floor."""
+    value = float(tp1_r or 0.0)
+    if int(stage_num or 2) == 1 and PROBE_TP1_HALF:
+        value *= 0.5
+    if ENTRY_MIN_SL_PCT > 0:
+        value = max(value, 1.0)
+    return max(value, 1e-9)
 
 
 # Broker-owned trade policy by conviction. A single signal is enough to enter;
@@ -1072,7 +1123,7 @@ class StrategyProfile:
 
 
 class V14MultiSlotPortfolioEngine:
-    def __init__(self):
+    def __init__(self, plugin_dir=None):
         self.market = MARKET
         self.settle = SETTLE
         self.dry_run = DRY_RUN
@@ -8550,7 +8601,8 @@ class V14MultiSlotPortfolioEngine:
         atr_mult_override = getattr(self, "sl_atr_mult_override", None)
         atr_exact = bool(getattr(self, "sl_atr_exact", False))
         if atr_exact and atr_mult_override and atr_mult_override > 0:
-            safe_sl_dist = round(max(0.60, atr_mult_override * atr_ref), 2)
+            safe_sl_dist = enforce_entry_min_sl(
+                max(0.60, atr_mult_override * atr_ref), current_price)
         else:
             min_breathing_room = max(0.60, 1.2 * atr_ref)
             raw_sl_dist = max(min_breathing_room,
@@ -8559,13 +8611,10 @@ class V14MultiSlotPortfolioEngine:
                           else slot.sl_atr_mult if slot.sl_atr_mult and slot.sl_atr_mult > 0
                           else MAX_SL_ATR_MULT)
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
-            # Minimum stop-loss as a fraction of price: do not enter when the
-            # 10x ATR stop is tighter than ENTRY_MIN_SL_PCT (default 5%). A stop
-            # this tight is noise, not a defined risk, and gets whipsawed by
-            # normal SOL wicks before the trade can work.
-            min_sl_dist = current_price * ENTRY_MIN_SL_PCT
-            if safe_sl_dist < min_sl_dist:
-                safe_sl_dist = round(min_sl_dist, 2)
+            # Minimum stop-loss room applies to both the ATR-capped and exact
+            # 10x-ATR replay/live paths. A stop tighter than 5% is noise and
+            # gets whipsawed before the trend matures.
+            safe_sl_dist = enforce_entry_min_sl(safe_sl_dist, current_price)
         if direction == "long":
             sl_price = round(current_price - safe_sl_dist, 2)
         else:
@@ -8599,24 +8648,51 @@ class V14MultiSlotPortfolioEngine:
 
         # 3b. Entry spacing: keep distance between same-side entries so SOL
         #     wicks don't stack the book at one price (no all-in at one spot).
-        if ENTRY_MIN_SPACING_ATR > 0 and atr_ref > 0:
-            spacing = ENTRY_MIN_SPACING_ATR * atr_ref
+        #     Directional modes implement the smart-grid staircase.
+        if ENTRY_MIN_SPACING_ATR > 0:
+            spacing_atr_ref = float(getattr(self, "macro_atr_4h", 0.0) or 0.0)
+            spacing_atr_label = "4h"
+            if spacing_atr_ref <= 0:
+                spacing_atr_ref = float(atr_ref or 0.0)
+                spacing_atr_label = "fallback"
+        else:
+            spacing_atr_ref = 0.0
+            spacing_atr_label = "off"
+        if ENTRY_MIN_SPACING_ATR > 0 and spacing_atr_ref > 0:
+            spacing = ENTRY_MIN_SPACING_ATR * spacing_atr_ref
+            same_side_entries = []
             for _s in self.slots.values():
                 if (not _s.occupied or _s is slot
                         or str(getattr(_s, "direction", "short")) != str(direction or "short")):
                     continue
                 _ep = float(getattr(_s, "entry_price", 0.0) or 0.0)
-                if _ep > 0 and abs(current_price - _ep) < spacing:
+                if _ep > 0:
+                    same_side_entries.append(_ep)
+            if same_side_entries:
+                side = str(direction or "short").lower()
+                blocked, open_entry, grid_limit = entry_spacing_check(
+                    current_price, same_side_entries, spacing, side,
+                    ENTRY_SPACING_MODE)
+                if blocked:
                     self.entry_spacing_blocks = int(getattr(self, "entry_spacing_blocks", 0)) + 1
-                    trace("entry_spacing_reject", strat=strat_key, side=direction,
-                          price=current_price, open_entry=_ep,
-                          gap=abs(current_price - _ep), spacing=spacing,
-                          spacing_atr=ENTRY_MIN_SPACING_ATR)
+                    gap = abs(current_price - open_entry) if open_entry else 0.0
+                    trace("entry_spacing_reject", strat=strat_key, side=side,
+                          price=current_price, open_entry=open_entry,
+                          gap=gap, spacing=spacing,
+                          spacing_atr=ENTRY_MIN_SPACING_ATR,
+                          spacing_atr_timeframe=spacing_atr_label,
+                          mode=ENTRY_SPACING_MODE, grid_limit=grid_limit)
+                    if ENTRY_SPACING_MODE == "both":
+                        detail = f"gap ${gap:.2f} < ${spacing:.2f}"
+                    elif ENTRY_SPACING_MODE == "classic":
+                        detail = (f"needs {'above' if side == 'short' else 'below'} "
+                                  f"${grid_limit:.2f}")
+                    else:
+                        detail = (f"needs {'below' if side == 'short' else 'above'} "
+                                  f"${grid_limit:.2f}")
                     dash_logger.info(
-                        f"🛑 [{strat_key}] Entry Blocked: too close to open "
-                        f"{direction} entry ${_ep:.2f} (gap "
-                        f"${abs(current_price - _ep):.2f} < ${spacing:.2f} = "
-                        f"{ENTRY_MIN_SPACING_ATR:.2f}x ATR). Give it room.")
+                        f"🛑 [{strat_key}] Entry Blocked: smart-grid spacing "
+                        f"({side}, {ENTRY_SPACING_MODE}, {detail}). Give it room.")
                     return
 
         # Sizing determination:
@@ -8713,9 +8789,8 @@ class V14MultiSlotPortfolioEngine:
         # between entry and the strategy target. Use the strategy's own TP1
         # (the slot is only configured after the order), including the probe
         # half-target adjustment, so the gate measures the real target.
-        planned_tp1_r = float(strat.tp1_r)
-        if stage_num == 1 and PROBE_TP1_HALF:
-            planned_tp1_r *= 0.5
+        planned_tp1_r = effective_tp1_r(
+            _tp1_target_r(float(strat.tp1_r)), stage_num)
         if direction == "long":
             planned_tp1 = round(current_price + (planned_tp1_r * safe_sl_dist), 2)
         else:
@@ -8932,8 +9007,10 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"🚨 [ENTRY TRIGGERED: {stage_name}] >>> [SLOT-{slot.slot_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat_key}] ({strat.name}) <<<")
         dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin @ {effective_margin_lev:.0f}x Market Lev) | Entry: ${current_price:.2f}")
         dash_logger.info(f"   Slot Budget: {budget_share*100:.1f}% (${allocated_margin:,.2f}) | SL: ${sl_price:.2f} (-${safe_sl_dist:.2f})")
-        display_tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9) if (
-            stage_num == 1 and PROBE_TP1_HALF) else float(slot.tp1_r)
+        pending_tp1_r = (
+            _tp1_target_r(max(BROKER_CONSENSUS_TP1_R, 1e-9))
+            if consensus_leverage > 0 else _tp1_target_r(float(strat.tp1_r)))
+        display_tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
         dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{display_tp1_r:g}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************")
 
@@ -8989,11 +9066,9 @@ class V14MultiSlotPortfolioEngine:
         slot.mae = 0.0
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist
-        if stage_num == 1 and PROBE_TP1_HALF:
-            # Probe entries are cautious: take the first half of the
-            # strategy's TP1 distance so BE/trailing arm earlier. TP2 and
-            # the strategy's original TP1 remain unchanged in its metadata.
-            slot.tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9)
+        # Probe entries may take a smaller first target, but never below 1R
+        # while the SL minimum floor is active (5% SL => at least 5% TP1).
+        slot.tp1_r = effective_tp1_r(slot.tp1_r, stage_num)
         if direction == "long":
             slot.tp1_price = round(current_price + (slot.tp1_r * safe_sl_dist), 2)
             slot.tp2_price = round(current_price + (slot.tp2_r * safe_sl_dist), 2)

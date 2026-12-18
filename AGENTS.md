@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.172` (see `VERSION` file)
+- Local: `v14.10.173` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.

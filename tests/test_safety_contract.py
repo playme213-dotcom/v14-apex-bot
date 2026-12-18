@@ -1,6 +1,7 @@
 from pathlib import Path
 
 ENGINE = Path(__file__).parents[1] / "for_improvement" / "slot_engine.py"
+LIVE_ENGINE = Path(__file__).parents[1] / "live" / "slot_engine.py"
 
 
 def test_engine_has_fail_closed_protection_and_stale_data_guards():
@@ -14,6 +15,85 @@ def test_engine_has_entry_intent_idempotency_guard():
     source = ENGINE.read_text(encoding="utf-8")
     assert "self._entry_intents" in source
     assert "prior broker intent still resolving" in source
+
+
+def test_default_entry_spacing_is_two_atr():
+    source = ENGINE.read_text(encoding="utf-8")
+    assert 'ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "2.0"))' in source
+    assert 'trace("entry_spacing_reject"' in source
+
+
+def test_smart_grid_entry_spacing_is_directional(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("V14_TRACE", "0")
+    from for_improvement import slot_engine as engine
+
+    assert engine.ENTRY_SPACING_MODE == "trend"
+    assert engine.entry_spacing_check(99.0, [100.0], 2.0, "short")[0]
+    assert not engine.entry_spacing_check(98.0, [100.0], 2.0, "short")[0]
+    assert engine.entry_spacing_check(98.0, [100.0, 96.0], 2.0, "short")[0]
+    assert not engine.entry_spacing_check(94.0, [100.0, 96.0], 2.0, "short")[0]
+    assert engine.entry_spacing_check(101.0, [100.0], 2.0, "long")[0]
+    assert not engine.entry_spacing_check(102.0, [100.0], 2.0, "long")[0]
+    assert engine.entry_spacing_check(99.0, [100.0], 2.0, "short", "both")[0]
+    assert engine.entry_spacing_check(101.0, [100.0], 2.0, "short", "both")[0]
+
+
+def test_minimum_entry_sl_is_five_percent_on_all_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("V14_TRACE", "0")
+    from for_improvement import slot_engine as engine
+
+    assert engine.ENTRY_MIN_SL_PCT == 0.05
+    assert engine.enforce_entry_min_sl(1.0, 100.0) == 5.0
+    assert engine.enforce_entry_min_sl(10.0, 100.0) == 10.0
+    assert "safe_sl_dist = enforce_entry_min_sl(" in ENGINE.read_text(encoding="utf-8")
+    assert "same 5% minimum stop" in LIVE_ENGINE.read_text(encoding="utf-8")
+
+
+def test_minimum_tp1_distance_stays_one_r_under_five_percent_floor(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("V14_TRACE", "0")
+    from for_improvement import slot_engine as engine
+
+    assert engine.effective_tp1_r(0.5, stage_num=1) >= 1.0
+    assert engine.effective_tp1_r(0.8, stage_num=2) >= 1.0
+    assert engine.effective_tp1_r(2.0, stage_num=1) == 1.0
+    assert engine.effective_tp1_r(3.0, stage_num=1) == 1.5
+
+
+def test_smart_grid_spacing_uses_completed_4h_atr_in_live_replay():
+    engine_source = ENGINE.read_text(encoding="utf-8")
+    replay_source = (Path(__file__).parents[1] / "slot_engine_offline_testing.py").read_text(
+        encoding="utf-8")
+    assert 'spacing_atr_ref = float(getattr(self, "macro_atr_4h", 0.0) or 0.0)' in engine_source
+    assert 'spacing_atr_label = "4h"' in engine_source
+    assert 'cache_atr_4h = cache.get("h4_atr")' in replay_source
+    assert "engine.macro_atr_4h = float(cache_atr_4h[i])" in replay_source
+
+
+def test_live_replay_counts_only_the_strategy_that_actually_filled():
+    replay_source = (Path(__file__).parents[1] / "slot_engine_offline_testing.py").read_text(
+        encoding="utf-8")
+    assert "fills_before = len(exchange.fills)" in replay_source
+    assert "if len(exchange.fills) > fills_before:" in replay_source
+    assert "if len(exchange.fills) > start_fills:" not in replay_source
+
+
+def test_governor_config_roundtrips_execution_parameters(tmp_path):
+    import json
+    from live import governor
+
+    config_file = tmp_path / "governor_config.json"
+    applied = governor.apply_config({
+        "entry_min_sl_pct": 7.5,
+        "entry_spacing_atr": 3.25,
+        "tolerance": 1.5,
+    })
+    config_file.write_text(json.dumps(applied), encoding="utf-8")
+    loaded = governor.load_config(config_file)
+    assert loaded["entry_min_sl_pct"] == 7.5
+    assert loaded["entry_spacing_atr"] == 3.25
 
 
 def test_entry_hooks_require_startup_setup_before_opening_orders():

@@ -67,9 +67,21 @@ GOVERNOR_MAX_LEVEL = max(5, min(10, int(os.getenv("GOVERNOR_MAX_LEVEL", "5") or 
 
 def default_config() -> dict:
     """Serializable defaults for the Textual parameters screen."""
+    try:
+        min_sl_pct = max(0.1, min(25.0,
+            float(os.getenv("ENTRY_MIN_SL_PCT", "0.05")) * 100.0))
+    except (TypeError, ValueError):
+        min_sl_pct = 5.0
+    try:
+        spacing_atr = max(0.0, min(20.0,
+            float(os.getenv("ENTRY_MIN_SPACING_ATR", "2.0"))))
+    except (TypeError, ValueError):
+        spacing_atr = 2.0
     return {
         "schema": "vultr.governor.config.v1",
         "tolerance": float(GOVERNOR_TOL),
+        "entry_min_sl_pct": round(min_sl_pct, 2),
+        "entry_spacing_atr": round(spacing_atr, 2),
         "levels": {
             str(level): {"min_trades": int(req[0]), "min_wr": float(req[1])}
             for level, req in sorted(LEVEL_REQS.items())
@@ -87,11 +99,13 @@ def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
     global GOVERNOR_TOL
     if not isinstance(payload, Mapping):
         return default_config()
+    result = default_config()
     try:
         tolerance = float(payload.get("tolerance", GOVERNOR_TOL))
         GOVERNOR_TOL = max(0.0, min(10.0, tolerance))
     except (TypeError, ValueError):
         pass
+    result["tolerance"] = float(GOVERNOR_TOL)
     levels = payload.get("levels")
     if isinstance(levels, Mapping):
         for level in range(1, GOVERNOR_MAX_LEVEL + 1):
@@ -110,7 +124,21 @@ def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
             except (TypeError, ValueError):
                 pass
             LEVEL_REQS[level] = (min_trades, min_wr)
-    return default_config()
+    result["levels"] = {
+        str(level): {"min_trades": int(req[0]), "min_wr": float(req[1])}
+        for level, req in sorted(LEVEL_REQS.items())
+    }
+    try:
+        result["entry_min_sl_pct"] = round(max(0.1, min(25.0,
+            float(payload.get("entry_min_sl_pct", result["entry_min_sl_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["entry_spacing_atr"] = round(max(0.0, min(20.0,
+            float(payload.get("entry_spacing_atr", result["entry_spacing_atr"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    return result
 
 
 def load_config(path: Optional[str | Path]) -> dict:

@@ -1053,6 +1053,15 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Static("BOT MARKET · shared by every active copier")
             yield Select(choices, value=self.current_market or choices[0][0],
                          allow_blank=False, id="market-select")
+            yield Static("EXECUTION · SL/TP1 FLOOR · 4H-ATR GRID GAP")
+            with Horizontal(classes="gov-row"):
+                yield Static("SL/TP1 MIN %")
+                yield Input(value=str(self.config.get("entry_min_sl_pct", 5.0)),
+                            id="entry-min-sl-pct", placeholder="5.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("GRID × 4H ATR")
+                yield Input(value=str(self.config.get("entry_spacing_atr", 2.0)),
+                            id="entry-spacing-atr", placeholder="2.0")
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
             with Horizontal(classes="gov-row"):
@@ -1207,6 +1216,14 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                     raise ValueError(f"L{level} samples must be at least 1")
                 levels[str(level)] = {"min_wr": round(wr, 2),
                                       "min_trades": trades}
+            entry_min_sl_pct = float(
+                self.query_one("#entry-min-sl-pct", Input).value.strip() or 5.0)
+            entry_spacing_atr = float(
+                self.query_one("#entry-spacing-atr", Input).value.strip() or 2.0)
+            if not 0.1 <= entry_min_sl_pct <= 25.0:
+                raise ValueError("SL/TP1 minimum must be between 0.1 and 25%")
+            if not 0.0 <= entry_spacing_atr <= 20.0:
+                raise ValueError("Grid gap must be between 0 and 20× 4H ATR")
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
             return
@@ -1310,6 +1327,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
+                      "entry_min_sl_pct": round(entry_min_sl_pct, 2),
+                      "entry_spacing_atr": round(entry_spacing_atr, 2),
                       "levels": levels,
                       "market": str(self.query_one("#market-select", Select).value),
                       "sub_market": sub_config})

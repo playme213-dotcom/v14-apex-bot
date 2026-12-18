@@ -339,8 +339,8 @@ def test_sub_market_open_applies_governor_leverage_and_size(tmp_path, monkeypatc
     slot = engine.sub_market_slots[11]
     assert slot["leverage"] == 2
     assert slot["governor_level"] == 2
-    assert slot["notional"] == 250.0
-    assert slot["risk_per_unit"] == 2.0
+    assert slot["notional"] == 100.0
+    assert slot["risk_per_unit"] == 5.0
 
 
 def test_sub_market_live_entry_runs_full_account_preflight(
@@ -374,14 +374,28 @@ def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
         "ETH/USDT:USDT", {"price": 100.0, "atr_pct": 0.02}, _cfg()))
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
-    assert slot["sl_pct"] == 3.0
-    assert slot["sl_price"] == 103.0
-    assert slot["tp_price"] == 94.0
+    assert slot["sl_pct"] == 5.0
+    assert slot["sl_price"] == 105.0
+    assert slot["tp_price"] == 90.0
 
     blocked = asyncio.run(engine._open_sub_market_slot(
         "SOL/USDT:USDT", {"price": 100.0, "atr_pct": 0.03}, _cfg()))
     assert blocked["status"] == "error"
     assert "Volatility too high" in blocked["message"]
+
+
+def test_sub_market_tp1_cannot_be_closer_than_sl_floor(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+
+    result = asyncio.run(engine._open_sub_market_slot(
+        "ETH/USDT:USDT", {"price": 100.0, "score": 80.0},
+        _cfg(sl_pct=5.0, tp_pct=4.0)))
+
+    assert result["status"] == "ok"
+    slot = engine.sub_market_slots[11]
+    assert slot["sl_pct"] == 5.0
+    assert slot["tp_price"] == 95.0
 
 
 def test_sub_market_shared_budget_caps_all_sleeves(tmp_path, monkeypatch):
@@ -393,13 +407,17 @@ def test_sub_market_shared_budget_caps_all_sleeves(tmp_path, monkeypatch):
         "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
     second = asyncio.run(engine._open_sub_market_slot(
         "ETH/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
-    blocked = asyncio.run(engine._open_sub_market_slot(
+    third = asyncio.run(engine._open_sub_market_slot(
         "XRP/USDT:USDT", {"price": 1.0, "score": 80.0}, cfg))
+    blocked = asyncio.run(engine._open_sub_market_slot(
+        "DOGE/USDT:USDT", {"price": 1.0, "score": 80.0}, cfg))
 
     assert first["status"] == "ok"
     assert second["status"] == "ok"
-    assert engine.sub_market_slots[11]["notional"] == 500.0
-    assert engine.sub_market_slots[12]["notional"] == pytest.approx(100.0)
+    assert third["status"] == "ok"
+    assert engine.sub_market_slots[11]["notional"] == 200.0
+    assert engine.sub_market_slots[12]["notional"] == pytest.approx(200.0)
+    assert engine.sub_market_slots[13]["notional"] == pytest.approx(200.0)
     assert engine.sub_market_margin_used() == pytest.approx(200.0)
     assert blocked["status"] == "error"
     assert "Shared SUB budget exhausted" in blocked["message"]
@@ -606,9 +624,9 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
     assert slot["side"] == "short"
-    assert slot["sl_price"] == 102.0
-    assert slot["tp_price"] == 96.0
-    assert slot["tp2_price"] == 92.0
+    assert slot["sl_price"] == 105.0
+    assert slot["tp_price"] == 90.0
+    assert slot["tp2_price"] == 80.0
     assert slot["leverage"] == 3
     assert slot["be_price"] == 100.0
     assert slot["be_active"] is False

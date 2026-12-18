@@ -1,3 +1,30 @@
+## v14.10.173 — 4H-ATR smart grid + 5% SL/TP1 floor
+
+- **Smart-grid entry spacing**: `ENTRY_MIN_SPACING_ATR=2.0` (env-overridable)
+  and `ENTRY_SPACING_MODE=trend` by default. SHORT rungs must be at least
+  2× completed **4H ATR** below the lowest open short; LONG rungs must be at
+  least 2× 4H ATR above the highest open long. `classic` reverses the
+  staircase, `both` keeps the absolute ±2× 4H ATR guard, and `0` disables
+  spacing. The live replay now populates `macro_atr_4h` from the shared cache
+  so offline results test the same reference as production.
+- **Minimum stop room**: `ENTRY_MIN_SL_PCT=0.05` (5% of entry price) now
+  applies to the exact ATR-override live/replay stop path as well as the fallback
+  stop path, sub-market entries, and the TP-room check. TP1 is floored at 1R
+  while this minimum is active, so probe/consolidation logic cannot shrink
+  TP1 below the SL distance or below 5%. This gives the trade room to survive
+  normal wicks until the trend matures.
+- **Execution controls**: Parameters now exposes `SL/TP1 MIN %` and
+  `GRID × 4H ATR`; values persist to `governor_config.json` and reload live.
+- **Strategy selection**: restored `CARTER_SQZ`, `CVD_ACCEL_SNIPER`,
+  `PROP_VWAS`, and `TAKER_DELTA_BURST`; `HILBERT_CREST` moves to shadow-only
+  after negative results in both 3-month replay windows.
+- **3-month 20-strategy A/B (5% SL/TP1 floor)**: 2× 4H ATR spacing was
+  +1.94%, WR 52.94%, PF 1.963, DD 0.85% in Q1 vs +7.46%, WR 48.80%,
+  PF 1.548, DD 6.71% with spacing off. Q4 was +1.52%, WR 47.90%, PF 1.898,
+  DD 0.50% vs +9.36%, WR 52.74%, PF 2.043, DD 5.31% off. The grid is a
+  risk-control default; the `GRID × 4H ATR` parameter can be relaxed when
+  higher trade frequency is preferred.
+
 ## v14.10.172 — decision trace + metrics, fee-honest sim, exit ladder, entry spacing
 
 - **Decision trace** (`trace()` / `trace_metrics()` in `for_improvement/slot_engine.py`):

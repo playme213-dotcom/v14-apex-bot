@@ -6,7 +6,6 @@
     "CVD_ACCEL_SNIPER",
     "DONCHIAN_FAIL",
     "FT_STOCH",
-    "HILBERT_CREST",
     "OBI_ROUND_25",
     "PROP_VWAS",
     "TAKER_DELTA_BURST"
@@ -29,6 +28,7 @@
     "SR_PIVOT_1H",
     "SR_SWING_4H",
     "SR_VWAP_1H",
-    "SR_VWAP_4H"
+    "SR_VWAP_4H",
+    "HILBERT_CREST"
   ]
 }

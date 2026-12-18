@@ -3790,9 +3790,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl_pct = max(
                 sl_pct,
                 atr_pct * float(cfg.get("atr_sl_mult", 1.5) or 1.5) * 100.0)
-        sl_pct = min(float(cfg.get("max_sl_pct", 6.0) or 6.0), sl_pct)
+        # Minimum SL/TP1 movement floor (default 5%). The TP ratio below is
+        # preserved, so TP1 always remains at least the same movement as SL.
+        min_sl_pct = max(
+            0.0, float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.05) or 0.0) * 100.0)
+        max_sl_pct = max(
+            min_sl_pct, float(cfg.get("max_sl_pct", 6.0) or 6.0))
+        sl_pct = min(max_sl_pct, max(sl_pct, min_sl_pct))
         # Preserve the configured reward:risk ratio after an ATR-widened stop.
-        tp_pct = sl_pct * (base_tp_pct / max(base_sl_pct, 1e-9))
+        tp_ratio = base_tp_pct / max(base_sl_pct, 1e-9)
+        if min_sl_pct > 0:
+            tp_ratio = max(tp_ratio, 1.0)
+        tp_pct = sl_pct * tp_ratio
         # Side-aware protective trigger: SHORT stop above / TP below;
         # LONG stop below / TP above. Wrong-side prices make Gate reject the
         # trigger and leave the position unprotected.
@@ -4269,6 +4278,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return governor_mod.default_config()
         config = governor_mod.load_config(path)
         self._governor_config_mtime = mtime
+        # Apply operator execution parameters to the shared base engine.
+        # TP1 is 1R, so this minimum SL/TP1 movement controls both legs.
+        try:
+            min_sl_pct = max(0.1, min(25.0, float(
+                config.get("entry_min_sl_pct", 5.0))))
+            ENGINE.ENTRY_MIN_SL_PCT = min_sl_pct / 100.0
+            ENGINE.ENTRY_MIN_SPACING_ATR = max(0.0, min(20.0, float(
+                config.get("entry_spacing_atr", 2.0))))
+        except (TypeError, ValueError):
+            pass
         return config
 
     def _strategy_timeframe(self, strat_key: str) -> str:
@@ -5150,7 +5169,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Keep the stop at least one breathing-room ATR away from lookback high
         lookback = float(getattr(slot, "lookback_high", 0.0) or 0.0) or price
         safe = max(safe, max(0.60, 1.2 * atr_ref))
-        return safe
+        # TP-room must use the same 5% minimum stop as the actual entry path.
+        min_sl_pct = float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.05) or 0.0)
+        return round(max(safe, float(price) * min_sl_pct), 2)
 
     def _beta_levels_between(self, low: float, high: float, levels) -> bool:
         """True when any level sits strictly inside (low, high)."""
@@ -8344,7 +8365,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if action == "governor_state":
             return {"status": "ok", "governor": self.governor.to_dict()}
         if action == "governor_config_get":
-            return {"status": "ok", "config": governor_mod.default_config()}
+            return {"status": "ok",
+                    "config": governor_mod.load_config(self.governor_config_file)}
         if action == "governor_config_save":
             config = action_data.get("config")
             if not isinstance(config, dict):
