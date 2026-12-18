@@ -129,8 +129,8 @@ def test_autopilot_opens_sub_market_only_when_main_is_not_bearish(tmp_path, monk
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     ranked = {
         MAIN: {"score": 30.0, "price": 100.0},
-        "ETH/USDT:USDT": {"score": 70.0, "price": 50.0, "supertrend": -1,
-                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0,
+        "ETH/USDT:USDT": {"score": 65.0, "price": 50.0, "supertrend": -1,
+                          "ema_bearish": True, "rsi": 65.0, "drop_pct": 2.0,
                           "strategy_signal": {"strategy": "CARTER_SQZ",
                                               "side": "short"}},
     }
@@ -189,8 +189,8 @@ def test_weak_bearish_main_does_not_block_sniping(tmp_path, monkeypatch):
     ranked = {
         MAIN: {"score": 55.0, "price": 100.0, "supertrend": -1,
                "ema_bearish": False, "rsi": 58.0, "drop_pct": -1.1},
-        "ETH/USDT:USDT": {"score": 75.0, "price": 50.0, "supertrend": -1,
-                          "ema_bearish": True, "rsi": 30.0, "drop_pct": 2.0,
+        "ETH/USDT:USDT": {"score": 65.0, "price": 50.0, "supertrend": -1,
+                          "ema_bearish": True, "rsi": 65.0, "drop_pct": 2.0,
                           "strategy_signal": {"strategy": "TAKER_DELTA_BURST",
                                               "side": "short"}},
     }
@@ -198,6 +198,24 @@ def test_weak_bearish_main_does_not_block_sniping(tmp_path, monkeypatch):
     asyncio.run(engine._sub_market_autopilot_tick())
     assert engine.opened == ["ETH/USDT:USDT"]
     assert engine.closed == []
+
+
+def test_autopilot_blocks_direct_bear_without_weak_bear_step(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        MAIN: {"score": 30.0, "price": 100.0},
+        "ETH/USDT:USDT": {
+            "score": 80.0, "price": 50.0, "supertrend": -1,
+            "ema_bearish": True, "rsi": 65.0, "drop_pct": 3.0,
+            "phase": "BEAR", "bias": "BEARISH",
+            "strategy_signal": {"strategy": "CARTER_SQZ", "side": "short"},
+        },
+    }
+    engine = FakeSleeveEngine(ranked, _cfg())
+    asyncio.run(engine._sub_market_autopilot_tick())
+    assert engine.opened == []
+    assert engine._phase_sequences["SUB:ETH/USDT:USDT"]["light"] == "RED"
 
 
 def test_scan_phase_classifies_weak_and_strong_bearish():
@@ -364,13 +382,16 @@ def test_sub_market_open_applies_governor_leverage_and_size(tmp_path, monkeypatc
 
     result = asyncio.run(engine._open_sub_market_slot(
         "ETH/USDT:USDT",
-        {"price": 100.0, "score": 80.0, "governor_leverage": 2,
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0,
+         "governor_leverage": 2,
          "governor_size_mult": 0.5, "governor_level": 2},
         _cfg()))
 
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
-    assert slot["leverage"] == 2
+    assert slot["leverage"] == 1
+    assert slot["entry_lev"] == 1
+    assert slot["entry_cap"] == 2
     assert slot["governor_level"] == 2
     assert slot["notional"] == 100.0
     assert slot["risk_per_unit"] == 5.0
@@ -391,7 +412,9 @@ def test_sub_market_live_entry_runs_full_account_preflight(
     engine.exchange = LiveSleeveExchange()
 
     result = asyncio.run(engine._open_sub_market_slot(
-        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, _cfg()))
+        "BTC/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        _cfg()))
 
     assert result["status"] == "ok"
     assert calls == [(engine.exchange, "BTC/USDT:USDT", 3, False)]
@@ -404,7 +427,9 @@ def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
     engine = SleeveOpenEngine()
 
     result = asyncio.run(engine._open_sub_market_slot(
-        "ETH/USDT:USDT", {"price": 100.0, "atr_pct": 0.02}, _cfg()))
+        "ETH/USDT:USDT",
+        {"price": 100.0, "atr_pct": 0.02, "phase": "WEAK BEAR", "rsi": 65.0},
+        _cfg()))
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
     assert slot["sl_pct"] == 5.0
@@ -412,7 +437,9 @@ def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
     assert slot["tp_price"] == 90.0
 
     blocked = asyncio.run(engine._open_sub_market_slot(
-        "SOL/USDT:USDT", {"price": 100.0, "atr_pct": 0.03}, _cfg()))
+        "SOL/USDT:USDT",
+        {"price": 100.0, "atr_pct": 0.03, "phase": "WEAK BEAR", "rsi": 65.0},
+        _cfg()))
     assert blocked["status"] == "error"
     assert "Volatility too high" in blocked["message"]
 
@@ -422,7 +449,8 @@ def test_sub_market_tp1_cannot_be_closer_than_sl_floor(tmp_path, monkeypatch):
     engine = SleeveOpenEngine()
 
     result = asyncio.run(engine._open_sub_market_slot(
-        "ETH/USDT:USDT", {"price": 100.0, "score": 80.0},
+        "ETH/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
         _cfg(sl_pct=5.0, tp_pct=4.0)))
 
     assert result["status"] == "ok"
@@ -434,22 +462,27 @@ def test_sub_market_tp1_cannot_be_closer_than_sl_floor(tmp_path, monkeypatch):
 def test_sub_market_shared_budget_caps_all_sleeves(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
-    # Budget 10% with a 20% risk-based notional leaves only part of the
-    # shared budget after the first sleeve, so the 3rd open is rejected by
-    # the shared budget while slot 13 is still empty.
+    # A 1x ORANGE probe consumes margin at 1x, so a 10% shared budget allows
+    # one $100 sleeve and rejects the next probe until budget is released.
     cfg = _cfg(budget_pct=10.0, slot_margin_pct=10.0)
 
     first = asyncio.run(engine._open_sub_market_slot(
-        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
+        "BTC/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        cfg))
     second = asyncio.run(engine._open_sub_market_slot(
-        "ETH/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
+        "ETH/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        cfg))
     blocked = asyncio.run(engine._open_sub_market_slot(
-        "DOGE/USDT:USDT", {"price": 1.0, "score": 80.0}, cfg))
+        "DOGE/USDT:USDT",
+        {"price": 1.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        cfg))
 
     assert first["status"] == "ok"
-    assert second["status"] == "ok"
-    assert engine.sub_market_slots[11]["notional"] == 200.0
-    assert engine.sub_market_slots[12]["notional"] == pytest.approx(100.0)
+    assert second["status"] == "error"
+    assert engine.sub_market_slots[11]["notional"] == 100.0
+    assert engine.sub_market_slots[12]["status"] == "empty"
     assert engine.sub_market_slots[13]["status"] == "empty"
     assert engine.sub_market_margin_used() == pytest.approx(100.0)
     assert blocked["status"] == "error"
@@ -469,8 +502,8 @@ def test_autopilot_skips_exhausted_market_for_clean_candidate(
             "strategy_signal": strategy,
         },
         "CLEAN/USDT:USDT": {
-            "score": 68.0, "price": 50.0, "supertrend": -1,
-            "ema_bearish": True, "rsi": 38.0, "drop_pct": 5.0,
+            "score": 65.0, "price": 50.0, "supertrend": -1,
+            "ema_bearish": True, "rsi": 65.0, "drop_pct": 5.0,
             "adx": 28.0, "exhaustion": 15.0, "exhausted": False,
             "strategy_signal": strategy,
         },
@@ -652,7 +685,9 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
     engine = SleeveOpenEngine()
 
     result = asyncio.run(engine._open_sub_market_slot(
-        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, _cfg()))
+        "BTC/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        _cfg()))
 
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
@@ -660,7 +695,9 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
     assert slot["sl_price"] == 105.0
     assert slot["tp_price"] == 90.0
     assert slot["tp2_price"] == 80.0
-    assert slot["leverage"] == 3
+    assert slot["leverage"] == 1
+    assert slot["entry_lev"] == 1
+    assert slot["entry_cap"] == 3
     assert slot["be_price"] == 100.0
     assert slot["be_active"] is False
     assert slot["market"] == "BTC/USDT:USDT"
@@ -676,6 +713,64 @@ def test_sub_market_open_rejects_long_side_metadata(tmp_path, monkeypatch):
     assert result["status"] == "error"
     assert "SHORT-only" in result["message"]
     assert engine.sub_market_slots[11]["status"] == "empty"
+
+
+def test_sub_market_open_requires_orange_and_rsi_above_sixty(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+
+    direct_bear = asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "BEAR", "rsi": 65.0},
+        _cfg()))
+    low_rsi = asyncio.run(engine._open_sub_market_slot(
+        "ETH/USDT:USDT",
+        {"price": 100.0, "score": 65.0, "phase": "WEAK BEAR", "rsi": 60.0},
+        _cfg()))
+
+    assert direct_bear["status"] == "error"
+    assert "Traffic light blocked" in direct_bear["message"]
+    assert low_rsi["status"] == "error"
+    assert "RSI 60.0" in low_rsi["message"]
+    assert all(slot["status"] == "empty"
+               for slot in engine.sub_market_slots.values())
+
+
+def test_sub_market_scale_requires_green_after_orange(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    engine._phase_sequences = {}
+    engine._save_sub_market_slots = lambda: None
+    engine.portfolio_notional_limit = lambda: 100000.0
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "ETH/USDT:USDT", "side": "short",
+        "entry_price": 100.0, "size": 2.0, "notional": 200.0,
+        "contract_size": 1.0, "entry_lev": 1.0, "entry_cap": 3.0,
+        "leverage": 1.0, "scale_stage": 1, "entry_margin": 100.0,
+        "paper": True,
+    })
+    slot = engine.sub_market_slots[11]
+    cfg = _cfg(leverage=3)
+
+    held = asyncio.run(engine._scale_sub_market_slot(
+        11, 100.0, {"phase": "BEAR", "rsi": 65.0}, cfg))
+    assert held is False
+    assert slot["scale_stage"] == 1
+    assert slot["size"] == 2.0
+
+    reset = engine._phase_sequence(
+        "SUB:ETH/USDT:USDT", "BULL", advance=True)
+    assert reset["light"] == "RED"
+    orange = engine._phase_sequence(
+        "SUB:ETH/USDT:USDT", "WEAK BEAR", advance=True)
+    assert orange["light"] == "ORANGE"
+    scaled = asyncio.run(engine._scale_sub_market_slot(
+        11, 100.0, {"phase": "BEAR", "rsi": 65.0}, cfg))
+    assert scaled is True
+    assert slot["scale_stage"] == 2
+    assert slot["size"] == pytest.approx(3.0)
+    assert slot["entry_lev"] == pytest.approx(3.0)
 
 
 def test_bear_exhaustion_flags_stretched_oversold_leg():

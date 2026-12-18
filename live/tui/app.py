@@ -185,6 +185,66 @@ CHART_RED = "#ff5c5c"     # down candles = red
 STATUS_BLUE = "#5aa9ff"
 STATUS_WHITE = "#e6edf3"
 STATUS_RED = "#ef6b6b"
+STATUS_ORANGE = "#f0a020"
+STATUS_GREEN = "#58d68d"
+
+
+def _phase_light_line(light: str) -> str:
+    """Render the hard RED -> ORANGE -> GREEN entry/scale sequence."""
+    active = str(light or "RED").strip().upper()
+    palette = {
+        "RED": STATUS_RED,
+        "ORANGE": STATUS_ORANGE,
+        "GREEN": STATUS_GREEN,
+    }
+    if active not in palette:
+        active = "RED"
+    parts = []
+    for stage in ("RED", "ORANGE", "GREEN"):
+        if stage == active:
+            parts.append(f"[bold {palette[stage]}]● {stage}[/]")
+        else:
+            parts.append(f"[#738794]○ {stage}[/]")
+    return "  ".join(parts)
+
+
+def _phase_light_status(entry_allowed: bool = False,
+                        scale_allowed: bool = False) -> tuple[str, str]:
+    """Return the trading permission attached to the current lamp."""
+    if scale_allowed:
+        return "SCALE-IN", STATUS_GREEN
+    if entry_allowed:
+        return "1x ENTRY", STATUS_ORANGE
+    return "NO TRADE", STATUS_RED
+
+
+def _phase_kdj_line(payload: dict[str, Any], prefix: str = "kdj_") -> str:
+    """Render causal KDJ evidence beside the phase traffic light."""
+    data = payload if isinstance(payload, dict) else {}
+    state = str(data.get(f"{prefix}state") or "NO_DATA").strip().upper()
+    j_raw = data.get(f"{prefix}j")
+    try:
+        j_value = float(j_raw)
+    except (TypeError, ValueError):
+        j_value = float("nan")
+    if j_value != j_value:
+        return "[#738794]KDJ[/] [white]NO DATA[/]"
+    try:
+        slope = float(data.get(f"{prefix}slope") or 0.0)
+    except (TypeError, ValueError):
+        slope = 0.0
+    direction = "FALLING" if slope < -0.25 else (
+        "RISING" if slope > 0.25 else "FLAT")
+    if bool(data.get(f"{prefix}exhaustion")) or state == "BEAR_EXHAUSTION":
+        verdict, color = "BEAR EXHAUSTION", STATUS_RED
+    elif bool(data.get(f"{prefix}continuation")):
+        verdict, color = "CONTINUATION", STATUS_GREEN
+    elif state == "BULL_PRESSURE":
+        verdict, color = "BULL PRESSURE", STATUS_RED
+    else:
+        verdict, color = "NO EDGE", STATUS_WHITE
+    return (f"[#738794]KDJ[/] J {j_value:.1f} {direction} "
+            f"[{color}]{verdict}[/]")
 
 
 def _chart_markup(rows: list[list[Any]]) -> str:
@@ -2529,6 +2589,20 @@ class Board(App):
         main_score = float(sm.get("main_score", 0.0) or 0.0)
         main_line = (f"[#738794]MAIN[/] {main_market}  "
                      f"[#738794]SCAN[/] {main_phase} {main_score:.0f}")
+        main_confirm = data.get("phase_confirmation") or {}
+        main_light = str(main_confirm.get("light") or "RED")
+        main_action, main_action_col = _phase_light_status(
+            bool(main_confirm.get("entry_allowed", False)),
+            bool(main_confirm.get("scale_allowed", False)))
+        main_reason = _markup(main_confirm.get("reason") or "")
+        main_kdj = _phase_kdj_line(main_confirm)
+        main_line += (
+            f"\n[#738794]TRAFFIC[/] {_phase_light_line(main_light)}  "
+            f"[{main_action_col}]{main_action}[/]")
+        if main_kdj:
+            main_line += f"\n{main_kdj}"
+        if main_reason:
+            main_line += f"\n[#738794]{main_reason}[/]"
         setup = data.get("account_setup") or {}
         setup_line = ""
         if setup:
@@ -2547,10 +2621,20 @@ class Board(App):
         sub_score = float(sm.get("picked_score", 0.0) or 0.0)
         sub_color = {"BEAR": STATUS_BLUE, "WEAK BEAR": STATUS_WHITE,
                      "BULL": STATUS_RED}.get(sub_phase, STATUS_WHITE)
+        picked_light = str(sm.get("picked_light") or "RED")
+        sub_action, sub_action_col = _phase_light_status(
+            bool(sm.get("picked_entry_allowed", False)),
+            bool(sm.get("picked_scale_allowed", False)))
+        sub_light_line = (f"[#738794]TRAFFIC[/] "
+                          f"{_phase_light_line(picked_light)}  "
+                          f"[{sub_action_col}]{sub_action}[/]")
+        sub_reason = _markup(sm.get("picked_light_reason") or "")
+        sub_kdj = _phase_kdj_line(sm, prefix="picked_kdj_")
         if not picked:
             sub_text = (f"[bold {STATUS_WHITE}]WAITING[/]\n"
                         "[#738794]No sub-market picked yet.[/]\n"
-                        "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]")
+                        "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]\n"
+                        f"{sub_light_line}\n{sub_kdj}")
         else:
             info = ((sm.get("scan") or {}).get(picked) or {})
             info = info if isinstance(info, dict) else {}
@@ -2571,6 +2655,8 @@ class Board(App):
             sub_text = (
                 f"[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
+                f"{sub_light_line}\n"
+                f"{sub_kdj}\n"
                 f"[#738794]SLOT[/] {sub_id} {roll_id}  "
                 f"[#738794]PICKED[/] {picked}\n"
                 f"[#738794]EXH[/] [{exh_col}]{exh:.0f}"
@@ -2591,6 +2677,8 @@ class Board(App):
             train_line = _sub_training_line(sm)
             if train_line:
                 sub_text += "\n" + train_line
+        if sub_reason:
+            sub_text += f"\n[#738794]{sub_reason}[/]"
         self._query_text("phase-sub", Text.from_markup(sub_text))
 
     def _render_governor(self, data: dict[str, Any]) -> None:

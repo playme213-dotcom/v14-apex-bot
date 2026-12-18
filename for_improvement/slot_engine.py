@@ -8484,7 +8484,10 @@ class V14MultiSlotPortfolioEngine:
 
         usable_margin = (allocated_margin if self.dry_run
                          else self.affordable_margin(allocated_margin))
-        full_target_notional = round(usable_margin * slot.max_lev, 2)
+        scale_cap = float(getattr(slot, "entry_cap", 0.0) or 0.0)
+        if scale_cap <= 0:
+            scale_cap = float(slot.max_lev)
+        full_target_notional = round(usable_margin * scale_cap, 2)
         full_target_qty = max(0.1, round(full_target_notional / (current_price + 1e-9), 1))
 
         # Notional caps apply to the full post-scale position, not just the add.
@@ -8832,12 +8835,13 @@ class V14MultiSlotPortfolioEngine:
         # much leverage that slot may actually use.
         governor_owns_lev = bool(getattr(self, "_governor_owns_lev", False))
         if governor_owns_lev:
-            # Governor owns leverage for live plugin entries. It has already
-            # set slot.max_lev to its cap; the legacy probe/full stage must
-            # not override it. Stage 2 = use the full (capped) slot ceiling.
-            effective_lev = min(slot.max_lev, gate_leverage or slot.max_lev)
-            stage_num = 2
-            stage_name = f"Governor ({effective_lev:.1f}x)"
+            # The Governor records the approved ceiling through slot.max_lev,
+            # but every new trade starts as a 1x timing probe. A confirmed
+            # BEAR phase may later scale the probe toward that ceiling.
+            effective_lev = min(1.0, slot.max_lev)
+            stage_num = 1
+            stage_name = (f"Stage 1 (Governor probe 1x; "
+                          f"max {slot.max_lev:.0f}x)")
         elif gate_probe:
             consensus_leverage = 0.0
             effective_lev = min(ENTRY_GATE_PROBE_LEV, slot.max_lev)

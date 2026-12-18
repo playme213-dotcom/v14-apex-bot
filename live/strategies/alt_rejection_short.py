@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from live.strategy_api import Signal, StrategyMeta, clip_proximity
+from live.timeframe_features import completed_buckets, map_and_dedupe
 from live.strategies._sr_common import done
 
 META = StrategyMeta(
@@ -173,8 +174,6 @@ class AltRejectionShort:
         )
 
     def vectorize(self, df_1m, shared_cache=None):
-        from sim.gold_features import completed_buckets, map_and_dedupe
-
         frame, positions, _ts = completed_buckets(df_1m, META.timeframe)
         trig_b, prox_b, _des_b, _str_b = _features(frame)
         trigger = map_and_dedupe(trig_b, positions)

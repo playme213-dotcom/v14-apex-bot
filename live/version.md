@@ -1,3 +1,29 @@
+## v14.10.181 — KDJ live dependency + traffic-light phase gates
+
+- **Hard phase traffic light**: MAIN and SUB markets now require the ordered
+  `RED -> ORANGE -> GREEN` sequence. `ORANGE` permits only a `1x` SHORT probe;
+  `GREEN` permits scaling that probe; `RED` blocks new risk.
+- **KDJ transition decisions**: `3 -> 2` degrades are accepted as ORANGE only
+  when causal closed-bar KDJ shows bearish continuation, otherwise they reset
+  to RED for bear exhaustion or no edge. `3 -> 2 -> 3` reclaims GREEN only
+  with the same KDJ continuation support; unconfirmed reclaims stay RED.
+- **Phase panel visibility**: the Textual Phase and SUB Phase panels show the
+  active RED/ORANGE/GREEN lamp, trading permission, transition reason, and KDJ
+  J/slope verdict. Repeated scan/candidate calls are idempotent.
+- **Tests**: full maintained suite now passes **259 tests**.
+
+- **KDJ live error fixed**: moved causal bucket/alignment helpers into
+  `live/timeframe_features.py`. `KDJ_PEAK_EXHAUSTION` and `ALT_REJECT_SHORT` no
+  longer import the undeployed research module `sim.gold_features`, eliminating
+  the live `ModuleNotFoundError` that showed `ERROR` and `-100%` proximity.
+- **Early-bear timing**: KDJ now requires RSI(14) above `60` on the completed
+  30m setup before a SHORT trigger can arm.
+- **No-chase guard**: KDJ rejects triggers when price is already more than
+  `1.8 × ATR(14)` below the recent 20-bar high. Blocked raw triggers are capped
+  below strike proximity so the Strategy Desk no longer overstates readiness.
+- **Regression coverage**: added tests for the missing-module deployment path,
+  the RSI >60 gate, and chase rejection.
+
 ## v14.10.180 — shadow book cap 500
 
 - Raised the rule-free shadow book default from `50` to `500` concurrent

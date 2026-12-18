@@ -7,10 +7,12 @@ import pandas as pd
 from live.strategies.kdj_peak_exhaustion import (
     KDJPeakExhaustion,
     META,
+    _entry_ready,
     _ema,
     _episode_features,
     _features,
     _kdj,
+    _rsi,
 )
 
 
@@ -169,3 +171,36 @@ def test_warmup_rows_are_disabled_and_negative_hundred() -> None:
     assert not triggered[:8].any()
     assert np.all(proximity[:8] == -100.0)
     assert np.all(np.isfinite(proximity))
+
+
+def test_entry_guard_requires_rsi_above_sixty() -> None:
+    close = np.array([100.0 if index % 2 == 0 else 98.0
+                      for index in range(30)], dtype=float)
+    frame = _bucket_frame(close)
+
+    assert float(_rsi(close)[-1]) == 50.0
+    assert not bool(_entry_ready(frame)[-1])
+
+
+def test_entry_guard_blocks_chased_drop() -> None:
+    rising = np.arange(1.0, 101.0)
+    fresh_frame = _bucket_frame(rising)
+    chased_close = np.r_[rising, 92.0]
+    chased_frame = _bucket_frame(chased_close)
+
+    assert bool(_entry_ready(fresh_frame)[-1])
+    assert float(_rsi(chased_close)[-1]) > 60.0
+    assert not bool(_entry_ready(chased_frame)[-1])
+
+
+def test_vectorize_does_not_require_sim_gold_features(monkeypatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "sim.gold_features", None)
+    frame_30m = _bucket_frame(_exhaustion_closes())
+    frame_1m = _minute_frame(frame_30m)
+
+    vectors = KDJPeakExhaustion().vectorize(frame_1m)
+
+    assert vectors["trigger"].dtype == bool
+    assert np.all(np.isfinite(vectors["proximity"]))

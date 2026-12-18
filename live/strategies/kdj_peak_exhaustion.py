@@ -6,6 +6,11 @@ import pandas as pd
 
 from live.strategy_api import Signal, StrategyMeta, clip_proximity
 from live.rust_accel import RUST_KDJ_ACTIVE, kdj_peak_exhaustion
+from live.timeframe_features import (
+    align_completed,
+    completed_buckets,
+    map_and_dedupe,
+)
 
 
 META = StrategyMeta(
@@ -29,6 +34,11 @@ RESET_LEVEL = 70.0
 PEAK_BAND = 0.95
 EMA_FAST = 20
 EMA_SLOW = 50
+RSI_PERIOD = 14
+RSI_FLOOR = 60.0
+ATR_PERIOD = 14
+CHASE_LOOKBACK = 20
+MAX_CHASE_ATR = 1.8
 
 
 def _ema(values: np.ndarray, span: int) -> np.ndarray:
@@ -45,6 +55,46 @@ def _kdj(frame: pd.DataFrame) -> np.ndarray:
     k = pd.Series(rsv).ewm(alpha=KDJ_ALPHA, adjust=False).mean().to_numpy(float)
     d = pd.Series(k).ewm(alpha=KDJ_ALPHA, adjust=False).mean().to_numpy(float)
     return 3.0 * k - 2.0 * d
+
+
+def _rsi(close: np.ndarray, period: int = RSI_PERIOD) -> np.ndarray:
+    delta = pd.Series(close, dtype=float).diff()
+    gain = delta.clip(lower=0.0).rolling(period, min_periods=period).mean()
+    loss = (-delta).clip(lower=0.0).rolling(period, min_periods=period).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    rsi = 100.0 - 100.0 / (1.0 + rs)
+    rsi = rsi.mask((loss == 0.0) & (gain > 0.0), 100.0)
+    rsi = rsi.mask((loss == 0.0) & (gain == 0.0), 50.0)
+    return rsi.to_numpy(float)
+
+
+def _atr(frame: pd.DataFrame, period: int = ATR_PERIOD) -> np.ndarray:
+    high = frame["high"].to_numpy(float)
+    low = frame["low"].to_numpy(float)
+    close = frame["close"].to_numpy(float)
+    prev_close = np.r_[np.nan, close[:-1]]
+    tr = np.nanmax(np.vstack([
+        high - low,
+        np.abs(high - prev_close),
+        np.abs(low - prev_close),
+    ]), axis=0)
+    return pd.Series(tr).rolling(period, min_periods=period).mean().to_numpy(float)
+
+
+def _entry_ready(frame: pd.DataFrame) -> np.ndarray:
+    """Require RSI above 60 and reject entries that already chased the drop."""
+    close = frame["close"].to_numpy(float)
+    high = frame["high"].to_numpy(float)
+    rsi = _rsi(close)
+    atr = _atr(frame)
+    recent_high = (pd.Series(high)
+                   .rolling(CHASE_LOOKBACK, min_periods=CHASE_LOOKBACK)
+                   .max().to_numpy(float))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        chase_atr = (recent_high - close) / atr
+    return (np.isfinite(rsi) & (rsi > RSI_FLOOR)
+            & np.isfinite(atr) & (atr > 0.0)
+            & np.isfinite(chase_atr) & (chase_atr <= MAX_CHASE_ATR))
 
 
 def _episode_features(j_values: np.ndarray,
@@ -102,8 +152,6 @@ def _episode_features(j_values: np.ndarray,
 
 def _features(frame_30m: pd.DataFrame,
               frame_4h: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    from sim.gold_features import align_completed
-
     if len(frame_4h) == 0:
         return np.zeros(len(frame_30m), dtype=bool), np.full(len(frame_30m), -100.0)
 
@@ -135,7 +183,12 @@ def _features(frame_30m: pd.DataFrame,
         kdj_j = np.asarray(kdj_j, dtype=float)
     else:
         kdj_j = _kdj(frame_30m)
-    triggers, proximity = _episode_features(kdj_j, bearish_context)
+    raw_triggers, proximity = _episode_features(kdj_j, bearish_context)
+    entry_ready = _entry_ready(frame_30m) if len(frame_30m) else np.zeros(0, dtype=bool)
+    triggers = raw_triggers & entry_ready
+    proximity = np.asarray(proximity, dtype=float).copy()
+    proximity[raw_triggers & ~entry_ready] = np.minimum(
+        proximity[raw_triggers & ~entry_ready], 55.0)
     triggers &= context_ready
     proximity[~context_ready] = -100.0
     proximity = np.nan_to_num(proximity, nan=-100.0, posinf=120.0, neginf=-100.0)
@@ -153,8 +206,6 @@ class KDJPeakExhaustion:
         return Signal(trigger=triggered, proximity_pct=clip_proximity(value))
 
     def vectorize(self, df_1m, shared_cache=None):
-        from sim.gold_features import completed_buckets, map_and_dedupe
-
         row_count = len(df_1m)
         if row_count == 0:
             return {

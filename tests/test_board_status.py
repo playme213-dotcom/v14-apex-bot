@@ -3,7 +3,9 @@
 from types import SimpleNamespace
 
 from live.slot_engine import PluginSlotEngine
-from live.tui.app import (_signal_summary_line, _strategy_detail_lines,
+from live.tui.app import (_phase_kdj_line, _phase_light_line,
+                          _phase_light_status,
+                          _signal_summary_line, _strategy_detail_lines,
                           _slot_entry_notional, _slot_notional_text,
                           _strategy_state_compact, _strategy_status)
 
@@ -136,3 +138,37 @@ def test_slot_notional_uses_snapshot_or_size_times_entry():
     assert _slot_entry_notional({"size": 2.0, "entry": 100.0}, False) == 0.0
     assert _slot_notional_text({"notional": 2000.0}, True) == "$2,000"
     assert _slot_notional_text({"notional": 0.0}, False) == "—"
+
+
+def test_phase_traffic_light_marks_only_the_active_stage():
+    orange = _phase_light_line("ORANGE")
+    assert "● ORANGE" in orange
+    assert "○ RED" in orange
+    assert "○ GREEN" in orange
+    assert "● RED" not in orange
+    assert "● GREEN" not in orange
+
+
+def test_phase_traffic_light_status_blocks_red_and_limits_orange_entry():
+    assert _phase_light_status()[0] == "NO TRADE"
+    assert _phase_light_status(entry_allowed=True)[0] == "1x ENTRY"
+    assert _phase_light_status(scale_allowed=True)[0] == "SCALE-IN"
+
+
+def test_phase_panel_kdj_line_shows_continuation_and_exhaustion():
+    continuation = _phase_kdj_line({
+        "kdj_j": 62.4, "kdj_slope": -3.1,
+        "kdj_continuation": True, "kdj_exhaustion": False,
+    })
+    assert "J 62.4" in continuation
+    assert "FALLING" in continuation
+    assert "CONTINUATION" in continuation
+
+    exhaustion = _phase_kdj_line({
+        "kdj_j": 16.0, "kdj_slope": 2.5,
+        "kdj_continuation": False, "kdj_exhaustion": True,
+    })
+    assert "RISING" in exhaustion
+    assert "BEAR EXHAUSTION" in exhaustion
+
+    assert "NO DATA" in _phase_kdj_line({})
