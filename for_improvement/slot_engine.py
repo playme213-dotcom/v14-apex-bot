@@ -634,6 +634,18 @@ RECHECK_CLOSE_ON_OPPOSED = os.getenv(
 # re-checks), so closing every opposed re-check churns flat trades. 0 = close
 # only when the trade is at or below breakeven.
 RECHECK_MIN_R = float(os.getenv("RECHECK_MIN_R", "0.0"))
+# 4H flip guard (profit protector): every FLIP_GUARD_EVERY_MIN minutes, for
+# each open slot that is in profit, check the 4H regime. If the bearish bias
+# broke (h4_valid False: 4H EMA20 crossed back above EMA50 / slope positive)
+# OR the directional vote flipped against the side, close the trade to lock
+# profit. Only fires when favorable_r >= FLIP_GUARD_MIN_R so we never scratch
+# a tiny winner. Shipped off by default (set FLIP_GUARD_EVERY_MIN=120).
+FLIP_GUARD_EVERY_MIN = float(os.getenv("FLIP_GUARD_EVERY_MIN", "0"))
+FLIP_GUARD_MIN_R = float(os.getenv("FLIP_GUARD_MIN_R", "0.5"))
+FLIP_GUARD_ON_H4_INVALID = os.getenv(
+    "FLIP_GUARD_ON_H4_INVALID", "true").lower() in ("1", "true", "yes", "on")
+FLIP_GUARD_ON_VOTE_FLIP = os.getenv(
+    "FLIP_GUARD_ON_VOTE_FLIP", "true").lower() in ("1", "true", "yes", "on")
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
@@ -926,6 +938,7 @@ class PhysicalSlot:
     tp1_hit_time: float = 0.0
     tp1_locked: bool = False
     last_recheck_time: float = 0.0
+    last_flip_guard_time: float = 0.0
     tp1_realized_usd: float = 0.0
     be_active: bool = False
     vol_locked: bool = False
@@ -6032,6 +6045,9 @@ class V14MultiSlotPortfolioEngine:
             strat = self.strategy_pool[s.active_strat_key]
             elapsed_secs = cur_time - s.entry_time
             elapsed_mins = elapsed_secs / 60.0
+            # Direction-normalized favorable excursion in R, used by the
+            # re-check and flip-guard blocks below.
+            _fav_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
 
             if elapsed_secs < 30.0:
                 continue
@@ -6058,7 +6074,6 @@ class V14MultiSlotPortfolioEngine:
                     _gate_ok = bool(_gate_now.get("allowed", True))
                 except Exception:
                     _gate_ok = True
-                _fav_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
                 _do_close = ((not _gate_ok) or (_align == "opposed" and RECHECK_CLOSE_ON_OPPOSED))
                 _do_close = _do_close and _fav_r <= RECHECK_MIN_R
                 trace("recheck", strat=strat.key, slot=s.slot_no,
@@ -6074,6 +6089,38 @@ class V14MultiSlotPortfolioEngine:
                           side=s.direction, holding_min=elapsed_mins,
                           favorable_r=_fav_r)
                     await self.close_slot(s, reason="RECHECK_EXIT")
+                    need_master_rearm = True
+                    continue
+
+            # 4H flip guard (profit protector): every FLIP_GUARD_EVERY_MIN min,
+            # if in profit, close when the 4H bearish bias broke (h4_valid False:
+            # 4H EMA20 back above EMA50 / slope positive) or the vote flipped
+            # against the side. Locks profit before a flip turns a winner into
+            # a loser. Only fires above FLIP_GUARD_MIN_R.
+            if (FLIP_GUARD_EVERY_MIN > 0
+                    and _fav_r > FLIP_GUARD_MIN_R
+                    and (cur_time - (s.last_flip_guard_time or s.entry_time))
+                    >= FLIP_GUARD_EVERY_MIN * 60.0):
+                s.last_flip_guard_time = cur_time
+                _h4_ok = bool(getattr(self, "h4_valid", True))
+                _align = self.vote_alignment(s.direction)
+                _flip = ((FLIP_GUARD_ON_H4_INVALID and not _h4_ok)
+                         or (FLIP_GUARD_ON_VOTE_FLIP and _align == "opposed"))
+                trace("flip_guard_ok", strat=strat.key, slot=s.slot_no,
+                      side=s.direction, holding_min=elapsed_mins,
+                      favorable_r=_fav_r, h4_valid=_h4_ok,
+                      vote_alignment=_align, flip=_flip)
+                if _flip:
+                    dash_logger.info(
+                        f"🔄 [SLOT-{s.slot_no:02d} | {strat.key}] FLIP_GUARD @ "
+                        f"{elapsed_mins:.0f}m fav={_fav_r:.2f}R h4_valid={_h4_ok} "
+                        f"vote={_align}: market may flip -> locking profit "
+                        f"(FLIP_GUARD_EXIT).")
+                    trace("flip_guard_exit", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, holding_min=elapsed_mins,
+                          favorable_r=_fav_r, h4_valid=_h4_ok,
+                          vote_alignment=_align)
+                    await self.close_slot(s, reason="FLIP_GUARD_EXIT")
                     need_master_rearm = True
                     continue
 
@@ -8925,17 +8972,35 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_hit = False
         slot.tp1_locked = False
         slot.last_recheck_time = now
+        slot.last_flip_guard_time = now
         slot.be_active = False
         slot.scale_stage = stage_num
         # Store the leverage represented by the final, post-cap order size.
         # Risk, margin, and notional caps can reduce the requested sizing tier.
         slot.entry_lev = target_notional / max(allocated_margin, 1e-9)
         slot.order_id = order_id
+        # Entry-timing context (everything online at entry): VWAP distance,
+        # liquidation flow side, directional vote state and net. These let us
+        # correlate entry conditions with entry->win/loss and pick the timing
+        # threshold that raises WR.
+        try:
+            _vwap_dist_pct = ((current_price / self.rolling_vwap_24h - 1.0)
+                              * 100.0) if float(getattr(self, "rolling_vwap_24h", 0.0) or 0.0) > 0 else 0.0
+            _vote = self.directional_regime()
+            _liq_side = self.liquidation_flow_side()
+        except Exception:
+            _vwap_dist_pct = 0.0
+            _vote = {}
+            _liq_side = ""
         trace("entry", strat=strat_key, slot=slot.slot_no, side=direction,
               price=current_price, qty=target_qty, notional=target_notional,
               lev=slot.entry_lev, sl_dist=safe_sl_dist, tp1=slot.tp1_price,
               tp2=slot.tp2_price, tp1_r=slot.tp1_r, stage=stage_num,
-              time_stop_min=slot.time_stop_min)
+              time_stop_min=slot.time_stop_min,
+              vwap_dist_pct=_vwap_dist_pct, liq_side=_liq_side,
+              vote_state=_vote.get("state", ""),
+              vote_net=_vote.get("net", 0.0),
+              fng=float(getattr(self, "fng_value", 0.0) or 0.0))
         self.record_notional_peak(current_price)
 
         # Mark strategy as active in this slot

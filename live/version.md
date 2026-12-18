@@ -38,6 +38,16 @@
   the 30k-bar window goes -0.81% -> -1.34% (vote) / -1.99% (gate) because the
   vote flips ~50% of the time and the trades recover. Shipped off by default;
   set `RECHECK_EVERY_MIN=120` to enable.
+- **4H flip guard (profit protector)** (`FLIP_GUARD_EVERY_MIN`, default **0 = off**):
+  every N minutes, for an open slot in profit (`fav >= FLIP_GUARD_MIN_R=0.5R`),
+  close it (`FLIP_GUARD_EXIT`) if the 4H bearish bias broke
+  (`h4_valid` False: 4H EMA20 back above EMA50 / slope positive) or the vote
+  flipped against the side. Traced (`flip_guard_ok`, `flip_guard_exit`).
+  **Tested full-year: rejected.** flipguard120 = +7.15%, PF 1.244, DD 15.46%
+  vs ladder_nosp +22.53%, PF 1.41, DD 14.53% — closing winners early kills
+  the runner that carries the book. Shipped off by default;
+  set `FLIP_GUARD_EVERY_MIN=120` only if you want profit-protection over
+  runner upside.
 - `TP1_R_OVERRIDE` (env, >0) for TP1-distance sweeps (0.5R probe was worse:
   -4.03% vs -0.81%). `post_tp1_lock` trace now fires once (`tp1_locked`).
 - AGENTS.md: added the "Decision trace / metrics (non-negotiable)" rule and
