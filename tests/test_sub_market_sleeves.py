@@ -666,6 +666,18 @@ def test_sub_market_short_stop_is_above_entry_and_target_below(tmp_path, monkeyp
     assert slot["market"] == "BTC/USDT:USDT"
 
 
+def test_sub_market_open_rejects_long_side_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+
+    result = asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT", {"price": 100.0, "score": 80.0, "side": "long"}, _cfg()))
+
+    assert result["status"] == "error"
+    assert "SHORT-only" in result["message"]
+    assert engine.sub_market_slots[11]["status"] == "empty"
+
+
 def test_bear_exhaustion_flags_stretched_oversold_leg():
     rows = []
     price = 100.0

@@ -1,3 +1,42 @@
+## v14.10.178 — KDJ peak-exhaustion strategy + paper-trade build
+
+- **KDJ Peak Exhaustion (`KDJ_PEAK_EXHAUSTION`)**: new 30m plugin
+  (`live/strategies/kdj_peak_exhaustion.py`). It shorts a KDJ(9,3,3) roll-over
+  that stays within 5% of the exhaustion peak while the 4H EMA20/EMA50 trend is
+  bearish. One trigger per episode; re-arms only after J resets below 70.
+- **Rust/Python parity**: the KDJ loop uses the Rust `kdj_peak_exhaustion`
+  kernel when available; both paths now share the same bearish episode state
+  machine, so triggers and proximity are identical with or without `v14_core`.
+- **Isolated 3-month SOL replay** (`kdj_peak_3m_v2`, 131,040 bars): 8 closed
+  trades, WR **62.5%**, PF **4.11**, max DD **0.63%**, fees **$0.38**, net
+  **+1.45%** (32 trades/yr pace). Registered in the master catalog and promoted
+  to **paper-trade probation**; full-year walk-forward still required for live.
+- **Paper deployment**: Vultr deploy now installs the minimal Rust toolchain,
+  `requirements-rust.txt`, and `scripts/build_rust_core.sh`, builds/installs
+  `v14_core` into the bot venv, and validates the Rust accelerator before
+  restart.
+- **Tests**: 229 V14 tests, 8 Textual board tests, and 23 updater tests pass.
+
+## v14.10.177 — hybrid Rust scanner kernel + fill-confirmation safety
+
+- **Rust feature kernel**: added `rust/v14_core` (PyO3) and
+  `live/rust_accel.py`. The sub-market bearish scanner now computes RSI(14),
+  ATR(14), Supertrend(14, 3.0), EMA(20), and ADX(14) in Rust, with an automatic
+  Python fallback when the extension is not installed.
+- **Measured acceleration**: the 120-bar scanner path is about `3.25x` faster;
+  the full-year-sized feature arrays are about `25x` faster (`0.104s` vs
+  `2.65s`) with lower peak memory (`~89 MB` vs `~160 MB` in isolation).
+- **Final compact SUB book**: three SHORT-only slots (`SUB-01..SUB-03`,
+  internal `11-13`) with the shared remaining-margin budget. Long-side metadata
+  is now rejected at the entry boundary as defense in depth.
+- **Fill-confirmation safety**: live closes, TP1 partials, and stage-2
+  scale-ins now book PnL/state only after an accepted exchange order. Rejected
+  or failed orders keep the existing slot state intact.
+- **Direction-aware scale-in**: shared long slots now submit `buy` and compute
+  long-side TP prices; short slots continue to submit `sell` with short-side
+  targets. Governor evidence is recorded only after a confirmed close.
+- **Tests**: 219 V14 tests and 8 Textual board tests pass.
+
 ## v14.10.176 — regime-aware time stop (trend extension)
 
 - **Trending time-stop extension**: `TREND_TIME_STOP_MULT` (default `2.0`)

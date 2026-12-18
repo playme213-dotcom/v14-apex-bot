@@ -156,6 +156,7 @@ from live import bottom_detector  # noqa: E402
 from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live import sub_market_training as sub_training  # noqa: E402
+from live.rust_accel import market_features as _market_features  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
                            rebuild_governor, journal_path_for,
                            fair_sample_rows)
@@ -596,66 +597,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         h = d["high"].astype(float)
         l = d["low"].astype(float)
         n = len(c)
-        # RSI(14)
-        delta = c.diff()
-        gain = delta.clip(lower=0.0)
-        loss = (-delta).clip(lower=0.0)
-        avg_gain = gain.rolling(14, min_periods=14).mean()
-        avg_loss = loss.rolling(14, min_periods=14).mean()
-        rs = avg_gain / avg_loss.replace(0, np.nan)
-        rsi = 100 - (100 / (1 + rs))
-        rsi_val = float(rsi.iloc[-1]) if n >= 15 and pd.notna(rsi.iloc[-1]) else 50.0
+        rsi_val, st_dir, ema_val, adx_val, _atr_val = _market_features(
+            h.to_numpy(dtype=np.float64, copy=False),
+            l.to_numpy(dtype=np.float64, copy=False),
+            c.to_numpy(dtype=np.float64, copy=False))
         breakdown["rsi"] = round(rsi_val, 2)
         rsi_score = 0.0
         if rsi_val < 50:
             rsi_score = (50 - rsi_val) / 50 * 30
-        # Supertrend direction
-        hl2 = (h + l) / 2.0
-        tr = pd.Series(np.maximum(np.maximum(h - l,
-                            np.abs(h - np.r_[np.nan, c[:-1]])),
-                            np.abs(l - np.r_[np.nan, c[:-1]])), index=d.index)
-        atr_s = tr.rolling(14, min_periods=14).mean()
-        mult = 3.0
-        basic_upper = hl2 + mult * atr_s
-        basic_lower = hl2 - mult * atr_s
-        fu = pd.Series(np.nan, index=d.index)
-        fl = pd.Series(np.nan, index=d.index)
-        direction = pd.Series(1, index=d.index, dtype=float)
-        for i in range(14, n):
-            prev_fu = fu.iloc[i - 1] if pd.notna(fu.iloc[i - 1]) else basic_upper.iloc[i - 1]
-            prev_fl = fl.iloc[i - 1] if pd.notna(fl.iloc[i - 1]) else basic_lower.iloc[i - 1]
-            prev_c = c.iloc[i - 1]
-            if basic_upper.iloc[i] < prev_fu or prev_c > prev_fu:
-                fu.iloc[i] = basic_upper.iloc[i]
-            else:
-                fu.iloc[i] = prev_fu
-            if basic_lower.iloc[i] > prev_fl or prev_c < prev_fl:
-                fl.iloc[i] = basic_lower.iloc[i]
-            else:
-                fl.iloc[i] = prev_fl
-            if direction.iloc[i - 1] == 1:
-                direction.iloc[i] = -1 if c.iloc[i] < fl.iloc[i] else 1
-            else:
-                direction.iloc[i] = 1 if c.iloc[i] > fu.iloc[i] else -1
-        st_dir = float(direction.iloc[-1]) if n > 14 else 1.0
         breakdown["st"] = int(st_dir)
         st_score = 25.0 if st_dir < 0 else 0.0
-        # EMA(20) trend
-        ema = c.ewm(span=20, adjust=False).mean()
-        ema_val = float(ema.iloc[-1]) if n >= 20 and pd.notna(ema.iloc[-1]) else float(c.iloc[-1])
         breakdown["ema"] = 1 if float(c.iloc[-1]) < ema_val else 0
         ema_score = 15.0 if float(c.iloc[-1]) < ema_val else 0.0
-        # ADX(14) trend strength
-        up = h.diff()
-        down = l.diff().abs()
-        plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=d.index)
-        minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=d.index)
-        tr14 = tr.rolling(14, min_periods=14).sum()
-        plus_di = 100 * (plus_dm.rolling(14, min_periods=14).sum() / tr14.replace(0, np.nan))
-        minus_di = 100 * (minus_dm.rolling(14, min_periods=14).sum() / tr14.replace(0, np.nan))
-        dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan))
-        adx = dx.rolling(14, min_periods=14).mean()
-        adx_val = float(adx.iloc[-1]) if n >= 28 and pd.notna(adx.iloc[-1]) else 0.0
         breakdown["adx"] = round(adx_val, 2)
         adx_score = min(adx_val, 30.0) if adx_val >= 20 else 0.0
         # Recent close-to-close drop (10 bars)
@@ -3781,6 +3734,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error", "message": "No valid market price."}
         side = str(info.get("side", SUB_MARKET_SIDE)
                    or SUB_MARKET_SIDE).strip().lower()
+        if side != SUB_MARKET_SIDE:
+            return {"status": "error",
+                    "message": "Sub-market slots are SHORT-only."}
         is_long = side == "long"
         if not self.dry_run:
             spread_ok, spread_pct, spread_reason = await self._sub_market_spread_ok(
@@ -5099,18 +5055,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"WR={verdict.wr:.1f}% avgR={verdict.avg_r:+.2f} "
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x")
 
-    async def close_slot(self, slot, reason: str = "MANUAL"):
-        """Record Governor evidence before the base engine resets the slot.
-
-        Hedge mode: every shared slot can hold a long or a short, so record
-        Governor evidence for whichever side the slot held.
-        """
+    def _on_slot_closed(self, slot, reason: str) -> None:
+        """Record Governor evidence only after the base close was confirmed."""
         if getattr(slot, "occupied", False) and getattr(slot, "active_strat_key", None):
             try:
                 self._governor_record(slot, self.current_price, reason)
             except Exception as exc:
                 ENGINE.logger.debug(f"governor record failed: {exc}")
-        return await super().close_slot(slot, reason=reason)
 
     # ------------------------------------------------------------------
     # Shared slot book: every slot can host a long or a short, one side only

@@ -6,7 +6,7 @@
     "CVD_ACCEL_SNIPER",
     "DONCHIAN_FAIL",
     "FT_STOCH",
-    "HILBERT_CREST",
+    "KDJ_PEAK_EXHAUSTION",
     "OBI_ROUND_25",
     "PROP_VWAS",
     "TAKER_DELTA_BURST"
@@ -15,6 +15,21 @@
     "MOM_PPO",
     "OBI_ROUND_1",
     "TREND_KST",
-    "SR_BOLL_4H"
+    "SR_BOLL_15M",
+    "SR_BOLL_1H",
+    "SR_BOLL_4H",
+    "SR_BOLL_5M",
+    "SR_DONCHIAN_1H",
+    "SR_DONCHIAN_5M",
+    "SR_EMA_15M",
+    "SR_EMA_1H",
+    "SR_EMA_4H",
+    "SR_ORDERBLOCK_4H",
+    "SR_PIVOT_15M",
+    "SR_PIVOT_1H",
+    "SR_SWING_4H",
+    "SR_VWAP_1H",
+    "SR_VWAP_4H",
+    "HILBERT_CREST"
   ]
 }

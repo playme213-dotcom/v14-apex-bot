@@ -44,7 +44,7 @@ import math
 import re
 from collections import deque
 from pathlib import Path
-from typing import Dict, Any, Iterable, List, Optional
+from typing import Dict, Any, Iterable, List, Mapping, Optional
 from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
@@ -491,6 +491,14 @@ def effective_time_stop_min(time_stop_min: float, market_state: int) -> float:
     if int(market_state) == 1:
         return float(time_stop_min) * TREND_TIME_STOP_MULT
     return float(time_stop_min)
+
+
+def order_rejected(order: Any) -> bool:
+    """True when an exchange order response explicitly reports failure."""
+    if not isinstance(order, Mapping):
+        return False
+    status = str(order.get("status", "") or "").strip().lower()
+    return status in ("rejected", "canceled", "cancelled", "expired", "failed")
 
 # Minimum SL/TP1 movement as a fraction of price. TP1 is 1R (same distance
 # as SL) when TP1_1TO1 is on, so a 5% floor means SL >= 5% and TP1 >= 5%.
@@ -6427,21 +6435,21 @@ class V14MultiSlotPortfolioEngine:
                     continue
 
                 partial_realized_usd = (tick_price - s.entry_price) * _sign(s) * scale_qty
-                self.total_realized_pnl += partial_realized_usd
-                self._add_daily_realized_pnl(partial_realized_usd)
-                strat.live_realized_pnl += partial_realized_usd
-                s.tp1_realized_usd += partial_realized_usd
-                self.save_statistics()
-                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                 if not self.dry_run:
                     try:
                         _close_side = "sell" if _sign(s) > 0 else "buy"
-                        await self.exchange.create_order(
+                        _tp1_order = await self.exchange.create_order(
                             self.market, "market", _close_side, scale_qty,
                             params={"reduceOnly": True,
                                     "_copier_trade_id": f"slot:{s.slot_no}"})
+                        if order_rejected(_tp1_order):
+                            logger.error(
+                                f"[{strat.key}] TP1 order rejected for SLOT-{s.slot_no:02d}; retrying next tick.")
+                            continue
                     except Exception as e:
-                        logger.error(f"[{strat.key}] TP1 order error: {e}")
+                        logger.error(
+                            f"[{strat.key}] TP1 order error: {e}; retrying next tick.")
+                        continue
                 elif getattr(self, "copy_paper_signals", False):
                     _close_side = "sell" if _sign(s) > 0 else "buy"
                     await self._mirror_master_order(
@@ -6449,6 +6457,12 @@ class V14MultiSlotPortfolioEngine:
                         {"reduceOnly": True},
                         {"id": f"paper-tp1-{s.slot_no}-{time.time_ns()}"},
                         source_trade_id=f"slot:{s.slot_no}")
+                self.total_realized_pnl += partial_realized_usd
+                self._add_daily_realized_pnl(partial_realized_usd)
+                strat.live_realized_pnl += partial_realized_usd
+                s.tp1_realized_usd += partial_realized_usd
+                self.save_statistics()
+                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                 s.size = rem_size
                 s.tp1_hit = True
                 s.tp1_hit_time = time.time()
@@ -6507,17 +6521,21 @@ class V14MultiSlotPortfolioEngine:
         if need_master_rearm:
             await self.rearm_exchange_master_stop_loss()
 
-    async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL"):
+    def _on_slot_closed(self, slot: PhysicalSlot, reason: str) -> None:
+        """Overridable hook fired only after a close fill is confirmed."""
+        return None
+
+    async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL") -> bool:
         """Liquidates dedicated position of this physical slot and immediately frees it up."""
         if self.is_long_slot(slot):
             # The long-only slot is not a short position. Its exit is a sell,
             # never a reduceOnly buy, so it must go through the long path.
             self._close_long_bull(self.current_price, f"LONG_{reason}")
-            return
+            return True
         if not slot.occupied or not slot.active_strat_key:
             await self.cancel_slot_exchange_stop(slot)
             slot.reset()
-            return
+            return True
 
         strat = self.strategy_pool[slot.active_strat_key]
         exec_qty = round(slot.size, 1)
@@ -6529,7 +6547,7 @@ class V14MultiSlotPortfolioEngine:
             strat.last_exit_reason = reason
             slot.reset()
             self.save_statistics()
-            return
+            return True
 
         _slot_direction = str(getattr(slot, "direction", "short") or "").lower()
         if _slot_direction not in ("long", "short"):
@@ -6537,7 +6555,7 @@ class V14MultiSlotPortfolioEngine:
             await self.cancel_slot_exchange_stop(slot)
             slot.reset()
             self.save_statistics()
-            return
+            return True
         _slot_dir_long = (_slot_direction == "long")
         peer_slots = [s for s in self.slots.values()
                       if s.occupied and not self.is_long_slot(s)
@@ -6573,11 +6591,49 @@ class V14MultiSlotPortfolioEngine:
             except Exception:
                 pass
 
+        _sign = 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
+
+        # Submit the live close BEFORE booking PnL or freeing the slot. If the
+        # exchange rejects the order, the slot stays occupied and protected so
+        # the next tick can retry instead of leaving phantom PnL/residual size.
+        if not self.dry_run and close_order_qty > 0:
+            try:
+                _close_side = "sell" if _sign > 0 else "buy"
+                close_order = await self.exchange.create_order(
+                    self.market, "market", _close_side, close_order_qty,
+                    params={"reduceOnly": True,
+                            "_copier_trade_id": f"slot:{slot.slot_no}"})
+                if order_rejected(close_order):
+                    logger.error(
+                        f"Close order for SLOT-{slot.slot_no:02d} was rejected; keeping slot open.")
+                    return False
+            except Exception as e:
+                logger.error(
+                    f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}; keeping slot open.")
+                return False
+        elif self.dry_run and getattr(self, "copy_paper_signals", False) and close_order_qty > 0:
+            _close_side = "sell" if _sign > 0 else "buy"
+            await self._mirror_master_order(
+                self.market, "market", _close_side, close_order_qty, None,
+                {"reduceOnly": True},
+                {"id": f"paper-exit-{slot.slot_no}-{time.time_ns()}"},
+                source_trade_id=f"slot:{slot.slot_no}")
+
+        # Cancel this slot's individual protective stop on Gate.io only after
+        # the reduce-only close was accepted (or when there is nothing to close).
+        await self.cancel_slot_exchange_stop(slot)
+
+        if self.dry_run and getattr(self, "copy_paper_signals", False):
+            source_stop_id = getattr(slot, "copier_stop_source_id", None)
+            if source_stop_id:
+                await self._mirror_master_cancel(
+                    str(source_stop_id), self.market, {"trigger": True})
+                slot.copier_stop_source_id = None
+
         # TP1 was already booked to total/daily PnL when the partial filled, so
         # only the runner's PnL is new. ``realized_usd`` is the whole-trade
         # figure used for win/loss classification. Hedge mode: a long profits
         # when price rises, a short when it falls.
-        _sign = 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
         runner_pnl = (self.current_price - slot.entry_price) * _sign * exec_qty
         realized_usd = runner_pnl + slot.tp1_realized_usd
         self.total_realized_pnl += runner_pnl
@@ -6611,40 +6667,15 @@ class V14MultiSlotPortfolioEngine:
             f"Strategy Live WR: {strat.live_win_rate:.1f}% ({strat.live_win_trades}/{strat.live_closed_trades}) | Reason: {reason}"
         )
 
-        # Cancel this slot's individual protective stop on Gate.io
-        await self.cancel_slot_exchange_stop(slot)
-
-        if self.dry_run and getattr(self, "copy_paper_signals", False):
-            source_stop_id = getattr(slot, "copier_stop_source_id", None)
-            if source_stop_id:
-                await self._mirror_master_cancel(
-                    str(source_stop_id), self.market, {"trigger": True})
-                slot.copier_stop_source_id = None
-
-        if not self.dry_run and close_order_qty > 0:
-            try:
-                _close_side = "sell" if _sign > 0 else "buy"
-                await self.exchange.create_order(
-                    self.market, "market", _close_side, close_order_qty,
-                    params={"reduceOnly": True,
-                            "_copier_trade_id": f"slot:{slot.slot_no}"})
-            except Exception as e:
-                logger.error(f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}")
-        elif self.dry_run and getattr(self, "copy_paper_signals", False) and close_order_qty > 0:
-            _close_side = "sell" if _sign > 0 else "buy"
-            await self._mirror_master_order(
-                self.market, "market", _close_side, close_order_qty, None,
-                {"reduceOnly": True},
-                {"id": f"paper-exit-{slot.slot_no}-{time.time_ns()}"},
-                source_trade_id=f"slot:{slot.slot_no}")
-
         # Free the slot and release strategy. The same strategy must then wait
         # out STRATEGY_REENTRY_COOLDOWN_SECS before it can lease another slot.
+        self._on_slot_closed(slot, reason)
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
         strat.last_exit_reason = reason
         slot.reset()
         self.save_statistics()
+        return True
 
     def _plugin_triggers(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
                          df_15m: pd.DataFrame, triggers: List[str],
@@ -8409,10 +8440,15 @@ class V14MultiSlotPortfolioEngine:
 
         strat = self.strategy_pool[slot.active_strat_key]
 
-        if self.long_short_conflict("short"):
+        _direction = "long" if str(getattr(slot, "direction", "short")).lower() == "long" else "short"
+        _is_long = (_direction == "long")
+        _scale_side = "buy" if _is_long else "sell"
+        _sign = 1.0 if _is_long else -1.0
+
+        if self.long_short_conflict(_direction):
             dash_logger.info(
                 f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
-                "Long overlay is open; long and short cannot coexist.")
+                f"{_direction} overlay conflict; scale-in blocked.")
             return
 
         if strat.reduced:
@@ -8491,10 +8527,14 @@ class V14MultiSlotPortfolioEngine:
 
         if not self.dry_run:
             try:
-                await self.exchange.create_order(
-                    self.market, "market", "sell", additional_qty,
+                _scale_order = await self.exchange.create_order(
+                    self.market, "market", _scale_side, additional_qty,
                     params={"reduceOnly": False,
                             "_copier_trade_id": f"slot:{slot.slot_no}"})
+                if order_rejected(_scale_order):
+                    logger.error(
+                        f"Stage 2 scale-in rejected for SLOT-{slot.slot_no:02d}; keeping probe size.")
+                    return
             except Exception as e:
                 logger.error(f"Stage 2 scale-in order error: {e}")
                 return
@@ -8504,13 +8544,12 @@ class V14MultiSlotPortfolioEngine:
         slot.scale_stage = 2
         slot.entry_lev = (full_target_qty * current_price
                           / max(usable_margin, 1e-9))
-        slot.tp1_price = round(slot.entry_price - (slot.tp1_r * slot.sl_dist), 2)
-        slot.tp2_price = round(slot.entry_price - (slot.tp2_r * slot.sl_dist), 2)
+        slot.tp1_price = round(slot.entry_price + _sign * (slot.tp1_r * slot.sl_dist), 2)
+        slot.tp2_price = round(slot.entry_price + _sign * (slot.tp2_r * slot.sl_dist), 2)
         self.record_notional_peak(current_price)
         await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
         if self.dry_run and getattr(self, "copy_paper_signals", False):
-            _scale_side = "buy" if str(slot.direction).lower() == "long" else "sell"
             await self._mirror_master_order(
                 self.market, "market", _scale_side, additional_qty, None,
                 {"reduceOnly": False},

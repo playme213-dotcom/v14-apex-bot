@@ -1002,18 +1002,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"WR={verdict.wr:.1f}% avgR={verdict.avg_r:+.2f} "
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x")
 
-    async def close_slot(self, slot, reason: str = "MANUAL"):
-        """Record Governor evidence before the base engine resets the slot.
-
-        Hedge mode: every shared slot can hold a long or a short, so record
-        Governor evidence for whichever side the slot held.
-        """
+    def _on_slot_closed(self, slot, reason: str) -> None:
+        """Record Governor evidence only after the base close was confirmed."""
         if getattr(slot, "occupied", False) and getattr(slot, "active_strat_key", None):
             try:
                 self._governor_record(slot, self.current_price, reason)
             except Exception as exc:
                 ENGINE.logger.debug(f"governor record failed: {exc}")
-        return await super().close_slot(slot, reason=reason)
 
     # ------------------------------------------------------------------
     # Shared slot book: every slot can host a long or a short, one side only
