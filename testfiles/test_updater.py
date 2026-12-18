@@ -253,9 +253,10 @@ def test_hot_swap_never_copies_compiled_bytecode(tmp_path: Path) -> None:
 def test_release_rules_validate_slot_book_and_strategy_cap() -> None:
     rules = updater.validate_release_rules(ROOT)
     assert rules["strategy_cap"] == 15
-    assert rules["base_slots"] == 5
+    assert rules["base_slots"] == 3
     assert rules["shared_slots"] is True
-    assert rules["tier_counts"] == {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+    assert rules["tier_counts"] == {1: 1, 2: 1, 5: 1}
+    assert rules["slot_classes"] == ["HIGH", "NORMAL", "RISKY"]
 
 
 def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
@@ -264,7 +265,7 @@ def test_release_rules_reject_a_stale_slot_book(tmp_path: Path) -> None:
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (tmp_path / "for_improvement").mkdir()
     base = (ROOT / "for_improvement" / "slot_engine.py").read_text(encoding="utf-8")
-    base = base.replace("(5, 5, 5.0, 0.20, \"RISKY\"),", "")
+    base = base.replace("(3, 5, gov_ceil, 1.0 / 3.0, \"RISKY\"),", "")
     (tmp_path / "for_improvement" / "slot_engine.py").write_text(
         base, encoding="utf-8")
     try:

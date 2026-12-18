@@ -1009,6 +1009,7 @@ class PhysicalSlot:
     vol_locked: bool = False
     scale_stage: int = 0       # 1: 1x Probe, 2: Full Leverage
     entry_lev: float = 0.0     # leverage actually applied by the Governor/gate
+    entry_cap: float = 0.0     # configured slot leverage cap at fill time
     order_id: Optional[str] = None
     stop_order_id: Optional[str] = None
     tp2_order_id: Optional[str] = None
@@ -1055,6 +1056,7 @@ class PhysicalSlot:
         self.vol_locked = False
         self.scale_stage = 0
         self.entry_lev = 0.0
+        self.entry_cap = 0.0
         self.mae = 0.0
         self.order_id = None
         self.stop_order_id = None
@@ -1153,8 +1155,14 @@ class V14MultiSlotPortfolioEngine:
         # Slot book is explicit and testable. CONVICTION_LAYOUT gives the
         # broker a RISKY 1x, BALANCED 2x, NORMAL 3x, and HIGH 5x book. The
         # legacy layouts remain available for reproducible A/B replays.
-        default_layout = "governor5" if CONVICTION_ROUTING else "10"
+        default_layout = "governor3" if CONVICTION_ROUTING else "10"
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
+        per_slot_budget_layout = layout in (
+            "governor3", "governor-3", "gov3", "3gov",
+            "3", "3slot", "3-slot", "compact3", "compact-3")
+        # The compact main book spends its full configured margin budget
+        # directly on the three slots instead of re-splitting by leverage tier.
+        self._per_slot_budget = per_slot_budget_layout
         budget_scale = float(os.getenv("SLOT_BUDGET_SCALE", "1.0"))
         # Leverage ceiling the Governor may award (default 5x). Raising this
         # only lifts the slots that already carry the top ceiling; lower tiers
@@ -1205,6 +1213,15 @@ class V14MultiSlotPortfolioEngine:
                 (4, 4, gov_ceil, 0.20, "BALANCED"),
                 (5, 5, gov_ceil, 0.20, "RISKY"),
             ]
+        elif per_slot_budget_layout:
+            # Spacing already caps the main book to about three concurrent
+            # rungs. Keep only three shared slots and redistribute the full
+            # main-book margin budget equally: 33.33% per slot.
+            specs = [
+                (1, 1, gov_ceil, 1.0 / 3.0, "HIGH"),
+                (2, 2, gov_ceil, 1.0 / 3.0, "NORMAL"),
+                (3, 5, gov_ceil, 1.0 / 3.0, "RISKY"),
+            ]
         elif layout in ("4", "4slot", "4-slot", "compact"):
             specs = [
                 (1, 1, 5.0, 0.155, "HIGH"),
@@ -1241,6 +1258,8 @@ class V14MultiSlotPortfolioEngine:
             if layout in ("governor5", "governor-5", "gov5", "5gov"):
                 # Equal per-slot allocation: 1/5 of the 5x notional book.
                 slot.budget_pct = 0.20 * budget_scale
+            elif per_slot_budget_layout:
+                slot.budget_pct = (1.0 / 3.0) * budget_scale
             else:
                 total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
                 slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
@@ -4576,6 +4595,7 @@ class V14MultiSlotPortfolioEngine:
                     "vol_locked": s.vol_locked,
                     "scale_stage": s.scale_stage,
                     "entry_lev": s.entry_lev,
+                    "entry_cap": s.entry_cap,
                     "direction": str(getattr(s, "direction", "short") or "short"),
                     "stop_order_id": s.stop_order_id,
                     "stop_armed_price": s.stop_armed_price,
@@ -4860,6 +4880,10 @@ class V14MultiSlotPortfolioEngine:
                                     # was a 1x probe, stage 2 used the ceiling.
                                     slot.entry_lev = (1.0 if slot.scale_stage == 1
                                                       else slot.max_lev)
+                                slot.entry_cap = float(
+                                    s_info.get("entry_cap", 0.0) or 0.0)
+                                if slot.entry_cap <= 0:
+                                    slot.entry_cap = float(slot.max_lev)
                                 strat.current_slot_no = s_no
                                 restored_size += slot.size
                                 restored_by_side[slot.direction] += max(0.0, slot.size)
@@ -8838,7 +8862,8 @@ class V14MultiSlotPortfolioEngine:
         # one another, so only the tier total varies with leverage.
         alloc_tier = self.tier_rank(slot)
         tier_pool = 0.0
-        if TIER_BUDGET_ENABLED and consensus_leverage <= 0:
+        if (TIER_BUDGET_ENABLED and consensus_leverage <= 0
+                and not getattr(self, "_per_slot_budget", False)):
             tier_pool = min(self.tier_target_notional(alloc_tier)
                             * effective_lev / max(slot.max_lev, 1e-9),
                             max(0.0, self.portfolio_notional_limit() - self.long_entry_notional()))
@@ -8926,7 +8951,9 @@ class V14MultiSlotPortfolioEngine:
 
         # Clamp to the slot's fixed tier share after the risk caps decide the
         # final size. Never trim another slot or borrow another tier.
-        if TIER_BUDGET_ENABLED and consensus_leverage <= 0 and tier_pool > 0:
+        if (TIER_BUDGET_ENABLED and consensus_leverage <= 0
+                and tier_pool > 0
+                and not getattr(self, "_per_slot_budget", False)):
             target_notional = round(target_qty * current_price, 2)
             same_used_after = sum(self.slot_entry_notional(s)
                                   for s in self.slots.values()
@@ -9086,6 +9113,7 @@ class V14MultiSlotPortfolioEngine:
         # Store the leverage represented by the final, post-cap order size.
         # Risk, margin, and notional caps can reduce the requested sizing tier.
         slot.entry_lev = target_notional / max(allocated_margin, 1e-9)
+        slot.entry_cap = float(getattr(slot, "max_lev", 0.0) or 0.0)
         slot.order_id = order_id
         # Entry-timing context (everything online at entry): VWAP distance,
         # liquidation flow side, directional vote state and net. These let us

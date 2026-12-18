@@ -22,9 +22,13 @@ the engine is a bug.
 - **1H volume profile**: a bearish POC/VAH profile may override an ADX block,
   but only as a cautious 1x continuation probe. VWAP and market-state blocks
   still apply.
-- **Slots, tiers and budget** (the 7-slot short book + dedicated slot 8 long):
-  5x=30%, 4x=25%, 3x=20%, 2x=15% split across two slots, and 1x=10% split
-  across two slots. The long slot is separate at 20% notional, 40% at 2x flex.
+- **Slots, tiers and budget** (compact `governor3` main book): three shared
+  main slots, each with a 1/3 margin budget (100% total) and a 5x Governor
+  ceiling. 4H-ATR entry spacing plus the per-trade/combined risk caps decide
+  the real concurrency and size; the legacy `conviction`/`governor5`/`10`
+  layouts stay available via `SLOT_LAYOUT` for reproducible A/B replays. The
+  legacy dedicated long slot is dissolved in the live hedge book (20% budget,
+  40% at 2x flex when that slot is re-enabled in a base engine).
 - **Leverage and sizing** (stage-1 probe / stage-2 full, risk caps). Probe
   entries halve the strategy's recommended TP1 (`PROBE_TP1_HALF`) so BE and
   trailing arm early; TP2 remains the strategy's recommendation.
@@ -355,7 +359,7 @@ measured against the 3/4 threshold (prior closed bar must be below it).
 
 ### Swing sleeve pool (v14.10.144)
 
-- 5 swing slots (16-20), separate budget from sub-market scalper (slots 11-15).
+- 5 swing slots (16-20), separate budget from sub-market scalper (slots 11-13).
 - Swing entries: HTF close-of-candle (1h default), SR strategy trigger,
   ATR-multiplied SL/TP (2x SL / 4x TP default), LONG leverage capped at 2x.
 - Swing exits: max hold 48h default, SL/TP hits, HTF trend fade after 3 scans.

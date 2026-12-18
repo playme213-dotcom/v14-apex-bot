@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.173` (see `VERSION` file)
+- Local: `v14.10.174` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.
@@ -107,7 +107,7 @@ The main Codex session is the orchestrator. Project-scoped subagents are:
 | `fix_agent` | FixAgent | workspace-write | mechanical compile/test repairs |
 | `telegram_agent` | TelegramAgent | workspace-write | client/admin TG UX, buttons, deposit |
 | `main_market_agent` | MainMarketAgent | read-only | trained main book, selector, priority |
-| `sub_market_agent` | SubMarketAgent | read-only | SUB 11-15, swing 16-20, phase/switch |
+| `sub_market_agent` | SubMarketAgent | read-only | SUB 11-13, swing 16-20, phase/switch |
 | `copy_agent` | CopyAgent | read-only | copier mirror, side, rental, exits |
 | `client_agent` | ClientAgent | workspace-write | human copier flow through TG |
 | `implement_agent` | ImplementAgent | workspace-write | bounded feature spec |
@@ -174,8 +174,8 @@ Triggering and inspection:
 - `max_depth=1` prevents child agents from spawning their own children, so the
   main Codex session remains the only orchestrator.
 
-## Sub-market scalper (slots 11-15)
-- 5 sub-market slots, separate budget.
+## Sub-market scalper (slots 11-13)
+- 3 compact sub-market slots, shared budget.
 - Funnel: entry needs `3/4` with mandatory core `candle,volume,trend`; sweep is
   optional and only completes `4/4` (cannot rescue a missing core flag).
 - Freshness: prior closed bar must be below the chosen threshold.

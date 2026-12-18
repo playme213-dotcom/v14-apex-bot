@@ -60,11 +60,10 @@ OFFLINE_DEFAULTS = {
     "MAX_COMBINED_RISK_PCT": "5.5",
     "MAX_PORTFOLIO_NOTIONAL_PCT": "6.0",
     "MAX_SLOT_NOTIONAL_PCT": "6.0",
-    # Match the live .env so a replay uses the same 7-short + 1-long book.
-    # Live runs CONVICTION_ROUTING=false, which selects the 10-short layout
-    # unless SLOT_LAYOUT pins the 7-slot conviction book. Pin it here so the
-    # harness cannot silently test a different slot book than production.
-    "SLOT_LAYOUT": "conviction",
+    # Match the live main book: 3 shared slots with equal per-slot budgets.
+    # Spacing already limits the main market to about three rungs, so pinning
+    # the compact layout keeps offline tests aligned with production.
+    "SLOT_LAYOUT": "governor3",
 }
 for _name, _value in OFFLINE_DEFAULTS.items():
     os.environ.setdefault(_name, _value)
@@ -1389,6 +1388,31 @@ def _slice_frames(frames: dict, upto_ts: int, cache: dict | None = None) -> dict
     return out
 
 
+def _record_slot_fill(slot_usage: dict, tier_slots: dict, long_entries: dict,
+                      strat_key: str, slot_no: int, slot) -> None:
+    """Record one confirmed entry against its actual slot and leverage class.
+
+    Governor routing can cap leverage below the slot's configured tier. The
+    base allocation stores that post-cap tier on ``slot.entry_cap`` while
+    restoring ``slot.max_lev`` for later trades. Use the cap rather than the
+    realized ratio (``entry_lev``), which can be below 1x after risk sizing.
+    """
+    slot_key = int(slot_no)
+    per_slot = slot_usage.setdefault(strat_key, {})
+    per_slot[slot_key] = int(per_slot.get(slot_key, 0)) + 1
+
+    raw_lev = float(getattr(slot, "entry_cap", 0.0) or 0.0)
+    if raw_lev <= 0.0:
+        raw_lev = float(getattr(slot, "max_lev", 0.0) or 0.0)
+    tier = int(round(raw_lev)) if raw_lev > 0.0 else 0
+    direction = str(getattr(slot, "direction", "short") or "short").lower()
+    if direction == "long":
+        bucket = "x2" if raw_lev >= 1.5 else "x1"
+        long_entries[bucket] = int(long_entries.get(bucket, 0)) + 1
+    elif tier in tier_slots:
+        tier_slots[tier] = int(tier_slots[tier]) + 1
+
+
 async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     """Replay the v14.10 beta Governor engine with the CSV in place of the feed.
 
@@ -1443,7 +1467,7 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     # record its own trades (learning loop) while a single run still avoids
     # appending the same close twice.
     os.environ["V14_RUN_ID"] = run_id
-    os.environ.setdefault("SLOT_LAYOUT", "conviction")
+    os.environ.setdefault("SLOT_LAYOUT", "governor3")
     os.environ.setdefault("SHADOW_BOOK_ENABLED", "true")
     # A one-year replay would otherwise write one telemetry sample per open
     # trade every 30s of replay time (hundreds of MB). Keep the entry/close
@@ -1647,6 +1671,9 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
     peak_equity = float(args.equity)
     max_dd = 0.0
     dispatch_counts = {k: 0 for k, p in engine.strategy_pool.items() if p.enabled}
+    slot_usage = {k: {s: 0 for s in sorted(engine.slots)} for k in engine.strategy_pool}
+    tier_slots = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0}
+    long_entries = {"x1": 0, "x2": 0}
     blocked_counts = {"macro": 0, "governor": 0, "spread": 0, "tp_room": 0,
                       "cooldown": 0, "no_slot": 0, "vwap": 0, "prox": 0,
                       "in_position": 0, "live_signals": 0, "live_dispatches": 0,
@@ -1859,6 +1886,10 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
             if len(exchange.fills) > fills_before:
                 dispatch_counts[key] = dispatch_counts.get(key, 0) + 1
                 entries_seen += 1
+                filled_slot = engine.slots.get(int(target.slot_no)) or target
+                _record_slot_fill(
+                    slot_usage, tier_slots, long_entries, key,
+                    int(target.slot_no), filled_slot)
 
         engine.current_price = close_px
         exchange.set_tick(close_px)
@@ -1908,6 +1939,15 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
 
     blocked_counts["fee_gate"] = int(getattr(engine, "fee_gate_blocks", 0))
     blocked_counts["entry_spacing"] = int(getattr(engine, "entry_spacing_blocks", 0))
+    slot_usage_by_tier = {
+        "5x": tier_slots[5],
+        "4x": tier_slots[4],
+        "3x": tier_slots[3],
+        "2x": tier_slots[2],
+        "1x": tier_slots[1],
+        "long_x1": long_entries["x1"],
+        "long_x2": long_entries["x2"],
+    }
     summary = {
         "runner": "slot_engine_offline_testing.py",
         "engine": str(engine_path),
@@ -1938,6 +1978,8 @@ async def replay_governor(args, engine_path: Optional[Path] = None) -> dict:
         "max_drawdown_pct": round(max_dd, 2),
         "entry_fills": entries_seen,
         "entries_by_strategy": dispatch_counts,
+        "slot_usage": slot_usage,
+        "slot_usage_by_tier": slot_usage_by_tier,
         "blocked_checks": blocked_counts,
         "production_gates": bool(_prod_gates_on),
         "supertrend_filter": {

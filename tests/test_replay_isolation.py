@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import slot_engine_offline_testing as runner
 
@@ -57,3 +58,33 @@ def test_reentry_cooldown_matches_live_setting(monkeypatch):
     assert runner._reentry_cooldown_secs() == 3600.0
     monkeypatch.setenv("STRATEGY_REENTRY_COOLDOWN_SECS", "0")
     assert runner._reentry_cooldown_secs() == 0.0
+
+
+def test_live_replay_slot_usage_uses_post_governor_leverage():
+    slot_usage = {"TEST": {1: 0}}
+    tier_slots = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0}
+    long_entries = {"x1": 0, "x2": 0}
+
+    short_slot = SimpleNamespace(
+        entry_cap=2.0, entry_lev=0.25, max_lev=5.0, direction="short")
+    runner._record_slot_fill(
+        slot_usage, tier_slots, long_entries, "TEST", 1, short_slot)
+
+    long_slot = SimpleNamespace(
+        entry_cap=2.0, entry_lev=0.25, max_lev=5.0, direction="long")
+    runner._record_slot_fill(
+        slot_usage, tier_slots, long_entries, "TEST", 2, long_slot)
+
+    assert slot_usage["TEST"][1] == 1
+    assert slot_usage["TEST"][2] == 1
+    assert tier_slots[2] == 1
+    assert tier_slots[5] == 0
+    assert long_entries == {"x1": 0, "x2": 1}
+
+
+def test_governor_replay_summary_exposes_slot_usage_contract():
+    replay_source = (Path(__file__).parents[1] / "slot_engine_offline_testing.py").read_text(
+        encoding="utf-8")
+    assert "slot_usage_by_tier = {" in replay_source
+    assert '"slot_usage": slot_usage,' in replay_source
+    assert '"slot_usage_by_tier": slot_usage_by_tier,' in replay_source

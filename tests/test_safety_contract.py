@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 ENGINE = Path(__file__).parents[1] / "for_improvement" / "slot_engine.py"
 LIVE_ENGINE = Path(__file__).parents[1] / "live" / "slot_engine.py"
 
@@ -70,6 +72,26 @@ def test_smart_grid_spacing_uses_completed_4h_atr_in_live_replay():
     assert 'spacing_atr_label = "4h"' in engine_source
     assert 'cache_atr_4h = cache.get("h4_atr")' in replay_source
     assert "engine.macro_atr_4h = float(cache_atr_4h[i])" in replay_source
+
+
+def test_compact_three_slot_book_uses_equal_one_third_budgets(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLOT_LAYOUT", "governor3")
+    monkeypatch.setenv("CONVICTION_ROUTING", "true")
+    monkeypatch.setenv("DRY_RUN", "true")
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("STATS_FILE", str(tmp_path / "stats.json"))
+    monkeypatch.setenv("V14_TRADE_DATA_PATH", str(tmp_path / "trade_data.csv"))
+    monkeypatch.setenv("V14_GOVERNOR_STATE_PATH", str(tmp_path / "governor.json"))
+    monkeypatch.setenv("V14_TRACE", "0")
+    from live.slot_engine import PluginSlotEngine
+
+    engine = PluginSlotEngine(str(Path(__file__).parents[1] / "testing_strategies"))
+    assert sorted(engine.slots) == [1, 2, 3]
+    assert engine._per_slot_budget is True
+    assert [slot.max_lev for slot in engine.slots.values()] == [5.0, 5.0, 5.0]
+    assert [slot.budget_pct for slot in engine.slots.values()] == pytest.approx(
+        [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0])
+    assert sum(slot.budget_pct for slot in engine.slots.values()) == pytest.approx(1.0)
 
 
 def test_live_replay_counts_only_the_strategy_that_actually_filled():

@@ -92,6 +92,17 @@ def test_sub_market_pnl_uses_contract_size(tmp_path, monkeypatch):
     assert closed["unrealized_pnl"] == 10.0
 
 
+def test_sub_market_book_is_compact_three_slots(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = FakeSleeveEngine({}, _cfg())
+    assert sorted(engine.sub_market_slots) == [11, 12, 13, 16, 17, 18, 19, 20]
+    assert engine.sub_market_slot_available() == 11
+    for slot_no in (11, 12, 13):
+        engine.sub_market_slots[slot_no]["status"] = "open"
+    assert engine.sub_market_slot_available() is None
+    assert engine.swing_slot_available() == 16
+
+
 def test_autopilot_opens_sub_market_only_when_main_is_not_bearish(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     ranked = {
@@ -401,24 +412,24 @@ def test_sub_market_tp1_cannot_be_closer_than_sl_floor(tmp_path, monkeypatch):
 def test_sub_market_shared_budget_caps_all_sleeves(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
-    cfg = _cfg(budget_pct=20.0, slot_margin_pct=20.0)
+    # Budget 10% with a 20% risk-based notional leaves only part of the
+    # shared budget after the first sleeve, so the 3rd open is rejected by
+    # the shared budget while slot 13 is still empty.
+    cfg = _cfg(budget_pct=10.0, slot_margin_pct=10.0)
 
     first = asyncio.run(engine._open_sub_market_slot(
         "BTC/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
     second = asyncio.run(engine._open_sub_market_slot(
         "ETH/USDT:USDT", {"price": 100.0, "score": 80.0}, cfg))
-    third = asyncio.run(engine._open_sub_market_slot(
-        "XRP/USDT:USDT", {"price": 1.0, "score": 80.0}, cfg))
     blocked = asyncio.run(engine._open_sub_market_slot(
         "DOGE/USDT:USDT", {"price": 1.0, "score": 80.0}, cfg))
 
     assert first["status"] == "ok"
     assert second["status"] == "ok"
-    assert third["status"] == "ok"
     assert engine.sub_market_slots[11]["notional"] == 200.0
-    assert engine.sub_market_slots[12]["notional"] == pytest.approx(200.0)
-    assert engine.sub_market_slots[13]["notional"] == pytest.approx(200.0)
-    assert engine.sub_market_margin_used() == pytest.approx(200.0)
+    assert engine.sub_market_slots[12]["notional"] == pytest.approx(100.0)
+    assert engine.sub_market_slots[13]["status"] == "empty"
+    assert engine.sub_market_margin_used() == pytest.approx(100.0)
     assert blocked["status"] == "error"
     assert "Shared SUB budget exhausted" in blocked["message"]
 

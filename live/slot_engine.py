@@ -55,6 +55,10 @@ SUB_MARKET_GOVERNOR_DIR = PKG_DIR / "strategy_pool" / "sub_market_governors"
 SUB_MARKET_TRAINING_FILE = PKG_DIR / "strategy_pool" / "sub_market_training.json"
 SUB_MARKET_PRIORS_FILE = PKG_DIR / "strategy_pool" / "sub_market_priors.json"
 SUB_MARKET_SIDE = "short"
+# Compact SUB sleeve book: 3 short-only slots (SUB-01..SUB-03). The shared
+# 60% margin budget and 20% per-slot cap already fill at three sleeves; swing
+# sleeves stay on their own 16-20 range.
+SUB_MARKET_SLOT_NOS = (11, 12, 13)
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
         saved_market = str(json.loads(MARKET_SETTINGS_FILE.read_text(
@@ -240,7 +244,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
-        # Sub-market dedicated slots (5 slots, shared remaining margin with main).
+        # Sub-market dedicated slots (3 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
         self.sub_market_roll_seq = 0
         self._init_sub_market_slots()
@@ -251,16 +255,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
 
     # ------------------------------------------------------------------
-    # Sub-market dedicated slots (5 slots, shared remaining margin)
+    # Sub-market dedicated slots (3 slots, shared remaining margin)
     # ------------------------------------------------------------------
     @staticmethod
     def _sub_slot_name(slot_no: int) -> str:
-        """Operator-facing sleeve name: internal 11-15 -> SUB-01..SUB-05."""
+        """Operator-facing sleeve name: internal 11-13 -> SUB-01..SUB-03."""
         number = int(slot_no)
         return f"SUB-{number - 10 if number >= 11 else number:02d}"
 
     def _init_sub_market_slots(self) -> None:
-        for slot_no in range(11, 16):
+        for slot_no in SUB_MARKET_SLOT_NOS:
             self.sub_market_slots[slot_no] = {
                 'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
                 'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
@@ -330,9 +334,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not isinstance(slot, dict) or not isinstance(row, dict):
                     continue
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
-                # SUB scalper slots (11-15) are SHORT-only; swing sleeves
+                # SUB scalper slots (11-13) are SHORT-only; swing sleeves
                 # (16-20) keep a dual-side book.
-                if 11 <= slot_no <= 15:
+                if slot_no in SUB_MARKET_SLOT_NOS:
                     slot['side'] = SUB_MARKET_SIDE
                 else:
                     _side = str(slot.get('side') or SUB_MARKET_SIDE).strip().lower()
@@ -362,7 +366,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             pass
 
     def sub_market_slot_available(self):
-        for slot_no in range(11, 16):
+        for slot_no in SUB_MARKET_SLOT_NOS:
             slot = self.sub_market_slots.get(slot_no, {})
             if slot.get('status') == 'empty':
                 return slot_no
@@ -1212,7 +1216,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             allow_long: bool = False) -> dict | None:
         """Run the enabled strategy pool and return the best trigger.
 
-        SUB scalper sleeves (11-15) are SHORT-only: LONG triggers are
+        SUB scalper sleeves (11-13) are SHORT-only: LONG triggers are
         ignored. Swing sleeves (16-20) call with ``allow_long=True`` and keep a
         dual-side book. Each accepted strategy's side is preserved on the
         candidate so entry, timing, SL/TP and exits adapt per side.
@@ -2826,7 +2830,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Scan bearish markets and manage the dedicated sub-market sleeves.
 
         The main engine market never moves here. Copier mirroring therefore
-        stays pinned to the trained main market while slots 11-15 can trade
+        stays pinned to the trained main market while SUB slots 11-13 can trade
         independent short sleeves on sniped sub-markets.
         """
         dash_logger.info("[SUB SNIPER] autopilot tick start enabled=%s", 
@@ -8464,7 +8468,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "message": f"Could not save sub-market config: {exc}"}
         if action == "sub_market_slots_get":
             slots = {}
-            for slot_no in range(11, 16):
+            for slot_no in SUB_MARKET_SLOT_NOS:
                 slot = self.sub_market_slots.get(slot_no, {})
                 slots[str(slot_no)] = {
                     'slot_no': slot.get('slot_no'),
@@ -8501,7 +8505,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if action == "sub_market_slots_close":
             slot_no = int(action_data.get('slot_no', 0) or 0)
             exit_price = float(action_data.get('exit_price', 0) or 0)
-            if slot_no not in range(11, 16):
+            if slot_no not in SUB_MARKET_SLOT_NOS:
                 return {"status": "error", "message": "Invalid sub-market slot number."}
             slot = self.sub_market_slots.get(slot_no) or {}
             if slot.get("status") != "open":

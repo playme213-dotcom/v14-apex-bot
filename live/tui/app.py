@@ -78,10 +78,11 @@ def _kv(label: str, value: str) -> str:
 
 
 def _sub_slot_label(slot_no: Any) -> str:
-    """Display the five sub sleeves as SUB-01..SUB-05.
+    """Display the compact sub sleeves as SUB-01..SUB-03.
 
-    Internally they stay at 11-15 so they never collide with the main slots
-    1-5; the board and logs show the operator-facing 1-5 numbering.
+    Internally they stay at 11-13 so they never collide with the main slots
+    or the swing sleeves on 16-20; the board and logs show the operator-facing
+    1-3 numbering.
     """
     try:
         number = int(slot_no)
@@ -1952,7 +1953,7 @@ class Board(App):
                         f"[{pnl_col}]{pnl:+.2f}[/]")
                 lines.append("[#738794]SUB SLOTS[/] " + "  ".join(slot_lines))
             elif sm.get("slots_open_count", 0) == 0 and sm.get("slots"):
-                lines.append("[#738794]SUB SLOTS[/] all empty (SUB-01..SUB-05)")
+                lines.append("[#738794]SUB SLOTS[/] all empty (SUB-01..SUB-03)")
         lines.extend(self._chart_lines(data))
         self._query_text("market", Text.from_markup("\n".join(lines)))
 
@@ -2419,8 +2420,8 @@ class Board(App):
                                  float(slot.get("pnl_pct") or 0.0),
                                  state, pnl_text)
 
-        # The ledger shows the full book: five trained MAIN sleeves plus the
-        # five shared-margin SUB sleeves (SUB-01..SUB-05) that the sniper manages.
+        # The ledger shows the full book: the compact three-slot MAIN book plus
+        # the three shared-margin SUB sleeves (SUB-01..SUB-03) the sniper manages.
         sm = data.get("sub_market") or {}
         auto_snipe = bool(sm.get("auto_snipe"))
         now = time.time()
@@ -3120,7 +3121,7 @@ class Board(App):
             slot_no = int(row_key)
         except (TypeError, ValueError):
             return
-        if 11 <= slot_no <= 15:
+        if 11 <= slot_no <= 13:
             sub_slots = ((self.last_snapshot.get("sub_market") or {}).get("slots")
                          or {})
             slot = sub_slots.get(str(slot_no)) or {}

@@ -1,3 +1,49 @@
+## v14.10.174 — compact 3-slot main book + 4H spacing sweep
+
+- **Compact main book (`SLOT_LAYOUT=governor3`, now the default when
+  `CONVICTION_ROUTING=true`)**: three shared main slots, each carrying an
+  equal **1/3 margin budget** (100% total) and the Governor ceiling (5x).
+  The tier-budget allocator is bypassed for this layout so the three budgets
+  are spent directly instead of being re-split by leverage tier. Legacy
+  `conviction`, `governor5`, and `10` layouts remain selectable via
+  `SLOT_LAYOUT` for A/B replays. The live hedge book still dissolves the
+  dedicated LONG_ONLY slot.
+- **Compact SUB book**: sub-market sleeves are compressed from 5 to 3
+  (`SUB_MARKET_SLOT_NOS=(11,12,13)`, displayed SUB-01..SUB-03). The shared
+  60% margin budget and 20% per-slot cap already fill at three sleeves, and
+  `SUB_MARKET_MAX_MARKETS` defaults to 3, so the extra two slots were spare
+  concurrency. Swing sleeves keep their 16-20 range. Legacy 14-15 persisted
+  rows are ignored on restore.
+- **Release validator**: `validate_release_rules` now checks the compact
+  3-slot Governor book (default `governor3`, HIGH/NORMAL/RISKY slots, equal
+  1/3 budgets) instead of the retired 5-slot regex, so updater hot-swaps
+  validate the book that actually ships.
+- **Why**: 4H-ATR entry spacing already limits the main book to roughly three
+  concurrent rungs. In the old 7-slot conviction layout, most signals were
+  routed to the low-conviction 1x/5–8% slots; moving to three equal 1/3 slots
+  lets the same signals size at the Governor's awarded leverage while the
+  per-trade (2.25%) and combined (6.5%) stop-risk caps remain in force.
+- **Validation (5% SL/TP1 floor, 2.0x 4H ATR spacing, current strategy pool)**:
+  Q1 old 7-slot `+1.48% / WR 49.12% / PF 1.750 / DD 0.81%` vs compact3
+  `+4.34% / WR 49.12% / PF 1.557 / DD 3.26%`; Q4 old 7-slot
+  `+0.70% / WR 43.48% / PF 1.514 / DD 0.58%` vs compact3
+  `+1.66% / WR 43.48% / PF 1.354 / DD 2.65%`. Trade count, fills and win
+  rate are unchanged between layouts; only sizing changed. Both quarters stay
+  far inside the 15% max-DD law.
+- **4H spacing sweep (8-strategy pool, 5% floor)**: Q1 1.0x gave the best
+  return/WR (`+1.60% / 51.16%`) but DD was 1.06% vs 0.81% at 2.0x; Q4 ranked
+  1.0x highest on return (`+0.77%`) with DD 0.73% vs 0.58% at 2.0x. 2.5x is
+  identical to 2.0x in both quarters, so `ENTRY_MIN_SPACING_ATR=2.0` is kept
+  as the low-DD knee.
+- **Slot-usage reporting fix**: replay summaries now classify fills by the
+  post-Governor leverage cap (`PhysicalSlot.entry_cap`) rather than the
+  realized size ratio, so `X1..X5`, `LongX1/LongX2`, and `slot_usage` report
+  the leverage the Governor actually awarded. `slot_usage` now keys by integer
+  slot number.
+- **Tests**: `test_safety_contract.py` asserts the three-slot book, equal
+  1/3 budgets, 5x ceilings and budget sum of 1.0; full suite **201 passed**
+  (`test_board_status.py` excluded as before).
+
 ## v14.10.173 — 4H-ATR smart grid + 5% SL/TP1 floor
 
 - **Smart-grid entry spacing**: `ENTRY_MIN_SPACING_ATR=2.0` (env-overridable)
