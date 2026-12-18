@@ -115,10 +115,10 @@ def test_per_slot_budget_is_tier_total_divided_by_slot_count() -> None:
 
 
 def test_dashboard_budget_is_a_fraction_not_a_percent() -> None:
-    """A 30% tier on its one 5x slot must display as 30%, not 3000%."""
+    """Compact book stores per-slot budget as a fraction, not a percent."""
     engine = E.V14MultiSlotPortfolioEngine()
-    assert engine.slots[1].budget_pct == pytest.approx(0.30)
-    assert engine.slots[1].budget_pct * 100 == pytest.approx(30.0)
+    assert engine.slots[1].budget_pct == pytest.approx(1.0 / 3.0)
+    assert engine.slots[1].budget_pct * 100 == pytest.approx(33.3333333)
     assert engine.long_only_slot().budget_pct == pytest.approx(0.20)
 
 
@@ -129,12 +129,9 @@ def test_tier_budget_split_and_long_allocation() -> None:
         5: pytest.approx(10.0),
     }
     engine = E.V14MultiSlotPortfolioEngine()
-    assert engine.slots[2].budget_pct == pytest.approx(0.25)
-    assert engine.slots[3].budget_pct == pytest.approx(0.20)
-    assert engine.slots[4].budget_pct == pytest.approx(0.075)
-    assert engine.slots[5].budget_pct == pytest.approx(0.075)
-    assert engine.slots[6].budget_pct == pytest.approx(0.05)
-    assert engine.slots[7].budget_pct == pytest.approx(0.05)
+    assert set(engine.slots) == {1, 2, 3, 4}
+    assert [engine.slots[n].budget_pct for n in (1, 2, 3)] == [
+        pytest.approx(1.0 / 3.0)] * 3
     assert engine.long_only_slot().budget_pct == pytest.approx(0.20)
 
 

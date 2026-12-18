@@ -1,3 +1,25 @@
+## v14.10.175 — compact-book correctness fixes
+
+- **Priority tiers in the compact book**: `tier_rank()` now honours each
+  physical slot's declared tier (1-5) before falling back to leverage. In
+  `governor3` all three slots carry the same 5x ceiling, so the old
+  leverage-derived rank collapsed them to rank 1 and blocked tier-2+ strategies
+  from ever preempting. Compact3 now ranks `[1, 2, 5]`; legacy layouts keep
+  their leverage-derived ranks.
+- **Governor5 per-slot budgets**: the equal 20% per-slot budgets are now
+  actually binding for `SLOT_LAYOUT=governor5` instead of being overwritten by
+  the tier allocator.
+- **Legacy SUB sleeve drain**: persisted open rows on the retired SUB 14-15
+  sleeves are restored and managed SHORT-only until they close, but are never
+  offered for new entries. Empty legacy rows are dropped; new SUB entries stay
+  in 11-13 only.
+- **Probe slot isolation**: in legacy layouts a 1x probe whose physical 1x slot
+  is occupied now waits instead of borrowing a 4x/5x slot. Governor layouts
+  (no physical 1x slot) still lease a shared 5x-ceiling slot at 1x sizing.
+- **Tests**: added compact priority-tier, conviction-routing, governor5 budget
+  and legacy SUB drain coverage; full suite **206 passed**
+  (`test_board_status.py` excluded as before).
+
 ## v14.10.174 — compact 3-slot main book + 4H spacing sweep
 
 - **Compact main book (`SLOT_LAYOUT=governor3`, now the default when

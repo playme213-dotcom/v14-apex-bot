@@ -3121,7 +3121,7 @@ class Board(App):
             slot_no = int(row_key)
         except (TypeError, ValueError):
             return
-        if 11 <= slot_no <= 13:
+        if 11 <= slot_no <= 15:
             sub_slots = ((self.last_snapshot.get("sub_market") or {}).get("slots")
                          or {})
             slot = sub_slots.get(str(slot_no)) or {}

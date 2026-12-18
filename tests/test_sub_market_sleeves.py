@@ -103,6 +103,28 @@ def test_sub_market_book_is_compact_three_slots(tmp_path, monkeypatch):
     assert engine.swing_slot_available() == 16
 
 
+def test_legacy_open_sub_slots_drain_but_are_not_reused(tmp_path, monkeypatch):
+    state_file = tmp_path / "slots.json"
+    state_file.write_text(json.dumps({"slots": {
+        "14": {"slot_no": 14, "market": "ETH/USDT:USDT", "side": "long",
+               "status": "open", "entry_price": 100.0, "size": 1.0},
+        "15": {"slot_no": 15, "market": "XRP/USDT:USDT", "status": "empty"},
+    }}), encoding="utf-8")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", state_file)
+
+    engine = SleeveOpenEngine()
+
+    # An open pre-compaction sleeve keeps being managed SHORT-only, while an
+    # empty legacy slot is dropped and never offered for new entries.
+    assert engine.sub_market_slots[14]["status"] == "open"
+    assert engine.sub_market_slots[14]["side"] == "short"
+    assert 15 not in engine.sub_market_slots
+    assert sorted(k for k in engine.sub_market_slots if 11 <= k <= 15) == [11, 12, 13, 14]
+    for slot_no in (11, 12, 13):
+        engine.sub_market_slots[slot_no]["status"] = "open"
+    assert engine.sub_market_slot_available() is None
+
+
 def test_autopilot_opens_sub_market_only_when_main_is_not_bearish(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     ranked = {

@@ -1159,7 +1159,8 @@ class V14MultiSlotPortfolioEngine:
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
         per_slot_budget_layout = layout in (
             "governor3", "governor-3", "gov3", "3gov",
-            "3", "3slot", "3-slot", "compact3", "compact-3")
+            "3", "3slot", "3-slot", "compact3", "compact-3",
+            "governor5", "governor-5", "gov5", "5gov")
         # The compact main book spends its full configured margin budget
         # directly on the three slots instead of re-splitting by leverage tier.
         self._per_slot_budget = per_slot_budget_layout
@@ -3206,7 +3207,18 @@ class V14MultiSlotPortfolioEngine:
     # leverage only changes the collateral, never the budget being allocated.
     @staticmethod
     def tier_rank(slot: PhysicalSlot) -> int:
-        """Lower number = higher priority. 5x=1, 4x=2, 3x=3, 2x=4, 1x=5."""
+        """Lower number = higher priority.
+
+        The declared slot tier is authoritative. Legacy layouts set it to the
+        leverage class (5x=1 .. 1x=5); the Governor layouts keep distinct
+        priority classes even though every slot carries the same 5x ceiling.
+        """
+        try:
+            tier = int(getattr(slot, "tier", 0) or 0)
+        except (TypeError, ValueError):
+            tier = 0
+        if 1 <= tier <= 5:
+            return tier
         if slot.max_lev >= 5.0:
             return 1
         if slot.max_lev >= 4.0:
@@ -4314,13 +4326,18 @@ class V14MultiSlotPortfolioEngine:
             or str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up")
         )
         if probe_mode:
-            one_x = [
+            one_x_slots = [
                 s for s in self.slots.values()
-                if not s.occupied and not s.reserved_for
-                and not self.is_long_slot(s) and float(s.max_lev) <= 1.0
+                if not s.reserved_for and not self.is_long_slot(s)
+                and float(s.max_lev) <= 1.0
             ]
+            one_x = [s for s in one_x_slots if not s.occupied]
             if one_x:
                 return sorted(one_x, key=lambda s: s.slot_no)[0]
+            # Legacy layouts have a physical 1x slot: if it is occupied the
+            # probe must wait, never borrow a higher-leverage slot.
+            if one_x_slots:
+                return None
             # Governor layout: every slot carries a 5x *ceiling* and the
             # entry itself is sized at 1x via ``min(PROBE_LEVERAGE_MULT,
             # slot.max_lev)``. Requiring a physical 1x slot here left probe

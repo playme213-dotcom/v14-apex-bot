@@ -74,8 +74,8 @@ def test_smart_grid_spacing_uses_completed_4h_atr_in_live_replay():
     assert "engine.macro_atr_4h = float(cache_atr_4h[i])" in replay_source
 
 
-def test_compact_three_slot_book_uses_equal_one_third_budgets(tmp_path, monkeypatch):
-    monkeypatch.setenv("SLOT_LAYOUT", "governor3")
+def _plugin_engine(tmp_path, monkeypatch, layout: str = "governor3"):
+    monkeypatch.setenv("SLOT_LAYOUT", layout)
     monkeypatch.setenv("CONVICTION_ROUTING", "true")
     monkeypatch.setenv("DRY_RUN", "true")
     monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
@@ -85,13 +85,65 @@ def test_compact_three_slot_book_uses_equal_one_third_budgets(tmp_path, monkeypa
     monkeypatch.setenv("V14_TRACE", "0")
     from live.slot_engine import PluginSlotEngine
 
-    engine = PluginSlotEngine(str(Path(__file__).parents[1] / "testing_strategies"))
+    return PluginSlotEngine(str(Path(__file__).parents[1] / "testing_strategies"))
+
+
+def test_compact_three_slot_book_uses_equal_one_third_budgets(tmp_path, monkeypatch):
+    engine = _plugin_engine(tmp_path, monkeypatch, "governor3")
     assert sorted(engine.slots) == [1, 2, 3]
     assert engine._per_slot_budget is True
     assert [slot.max_lev for slot in engine.slots.values()] == [5.0, 5.0, 5.0]
     assert [slot.budget_pct for slot in engine.slots.values()] == pytest.approx(
         [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0])
     assert sum(slot.budget_pct for slot in engine.slots.values()) == pytest.approx(1.0)
+
+
+def test_compact_book_keeps_distinct_priority_tiers_for_preemption(tmp_path, monkeypatch):
+    engine = _plugin_engine(tmp_path, monkeypatch, "governor3")
+    ranks = [engine.tier_rank(engine.slots[n]) for n in sorted(engine.slots)]
+    # HIGH=1, NORMAL=2, RISKY=5 even though all three share a 5x ceiling.
+    assert ranks == [1, 2, 5]
+    # A tier-2 strategy can displace NORMAL/RISKY, never the HIGH slot.
+    assert engine.tier_rank(engine.slots[2]) >= 2
+    assert engine.tier_rank(engine.slots[3]) >= 2
+    assert engine.tier_rank(engine.slots[1]) < 2
+
+
+def test_compact_book_routes_conviction_without_leasing_higher_slot(
+        tmp_path, monkeypatch):
+    engine = _plugin_engine(tmp_path, monkeypatch, "governor3")
+    engine.oversold_probe_only = False
+    engine.volume_probe_active = False
+    engine.rsi_short_mode = "normal"
+
+    engine.conviction_for_signal = lambda *_a, **_k: "RISKY"
+    assert engine.select_conviction_slot("ANY", 100.0, strict=True, relaxed=True).slot_no == 3
+    engine.slots[3].occupied = True
+    assert engine.select_conviction_slot("ANY", 100.0, strict=True, relaxed=True) is None
+
+    # NORMAL may use NORMAL/RISKY; with both full it must not borrow HIGH.
+    engine.slots[3].occupied = False
+    engine.slots[2].occupied = True
+    engine.slots[3].occupied = True
+    engine.conviction_for_signal = lambda *_a, **_k: "NORMAL"
+    assert engine.select_conviction_slot("ANY", 100.0, strict=True, relaxed=True) is None
+
+    # HIGH prefers its own slot, and may spill into NORMAL when it is full.
+    engine.slots[2].occupied = False
+    engine.slots[3].occupied = False
+    engine.conviction_for_signal = lambda *_a, **_k: "HIGH"
+    assert engine.select_conviction_slot("ANY", 100.0, strict=True, relaxed=True).slot_no == 1
+    engine.slots[1].occupied = True
+    assert engine.select_conviction_slot("ANY", 100.0, strict=True, relaxed=True).slot_no == 2
+
+
+def test_governor_five_slot_book_uses_equal_fifth_budgets(tmp_path, monkeypatch):
+    engine = _plugin_engine(tmp_path, monkeypatch, "governor5")
+    assert sorted(engine.slots) == [1, 2, 3, 4, 5]
+    assert engine._per_slot_budget is True
+    assert [slot.budget_pct for slot in engine.slots.values()] == pytest.approx(
+        [0.20, 0.20, 0.20, 0.20, 0.20])
+    assert [engine.tier_rank(slot) for slot in engine.slots.values()] == [1, 2, 3, 4, 5]
 
 
 def test_live_replay_counts_only_the_strategy_that_actually_filled():

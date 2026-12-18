@@ -59,6 +59,9 @@ SUB_MARKET_SIDE = "short"
 # 60% margin budget and 20% per-slot cap already fill at three sleeves; swing
 # sleeves stay on their own 16-20 range.
 SUB_MARKET_SLOT_NOS = (11, 12, 13)
+# Pre-compaction sleeves. No new entry may lease these; an already-open row is
+# restored so it can finish or be closed instead of being orphaned.
+LEGACY_SUB_SLOT_NOS = (14, 15)
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
         saved_market = str(json.loads(MARKET_SETTINGS_FILE.read_text(
@@ -331,12 +334,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 except (TypeError, ValueError):
                     continue
                 slot = self.sub_market_slots.get(slot_no)
-                if not isinstance(slot, dict) or not isinstance(row, dict):
+                if not isinstance(row, dict):
                     continue
+                if not isinstance(slot, dict):
+                    if (slot_no not in LEGACY_SUB_SLOT_NOS
+                            or str(row.get("status") or "") != "open"):
+                        continue
+                    slot = dict(self.sub_market_slots[SUB_MARKET_SLOT_NOS[0]])
+                    slot["slot_no"] = slot_no
+                    self.sub_market_slots[slot_no] = slot
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
-                # SUB scalper slots (11-13) are SHORT-only; swing sleeves
-                # (16-20) keep a dual-side book.
-                if slot_no in SUB_MARKET_SLOT_NOS:
+                # SUB scalper slots (11-13, plus draining legacy 14-15) are
+                # SHORT-only; swing sleeves (16-20) keep a dual-side book.
+                if slot_no in SUB_MARKET_SLOT_NOS or slot_no in LEGACY_SUB_SLOT_NOS:
                     slot['side'] = SUB_MARKET_SIDE
                 else:
                     _side = str(slot.get('side') or SUB_MARKET_SIDE).strip().lower()
@@ -8505,7 +8515,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if action == "sub_market_slots_close":
             slot_no = int(action_data.get('slot_no', 0) or 0)
             exit_price = float(action_data.get('exit_price', 0) or 0)
-            if slot_no not in SUB_MARKET_SLOT_NOS:
+            if (slot_no not in SUB_MARKET_SLOT_NOS
+                    and slot_no not in LEGACY_SUB_SLOT_NOS):
                 return {"status": "error", "message": "Invalid sub-market slot number."}
             slot = self.sub_market_slots.get(slot_no) or {}
             if slot.get("status") != "open":
