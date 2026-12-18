@@ -19,6 +19,8 @@ trades**; all work below is paper/offline replay only.
     knobs (disabled by default), consensus `TIME_STOP_MULT` fix.
 - The old legacy Python orchestrator/tmux `v14orchestrator` is dead; do not revive it.
 - Two pre-existing Codex subagent sessions may still appear (`Rawls`, `Mill`); ignore/close.
+- Manual cached-data replay lessons and revised discretionary rules:
+  `docs/MANUAL_REPLAY_LEARNINGS.md`.
 
 ## Latest evidence (compact3, live engine replay, $10k equity, 5% SL/TP1, 2x 4H ATR)
 
