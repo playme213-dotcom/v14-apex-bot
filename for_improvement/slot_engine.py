@@ -4767,20 +4767,22 @@ class V14MultiSlotPortfolioEngine:
         await self.exchange.load_markets()
         dash_logger.info("==========================================================================")
         dash_logger.info(f"🚀 V14 APEX MULTI-SLOT ENGINE ({self.engine_version}) LOADED!")
-        dash_logger.info("   ARCHITECTURE: 7 Fixed Short Slots + 1 Long Slot (Fixed Budget & Leverage)")
-        dash_logger.info(f"   POOL: {len(self.strategy_pool)} Elite Audited Strategies Leased on FCFS Strike")
-        dash_logger.info(f"   TIER 1: Slot 1 = 5.0x | {TIER_5X_BUDGET_PCT:.1f}% tier budget")
-        dash_logger.info(f"   TIER 2: Slot 2 = 4.0x | {TIER_4X_BUDGET_PCT:.1f}% tier budget")
-        dash_logger.info(f"   TIER 3: Slot 3 = 3.0x | {TIER_3X_BUDGET_PCT:.1f}% tier budget")
+        slot_groups: Dict[int, List[PhysicalSlot]] = {}
+        for slot in self.slots.values():
+            slot_groups.setdefault(int(slot.tier), []).append(slot)
+        tier_text = " | ".join(
+            f"T{tier} {len(group)} slot(s) @{max(s.max_lev for s in group):.0f}x cap, "
+            f"{group[0].budget_pct * 100:.1f}% each"
+            for tier, group in sorted(slot_groups.items())
+        )
         dash_logger.info(
-            f"   TIER 4: Slots 4-5 = 2.0x | {TIER_2X_BUDGET_PCT/2.0:.1f}% each "
-            f"({TIER_2X_BUDGET_PCT:.1f}% total)")
+            f"   ARCHITECTURE: {len(self.slots)} shared hedge slots "
+            f"(long/short selected per signal)")
+        dash_logger.info(f"   SLOT BOOK: {tier_text}")
+        dash_logger.info(f"   POOL: {len(self.strategy_pool)} strategies in the leased pool")
         dash_logger.info(
-            f"   TIER 5: Slots 6-7 = 1.0x | {TIER_1X_BUDGET_PCT/2.0:.1f}% each "
-            f"({TIER_1X_BUDGET_PCT:.1f}% total)")
-        dash_logger.info(
-            f"   LONG: 1x-2x | {LONG_BULL_BUDGET_PCT*100:.1f}% notional at 1x "
-            f"({LONG_BULL_BUDGET_PCT*100*max(LONG_FLEX_SLOT_MAX_LEV, 1.0):.1f}% at 2x)")
+            f"   LONG/SHORT: shared slots | Governor-capped leverage | "
+            f"portfolio notional {self.max_portfolio_notional_pct:.1f}x equity")
         dash_logger.info("==========================================================================")
 
         # Configure the source account before live signals. For paper-source
