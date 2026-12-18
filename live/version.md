@@ -1,3 +1,11 @@
+## v14.10.180 — shadow book cap 500
+
+- Raised the rule-free shadow book default from `50` to `500` concurrent
+  positions (`SHADOW_MAX_POSITIONS=500`; environment overrides still win).
+- The board continues to display `active/max`, for example `Total=12/500`.
+- Added a regression test for the 500-position default. Full V14 suite:
+  **230 passed**.
+
 ## v14.10.179 — hard-cap SUB book to 3 + slot notional
 
 - **Exactly three SUB sleeves**: retired the old swing allocation (`16-20`) so

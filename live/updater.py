@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.179"
+VERSION = "v14.10.180"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -58,7 +58,7 @@ REQUIRED_MODULES = {
 # generated/preserved at runtime.
 FILES: dict[str, str] = {
     '.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
-    'VERSION': 'f898705f1432edc358fcdad2de770b4d1613afa557e5512801492a40ee65e221',
+    'VERSION': '9f907d6fa0cde9868436157b80cf35f3df11e117fcb1f98cbf242235a701e7ee',
     'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
     'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
     'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
@@ -96,7 +96,7 @@ FILES: dict[str, str] = {
     'live/shadow_strategies/sr_swing_4h.py': '590fe6317d48a83e972b0453b2e724e864ca2a7b808a3d5ac161ae0f30727eff',
     'live/shadow_strategies/sr_vwap_1h.py': '85bfae0cfa39796f03e3a513adb315a7d4fe4df33523579152e6eaf96958e1d1',
     'live/shadow_strategies/sr_vwap_4h.py': '969ec8c66c401cf0b5f8f77cbc3f8aa373f1dc94164c3d84e68ce3006f33b144',
-    'live/slot_engine.py': 'f4ec6cf1f77d02cb0d9347c2e26221ca897479e759292c23dee3af6b32d5eb01',
+    'live/slot_engine.py': '5d432587ddebd368e73547567ffff4d4e5ac6a8bcd4c147cf0d18c4f54e1bf67',
     'live/sr_levels.py': '0003335076fede02773e00bb814d117a37ff73efcea2ff3486be090b3b9d80f5',
     'live/start.py': 'ed617d0f7ebd930f85d4c028a735bb88c3a7d4472ab9e5ebe757475ca594fdc6',
     'live/start_bot.py': 'f2fa02a2e81829b512bc31e44ca386ee5f1e5d0d28f30258028d1518eb79ba6a',
@@ -132,7 +132,7 @@ FILES: dict[str, str] = {
     'live/tui/app.py': '15fb347dfa4eaa8ce88dcc7ecf18b64843f9bcc33f6786b2f1d0267214a59d0e',
     'live/tui/board.tcss': 'ee8484999c0603fbd4d55a5d8a8540c62ea23dcf271571f1eef1e230b437964c',
     'live/tui/client.py': 'af307f8d162032fc9d35e307d70d85966328bea9be311a5af097f597536bad5d',
-    'live/version.md': 'f5def9477935ef2b6d959593a12a197ba6646bee885801a33b49ef038e2b6c7f',
+    'live/version.md': '90283bb038698f468dcfe7d9684173d4b9c2e8e91c235b0b5a957de09c7edabd',
     'requirements-rust.txt': '194b086e85e754a70cce4e180a83fc94d979a9c2e76149e2dfcb4e77ecd9b774',
     'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
     'rust/v14_core/Cargo.lock': 'e7a79df89ad87acffa43a576d4bc2f7154d302ecd62a514af74a39607b4f79b6',

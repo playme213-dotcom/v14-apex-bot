@@ -25,3 +25,10 @@ def test_paper_and_live_journals_do_not_collide(tmp_path):
 
     assert journal_path_for(None, "paper").name == "trade_journal_paper.csv"
     assert journal_path_for(None, "live").name == "trade_journal.csv"
+
+
+def test_shadow_book_default_cap_is_500(monkeypatch):
+    monkeypatch.delenv("SHADOW_MAX_POSITIONS", raising=False)
+    engine = object.__new__(PluginSlotEngine)
+    engine._init_shadow_book()
+    assert engine._shadow_max == 500

@@ -5379,7 +5379,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # never obey the Governor, votes, VWAP gate, spread or TP-room checks.
     # They simply record what each strategy's raw signal did so the data
     # cleaner and Governor can learn from it. Up to SHADOW_MAX_POSITIONS
-    # (default 50) can run simultaneously in the background.
+    # (default 500) can run simultaneously in the background.
     def _init_shadow_book(self) -> None:
         self._shadow_positions: Dict[int, dict] = {}
         self._shadow_seq = 0
@@ -5387,7 +5387,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._shadow_closed = 0
         self._shadow_wins = 0
         self._shadow_max = max(1, int(float(os.getenv(
-            "SHADOW_MAX_POSITIONS", "50"))))
+            "SHADOW_MAX_POSITIONS", "500"))))
         self._shadow_notional_pct = float(os.getenv(
             "SHADOW_NOTIONAL_PCT", "0.02"))
         self._shadow_reentry_secs = float(os.getenv(
@@ -5913,7 +5913,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         This runs independently of the live dispatch: filters, gates, votes,
         cooldowns, slot occupancy and the Governor are all irrelevant. Every
-        fresh raw signal becomes a shadow position until the 50-position cap.
+        fresh raw signal becomes a shadow position until the 500-position cap.
         """
         if os.getenv("SHADOW_BOOK_ENABLED", "true").lower() not in (
                 "1", "true", "yes", "on"):
