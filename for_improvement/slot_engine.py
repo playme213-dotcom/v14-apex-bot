@@ -464,6 +464,33 @@ TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
 # often expires before TP1 (the median exit is the time stop). Raise this so
 # the trade has time to reach a 1:1 TP1. 1.0 = unchanged.
 TIME_STOP_MULT = max(0.0, float(os.getenv("TIME_STOP_MULT", "1.0")))
+# Progress-aware time stop. A negative threshold keeps the legacy behavior
+# (close exactly at time_stop_min). At >= 0, a trade that is making at least
+# this much favorable R at time_stop_min is allowed to continue up to
+# time_stop_min * TIME_STOP_HARD_MULT before the absolute cap closes it.
+TIME_STOP_MIN_PROGRESS_R = float(os.getenv("TIME_STOP_MIN_PROGRESS_R", "-1.0"))
+TIME_STOP_HARD_MULT = max(1.0, float(os.getenv("TIME_STOP_HARD_MULT", "2.0")))
+# Trending markets (market_state == 1) give a runner room to reach TP1;
+# consolidation (state 2) keeps the base cutoff to avoid holding chop.
+TREND_TIME_STOP_MULT = max(1.0, float(os.getenv("TREND_TIME_STOP_MULT", "2.0")))
+
+
+def time_stop_due(elapsed_mins: float, time_stop_min: float,
+                  favorable_r: float) -> bool:
+    """Return True when a trade without TP1 should be closed by time."""
+    if TIME_STOP_MIN_PROGRESS_R < 0:
+        return elapsed_mins >= time_stop_min
+    if elapsed_mins >= time_stop_min * TIME_STOP_HARD_MULT:
+        return True
+    return (elapsed_mins >= time_stop_min
+            and favorable_r < TIME_STOP_MIN_PROGRESS_R)
+
+
+def effective_time_stop_min(time_stop_min: float, market_state: int) -> float:
+    """Trending regimes may extend the slot's time stop; chop keeps it."""
+    if int(market_state) == 1:
+        return float(time_stop_min) * TREND_TIME_STOP_MULT
+    return float(time_stop_min)
 
 # Minimum SL/TP1 movement as a fraction of price. TP1 is 1R (same distance
 # as SL) when TP1_1TO1 is on, so a 5% floor means SL >= 5% and TP1 >= 5%.
@@ -6462,7 +6489,14 @@ class V14MultiSlotPortfolioEngine:
                 continue
 
             # Stagnation time stop (slot-owned conviction profile)
-            elif not s.tp1_hit and ((elapsed_mins >= EARLY_TIME_STOP_MINUTES and _fav(s, tick_price) <= -0.30 * s.sl_dist) or elapsed_mins >= s.time_stop_min):
+            elif not s.tp1_hit and (
+                    (elapsed_mins >= EARLY_TIME_STOP_MINUTES
+                     and _fav(s, tick_price) <= -0.30 * s.sl_dist)
+                    or time_stop_due(
+                        elapsed_mins,
+                        effective_time_stop_min(s.time_stop_min,
+                                                getattr(self, "market_state", 0)),
+                        _fav(s, tick_price) / max(s.sl_dist, 1e-9))):
                 dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] STAGNATION TIME STOP: {elapsed_mins:.0f} mins elapsed without TP1. Closing trade.")
                 trace("time_stop", strat=strat.key, slot=s.slot_no, side=s.direction,
                       holding_min=elapsed_mins, favorable_r=_fav(s, tick_price) / max(s.sl_dist, 1e-9))
@@ -6677,7 +6711,7 @@ class V14MultiSlotPortfolioEngine:
         slot.tp1_r = _tp1_target_r(max(BROKER_CONSENSUS_TP1_R, 1e-9))
         slot.tp2_r = max(BROKER_CONSENSUS_TP2_R, slot.tp1_r)
         slot.be_r = BROKER_CONSENSUS_BE_R
-        slot.time_stop_min = BROKER_CONSENSUS_TIME_STOP_MIN
+        slot.time_stop_min = BROKER_CONSENSUS_TIME_STOP_MIN * TIME_STOP_MULT
         if (BROKER_CONSENSUS_TRAIL_START_R > 0 and
                 BROKER_CONSENSUS_TRAIL_DISTANCE_R > 0):
             slot.trailing_start_r = BROKER_CONSENSUS_TRAIL_START_R

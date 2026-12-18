@@ -200,3 +200,39 @@ def test_telegram_update_offset_persists_only_handled_update(tmp_path, monkeypat
     assert path.read_text(encoding="ascii") == "42"
     restored = object.__new__(engine_module.V14MultiSlotPortfolioEngine)
     assert restored._load_telegram_update_offset() == 42
+
+
+def test_progress_aware_time_stop_holds_only_winners(monkeypatch):
+    from for_improvement import slot_engine as base
+
+    monkeypatch.setattr(base, "TIME_STOP_MIN_PROGRESS_R", -1.0)
+    assert base.time_stop_due(360.0, 360.0, 5.0)
+    assert not base.time_stop_due(359.0, 360.0, 5.0)
+
+    monkeypatch.setattr(base, "TIME_STOP_MIN_PROGRESS_R", 0.25)
+    monkeypatch.setattr(base, "TIME_STOP_HARD_MULT", 2.0)
+    assert base.time_stop_due(360.0, 360.0, -0.10)
+    assert base.time_stop_due(360.0, 360.0, 0.10)
+    assert not base.time_stop_due(360.0, 360.0, 0.30)
+    assert not base.time_stop_due(719.0, 360.0, 0.80)
+    assert base.time_stop_due(720.0, 360.0, 0.80)
+
+
+def test_consensus_time_stop_honours_multiplier(monkeypatch):
+    from for_improvement import slot_engine as base
+
+    monkeypatch.setattr(base, "TIME_STOP_MULT", 3.0)
+    monkeypatch.setattr(base, "BROKER_CONSENSUS_TIME_STOP_MIN", 360.0)
+    engine = object.__new__(base.V14MultiSlotPortfolioEngine)
+    slot = base.PhysicalSlot(slot_no=9, tier=4, max_lev=1.0, budget_pct=0.1)
+    engine._configure_consensus_slot(slot)
+    assert slot.time_stop_min == pytest.approx(1080.0)
+
+
+def test_trend_time_stop_extends_only_trending_regime(monkeypatch):
+    from for_improvement import slot_engine as base
+
+    monkeypatch.setattr(base, "TREND_TIME_STOP_MULT", 2.0)
+    assert base.effective_time_stop_min(360.0, 1) == pytest.approx(720.0)
+    assert base.effective_time_stop_min(360.0, 2) == pytest.approx(360.0)
+    assert base.effective_time_stop_min(360.0, 0) == pytest.approx(360.0)

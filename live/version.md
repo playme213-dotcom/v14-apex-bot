@@ -1,3 +1,26 @@
+## v14.10.176 — regime-aware time stop (trend extension)
+
+- **Trending time-stop extension**: `TREND_TIME_STOP_MULT` (default `2.0`)
+  extends a slot's time stop only when `market_state == 1` (ADX-confirmed
+  trend). Consolidation (`market_state == 2`) and unknown (`0`) keep the base
+  360/480-minute cutoff. With the 5% SL/TP1 floor, 6h was exiting 100/114
+  trades in Q1 and 102/115 in Q4, often before a 1:1 target could mature.
+- **Tunable progress-aware stop** (disabled by default):
+  `TIME_STOP_MIN_PROGRESS_R` (`-1` = legacy close at cutoff) and
+  `TIME_STOP_HARD_MULT` (default `2.0`) let a trade with favorable progress
+  run to the hard cap while stagnant trades close at the base cutoff.
+- **Consensus consistency**: `_configure_consensus_slot` now applies
+  `TIME_STOP_MULT` instead of ignoring it.
+- **3-month sweep (compact3, `--engine live --equity 10000`, 2x 4H ATR, 5% floor)**:
+  - Q1: baseline `+4.34% / DD 3.26% / PF 1.557` (114 trades) vs trend-2x
+    `+4.46% / DD 5.32% / PF 1.434` (150 trades).
+  - Q4: baseline `+1.66% / DD 2.65% / PF 1.354` (115 trades) vs trend-2x
+    `+7.28% / DD 2.67% / PF 1.913` (138 trades).
+  - Fixed multipliers for reference: Q1 2x `+2.56% / DD 5.40%`, Q4 3x
+    `+9.47% / DD 3.34%`; progress-aware alone underperformed both windows.
+- **Tests**: added time-stop decision, consensus multiplier, and trend-only
+  extension tests.
+
 ## v14.10.175 — compact-book correctness fixes
 
 - **Priority tiers in the compact book**: `tier_rank()` now honours each
