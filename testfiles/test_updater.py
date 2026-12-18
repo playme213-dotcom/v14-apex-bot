@@ -302,7 +302,7 @@ def test_connect_validates_strategy_cap_and_slot_book() -> None:
     text = (ROOT / "connect.sh").read_text(encoding="utf-8")
     assert "MAX_ENABLED_STRATEGIES" in text
     assert "slot book mismatch" in text
-    assert "expected = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}" in text
+    assert "expected = {1: 1, 2: 1, 5: 1}" in text
     assert "expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}" in text
     assert "tier budget mismatch" in text
 

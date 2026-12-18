@@ -95,12 +95,12 @@ def test_sub_market_pnl_uses_contract_size(tmp_path, monkeypatch):
 def test_sub_market_book_is_compact_three_slots(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = FakeSleeveEngine({}, _cfg())
-    assert sorted(engine.sub_market_slots) == [11, 12, 13, 16, 17, 18, 19, 20]
+    assert sorted(engine.sub_market_slots) == [11, 12, 13]
     assert engine.sub_market_slot_available() == 11
     for slot_no in (11, 12, 13):
         engine.sub_market_slots[slot_no]["status"] = "open"
     assert engine.sub_market_slot_available() is None
-    assert engine.swing_slot_available() == 16
+    assert engine.swing_slot_available() is None
 
 
 def test_legacy_open_sub_slots_drain_but_are_not_reused(tmp_path, monkeypatch):

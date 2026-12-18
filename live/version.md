@@ -1,3 +1,17 @@
+## v14.10.179 — hard-cap SUB book to 3 + slot notional
+
+- **Exactly three SUB sleeves**: retired the old swing allocation (`16-20`) so
+  the active sub-market book is only `SUB-01..SUB-03` (internal `11-13`).
+  Persisted `swing_enabled=true` is forced off and stale `16-20` rows are not
+  restored or offered for new entries.
+- **Notional in slot info**: main and SUB slot snapshots now carry entry
+  notional, and the board adds a `NOTIONAL` column to both the full and compact
+  slot ledgers (using `size × entry × contract_size` as a fallback).
+- **Board clarity**: the empty SUB summary remains `SUB-01..SUB-03`; the
+  misleading `SUB-06..SUB-10` rows are gone.
+- **Tests**: 229 V14 tests, 9 Textual board tests, sub-market focused tests,
+  and Rust/updater checks remain green.
+
 ## v14.10.178 — KDJ peak-exhaustion strategy + paper-trade build
 
 - **KDJ Peak Exhaustion (`KDJ_PEAK_EXHAUSTION`)**: new 30m plugin

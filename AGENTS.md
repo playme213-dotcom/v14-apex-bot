@@ -107,7 +107,7 @@ The main Codex session is the orchestrator. Project-scoped subagents are:
 | `fix_agent` | FixAgent | workspace-write | mechanical compile/test repairs |
 | `telegram_agent` | TelegramAgent | workspace-write | client/admin TG UX, buttons, deposit |
 | `main_market_agent` | MainMarketAgent | read-only | trained main book, selector, priority |
-| `sub_market_agent` | SubMarketAgent | read-only | SUB 11-13, swing 16-20, phase/switch |
+| `sub_market_agent` | SubMarketAgent | read-only | SUB 11-13 only, phase/switch |
 | `copy_agent` | CopyAgent | read-only | copier mirror, side, rental, exits |
 | `client_agent` | ClientAgent | workspace-write | human copier flow through TG |
 | `implement_agent` | ImplementAgent | workspace-write | bounded feature spec |
@@ -187,12 +187,11 @@ Triggering and inspection:
 - Auto-pick picks de-correlated markets vs main market bias (metals / company /
   alts). SHORT only on confirmed bearish phase; LONG on bullish.
 
-## Swing sleeve pool (slots 16-20, v14.10.144)
-- 5 swing slots, separate budget (30% of free margin default, 10% per-slot cap).
-- Entries: HTF close-of-candle (1h default), SR strategy trigger — not 1m timing.
-- Stops: ATR-multiplied (`2x` SL / `4x` TP default), LONG leverage capped at `2x`.
-- Exits: max hold 48h default, SL/TP hits, HTF trend fade after 3 scans.
-- Auto-pick shares candidate pools with sub-market, de-correlated vs main market.
+## Retired swing sleeve pool (slots 16-20)
+- The former 5-slot swing allocation is retired. Only the three SUB sleeves
+  (`11-13`) allocate from the sub-market shared budget.
+- Legacy swing settings may remain in persisted config, but `swing_enabled` is
+  forced off and slots `16-20` are not initialized or offered for new entries.
 
 ## Testing law
 - Test **one strategy per run**; full year (`--start-index 0 --max-bars 0`).
@@ -243,9 +242,8 @@ so a failure is debuggable from data, not by grepping free-text logs.
   (or `tail -f logs/decision_trace.jsonl` live) for which gate is blocking and
   how the exit ladder is firing (`tp1_hit`, `post_tp1_lock`, `stop_loss`,
   `time_stop`).
-- Confirm swing entries fire (`SWING_OPEN`) and exits work
-  (`SWING_EXIT`, SL/TP, max-hold, trend-fade).
-- Compare swing vs sub-market PnL over several days.
+- Confirm only `SUB-01..SUB-03` are visible and allocatable; `SUB-06..SUB-10`
+  must not return. Notional values appear in the slot ledger.
 - Rotate/truncate `logs/sub_debug.log` (unbounded append-only).
 
 ## Live-readiness verdict

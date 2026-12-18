@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from live.slot_engine import PluginSlotEngine
 from live.tui.app import (_signal_summary_line, _strategy_detail_lines,
+                          _slot_entry_notional, _slot_notional_text,
                           _strategy_state_compact, _strategy_status)
 
 
@@ -127,3 +128,11 @@ def test_strategy_detail_lines_cover_signal_governor_live_and_control():
     assert "GOVERNOR" in text and "filters ATR, RSI" in text
     assert "PERFORMANCE" in text and "LIVE" in text
     assert "CONTROL" in text and "last TP1" in text
+
+
+def test_slot_notional_uses_snapshot_or_size_times_entry():
+    assert _slot_entry_notional({"notional": 325.5}, True) == 325.5
+    assert _slot_entry_notional({"size": 2.0, "entry": 100.0}, True) == 200.0
+    assert _slot_entry_notional({"size": 2.0, "entry": 100.0}, False) == 0.0
+    assert _slot_notional_text({"notional": 2000.0}, True) == "$2,000"
+    assert _slot_notional_text({"notional": 0.0}, False) == "—"

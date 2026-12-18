@@ -80,15 +80,32 @@ def _kv(label: str, value: str) -> str:
 def _sub_slot_label(slot_no: Any) -> str:
     """Display the compact sub sleeves as SUB-01..SUB-03.
 
-    Internally they stay at 11-13 so they never collide with the main slots
-    or the swing sleeves on 16-20; the board and logs show the operator-facing
-    1-3 numbering.
+    Internally they stay at 11-13 so they never collide with the main slots;
+    the board and logs show the operator-facing 1-3 numbering.
     """
     try:
         number = int(slot_no)
     except (TypeError, ValueError):
         return str(slot_no)
     return f"SUB-{number - 10 if number >= 11 else number:02d}"
+
+
+def _slot_entry_notional(slot: dict[str, Any], occupied: bool = True) -> float:
+    """Return entry notional for a main or sub slot snapshot row."""
+    if not occupied:
+        return 0.0
+    explicit = _number(slot.get("notional"), 0.0)
+    if explicit > 0:
+        return explicit
+    entry = _number(slot.get("entry") or slot.get("entry_price"), 0.0)
+    size = _number(slot.get("size"), 0.0)
+    contract_size = _number(slot.get("contract_size"), 1.0) or 1.0
+    return max(0.0, entry * size * contract_size)
+
+
+def _slot_notional_text(slot: dict[str, Any], occupied: bool = True) -> str:
+    value = _slot_entry_notional(slot, occupied)
+    return _money(value, digits=0) if value > 0 else "—"
 
 
 def _sub_training_line(sm: dict[str, Any]) -> str:
@@ -267,14 +284,15 @@ SLOT_COLUMNS = (
     ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
     ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
+    ("NOTIONAL", 10, "right"),
     ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
     ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIG", "SIZE", "ENTRY",
-                     "PNL", "R")
+COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIG", "NOTIONAL",
+                     "SIZE", "ENTRY", "PNL", "R")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -298,8 +316,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 12, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("PAIR", 17, "left"), ("STATE", 5, "center"),
-    ("STRATEGY", 10, "left"), ("SIG", 6, "center"), ("TP2", 8, "right"),
+    ("SLOT", 7, "left"), ("PAIR", 14, "left"), ("STATE", 5, "center"),
+    ("STRATEGY", 8, "left"), ("SIG", 6, "center"),
+    ("NOTIONAL", 8, "right"), ("TP2", 8, "right"),
     ("LEV", 5, "right"), ("BE", 4, "center"), ("PNL", 11, "right"),
 )
 
@@ -2411,6 +2430,7 @@ class Board(App):
                 "CLASS": class_name, "BUDGET": budget_text,
                 "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
+                "NOTIONAL": _slot_notional_text(slot, occupied),
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
                 "TP2": tp2, "AGE": age, "LEV": stage, "BE": be,
                 "T1": "YES" if slot.get("tp1_hit") else "no",
@@ -2434,7 +2454,7 @@ class Board(App):
             occupied = status == "open"
             state = ("OPEN" if occupied else
                      "CLOSING" if status == "closing" else "LIQUID")
-            notional = float(slot.get("notional") or 0.0)
+            notional = _slot_entry_notional(slot, occupied)
             pnl_usd = float(slot.get("unrealized_pnl") or 0.0)
             pnl_pct = (pnl_usd / notional * 100.0) if notional > 0 else 0.0
             if occupied:
@@ -2462,6 +2482,7 @@ class Board(App):
                 "SIG": ((_plain(slot.get("entry_type")) or
                          ("AUTO" if auto_snipe else "MANUAL")) if occupied else "—"),
                 "SIZE": f"{float(slot.get('size') or 0):.2f}",
+                "NOTIONAL": _slot_notional_text(slot, occupied),
                 "ENTRY": entry, "PNL": pnl_text, "R": "—", "SL": sl,
                 "TP1": tp1, "TP2": tp2, "AGE": age, "LEV": lev_text,
                 "BE": be, "T1": "no",

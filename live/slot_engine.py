@@ -56,8 +56,9 @@ SUB_MARKET_TRAINING_FILE = PKG_DIR / "strategy_pool" / "sub_market_training.json
 SUB_MARKET_PRIORS_FILE = PKG_DIR / "strategy_pool" / "sub_market_priors.json"
 SUB_MARKET_SIDE = "short"
 # Compact SUB sleeve book: 3 short-only slots (SUB-01..SUB-03). The shared
-# 60% margin budget and 20% per-slot cap already fill at three sleeves; swing
-# sleeves stay on their own 16-20 range.
+# 60% margin budget and 20% per-slot cap already fill at three sleeves. The
+# retired swing allocation is intentionally not initialized so the operator
+# sees and can trade exactly three SUB sleeves.
 SUB_MARKET_SLOT_NOS = (11, 12, 13)
 # Pre-compaction sleeves. No new entry may lease these; an already-open row is
 # restored so it can finish or be closed instead of being orphaned.
@@ -292,32 +293,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'governor_source': '', 'governor_market': '',
                 'paper': False, 'exit_reason': '', 'roll_id': '',
             }
-        # Swing sleeves (slots 16-20): HTF close-of-candle, wider stops.
-        for slot_no in range(16, 21):
-            self.sub_market_slots[slot_no] = {
-                'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
-                'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
-                'unrealized_pnl': 0.0, 'status': 'empty',
-                'opened_at': 0.0, 'sl_price': 0.0,
-                'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
-                'be_price': 0.0, 'be_active': False,
-                'order_id': None, 'stop_order_id': None,
-                'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
-                'strategy': '', 'signal': '', 'entry_type': '',
-                'signal_proximity': 0.0,
-                'entry_timing': '', 'timing_reason': '',
-                'initial_sl_price': 0.0, 'risk_per_unit': 0.0,
-                'entry_margin': 0.0, 'budget_pct': 0.0,
-                'slot_margin_pct': 0.0,
-                'entry_atr_pct': 0.0, 'entry_rsi': 0.0,
-                'entry_supertrend': 0.0, 'entry_volume_ratio': 0.0,
-                'governor_cell': '', 'governor_level': 0,
-                'governor_leverage': 0, 'governor_size_mult': 1.0,
-                'governor_wr': 0.0, 'governor_trades': 0,
-                'governor_source': '', 'governor_market': '',
-                'paper': False, 'exit_reason': '', 'roll_id': '',
-                'type': 'swing', 'tf': '1h',
-            }
         self._load_sub_market_slots()
 
     def _load_sub_market_slots(self) -> None:
@@ -346,7 +321,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     self.sub_market_slots[slot_no] = slot
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
                 # SUB scalper slots (11-13, plus draining legacy 14-15) are
-                # SHORT-only; swing sleeves (16-20) keep a dual-side book.
+                # SHORT-only.
                 if slot_no in SUB_MARKET_SLOT_NOS or slot_no in LEGACY_SUB_SLOT_NOS:
                     slot['side'] = SUB_MARKET_SIDE
                 else:
@@ -2506,10 +2481,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
         cfg["sub_market_long_max_leverage"] = max(
             1, min(20, int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
-        # Swing sleeve configuration (slots 16-20, HTF close-of-candle).
-        cfg["swing_enabled"] = str(
-            cfg.get("swing_enabled", False)).strip().lower() not in (
-                "0", "false", "no", "off", "")
+        # Swing sleeves are retired from the active book. Keep the legacy
+        # config keys readable but force the allocation off so persisted old
+        # settings cannot reopen extra slots.
+        cfg["swing_enabled"] = False
         cfg["swing_tf"] = str(cfg.get("swing_tf", "1h") or "1h").strip().lower()
         if cfg["swing_tf"] not in ("1h", "4h", "15m"):
             cfg["swing_tf"] = "1h"
