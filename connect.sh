@@ -138,12 +138,12 @@ if not ok:
     raise SystemExit("; ".join(errors))
 engine = plugin_engine.PluginSlotEngine()
 slots = list(engine.slots.values())
-expected = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+expected = {1: 1, 2: 1, 5: 1}
 expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}
 counts = {}
 for slot in slots:
     counts[slot.tier] = counts.get(slot.tier, 0) + 1
-if len(slots) != 5 or counts != expected:
+if len(slots) != 3 or counts != expected:
     raise SystemExit(
         f"slot book mismatch: slots={len(slots)} tiers={counts} "
         f"expected={expected}")
@@ -156,9 +156,9 @@ if budgets != expected_budgets:
     raise SystemExit(
         f"tier budget mismatch: budgets={budgets} expected={expected_budgets}")
 slot_budgets = {round(float(s.budget_pct), 3) for s in slots}
-if slot_budgets != {0.2}:
+if slot_budgets != {0.333}:
     raise SystemExit(
-        f"per-slot budget must be 1/5 of the 5x book (0.2), found {slot_budgets}")
+        f"per-slot budget must be 1/3 of the compact 3-slot book (0.333), found {slot_budgets}")
 equity = float(engine.account_equity)
 slot_cap = float(engine.slot_notional_limit())
 portfolio_cap = float(engine.portfolio_notional_limit())
@@ -169,7 +169,7 @@ if abs(portfolio_cap - equity * 5.0) > 0.01:
     raise SystemExit(
         f"portfolio notional cap must be 5x equity, found ${portfolio_cap:,.2f}")
 print(f"Slot book: {len(slots)} shared slots (tiers {counts})")
-print(f"Per-slot budget: {sorted(slot_budgets)} (1/5 of 5x notional)")
+print(f"Per-slot budget: {sorted(slot_budgets)} (1/3 of the compact 3-slot book)")
 print(f"Notional caps: slot ${slot_cap:,.2f} | portfolio ${portfolio_cap:,.2f}")
 print(f"Tier budgets: {budgets}")
 print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
