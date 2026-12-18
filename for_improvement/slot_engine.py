@@ -428,6 +428,20 @@ TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
 # often expires before TP1 (the median exit is the time stop). Raise this so
 # the trade has time to reach a 1:1 TP1. 1.0 = unchanged.
 TIME_STOP_MULT = max(0.0, float(os.getenv("TIME_STOP_MULT", "1.0")))
+
+# Minimum stop-loss as a fraction of price. Do not enter a trade whose wide
+# ATR stop (e.g. 10x ATR) is tighter than this floor - a stop that tight is
+# noise, not a defined risk, and gets whipsawed by normal SOL wicks.
+ENTRY_MIN_SL_PCT = max(0.0, float(os.getenv("ENTRY_MIN_SL_PCT", "0.05")))  # 5% default
+# Dual-signal entry timing: the 4H regime sets the DIRECTION (slow, doesn't
+# flip), then a lower-TF strategy signal times the ENTRY. Require the 4H
+# bias to agree with the trade side before entering, so we never short into a
+# bullish 4H trend or long into a bearish one.
+ENTRY_4H_BIAS_ENABLED = os.getenv("ENTRY_4H_BIAS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+ENTRY_4H_ST_CONFIRM = os.getenv(
+    "ENTRY_4H_ST_CONFIRM", "false").lower() in ("1", "true", "yes", "on")
+ENTRY_4H_BOLL_CONFIRM = os.getenv(
+    "ENTRY_4H_BOLL_CONFIRM", "false").lower() in ("1", "true", "yes", "on")
 # Explicit TP1 distance in R (0 = off). Lets a sweep test a TP1 that the 6h
 # time stop can actually reach (the trace shows time-stopped trades top out
 # near 0.87R, so a 1.0R TP1 barely fires).
@@ -3888,6 +3902,12 @@ class V14MultiSlotPortfolioEngine:
             return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
         if not state_ok:
             return {"mode": "block", "reason": "market state", "volume_profile": False}
+        # 4H bias gate: long only when the 4H trend is bullish
+        # (EMA20<=EMA50, slope<=0.02). Slow-moving, so it does not flip
+        # tick-to-tick; used as the DIRECTION filter, lower-TF signals time it.
+        if ENTRY_4H_BIAS_ENABLED and not bool(getattr(self, "h4_valid", True)):
+            return {"mode": "block", "reason": "4H bias not bullish",
+                    "volume_profile": False}
         # ADX no longer hard-blocks; it is a weighted voter in
         # ``directional_regime``. VWAP and market-state remain the only
         # structural gates, so a high-ADX bear phase can still short.
@@ -3941,6 +3961,12 @@ class V14MultiSlotPortfolioEngine:
             return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
         if not state_ok:
             return {"mode": "block", "reason": "market state", "volume_profile": False}
+        # 4H bias gate: short only when the 4H trend is bearish
+        # (EMA20<=EMA50, slope<=0.02). Slow-moving, so it does not flip
+        # tick-to-tick; used as the DIRECTION filter, lower-TF signals time it.
+        if ENTRY_4H_BIAS_ENABLED and not bool(getattr(self, "h4_valid", True)):
+            return {"mode": "block", "reason": "4H bias not bearish",
+                    "volume_profile": False}
         # ADX no longer hard-blocks; it is a weighted voter in
         # ``directional_regime``. VWAP and market-state remain the only
         # structural gates, so a high-ADX bear phase can still short.
@@ -8533,6 +8559,13 @@ class V14MultiSlotPortfolioEngine:
                           else slot.sl_atr_mult if slot.sl_atr_mult and slot.sl_atr_mult > 0
                           else MAX_SL_ATR_MULT)
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
+            # Minimum stop-loss as a fraction of price: do not enter when the
+            # 10x ATR stop is tighter than ENTRY_MIN_SL_PCT (default 5%). A stop
+            # this tight is noise, not a defined risk, and gets whipsawed by
+            # normal SOL wicks before the trade can work.
+            min_sl_dist = current_price * ENTRY_MIN_SL_PCT
+            if safe_sl_dist < min_sl_dist:
+                safe_sl_dist = round(min_sl_dist, 2)
         if direction == "long":
             sl_price = round(current_price - safe_sl_dist, 2)
         else:
