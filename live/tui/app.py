@@ -2394,6 +2394,9 @@ class Board(App):
         mode_color = "#e6edf3" if mode == "DRY" else "#ef6b6b"
         cond_orders = int(broker.get("conditional_orders") or 0)
         tracked = int(broker.get("tracked_stops") or 0)
+        sub_short_open = int(broker.get("sub_short_open") or 0)
+        sub_notional = float(broker.get("sub_notional") or 0.0)
+        sub_upnl = float(broker.get("sub_upnl") or 0.0)
         # Risk colour: green if at/below the tracked stops (healthy), yellow if
         # slightly over, red if heavily stacked (the 100-order incident).
         if cond_orders <= max(tracked, 1) + 1:
@@ -2408,7 +2411,8 @@ class Board(App):
             lines = [
                 f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/] "
                 f"[#738794]LONG[/] {long_open} [#738794]SHORT[/] {short_open} "
-                f"[#738794]QTY[/] {contracts:.2f}",
+                f"[#738794]QTY[/] {contracts:.2f}"
+                f"{f'  [#738794]SUB[/] {sub_short_open}' if sub_short_open else ''}",
                 f"[#738794]NOTIONAL[/] {_money(notional, digits=0)} "
                 f"[#738794]MARGIN[/] {_money(margin, digits=0)} "
                 f"[#738794]FREE[/] {_money(free, digits=0)}",
@@ -2426,13 +2430,15 @@ class Board(App):
         lines = [
             f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/]  "
             f"[#738794]LONG[/] {long_open}  [#738794]SHORT[/] {short_open}  "
-            f"[#738794]CONTRACTS[/] {contracts:.2f}",
+            f"[#738794]CONTRACTS[/] {contracts:.2f}"
+            f"{f'  [#738794]SUB SHORT[/] {sub_short_open}' if sub_short_open else ''}",
             f"[#738794]NOTIONAL[/] {_money(notional)}  "
             f"[#738794]MARGIN[/] {_money(margin)}  "
             f"[#738794]FREE[/] {_money(free)}",
             f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/]  "
             f"[#738794]LONG[/] {_money(broker.get('long_upnl'), True)}  "
-            f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}",
+            f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}"
+            f"{f'  [#738794]SUB NOTIONAL[/] {_money(sub_notional, digits=0)}  [#738794]SUB UPNL[/] {_money(sub_upnl, True)}' if sub_short_open else ''}",
             f"[#738794]CONDITIONAL ORDERS[/] {cond_text}",
             f"[#738794]OPEN SLOTS[/] {_markup(slots) or 'none'}  "
             "[#738794]double-click EXECUTION to flatten all[/]",

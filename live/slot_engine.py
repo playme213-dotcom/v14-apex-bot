@@ -7374,15 +7374,42 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     long_upnl += upnl
                 else:
                     short_upnl += upnl
+            # ---- include sub-market sleeve positions in broker totals ----
+            sub_long_open = sub_short_open = 0
+            sub_contracts = 0.0
+            sub_upnl = 0.0
+            sub_notional = 0.0
+            for _slot in self.sub_market_slots.values():
+                if str(_slot.get("status", "")).lower() != "open":
+                    continue
+                _side = str(_slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+                _size = float(_slot.get("size", 0.0) or 0.0)
+                _notional = float(_slot.get("notional", 0.0) or 0.0)
+                _upnl = float(_slot.get("unrealized_pnl", 0.0) or 0.0)
+                if _size <= 0:
+                    continue
+                sub_contracts += _size
+                sub_notional += _notional
+                sub_upnl += _upnl
+                if _side == "long":
+                    sub_long_open += 1
+                else:
+                    sub_short_open += 1
             broker = snap.get("broker") or {}
             broker.update({
-                "long_open": long_open, "short_open": short_open,
+                "long_open": long_open + sub_long_open,
+                "short_open": short_open + sub_short_open,
                 "long_contracts": round(long_contracts, 4),
                 "short_contracts": round(short_contracts, 4),
-                "contracts": round(long_contracts + short_contracts, 4),
-                "long_upnl": round(long_upnl, 4),
-                "short_upnl": round(short_upnl, 4),
-                "upnl": round(long_upnl + short_upnl, 4),
+                "contracts": round(long_contracts + short_contracts + sub_contracts, 4),
+                "sub_long_open": sub_long_open,
+                "sub_short_open": sub_short_open,
+                "sub_contracts": round(sub_contracts, 4),
+                "sub_notional": round(sub_notional, 4),
+                "long_upnl": round(long_upnl + sub_upnl if sub_long_open else long_upnl, 4),
+                "short_upnl": round(short_upnl + sub_upnl if sub_short_open else short_upnl, 4),
+                "sub_upnl": round(sub_upnl, 4),
+                "upnl": round(long_upnl + short_upnl + sub_upnl, 4),
             })
             snap["broker"] = broker
             totals = snap.get("totals") or {}
