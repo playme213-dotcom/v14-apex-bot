@@ -1389,6 +1389,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             dash_logger.info(
                 "[SUB STRATEGY] %s no strategy matched (long/short) (%d plugins checked) nearest=[%s]",
                 info.get("market", "?"), len(plugins), preview)
+            _mk = str(info.get("market", "?"))
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_NO_MATCH {_mk} plugins={len(plugins)} nearest=[{preview}]\n")
             return None
         return max(matches, key=lambda row: (
             row["desirability"], row["signal_proximity"],
@@ -2340,10 +2343,21 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          market, _status)
             return None
         frames = await self._fetch_sub_market_frames(market)
+        if not frames:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_FRAMES_EMPTY {market} timeframes={list(self._sub_market_strategy_timeframes())}\n")
+            logger.debug("Sub-market %s no frames fetched", market)
+            return None
         candidate = dict(info or {})
         candidate["market"] = market
         signal = self._evaluate_sub_market_strategy_frames(frames, candidate)
         if not signal:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _n1 = len(frames.get("1m")) if frames.get("1m") is not None else -1
+                _n5 = len(frames.get("5m")) if frames.get("5m") is not None else -1
+                _n15 = len(frames.get("15m")) if frames.get("15m") is not None else -1
+                _df.write(f"[DEBUG {time.time()}] SUB_NO_STRATEGY {market} 1m={_n1} 5m={_n5} 15m={_n15}\n")
+            logger.debug("Sub-market %s no strategy signal", market)
             return None
         timing = self._sub_market_entry_timing(frames, candidate, signal, cfg)
         if not timing.get("ok"):
