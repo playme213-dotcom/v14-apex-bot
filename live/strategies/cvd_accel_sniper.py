@@ -34,7 +34,9 @@ def _features(df_15m: pd.DataFrame):
     vol_ma = pd.Series(volume).rolling(10, min_periods=3).mean().to_numpy(float)
     norm_accel = accel / (vol_ma + 1e-9)
     trigger = (accel <= 0) & (delta <= 0)
-    proximity = np.clip(-norm_accel * 120.0, -100.0, 120.0)
+    proximity = -norm_accel * 120.0
+    proximity = np.where(np.isfinite(proximity),
+                         np.clip(proximity, -99.0, 120.0), -100.0)
     return trigger, proximity
 
 

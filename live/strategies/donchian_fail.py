@@ -28,7 +28,8 @@ def _features(df_5m: pd.DataFrame):
     prior_high = pd.Series(high).rolling(20).max().shift(1).to_numpy(float)
     trigger = (high > prior_high) & (close < prior_high)
     penetration = (high - prior_high) / (prior_high + 1e-9) * 100.0
-    proximity = np.where(trigger, 85.0, np.clip(-10.0 + penetration * 80.0, -100.0, 80.0))
+    proximity = np.where(trigger, 85.0, np.clip(-10.0 + penetration * 80.0, -99.0, 80.0))
+    proximity = np.where(np.isfinite(proximity), proximity, -100.0)
     return trigger, proximity
 
 

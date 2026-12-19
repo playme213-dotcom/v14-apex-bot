@@ -145,7 +145,7 @@ def _episode_features(j_values: np.ndarray,
                 score = 60.0 + 34.0 * peak_ratio
         else:
             score = 60.0 - (OVERBOUGHT - current) * 1.25
-        proximity[index] = np.clip(score, -100.0, 120.0)
+        proximity[index] = np.clip(score, -99.0, 120.0)
 
     return triggers, proximity
 
@@ -190,9 +190,7 @@ def _features(frame_30m: pd.DataFrame,
     proximity[raw_triggers & ~entry_ready] = np.minimum(
         proximity[raw_triggers & ~entry_ready], 55.0)
     triggers &= context_ready
-    proximity[~context_ready] = -100.0
-    proximity = np.nan_to_num(proximity, nan=-100.0, posinf=120.0, neginf=-100.0)
-    proximity = np.clip(proximity, -100.0, 120.0)
+    proximity = np.where(np.isfinite(proximity), proximity, -100.0)
     return triggers, proximity
 
 
@@ -221,6 +219,5 @@ class KDJPeakExhaustion:
         safe_positions = np.maximum(positions, 0)
         proximity = np.asarray(proximity_buckets, dtype=float)[safe_positions]
         proximity[positions < 0] = -100.0
-        proximity = np.nan_to_num(proximity, nan=-100.0, posinf=120.0, neginf=-100.0)
-        proximity = np.clip(proximity, -100.0, 120.0)
+        proximity = np.where(np.isfinite(proximity), proximity, -100.0)
         return {"trigger": trigger, "proximity": proximity}

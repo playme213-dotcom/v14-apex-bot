@@ -440,7 +440,7 @@ def test_sub_market_live_entry_runs_full_account_preflight(
     assert engine.sub_market_slots[11]["entry_cap"] == 3
 
 
-def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
+def test_sub_market_volatility_guard_widens_stop_without_extreme_atr_veto(
         tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
@@ -455,12 +455,15 @@ def test_sub_market_volatility_guard_widens_stop_and_blocks_extreme_atr(
     assert slot["sl_price"] == 105.0
     assert slot["tp_price"] == 95.0
 
-    blocked = asyncio.run(engine._open_sub_market_slot(
+    widened = asyncio.run(engine._open_sub_market_slot(
         "SOL/USDT:USDT",
-        {"price": 100.0, "atr_pct": 0.03, "phase": "WEAK BEAR", "rsi": 65.0},
+        {"price": 100.0, "atr_pct": 0.035, "phase": "WEAK BEAR", "rsi": 65.0},
         _cfg()))
-    assert blocked["status"] == "error"
-    assert "Volatility too high" in blocked["message"]
+    assert widened["status"] == "ok"
+    widened_slot = engine.sub_market_slots[12]
+    assert widened_slot["sl_pct"] == pytest.approx(5.25)
+    assert widened_slot["sl_price"] == pytest.approx(105.25)
+    assert widened_slot["tp_price"] == pytest.approx(94.75)
 
 
 def test_sub_market_tp1_cannot_be_closer_than_sl_floor(tmp_path, monkeypatch):
@@ -535,6 +538,45 @@ def test_autopilot_skips_exhausted_market_for_clean_candidate(
 
     assert clean_priority > hot_priority
     assert engine.opened == ["CLEAN/USDT:USDT"]
+
+
+def test_autopilot_opens_traffic_orange_candidate_without_technical_vetoes(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        MAIN: {"score": 30.0, "price": 100.0},
+        "ETH/USDT:USDT": {
+            "score": 15.0, "price": 50.0, "phase": "WEAK BEAR",
+            "bias": "BEARISH", "supertrend": 1, "ema_bearish": False,
+            "rsi": 8.0, "drop_pct": -1.0, "atr_pct": 0.04,
+            "exhaustion": 99.0, "exhausted": True, "volume_usdt": 1.0,
+            "strategy_signal": {"strategy": "CARTER_SQZ", "side": "short"},
+        },
+    }
+    engine = FakeSleeveEngine(ranked, _cfg())
+
+    asyncio.run(engine._sub_market_autopilot_tick())
+
+    assert engine.opened == ["ETH/USDT:USDT"]
+    assert engine._phase_sequences["SUB:ETH/USDT:USDT"]["light"] == "ORANGE"
+
+
+def test_auto_pick_ranks_but_does_not_hard_filter_trend_and_phase(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        "ETH/USDT:USDT": {
+            "score": 30.0, "price": 50.0, "phase": "WEAK BEAR",
+            "bias": "BEARISH", "supertrend": 1, "ema_bearish": False,
+            "rsi": 80.0, "drop_pct": -2.0,
+        },
+    }
+    cfg = _cfg(sub_market_candidate_pools={"ALTS": ["ETH/USDT:USDT"]})
+    engine = FakeSleeveEngine(ranked, cfg)
+
+    picks = engine._auto_pick_sub_markets(cfg, ranked, "BULL", "BULL")
+
+    assert picks == ["ETH/USDT:USDT"]
 
 
 class _SignalPlugin:
@@ -734,7 +776,7 @@ def test_sub_market_open_rejects_long_side_metadata(tmp_path, monkeypatch):
     assert engine.sub_market_slots[11]["status"] == "empty"
 
 
-def test_sub_market_open_requires_orange_and_rsi_above_sixty(
+def test_sub_market_open_requires_orange_but_ignores_technical_vetoes(
         tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
@@ -743,17 +785,18 @@ def test_sub_market_open_requires_orange_and_rsi_above_sixty(
         "BTC/USDT:USDT",
         {"price": 100.0, "score": 80.0, "phase": "BEAR", "rsi": 65.0},
         _cfg()))
-    low_rsi = asyncio.run(engine._open_sub_market_slot(
+    allowed = asyncio.run(engine._open_sub_market_slot(
         "ETH/USDT:USDT",
-        {"price": 100.0, "score": 65.0, "phase": "WEAK BEAR", "rsi": 60.0},
+        {"price": 100.0, "score": 5.0, "phase": "WEAK BEAR", "rsi": 10.0,
+         "atr_pct": 0.04, "exhaustion": 99.0, "exhausted": True,
+         "supertrend": 1, "ema_bearish": False},
         _cfg()))
 
     assert direct_bear["status"] == "error"
     assert "Traffic light blocked" in direct_bear["message"]
-    assert low_rsi["status"] == "error"
-    assert "RSI 60.0" in low_rsi["message"]
-    assert all(slot["status"] == "empty"
-               for slot in engine.sub_market_slots.values())
+    assert allowed["status"] == "ok"
+    assert engine.sub_market_slots[11]["status"] == "open"
+    assert engine.sub_market_slots[11]["entry_rsi"] == 10.0
 
 
 def test_sub_market_scale_requires_green_after_orange(tmp_path, monkeypatch):

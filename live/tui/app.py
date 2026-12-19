@@ -223,10 +223,16 @@ def _phase_light_line(light: str) -> str:
 
 
 def _phase_light_status(entry_allowed: bool = False,
-                        scale_allowed: bool = False) -> tuple[str, str]:
+                        scale_allowed: bool = False,
+                        permission_allowed: bool | None = None) -> tuple[str, str]:
     """Return the trading permission attached to the current lamp."""
+    permitted = entry_allowed if permission_allowed is None else bool(permission_allowed)
+    if permitted and scale_allowed:
+        return "ENTRY + SCALE", STATUS_GREEN
     if scale_allowed:
         return "SCALE-IN", STATUS_GREEN
+    if permitted and not entry_allowed:
+        return "ENTRY ALLOWED", STATUS_GREEN
     if entry_allowed:
         return "1x ENTRY", STATUS_ORANGE
     return "NO TRADE", STATUS_RED
@@ -441,6 +447,26 @@ def _proximity_value(row: dict[str, Any]) -> float | None:
     return number
 
 
+def _is_signal_block_reason(reason: Any) -> bool:
+    """True only for traffic-red, operator, or operational blockers.
+
+    Funnel and strategy-trigger failures are timing waits, and legacy technical
+    labels (volume, RSI, desirability, S/R, direction) must never render as
+    permission blocks after traffic has allowed the entry.
+    """
+    text = _plain(reason).upper()
+    if not text or text in ("WAITING", "READY", "OPEN"):
+        return False
+    if text.startswith("WAIT") or "FUNNEL" in text or "TRIGGER" in text:
+        return False
+    markers = (
+        "TRAFFIC RED", "BLOCK TRAFFIC", "SAFETY", "HALT", "KILL",
+        "OPERATOR", "SETUP", "STALE", "ERROR", "REJECT", "MARGIN",
+        "SPREAD", "DISABLED", "NOT READY",
+    )
+    return any(marker in text for marker in markers)
+
+
 def _timeframe_minutes(value: Any) -> float:
     """Convert a timeframe label like ``15m``/``1h`` into minutes for sorting."""
     text = _plain(value).lower()
@@ -472,8 +498,14 @@ def _strategy_status(row: dict[str, Any]) -> str:
         head = f"OPEN {side or '—'} {entry or '—'}"
     elif state == "TRIGGERED" or row.get("signal_available"):
         head = f"READY {side or '—'} {entry or '—'}"
+    elif reason.startswith("WAIT"):
+        head = " ".join(part for part in (reason, side, entry) if part)
+    elif _is_signal_block_reason(reason):
+        clean_reason = (reason[6:].strip()
+                        if reason.startswith("BLOCK ") else reason)
+        head = f"BLOCK {clean_reason}"
     elif reason not in ("WAITING", "READY", "OPEN"):
-        head = f"BLOCK {reason}"
+        head = " ".join(part for part in (f"WAIT {reason}", side, entry) if part)
     elif proximity is not None:
         head = f"WAIT {proximity:+.0f}% {side or '—'} {entry or '—'}"
     else:
@@ -593,16 +625,26 @@ def _strategy_state_compact(row: dict[str, Any]) -> str:
         return f"OPEN {side}"
     if state == "TRIGGERED" or row.get("signal_available"):
         return f"RDY {side}/{entry}"
-    if reason not in ("", "WAITING", "READY", "OPEN"):
+    if reason in ("TRAFFIC RED", "BLOCK TRAFFIC RED"):
+        return "BLK TRAFFIC"
+    if reason.startswith("WAIT"):
+        if "FUNNEL" in reason:
+            return "WAIT FUNNEL"
+        if "TRIGGER" in reason:
+            return "WAIT TRIG"
+        if "SCALE" in reason:
+            return "WAIT SCALE"
+        return f"WAIT {side}" if side != "—" else "WAIT"
+    if _is_signal_block_reason(reason):
         if reason.endswith(" BLOCK"):
             reason = reason[:-6]
         reason = {
-            "DIRECTION GATE": "DIR GATE",
-            "LOW DESIRABILITY": "LOW DES",
             "SAFETY HALT": "HALT",
-            "NO S/R": "NO S/R",
+            "SETUP NOT READY": "SETUP",
         }.get(reason, reason)
-        return f"{side}/{reason[:10]}"
+        return f"BLK {reason[:10]}"
+    if reason not in ("", "WAITING", "READY", "OPEN"):
+        return "WAIT TIMING"
     proximity = _proximity_value(row)
     if proximity is None:
         return f"WAIT {side}"
@@ -2053,12 +2095,15 @@ class Board(App):
         if sm:
             active = str(sm.get("active_market") or data.get("market") or "?")
             main = str(sm.get("main_market") or "—")
+            active_sub = str(sm.get("active_sub_market")
+                             or sm.get("picked_market") or "—")
             snipe = "ON" if sm.get("auto_snipe") else "OFF"
             snipe_col = "#5aa9ff" if sm.get("auto_snipe") else "#738794"
             mode = str(sm.get("mode") or "auto")
             lines.append(
                 f"[#738794]MAIN ACTIVE[/] [{price_col}]{active}[/]   "
-                f"[#738794]SUB MAIN[/] {main}   "
+                f"[#738794]SUB ACTIVE[/] {active_sub}   "
+                f"[#738794]MAIN BOOK[/] {main}   "
                 f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [#738794]{_markup(mode)}[/]"
             )
             top = list((sm.get("scan") or {}).items())[:3]
@@ -2638,9 +2683,12 @@ class Board(App):
                      f"[#738794]MACRO[/] {main_phase}  "
                      f"[#738794]SCAN SCORE[/] {main_score:.0f}")
         main_light = str(main_confirm.get("light") or "RED")
+        main_permission = bool(main_confirm.get(
+            "permission_allowed", main_confirm.get("entry_allowed", False)))
         main_action, main_action_col = _phase_light_status(
             bool(main_confirm.get("entry_allowed", False)),
-            bool(main_confirm.get("scale_allowed", False)))
+            bool(main_confirm.get("scale_allowed", False)),
+            main_permission)
         main_reason = _markup(main_confirm.get("reason") or "")
         main_kdj = _phase_kdj_line(main_confirm)
         main_line += (
@@ -2675,6 +2723,8 @@ class Board(App):
             picked_light = str(view.get("light") or "RED")
             entry_allowed = bool(view.get("entry_allowed", False))
             scale_allowed = bool(view.get("scale_allowed", False))
+            permission_allowed = bool(view.get(
+                "permission_allowed", entry_allowed))
             sub_reason = _markup(view.get("reason") or "")
             sub_kdj = _phase_kdj_line(view)
             info = view
@@ -2693,6 +2743,8 @@ class Board(App):
             picked_light = str(sm.get("picked_light") or "RED")
             entry_allowed = bool(sm.get("picked_entry_allowed", False))
             scale_allowed = bool(sm.get("picked_scale_allowed", False))
+            permission_allowed = bool(sm.get(
+                "picked_permission_allowed", entry_allowed))
             sub_reason = _markup(sm.get("picked_light_reason") or "")
             sub_kdj = _phase_kdj_line(sm, prefix="picked_kdj_")
             if picked:
@@ -2708,7 +2760,7 @@ class Board(App):
         sub_color = {"BEAR": STATUS_BLUE, "WEAK BEAR": STATUS_WHITE,
                      "BULL": STATUS_RED}.get(sub_phase, STATUS_WHITE)
         sub_action, sub_action_col = _phase_light_status(
-            entry_allowed, scale_allowed)
+            entry_allowed, scale_allowed, permission_allowed)
         sub_light_line = (f"[#738794]TRAFFIC[/] "
                           f"{_phase_light_line(picked_light)}  "
                           f"[{sub_action_col}]{sub_action}[/]")

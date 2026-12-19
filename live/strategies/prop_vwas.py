@@ -34,7 +34,9 @@ def _features(df_15m):
     obv_falling = np.r_[False, obv[1:] <= obv[:-1]]
     contracting = spread < vwas20
     trigger = contracting & obv_falling
-    proximity = np.clip((vwas20 - spread) / (vwas20 + 1e-9) * 100.0, -100.0, 120.0)
+    proximity = (vwas20 - spread) / (vwas20 + 1e-9) * 100.0
+    proximity = np.where(np.isfinite(proximity),
+                         np.clip(proximity, -99.0, 120.0), -100.0)
     return trigger, proximity
 
 

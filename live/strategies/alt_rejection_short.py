@@ -142,8 +142,8 @@ def _features(frame: pd.DataFrame):
     mom_score = np.clip((RSI_CAP - np.nan_to_num(rsi, nan=RSI_CAP)) / 20.0, 0.0, 1.0) * 20.0
     readiness = wick_score + trend_score + mom_score
     proximity = np.where(trigger, np.clip(68.0 + wick_score * 0.5, 68.0, 90.0),
-                         readiness - 35.0)
-    proximity = np.nan_to_num(proximity, nan=-100.0)
+                         np.clip(readiness - 35.0, -99.0, 120.0))
+    proximity = np.where(np.isfinite(proximity), proximity, -100.0)
 
     strength = np.clip(np.nan_to_num(wick_atr, nan=0.0), 0.0, 4.0)
     desirability = np.where(trigger, 1.0 + 0.08 * strength, 0.0)
@@ -180,5 +180,5 @@ class AltRejectionShort:
         safe = np.maximum(positions, 0)
         proximity = np.asarray(prox_b, float)[safe]
         proximity[positions < 0] = -100.0
-        proximity = np.nan_to_num(proximity, nan=-100.0)
+        proximity = np.where(np.isfinite(proximity), proximity, -100.0)
         return {"trigger": trigger, "proximity": proximity}

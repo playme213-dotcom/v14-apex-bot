@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover
 MARKET_STATES = ("RANGE", "BULL_TRANSITION", "BEAR_TRANSITION", "BULL_TREND", "BEAR_TREND")
 # Bump this whenever a cached column's alignment or formula changes. Replay
 # entry points reject older files instead of silently mixing cache schemas.
-CACHE_SCHEMA = 3
+CACHE_SCHEMA = 4
 
 
 @dataclass
@@ -36,6 +36,12 @@ class BucketCache:
 
 def _safe_div(a, b):
     return a / (b + 1e-9)
+
+
+def _calibrate_proximity(values, ceiling: float = 120.0) -> np.ndarray:
+    """Clamp finite proximity scores while reserving -100 for missing data."""
+    arr = np.asarray(values, dtype=float)
+    return np.where(np.isfinite(arr), np.clip(arr, -99.0, ceiling), -100.0)
 
 
 def _windowed_ewm(values, span: int, window: int) -> np.ndarray:
@@ -633,40 +639,40 @@ def build_feature_cache(df: pd.DataFrame) -> dict:
     out["sig_obi1"] = (dist10 <= 0.15) & (upper >= body * 1.1) & (c < o)
 
     # Proximity arrays (same branches as live engine)
-    ft_prox = np.clip(a5["ft"] / 1.50 * 100.0, -100, 120)
+    ft_prox = np.clip(a5["ft"] / 1.50 * 100.0, -99.0, 120.0)
     out["prox"] = {
         "FT_SNIPER": ft_prox,
-        "FT_STOCH": np.clip(np.where(a5["stochrsi_k"] <= a5["stochrsi_d"], ft_prox * 0.9, ft_prox * 0.5), -100, 120),
+        "FT_STOCH": np.clip(np.where(a5["stochrsi_k"] <= a5["stochrsi_d"], ft_prox * 0.9, ft_prox * 0.5), -99.0, 120.0),
         # MFI >= 65 is the entry threshold. Keep the scale so that threshold
         # maps to 90, the engine's maximum eligible proximity, not 120.
-        "MFI_STOCH": np.clip((a15["mfi"] - 50.0) / 15.0 * 90.0, -100, 90),
-        "CMO_SNIPER": np.clip(a5["cmo"] / 50.0 * 100.0, -100, 120),
-        "CMO_VOLBAND": np.clip(a5["cmo"] / 35.0 * 100.0, -100, 120),
+        "MFI_STOCH": np.clip((a15["mfi"] - 50.0) / 15.0 * 90.0, -99.0, 90.0),
+        "CMO_SNIPER": np.clip(a5["cmo"] / 50.0 * 100.0, -99.0, 120.0),
+        "CMO_VOLBAND": np.clip(a5["cmo"] / 35.0 * 100.0, -99.0, 120.0),
         "CYCLE_DPO": -a5["dpo"] * 60.0,
         "CARTER_SQZ": np.where(a5["is_squeezed"], 85.0, -30.0),
-        "MOM_PPO": np.clip(-a5["ppo"] * 150.0, -100, 120),
-        "TREND_KST": np.clip(-a5["kst"] * 100.0, -100, 120),
+        "MOM_PPO": np.clip(-a5["ppo"] * 150.0, -99.0, 120.0),
+        "TREND_KST": np.clip(-a5["kst"] * 100.0, -99.0, 120.0),
         "WAVELET_OSC": np.where(out["sig_wavelet"], 100.0, -25.0),
-        "HYBRID_CMO_RIBBON": (np.clip(a5["cmo"] / 50 * 100, -100, 120) + np.where(out["sig_ribbon"], 100.0, -15.0)) / 2.0,
+        "HYBRID_CMO_RIBBON": (np.clip(a5["cmo"] / 50 * 100, -99.0, 120.0) + np.where(out["sig_ribbon"], 100.0, -15.0)) / 2.0,
         "HYBRID_WAV_RIBBON": np.where(out["sig_wavelet"] & out["sig_ribbon"], 100.0, -20.0),
         "ELDER_RAY": -((a15["bear_power"] - p15(f15["bear_power"])) /
                         (np.abs(p15(f15["bear_power"])) + 1e-6) * 100.0),
-        "PROP_VWAS": np.clip((a15["vwas20"] - a15["spread"]) / (a15["vwas20"] + 1e-9) * 100.0, -100, 120),
+        "PROP_VWAS": np.clip((a15["vwas20"] - a15["spread"]) / (a15["vwas20"] + 1e-9) * 100.0, -99.0, 120.0),
     }
     sine, lead = a5["sine"], a5["lead"]
     hil = np.where(out["sig_hilbert"], 100.0 + sine * 20.0,
-                   np.where(sine > 0.15, np.clip((1.0 - (lead - sine) / 0.60) * 100.0, -50, 95), np.clip(sine * 100.0, -100, 120)))
+                   np.where(sine > 0.15, np.clip((1.0 - (lead - sine) / 0.60) * 100.0, -50.0, 95.0), np.clip(sine * 100.0, -99.0, 120.0)))
     out["prox"]["HILBERT_CREST"] = hil
     fcb_prox = (a5["roll_high_10"] / (a5["fcb_upper"] + 1e-9) - 0.990) / 0.010 * 50.0
     wav_prox = np.where(d2_turn, 50.0, -20.0)
-    out["prox"]["FRACTAL_WAV"] = np.where(out["sig_fractal_wav"], 100.0, np.clip(fcb_prox + wav_prox, -100, 95))
+    out["prox"]["FRACTAL_WAV"] = np.where(out["sig_fractal_wav"], 100.0, np.clip(fcb_prox + wav_prox, -99.0, 95.0))
     # Mean volume over the same trailing window the live engine uses:
     # np.mean(vols_15[-11:-1]) at the aligned completed 15m candle.
     mean_vol15 = pd.Series(f15["vols"]).rolling(10).mean().to_numpy(float)[pos15]
     norm_accel = a15["accel"] / (mean_vol15 + 1e-9)
     norm_vel = a15["velocity"] / (mean_vol15 + 1e-9)
-    out["prox"]["CVD_ACCEL_SNIPER"] = np.clip(-norm_accel * 120.0, -100, 120)
-    out["prox"]["TAKER_DELTA_BURST"] = np.clip((-norm_vel - norm_accel) * 60.0, -100, 120)
+    out["prox"]["CVD_ACCEL_SNIPER"] = np.clip(-norm_accel * 120.0, -99.0, 120.0)
+    out["prox"]["TAKER_DELTA_BURST"] = np.clip((-norm_vel - norm_accel) * 60.0, -99.0, 120.0)
     vwas_diff = (a15["vwas20"] - a15["spread"]) / (a15["vwas20"] + 1e-9) * 100.0
     prox_avwap = np.clip((1.0 - np.abs((h / (out["vwap4h"] + 1e-9) - 1.0) * 100.0) / 0.50) * 100.0, 0, 100)
     out["prox"]["APEX_CONF"] = np.where(out["sig_apex_conf"], 100.0, np.minimum(prox_avwap, np.maximum(-50.0, vwas_diff)))
@@ -674,12 +680,14 @@ def build_feature_cache(df: pd.DataFrame) -> dict:
     out["prox"]["GLOBAL_CVD"] = np.where(
         h > prev_h30,
         np.where(cvd_ratio < 0.70, 100.0 + (0.70 - cvd_ratio) * 100.0, (1.0 - cvd_ratio) * 100.0),
-        np.clip((h / (prev_h30 + 1e-9) - 1.0) * 100.0 * 20.0, -100, 90),
+        np.clip((h / (prev_h30 + 1e-9) - 1.0) * 100.0 * 20.0, -99.0, 90.0),
     )
     obi25 = np.where(upper > body, (0.25 - dist25) / 0.25 * 100.0, -20.0)
     obi1 = np.where(upper > body, (0.20 - dist10) / 0.20 * 100.0, -20.0)
-    out["prox"]["OBI_ROUND_25"] = np.clip(obi25, -100, 120)
-    out["prox"]["OBI_ROUND_1"] = np.clip(obi1, -100, 120)
+    out["prox"]["OBI_ROUND_25"] = np.clip(obi25, -99.0, 120.0)
+    out["prox"]["OBI_ROUND_1"] = np.clip(obi1, -99.0, 120.0)
+    for prox_key, prox_values in out["prox"].items():
+        out["prox"][prox_key] = _calibrate_proximity(prox_values)
 
     # Trigger table
     out["triggers"] = {
@@ -945,7 +953,7 @@ def _classify_vectors(a: dict) -> tuple:
               -1, _ENTRY_CODES["SWEEP"])
 
     trig = etype > 0
-    prox = np.where(trig, np.clip(50.0 + (body / rng) * 40.0, -100.0, 120.0),
+    prox = np.where(trig, np.clip(50.0 + (body / rng) * 40.0, -99.0, 120.0),
                     -100.0)
     # Only the first 1m bar after a new completed TF candle fires, so a stale
     # candle does not open the same shadow trade every minute.

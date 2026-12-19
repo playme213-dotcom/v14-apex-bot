@@ -42,11 +42,33 @@ def test_ready_signal_status_includes_side_entry_sr_and_governor():
 
 def test_blocked_signal_status_reports_gate_reason():
     status = _strategy_status(_row(
-        signal_available=False, signal_reason="DIRECTION GATE",
+        signal_available=False, signal_reason="TRAFFIC RED",
         proximity_pct=55.0))
 
-    assert status.startswith("BLOCK DIRECTION GATE")
+    assert status.startswith("BLOCK TRAFFIC RED")
     assert "G L3/F4" in status
+
+
+def test_wait_funnel_status_renders_wait_not_block():
+    status = _strategy_status(_row(
+        signal_available=False, signal_reason="WAIT FUNNEL",
+        proximity_pct=55.0))
+
+    assert status.startswith("WAIT FUNNEL SHORT BOUNCE")
+    assert "BLOCK" not in status
+
+
+def test_only_traffic_or_operational_reasons_render_block():
+    for reason in ("WAIT FUNNEL", "WAIT TRIGGER", "LOW DESIRABILITY",
+                   "NO S/R", "VOLUME", "DIRECTION GATE", "SHORT ONLY"):
+        status = _strategy_status(_row(
+            signal_available=False, signal_reason=reason))
+        assert not status.startswith("BLOCK"), (reason, status)
+
+    for reason in ("TRAFFIC RED", "SAFETY HALT", "SETUP NOT READY"):
+        status = _strategy_status(_row(
+            signal_available=False, signal_reason=reason))
+        assert status.startswith("BLOCK"), (reason, status)
 
 
 def test_open_status_includes_conviction_and_compact_state_is_short():
@@ -60,11 +82,13 @@ def test_open_status_includes_conviction_and_compact_state_is_short():
 
 def test_compact_state_uses_readable_gate_names():
     assert _strategy_state_compact(_row(
-        signal_available=False, signal_reason="DIRECTION GATE")) == "S/DIR GATE"
+        signal_available=False, signal_reason="TRAFFIC RED")) == "BLK TRAFFIC"
     assert _strategy_state_compact(_row(
-        signal_available=False, signal_reason="VOLUME")) == "S/VOLUME"
+        signal_available=False, signal_reason="WAIT FUNNEL")) == "WAIT FUNNEL"
     assert _strategy_state_compact(_row(
-        signal_available=False, signal_reason="LOW DESIRABILITY")) == "S/LOW DES"
+        signal_available=False, signal_reason="VOLUME")) == "WAIT TIMING"
+    assert _strategy_state_compact(_row(
+        signal_available=False, signal_reason="SAFETY HALT")) == "BLK HALT"
 
 
 def test_signal_summary_reports_ready_and_waiting_states():
@@ -91,7 +115,7 @@ def test_dashboard_rows_receive_live_signal_state():
             signal_entry_type="BOUNCE", signal_sr_level="57.16",
             signal_phase="BEAR")},
         _strategy_signal_state={"SR_EMA_1H": {
-            "trigger": True, "available": False, "reason": "DIRECTION GATE",
+            "trigger": True, "available": False, "reason": "WAIT FUNNEL",
             "side": "short", "entry_type": "BOUNCE", "sr_level": "57.16",
             "proximity_pct": 71.5, "phase": "BEAR"}},
     )
@@ -100,7 +124,7 @@ def test_dashboard_rows_receive_live_signal_state():
     PluginSlotEngine._apply_strategy_signals(fake, rows)
 
     assert rows[0]["signal_available"] is False
-    assert rows[0]["signal_reason"] == "DIRECTION GATE"
+    assert rows[0]["signal_reason"] == "WAIT FUNNEL"
     assert rows[0]["signal_side"] == "short"
     assert rows[0]["signal_sr_level"] == "57.16"
     assert rows[0]["proximity_pct"] == 71.5

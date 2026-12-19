@@ -37,7 +37,9 @@ def _features(df_15m: pd.DataFrame):
     norm_velocity = velocity / (vol_ma + 1e-9)
     norm_accel = accel / (vol_ma + 1e-9)
     trigger = (delta <= 0) & (velocity <= 0) & (accel <= 0)
-    proximity = np.clip((-norm_velocity - norm_accel) * 60.0, -100.0, 120.0)
+    proximity = (-norm_velocity - norm_accel) * 60.0
+    proximity = np.where(np.isfinite(proximity),
+                         np.clip(proximity, -99.0, 120.0), -100.0)
     return trigger, proximity
 
 

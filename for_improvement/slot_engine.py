@@ -4418,6 +4418,24 @@ class V14MultiSlotPortfolioEngine:
         band or a volume-profile override is a 1x probe and may only lease a
         physical 1x slot; it must not occupy a 4x/5x slot at probe size.
         """
+        # Traffic-owned live entries have already passed the single permission
+        # gate. Conviction remains display/sizing context, but it must not turn
+        # a low/zero-desirability signal into a second entry veto.
+        traffic_eligible = (
+            bool(getattr(self, "traffic_gate_owned", False))
+            and bool((getattr(self, "_strat_entry_meta", {}).get(strat_key) or {}).get(
+                "traffic_eligible", False))
+        )
+        if traffic_eligible:
+            self.conviction_for_signal(strat_key, price, strict, relaxed)
+            free = [
+                s for s in self.slots.values()
+                if not s.occupied and not s.reserved_for
+                and not self.is_long_slot(s)
+            ]
+            return (sorted(free, key=lambda s: (-float(s.max_lev), s.slot_no))[0]
+                    if free else None)
+
         # Every dispatch computes conviction so same-tier preemption can work
         # even when slot routing remains on the legacy layout.
         if not CONVICTION_ROUTING:
@@ -7322,17 +7340,21 @@ class V14MultiSlotPortfolioEngine:
             bool(self.funnel_pass_strict),
             bool(self.funnel_pass_relaxed),
         )
-        if rsi_mode == "block":
-            return
-        if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
-            return
-        # Supertrend regime (ported from harness): only short when the 4H
-        # Supertrend is bearish. RSI probe bands are exempt (they have their
-        # own 1x-only rule and already require funnel confirmation).
-        if (SUPERTREND_FILTER_ENABLED and self.supertrend_4h != 0
-                and rsi_mode not in ("probe_down", "probe_up")
-                and self.supertrend_4h != -1):
-            return
+        # Traffic-owned live engines use the traffic light as the sole entry
+        # permission gate. RSI, macro, and Supertrend remain advisory context
+        # and size inputs; the funnel below remains the timing layer.
+        if not getattr(self, "traffic_gate_owned", False):
+            if rsi_mode == "block":
+                return
+            if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
+                return
+            # Supertrend regime (ported from harness): only short when the 4H
+            # Supertrend is bearish. RSI probe bands are exempt (they have their
+            # own 1x-only rule and already require funnel confirmation).
+            if (SUPERTREND_FILTER_ENABLED and self.supertrend_4h != 0
+                    and rsi_mode not in ("probe_down", "probe_up")
+                    and self.supertrend_4h != -1):
+                return
 
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
         anchor_high = max(lookback_high, bar_high) if not pd.isna(lookback_high) else recent_15m_high
@@ -7351,6 +7373,16 @@ class V14MultiSlotPortfolioEngine:
                         and (STAGE2_PROX_MIN <= strat.proximity_pct <= STAGE2_PROX_MAX)):
                     dash_logger.info(f"🚀 [SCALE-IN TRIGGERED: SLOT-{s.slot_no:02d} | {strat.key}] Strict 4-4 confirmed & Proximity +{strat.proximity_pct:.0f}% in [50%, 90%]. Upgrading from 1x Probe to Full {s.max_lev:.0f}x Leverage!")
                     asyncio.create_task(self.scale_in_slot(s.slot_no, current_price, anchor_high))
+
+        # Traffic-owned live entries have already passed the single permission
+        # gate. The strategy trigger plus funnel is the timing layer: no
+        # trigger may dispatch while the funnel has not confirmed the setup.
+        if (getattr(self, "traffic_gate_owned", False)
+                and not (self.funnel_pass_strict or self.funnel_pass_relaxed)):
+            dash_logger.info(
+                "⏳ [ENTRY TIMING] WAIT FUNNEL: traffic allowed, but the "
+                "strategy funnel has not confirmed a setup yet.")
+            return
 
         # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
         if (BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
@@ -8530,16 +8562,18 @@ class V14MultiSlotPortfolioEngine:
                 f"{_direction} overlay conflict; scale-in blocked.")
             return
 
+        traffic_owned = bool(getattr(self, "traffic_gate_owned", False))
         if strat.reduced:
             dash_logger.info(f"🛡️  [SCALE-IN BLOCKED: SLOT-{slot.slot_no:02d} | {strat.key}] Strategy in REDUCED 1x probe mode. Scale-in disallowed.")
             return
-        if str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up"):
+        if (not traffic_owned
+                and str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up")):
             dash_logger.info(
                 f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
                 f"RSI 20-30 probe band ({self.rsi_short_reason}); scale-in stays at 1x."
             )
             return
-        if getattr(self, "volume_probe_active", False):
+        if not traffic_owned and getattr(self, "volume_probe_active", False):
             dash_logger.info(
                 f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
                 "Volume-profile override is a cautious 1x probe; scale-in stays disabled."
@@ -8547,10 +8581,10 @@ class V14MultiSlotPortfolioEngine:
             return
 
         # Enforce Rule: "only if it pass strict allow full if not above 90 and not below 50"
-        if not self.funnel_pass_strict:
+        if not traffic_owned and not self.funnel_pass_strict:
             dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Waiting for Strict 4-4 Funnel confirmation.")
             return
-        if not (50.0 <= strat.proximity_pct <= 90.0):
+        if not traffic_owned and not (50.0 <= strat.proximity_pct <= 90.0):
             dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Proximity ({strat.proximity_pct:+.1f}%) outside [50%, 90%].")
             return
 
@@ -8654,6 +8688,7 @@ class V14MultiSlotPortfolioEngine:
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
         now = time.time()
+        traffic_owned = bool(getattr(self, "traffic_gate_owned", False))
 
         data_age = now - float(getattr(self, "last_market_data_time", 0.0) or 0.0)
         if data_age > MARKET_DATA_STALE_SECS:
@@ -8700,17 +8735,22 @@ class V14MultiSlotPortfolioEngine:
         if not strat.enabled:
             dash_logger.info(f"🚫 [{strat_key}] Entry Blocked: Strategy is DISABLED by walk-forward safety audit.")
             return
-        # 1b. Vote-driven entry gate is the ONLY hard gate on direction:
-        #   price below VWAP + short liquidity -> shorts 1x..5x
-        #   price above VWAP + long liquidity  -> longs 1x..2x
-        #   anything else                      -> short 1x probe, 4/4 only
-        _gate = self.entry_direction_gate(direction, current_price)
-        if not _gate["allowed"]:
-            dash_logger.info(
-                f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
-            return
-        gate_probe = _gate.get("mode") == "probe"
-        gate_leverage = float(_gate.get("leverage") or 0.0)
+        # 1b. Traffic-owned live entries have already passed their sole
+        # permission gate. The VWAP/liquidity direction gate is sizing/vote
+        # context there, not a second veto.
+        if traffic_owned:
+            _gate = {"allowed": True, "mode": "traffic", "leverage": 0.0,
+                     "reason": "traffic-owned"}
+            gate_probe = False
+            gate_leverage = 0.0
+        else:
+            _gate = self.entry_direction_gate(direction, current_price)
+            if not _gate["allowed"]:
+                dash_logger.info(
+                    f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
+                return
+            gate_probe = _gate.get("mode") == "probe"
+            gate_leverage = float(_gate.get("leverage") or 0.0)
         # Filters vote; they never reject or down-size on their own. Their
         # reading is already inside the aggregate vote and the gate above.
         vote_only = DIRECTIONAL_VOTE_ONLY
@@ -8976,7 +9016,7 @@ class V14MultiSlotPortfolioEngine:
         self.volume_level_reason = (
             f"RVOL {volume_ratio:.2f} / min {volume_threshold:.2f} "
             f"for {volume_level}x")
-        if volume_ratio < volume_threshold:
+        if not traffic_owned and volume_ratio < volume_threshold:
             dash_logger.info(
                 f"🛑 [{strat_key}] Entry blocked: low relative volume "
                 f"({self.volume_level_reason}).")

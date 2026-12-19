@@ -313,6 +313,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # The v14.10 beta treats the directional vote/gate as the only hard entry
     # rule, so the replay harness must not pre-filter on the macro flag.
     VOTE_ONLY_ENTRIES = True
+    # Live permission is owned solely by the phase traffic light. Inherited
+    # RSI/macro/Supertrend/VWAP/RVOL/conviction rules stay advisory here.
+    traffic_gate_owned = True
 
     def __init__(self, plugin_dir: Optional[str] = None):
         self.plugin_dir = Path(plugin_dir).resolve() if plugin_dir else None
@@ -2394,26 +2397,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             logger.debug("Sub-market %s rejected non-SHORT strategy side %s",
                          market, signal_side)
             return None
-        strategy_rsi = float(snapshot.get("rsi", 0.0) or 0.0)
-        if not math.isfinite(strategy_rsi) or strategy_rsi <= SHORT_ENTRY_RSI_FLOOR:
-            with open(str(SUB_DEBUG_LOG), "a") as _df:
-                _df.write(
-                    f"[DEBUG {time.time()}] RSI_FLOOR_FAIL {market} "
-                    f"rsi={strategy_rsi:.2f} floor>{SHORT_ENTRY_RSI_FLOOR:.0f}\n")
-            logger.debug(
-                "Sub-market %s entry delayed: strategy RSI %.2f is not above %.0f",
-                market, strategy_rsi, SHORT_ENTRY_RSI_FLOOR)
-            return None
-        if (bool(cfg.get("volatility_guard", True))
-                and float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
-                > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
-            with open(str(SUB_DEBUG_LOG), "a") as _df:
-                _df.write(f"[DEBUG {time.time()}] VOL_GUARD_FAIL {market} atr={float(snapshot.get('atr_pct', 0.0) or 0.0) * 100.0:.2f}%\n")
-            logger.info(
-                "Sub-market %s skipped: 1m ATR %.2f%% > %.2f%%",
-                market, float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0,
-                float(cfg.get("max_atr_pct", 2.5) or 2.5))
-            return None
+        # RSI and ATR are timing/volatility context, not permission gates.
+        # Traffic permission plus the timing/funnel checks above own entry.
         verdict = self._sub_market_governor_verdict(
             market, str(signal.get("strategy", "") or ""),
             str(signal.get("entry_type", "") or ""), cfg, signal)
@@ -2853,10 +2838,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             main_bias: str, main_phase: str = "") -> list[str]:
         """Pick the best bearish SHORT market from each configured type pool.
 
-        SUB sleeves are SHORT-only. A market must be in a confirmed BEAR or
-        WEAK BEAR phase with bearish bias/trend evidence; BULL-only rows are
-        never selected. WEAK BEAR is preferred because it is the actionable
-        ORANGE entry phase, while a strong BEAR row is next.
+        SUB sleeves are SHORT-only. Bearish phase and trend evidence rank the
+        candidates, while the per-market traffic light and strategy funnel own
+        actual permission/timing. No raw phase/trend filter may veto a market
+        after its traffic light turns ORANGE or GREEN.
         """
         pools = self._sub_market_type_pools(cfg)
         if not pools:
@@ -2876,16 +2861,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 phase_raw, bias_raw = self._effective_phase(info, min_score)
                 phase = self._normalized_phase(phase_raw)
                 bias = str(bias_raw or "NEUTRAL").strip().upper()
-                st = float(info.get("supertrend", 0.0) or 0.0)
-                ema_bearish = bool(info.get("ema_bearish", False))
-                if phase not in ("BEAR", "WEAK BEAR"):
-                    continue
-                if bias in ("BULL", "BULLISH"):
-                    continue
-                if bias != "BEARISH" and not (st < 0 or ema_bearish):
-                    continue
-                if not (st < 0 or ema_bearish):
-                    continue
                 score = float(info.get("score", 0.0) or 0.0)
                 phase_priority = 2.0 if phase == "WEAK BEAR" else 1.0
                 quality = self._sub_market_quality_score(
@@ -3059,6 +3034,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "exhaust_reasons": [str(item) for item in reasons],
                 "light": str(light.get("light") or "RED"),
                 "sequence_met": bool(light.get("sequence_met", False)),
+                "permission_allowed": bool(
+                    light.get("permission_allowed", False)),
                 "entry_allowed": bool(light.get("entry_allowed", False)),
                 "scale_allowed": bool(light.get("scale_allowed", False)),
                 "reason": str(light.get("reason") or ""),
@@ -3274,18 +3251,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         strategy_checks = 0
 
         async def candidate_for(sym: str, info: dict) -> dict | None:
-            """Return a SHORT candidate only at a confirmed ORANGE light."""
+            """Return a SHORT candidate only after traffic permission + timing."""
             if sym in candidate_cache:
                 return candidate_cache[sym]
             candidate_cache[sym] = None
             if not isinstance(info, dict):
-                return None
-            vol_usdt = float(info.get("volume_usdt", 0.0) or 0.0)
-            min_vol = float(cfg.get("sub_market_min_volume_usdt", 50000) or 50000)
-            if vol_usdt > 0 and vol_usdt < min_vol:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s volume $%.0f < min $%.0f (low volume)",
-                    sym, vol_usdt, min_vol)
                 return None
             phase, bias = self._effective_phase(info, float(cfg["min_score"]))
             traffic = self._phase_sequence(
@@ -3294,17 +3264,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             info["phase"] = phase
             info["bias"] = bias
             info.update(self._traffic_info_fields(traffic))
-            if phase != "WEAK BEAR" or not traffic.get("entry_allowed"):
+            permitted = bool(traffic.get("permission_allowed")
+                             or traffic.get("entry_allowed", False))
+            if not permitted:
                 dash_logger.info(
                     "[SUB CANDIDATE] %s blocked: phase=%s light=%s reason=%s",
                     sym, phase, traffic.get("light"), traffic.get("reason"))
-                return None
-            entry_rsi = float(info.get("rsi", 0.0) or 0.0)
-            if (not math.isfinite(entry_rsi)
-                    or entry_rsi <= SHORT_ENTRY_RSI_FLOOR):
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s RSI %.1f is not above %.0f "
-                    "(no SHORT probe)", sym, entry_rsi, SHORT_ENTRY_RSI_FLOOR)
                 return None
             signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
             if not signal:
@@ -3313,32 +3278,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "no strategy signal — skipping",
                     sym, float(info.get("score", 0.0) or 0.0), phase, bias)
                 return None
-            side = str(signal.get("side", SUB_MARKET_SIDE)
-                       or SUB_MARKET_SIDE).strip().lower()
-            if side != SUB_MARKET_SIDE:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s rejected non-SHORT signal side=%s",
-                    sym, side)
-                return None
+            # The strategy selector and final slot writer enforce the SHORT-only
+            # cohort; this stage evaluates permission + trigger/funnel timing.
+            side = SUB_MARKET_SIDE
             info["side"] = side
             signal["side"] = side
-            strategy_rsi = float(signal.get("rsi", entry_rsi) or 0.0)
-            if (not math.isfinite(strategy_rsi)
-                    or strategy_rsi <= SHORT_ENTRY_RSI_FLOOR):
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s strategy-frame RSI %.1f is not above %.0f",
-                    sym, strategy_rsi, SHORT_ENTRY_RSI_FLOOR)
-                return None
-            exhaustion = float(info.get("exhaustion", 0.0) or 0.0)
-            if (bool(cfg.get("exhaustion_guard", True))
-                    and exhaustion >= float(
-                        cfg.get("exhaustion_score", 60.0) or 60.0)):
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s exhausted %.1f >= %.1f (short veto)",
-                    sym, exhaustion,
-                    float(cfg.get("exhaustion_score", 60.0) or 60.0))
-                info["candidate_block"] = "BEAR EXHAUSTION"
-                return None
             info.update(signal)
             merged = dict(info)
             merged.update(signal)
@@ -3406,21 +3350,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             if not isinstance(info, dict):
                 continue
-            # SUB execution is SHORT-only. Require the bearish score and the
-            # actionable WEAK BEAR / ORANGE phase before spending a strategy
-            # check; BEAR rows are scale targets, not fresh entries.
-            _score = float(info.get("score", 0.0) or 0.0)
-            if _score < float(cfg["min_score"]):
-                continue
+            # SUB execution is SHORT-only by cohort. Score, RSI, exhaustion and
+            # raw phase rank/context only; traffic owns permission and the
+            # strategy trigger + funnel own timing.
             _phase, _bias = self._effective_phase(
                 info, float(cfg["min_score"]))
             normalized = self._normalized_phase(_phase)
-            if normalized != "WEAK BEAR":
-                if not auto_pick_active or str(sym).upper() in picked_set:
-                    traffic = self._phase_sequence(
-                        f"SUB:{sym}", normalized, advance=True,
-                        kdj=self._traffic_kdj_from_info(info))
-                    info.update(self._traffic_info_fields(traffic))
+            traffic = self._phase_sequence(
+                f"SUB:{sym}", normalized, advance=True,
+                kdj=self._traffic_kdj_from_info(info))
+            info.update(self._traffic_info_fields(traffic))
+            permitted = bool(traffic.get("permission_allowed")
+                             or traffic.get("entry_allowed", False))
+            if not permitted:
                 continue
             last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
             if now - last_exit < float(cfg["cooldown_sec"]):
@@ -4023,7 +3965,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         traffic = self._phase_sequence(
             f"SUB:{market}", raw_phase, advance=True,
             kdj=self._traffic_kdj_from_info(info))
-        if raw_phase != "BEAR" or not traffic.get("scale_allowed"):
+        if not traffic.get("scale_allowed"):
             dash_logger.info(
                 "[SUB SCALE HELD] %s phase=%s light=%s — %s",
                 self._sub_slot_name(slot_no), raw_phase,
@@ -4316,7 +4258,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         traffic = self._phase_sequence(
             f"SUB:{market}", raw_phase, advance=True,
             kdj=self._traffic_kdj_from_info(info))
-        if raw_phase != "WEAK BEAR" or not traffic.get("entry_allowed"):
+        permitted = bool(traffic.get("permission_allowed")
+                         or traffic.get("entry_allowed", False))
+        if not permitted:
             return {
                 "status": "error",
                 "message": (
@@ -4324,14 +4268,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"phase={raw_phase} light={traffic.get('light')} "
                     f"({traffic.get('reason')})."),
             }
-        entry_rsi = float(info.get("rsi", 0.0) or 0.0)
-        if not math.isfinite(entry_rsi) or entry_rsi <= SHORT_ENTRY_RSI_FLOOR:
-            return {
-                "status": "error",
-                "message": (
-                    f"RSI {entry_rsi:.1f} is not above "
-                    f"{SHORT_ENTRY_RSI_FLOOR:.0f}; SUB SHORT entry blocked."),
-            }
+        # RSI is advisory context; traffic permission + timing/funnel own entry.
         info.update(self._traffic_info_fields(traffic))
         info.update({
             "phase": raw_phase,
@@ -4349,11 +4286,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         base_sl_pct = float(cfg["sl_pct"])
         base_tp_pct = float(cfg["tp_pct"])
         atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
-        if (bool(cfg.get("volatility_guard", True))
-                and atr_pct * 100.0 > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
-            return {"status": "error",
-                    "message": (f"Volatility too high: 1m ATR {atr_pct*100:.2f}% "
-                                f"> {float(cfg.get('max_atr_pct', 2.5)):.2f}%")}
+        # Extreme ATR widens the protective stop below; it is risk context,
+        # never a second permission veto after traffic has allowed the entry.
         sl_pct = base_sl_pct
         if bool(cfg.get("volatility_guard", True)) and atr_pct > 0:
             sl_pct = max(
@@ -5098,7 +5032,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }
         # Keep signal-time context captured by the plugin/replay dispatcher.
         for field in ("entry_type", "atr", "rsi", "supertrend", "volume",
-                      "fng", "liquidation"):
+                      "fng", "liquidation", "desirability", "traffic_eligible"):
             if field in prior:
                 fresh[field] = prior[field]
         self._strat_entry_meta[strat_key] = fresh
@@ -6460,6 +6394,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         ``_try_open_shadow`` still record raw LONG and SHORT signals. The live
         and paper MAIN slots never accept a LONG trigger.
         """
+        # Strategy trigger + funnel are the timing layer. Traffic owns
+        # permission; while the funnel is unconfirmed the desk is in WAIT.
+        if not (strict or relaxed):
+            return []
         base_triggers = super()._plugin_triggers(
             df_1m, df_5m, df_15m, triggers, current_price, lookback_high,
             strict, relaxed)
@@ -6473,23 +6411,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                            current_price, lookback_high,
                                            strict, relaxed, builtin)
             profile.proximity_pct = float(signal.proximity_pct)
-            if not signal.trigger or signal.desirability <= 0.0:
+            # The strategy trigger is the timing layer. Desirability and S/R
+            # labels are advisory; traffic already owns entry permission.
+            if not signal.trigger:
                 continue
             sr_level = str(getattr(signal, "sr_level", "") or "")
             side = str(getattr(signal, "side", "short") or "short").lower()
             if side != "short":
                 ENGINE.logger.debug(
-                    "MAIN trigger skipped by SHORT-only lock: %s side=%s",
+                    "MAIN short cohort ignored non-short signal: %s side=%s",
                     key, side)
                 continue
-            if not sr_level and os.getenv("BETA_REQUIRE_SR", "true").lower() in (
-                    "1", "true", "yes", "on"):
-                continue
+            desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
             self._strat_entry_meta[key] = {"tf": self._strategy_timeframe(key),
                                            "sr": sr_level,
                                            "side": side,
+                                           "desirability": desirability,
+                                           "traffic_eligible": True,
                                            "entry_type": str(getattr(signal, "entry_type", "") or "")}
-            self.strategy_pool[key].desirability = float(signal.desirability)
+            self.strategy_pool[key].desirability = desirability
             if key not in fresh_short:
                 fresh_short.append(key)
         ordered = [key for key in base_triggers if key in fresh_short]
@@ -6681,6 +6621,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return {
             "traffic_light": state.get("light", "RED"),
             "traffic_sequence_met": bool(state.get("sequence_met", False)),
+            "traffic_permission_allowed": bool(
+                state.get("permission_allowed", False)),
             "traffic_entry_allowed": bool(state.get("entry_allowed", False)),
             "traffic_scale_allowed": bool(state.get("scale_allowed", False)),
             "traffic_reason": str(state.get("reason", "") or ""),
@@ -6735,6 +6677,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "sequence_met": light in ("ORANGE", "GREEN"),
                 "entry_allowed": light == "ORANGE" and phase == "WEAK BEAR",
                 "scale_allowed": light == "GREEN" and phase == "BEAR",
+                "permission_allowed": light == "ORANGE" and phase == "WEAK BEAR",
                 "reason": reason,
                 "retest_from_green": bool(retest_from_green),
                 "transition": transition,
@@ -6746,7 +6689,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # same closed-bar phase. Preserve the lamp decision on a repeat call.
         if (prior and prior_phase == phase
                 and prior_light in ("RED", "ORANGE", "GREEN")):
-            return dict(prior)
+            held = dict(prior)
+            held.setdefault("permission_allowed",
+                            bool(held.get("entry_allowed", False)))
+            return held
 
         if phase in ("BULL", "CONSOLIDATION", "NEUTRAL"):
             return result(
@@ -6877,18 +6823,52 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def phase_caps(self) -> dict:
         """Return raw phase caps plus the hard traffic-light decision.
 
-        New SHORT risk is only allowed at ORANGE (WEAK BEAR, 1x probe).
-        GREEN only permits scaling an existing ORANGE probe. RED blocks both.
+        RED blocks. ORANGE passes the single permission gate to the strategy
+        trigger/funnel timing layer and starts at 1x. GREEN only permits
+        scaling an existing ORANGE probe.
         """
         caps = self._raw_phase_caps()
         light = self._phase_sequence("MAIN", caps.get("phase", ""), advance=False)
         caps.update(light)
+        caps["permission_allowed"] = bool(light.get("entry_allowed", False))
         if light.get("light") == "ORANGE":
             caps["short_max"] = 1.0
         elif light.get("light") != "GREEN":
             caps["short_max"] = 0.0
         caps["long_max"] = 0.0
         return caps
+
+    def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
+        """Report the live entry gate: traffic permission + operational safety."""
+        if getattr(self, "safety_halt", False):
+            return {"ok": False, "reason": "SAFETY HALT", "mode": "block",
+                    "light": "RED", "leverage": 0.0}
+        if (getattr(self, "copy_paper_signals", False)
+                and not getattr(self, "trade_setup_ready", False)):
+            return {"ok": False, "reason": "SETUP NOT READY", "mode": "block",
+                    "light": "RED", "leverage": 0.0}
+        last_data = float(getattr(self, "last_market_data_time", 0.0) or 0.0)
+        if last_data > 0:
+            stale_secs = float(getattr(ENGINE, "MARKET_DATA_STALE_SECS", 30.0)
+                               or 30.0)
+            age = time.time() - last_data
+            if age > stale_secs:
+                return {"ok": False,
+                        "reason": f"STALE DATA {age:.0f}s > {stale_secs:.0f}s",
+                        "mode": "block", "light": "RED", "leverage": 0.0}
+        caps = self.phase_caps()
+        light = str(caps.get("light", "RED") or "RED").upper()
+        permitted = bool(caps.get("permission_allowed")
+                         or caps.get("entry_allowed", False))
+        if not permitted:
+            reason = ("WAIT SCALE ONLY" if light == "GREEN"
+                      else "TRAFFIC RED")
+            return {"ok": False, "reason": reason,
+                    "mode": "scale" if light == "GREEN" else "block",
+                    "light": light, "leverage": 0.0}
+        return {"ok": True, "reason": f"TRAFFIC {light}",
+                "mode": "normal", "light": light,
+                "leverage": float(caps.get("short_max", 0.0) or 0.0)}
 
     async def update_macro_gates(self):
         """Refresh macro gates, then advance the main traffic-light sequence."""
@@ -6980,7 +6960,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         new_score, verdict = self._confirmed_quality_score(
             strat_key, price, strict, relaxed)
         ok, _reason = self._governor_gate(verdict)
-        if not ok:
+        if not ok and not getattr(self, "traffic_gate_owned", False):
             return None
         side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "short").lower()
         margin = float(os.getenv("SLOT_PREEMPTION_MARGIN", "8.0"))
@@ -7080,17 +7060,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 f"[{strat_key}] MAIN entry blocked: SHORT ONLY "
                 f"(side={direction}).")
             return
-        if direction == "short":
-            bottom = self.bottom_exhaustion()
-            block_score = float(os.getenv("BOTTOM_SHORT_BLOCK_SCORE", "65"))
-            if (bottom.get("ok")
-                    and bool(bottom.get("recovered", False))
-                    and float(bottom.get("score", 0.0)) >= block_score):
-                ENGINE.dash_logger.info(
-                    f"\U0001F50B [{strat_key}] Short held: 4h bottom cluster "
-                    f"{float(bottom['score']):.0f}/100 "
-                    f"({bottom.get('evidence') or 'oversold cluster'}).")
-                return
         if sr_long_side_blocked(strat_key, direction):
             ENGINE.dash_logger.info(
                 f"\U0001F9ED [{strat_key}] Long setup skipped: SR long side disabled "
@@ -7116,23 +7085,42 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if not shadow_bypass:
             current_phase = str(phase_ctx.get("phase", "") or "")
             light = str(phase_ctx.get("light", "RED") or "RED")
-            if (direction != "short" or current_phase != "WEAK BEAR"
-                    or light != "ORANGE"
-                    or not bool(phase_ctx.get("entry_allowed", False))):
+            permitted = bool(phase_ctx.get("permission_allowed")
+                             or phase_ctx.get("entry_allowed", False))
+            if not permitted:
                 ENGINE.dash_logger.info(
                     f"[{strat_key}] entry blocked by phase traffic light: "
                     f"side={direction} phase={current_phase or 'UNKNOWN'} "
                     f"light={light} ({phase_ctx.get('reason', 'sequence not met')}).")
                 return
+            # Traffic permission is granted. The strategy trigger and funnel
+            # are timing: wait for a confirmed setup instead of treating it
+            # as another permission block.
+            if not (bool(getattr(self, "funnel_pass_strict", False))
+                    or bool(getattr(self, "funnel_pass_relaxed", False))):
+                ENGINE.dash_logger.info(
+                    f"⏳ [{strat_key}] WAIT FUNNEL: traffic {light} allows "
+                    "entry, waiting for trigger/funnel confirmation.")
+                return
+            # Technical context below is advisory once traffic has allowed the
+            # entry. Only operational/account/risk safety may still stop it.
+            bottom = self.bottom_exhaustion()
+            block_score = float(os.getenv("BOTTOM_SHORT_BLOCK_SCORE", "65"))
+            if (bottom.get("ok")
+                    and bool(bottom.get("recovered", False))
+                    and float(bottom.get("score", 0.0)) >= block_score):
+                ENGINE.dash_logger.info(
+                    f"[{strat_key}] bottom cluster advisory "
+                    f"{float(bottom['score']):.0f}/100 "
+                    f"({bottom.get('evidence') or 'oversold cluster'}).")
             entry_rsi = float(
                 (self._strat_entry_meta.get(strat_key) or {}).get("rsi", 0.0)
                 or 0.0)
             if (not math.isfinite(entry_rsi)
                     or entry_rsi <= SHORT_ENTRY_RSI_FLOOR):
                 ENGINE.dash_logger.info(
-                    f"[{strat_key}] SHORT entry blocked: strategy RSI "
-                    f"{entry_rsi:.1f} is not above {SHORT_ENTRY_RSI_FLOOR:.0f}.")
-                return
+                    f"[{strat_key}] RSI {entry_rsi:.1f} is advisory context "
+                    f"(floor {SHORT_ENTRY_RSI_FLOOR:.0f}); traffic owns permission.")
         if shadow_bypass:
             verdict = type("V", (), {
                 "cell": "SHADOW", "level": 0, "leverage": float(slot.max_lev),
@@ -7151,13 +7139,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                              price=current_price)
         if not shadow_bypass:
             gate_ok, gate_reason = self._governor_gate(verdict)
-            if not gate_ok:
-                ENGINE.dash_logger.info(
-                    f"🧭 [GOVERNOR GATE] [{strat_key}] Entry blocked: {gate_reason}")
-                return
-            if gate_reason:
-                ENGINE.dash_logger.info(
-                    f"🧭 [GOVERNOR GATE] [{strat_key}] {gate_reason}")
+            prefix = "advisory" if not gate_ok else "input"
+            ENGINE.dash_logger.info(
+                f"🧭 [GOVERNOR {prefix.upper()}] [{strat_key}] "
+                f"{gate_reason or 'no veto'}")
         # Capture FNG + liquidation context for Governor tier context.
         try:
             _fng, _liq = self._market_context()
@@ -7170,16 +7155,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             for warning in verdict.warnings:
                 ENGINE.dash_logger.info(f"🧭 [GOVERNOR AUDIT] {warning} (info only)")
         if not shadow_bypass:
-            # Pre-entry TP room check: ATR-based SL on the strategy's TF, then
-            # verify TP1 is reachable before any S/R level in the trade direction
-            # can interfere. Blocks entries that have no clean path to at least TP1.
+            # Pre-entry TP-room context is advisory under traffic ownership.
             try:
                 if not self._beta_tp_room_ok(strat_key, slot, current_price,
                                              side=direction):
                     ENGINE.dash_logger.info(
-                        f"🛑 [{strat_key}] Entry Blocked: no clean TP1 room "
-                        f"(S/R between entry and TP1).")
-                    return
+                        f"[{strat_key}] TP-room advisory: S/R between entry "
+                        "and TP1; timing remains allowed.")
             except Exception as exc:
                 ENGINE.logger.debug(f"tp room check failed: {exc}")
             # Bid/ask spread check: block entries across a wide or inverted book.
@@ -7273,14 +7255,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     async def scale_in_slot(self, slot_no: int, current_price: float,
                             lookback_high: float):
-        """Allow a weak-bear 1x probe to scale only at confirmed GREEN."""
+        """Allow a 1x probe to scale when the traffic light is confirmed GREEN."""
         phase_ctx = self.phase_caps()
-        phase = str(phase_ctx.get("phase", "") or "")
         light = str(phase_ctx.get("light", "RED") or "RED")
         slot = self.slots.get(slot_no)
         direction = str(getattr(slot, "direction", "short")
                         or "short").lower() if slot is not None else "short"
-        if (phase != "BEAR" or light != "GREEN"
+        if (light != "GREEN"
                 or not bool(phase_ctx.get("scale_allowed", False))
                 or direction != "short"):
             strategy = (slot.active_strat_key
@@ -7288,7 +7269,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         else "SLOT")
             ENGINE.dash_logger.info(
                 f"[SCALE-IN HELD: SLOT-{int(slot_no):02d} | {strategy}] "
-                f"phase={phase or 'UNKNOWN'} light={light} side={direction}; "
+                f"light={light} side={direction}; "
                 "waiting for GREEN after ORANGE on a SHORT probe.")
             return
         return await super().scale_in_slot(
@@ -7581,6 +7562,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "picked_light": sub_light.get("light", "RED"),
                 "picked_sequence_met": bool(
                     sub_light.get("sequence_met", False)),
+                "picked_permission_allowed": bool(
+                    sub_light.get("permission_allowed", False)),
                 "picked_entry_allowed": bool(
                     sub_light.get("entry_allowed", False)),
                 "picked_scale_allowed": bool(
@@ -8132,11 +8115,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                      current_price: float,
                                      lookback_high: float,
                                      strict: bool, relaxed: bool) -> None:
-        """Evaluate every enabled plugin and classify current-phase readiness."""
+        """Evaluate every discovered plugin for proximity and readiness.
+
+        Permission is traffic-only. Trigger/funnel failures are timing waits;
+        technical quality labels are informational and never render as blocks.
+        """
         state: Dict[str, Dict[str, Any]] = {}
         phase = self.phase_caps()
-        for key, plugin in self._enabled_plugins():
-            profile = self.strategy_pool[key]
+        light = str(phase.get("light", "RED") or "RED").upper()
+        permission = bool(phase.get("permission_allowed")
+                          or phase.get("entry_allowed", False))
+        for key, plugin in list(self.plugin_strategies.items()):
+            profile = self.strategy_pool.get(key)
+            if profile is None:
+                continue
             ctx = self._plugin_context(df_1m, current_price, lookback_high,
                                        strict, relaxed)
             ctx["profile_proximity"] = float(profile.proximity_pct)
@@ -8146,45 +8138,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 proximity = float(signal.proximity_pct)
                 side = str(getattr(signal, "side", "short") or "short").lower()
                 trigger = bool(getattr(signal, "trigger", False))
-                desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
                 sr_level = str(getattr(signal, "sr_level", "") or "")
                 reason = "READY"
                 available = True
-                if side != "short":
-                    available, reason = False, "SHORT ONLY"
+                if not bool(getattr(profile, "enabled", False)):
+                    available, reason = False, "OFF"
                 elif profile.in_position:
                     available, reason = False, "OPEN"
-                elif not trigger:
-                    available, reason = False, "WAITING"
-                elif desirability <= 0.0:
-                    available, reason = False, "LOW DESIRABILITY"
-                elif not sr_level and os.getenv("BETA_REQUIRE_SR", "true").lower() in ("1", "true", "yes", "on"):
-                    available, reason = False, "NO S/R"
-                elif float(phase.get(f"{side}_max", 0.0) or 0.0) <= 0.0:
-                    available, reason = False, f"{phase.get('phase', 'PHASE')} BLOCK"
                 elif getattr(self, "safety_halt", False):
                     available, reason = False, "SAFETY HALT"
+                elif (getattr(self, "copy_paper_signals", False)
+                      and not getattr(self, "trade_setup_ready", False)):
+                    available, reason = False, "SETUP NOT READY"
+                elif not permission:
+                    available, reason = (
+                        False, "WAIT SCALE ONLY" if light == "GREEN"
+                        else f"TRAFFIC {light}")
                 elif not (strict or relaxed):
-                    available, reason = False, "FUNNEL"
+                    available, reason = False, "WAIT FUNNEL"
+                elif not trigger:
+                    available, reason = False, "WAIT TRIGGER"
+                elif side != "short":
+                    # Cohort selection keeps live execution short-only; this is
+                    # a neutral wait, never a second permission blocker.
+                    available, reason = False, "WAITING"
                 else:
-                    # Mirror the base engine's per-level volume gate for the
-                    # readiness label, so READY never promises an entry that
-                    # allocation will reject.
-                    rvol = float(getattr(self, "entry_volume_ratio", 0.0) or 0.0)
-                    profile_lev = float(getattr(profile, "max_lev", 6 - int(getattr(profile, "tier", 5))) or 1.0)
-                    expected_lev = 1 if not strict else min(
-                        5, max(1, int(round(profile_lev))))
-                    thresholds = {1: ENGINE.VOLUME_LEVEL1_MIN_RVOL,
-                                  2: ENGINE.VOLUME_LEVEL2_MIN_RVOL,
-                                  3: ENGINE.VOLUME_LEVEL3_MIN_RVOL,
-                                  4: ENGINE.VOLUME_LEVEL4_MIN_RVOL,
-                                  5: ENGINE.VOLUME_LEVEL5_MIN_RVOL}
-                    if rvol > 0 and rvol < thresholds[expected_lev]:
-                        available, reason = False, "VOLUME"
-                    else:
-                        gate = self.entry_direction_gate(side, current_price)
-                        if not gate.get("allowed", False):
-                            available, reason = False, "DIRECTION GATE"
+                    available, reason = True, "READY"
                 profile.proximity_pct = proximity
                 profile.signal_trigger = trigger
                 profile.signal_side = side
@@ -8199,6 +8178,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "entry_type": profile.signal_entry_type,
                     "sr_level": sr_level, "proximity_pct": proximity,
                     "phase": profile.signal_phase,
+                    "traffic_light": light,
                 }
             except Exception as exc:
                 profile.signal_trigger = False
@@ -8206,7 +8186,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 profile.signal_reason = "ERROR"
                 state[key] = {"trigger": False, "available": False,
                                "reason": "ERROR", "error": str(exc)[:160],
-                               "phase": str(phase.get("phase", ""))}
+                               "phase": str(phase.get("phase", "")),
+                               "traffic_light": light}
                 ENGINE.logger.debug(f"strategy signal state {key} failed: {exc}")
         self._strategy_signal_state = state
 

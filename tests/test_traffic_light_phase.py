@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,6 +51,11 @@ def _engine():
     engine._governor_last = {}
     engine._journal_mode = "live"
     engine.dry_run = True
+    engine.safety_halt = False
+    engine.copy_paper_signals = False
+    engine.trade_setup_ready = True
+    engine.funnel_pass_strict = True
+    engine.funnel_pass_relaxed = True
     engine._test_rsi = 65.0
     slot = BASE.PhysicalSlot(
         slot_no=1, tier=1, max_lev=5.0, budget_pct=1.0 / 3.0,
@@ -79,6 +85,110 @@ def _engine():
     engine._spread_ok = lambda *_args, **_kwargs: True
     engine._tf_atr_ref = lambda *_args, **_kwargs: 0.0
     return engine, slot
+
+
+def _base_engine():
+    """Minimal traffic-owned engine that reaches the inherited allocator."""
+    engine = object.__new__(PluginSlotEngine)
+    slot = BASE.PhysicalSlot(
+        slot_no=1, tier=1, max_lev=5.0, budget_pct=1.0 / 3.0,
+        tp1_r=1.5, tp2_r=3.0, sl_dist=0.1)
+    strat = SimpleNamespace(
+        key="X_TEST", name="Test", enabled=True, is_paused=False,
+        paused_until=0.0, in_position=False, last_margin_reject_time=0.0,
+        last_margin_reject_msg="", proximity_pct=50.0, last_exit_time=0.0,
+        last_exit_reason="", last_conviction_score=70.0, conviction="HIGH",
+        tp1_r=1.5, tp2_r=3.0, time_stop_min=360.0, reduced=False,
+        weight=50, tier=1)
+    engine.slots = {1: slot}
+    engine.strategy_pool = {"X_TEST": strat}
+    engine._strat_entry_meta = {
+        "X_TEST": {"side": "short", "traffic_eligible": True,
+                   "sr": "", "desirability": 0.0}}
+    engine.traffic_gate_owned = True
+    engine.funnel_pass_strict = True
+    engine.funnel_pass_relaxed = True
+    engine.last_market_data_time = time.time()
+    engine.safety_halt = False
+    engine.safety_halt_reason = ""
+    engine.copy_paper_signals = False
+    engine.telegram = None
+    engine.market = "X_TEST"
+    engine.current_price = 100.0
+    engine.account_equity = 10000.0
+    engine.free_margin = 10000.0
+    engine.dry_run = True
+    engine.base_leverage = 5.0
+    engine.daily_pnl_date = time.strftime("%Y-%m-%d", time.gmtime())
+    engine.daily_realized_pnl = 0.0
+    engine.macro_atr_1h = 2.0
+    engine.macro_atr_4h = 0.0
+    engine.macro_atr_1d = 0.0
+    engine.bull_regime = False
+    engine.macro_pass = False
+    engine.rsi_1h = 50.0
+    engine.depth_last_update = 0.0
+    engine.depth_bid_levels_map = {}
+    engine.depth_ask_levels_map = {}
+    engine.depth_bid_vacuum_levels = 0
+    engine.depth_ask_vacuum_levels = 0
+    engine.depth_bias_side = ""
+    engine.depth_bias_strength = 0.0
+    engine.depth_btc_bias_side = ""
+    engine.depth_btc_imbalance_pct = 0.0
+    engine.rolling_vwap_24h = 100.0
+    engine.macro_adx_1h = 45.0
+    engine.market_state = 4
+    engine.volume_profile_poc_1h = 98.0
+    engine.volume_profile_vah_1h = 101.0
+    engine.volume_profile_poc_prev_1h = 99.0
+    engine.rsi_short_mode = "normal"
+    engine.volume_probe_active = False
+    engine.entry_volume_ratio = 0.0
+    engine.sl_atr_source = "1h"
+    engine.sl_atr_mult_override = None
+    engine.sl_atr_exact = False
+    engine.max_slot_notional_pct = 0.0
+    engine.max_portfolio_notional_pct = 0.0
+    engine._per_slot_budget = False
+    engine._governor_owns_lev = False
+    engine._gov_mult = 1.0
+    engine.fng_value = 50.0
+    engine._entry_intents = {}
+    engine._entry_counts = {}
+    engine.long_short_conflict = lambda direction: False
+    engine.fng_entry_allowed = lambda direction: True
+    engine.liquidation_entry_guard = lambda direction: {"ok": True, "reason": ""}
+    engine.depth_entry_guard = lambda direction: {"ok": True, "reason": ""}
+
+    def _forbidden_direction_gate(*_args, **_kwargs):
+        raise AssertionError("VWAP/direction gate must not run when traffic owns permission")
+
+    engine.entry_direction_gate = _forbidden_direction_gate
+    engine.short_entry_decision = lambda price: {"mode": "block", "reason": "low RSI"}
+    engine.tier_rank = lambda slot: 1
+    engine.tier_target_notional = lambda tier: 1000.0
+    engine.tier_stop_risk = lambda tier: 0.0
+    engine.stage_notional_factor = lambda slot, stage: 1.0
+    engine.long_entry_notional = lambda: 0.0
+    engine.portfolio_notional_limit = lambda: 50000.0
+    engine.slot_notional_limit = lambda: 50000.0
+    engine.current_portfolio_notional = lambda price: 0.0
+    engine.slot_entry_notional = lambda slot: 0.0
+    engine._conviction_score = lambda *_args, **_kwargs: 70.0
+    engine._configure_strategy_slot = lambda slot, strat: None
+    engine._configure_consensus_slot = lambda slot: None
+    engine.record_notional_peak = lambda price: None
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    engine.arm_slot_exchange_stop = _noop
+    engine.rearm_exchange_master_stop_loss = _noop
+    engine.save_statistics = lambda: None
+    engine.directional_regime = lambda: {}
+    engine.liquidation_flow_side = lambda: ""
+    return engine, slot, strat
 
 
 def _patch_main_super(monkeypatch):
@@ -300,7 +410,7 @@ def test_phase_caps_read_does_not_advance_sequence():
     assert engine._phase_sequences == {}
 
 
-def test_main_entry_requires_orange_and_rsi_above_sixty(monkeypatch):
+def test_main_traffic_gate_controls_permission_and_funnel_is_timing(monkeypatch):
     calls = _patch_main_super(monkeypatch)
     engine, slot = _engine()
 
@@ -311,14 +421,14 @@ def test_main_entry_requires_orange_and_rsi_above_sixty(monkeypatch):
             1, "X_TEST", 100.0, 110.0, direction="short")) is None
     assert calls == []
 
+    # ORANGE permission proceeds even with every non-traffic technical read
+    # adverse: low RSI, bottom exhaustion and a Governor veto are advisory.
     engine._phase_sequences.clear()
     engine._raw_phase_caps = lambda: _phase_caps("WEAK BEAR")
-    engine._test_rsi = 60.0
-    assert asyncio.run(engine.allocate_and_enter(
-        1, "X_TEST", 100.0, 110.0, direction="short")) is None
-    assert calls == []
-
-    engine._test_rsi = 65.0
+    engine._test_rsi = 10.0
+    engine.bottom_exhaustion = lambda: {
+        "ok": True, "recovered": True, "score": 99.0, "evidence": "oversold"}
+    engine._governor_gate = lambda _verdict: (False, "Governor veto")
     result = asyncio.run(engine.allocate_and_enter(
         1, "X_TEST", 100.0, 110.0, direction="short"))
     assert result == {"status": "ok"}
@@ -327,6 +437,176 @@ def test_main_entry_requires_orange_and_rsi_above_sixty(monkeypatch):
     assert calls[-1]["direction"] == "short"
     assert calls[-1]["bypass"] is False
     assert slot.max_lev == 5.0
+
+    # Traffic permission without funnel confirmation is a timing wait.
+    engine.funnel_pass_strict = False
+    engine.funnel_pass_relaxed = False
+    before = len(calls)
+    assert asyncio.run(engine.allocate_and_enter(
+        1, "X_TEST", 100.0, 110.0, direction="short")) is None
+    assert len(calls) == before
+
+    # GREEN permits scaling an existing probe but never opens a fresh entry.
+    engine.funnel_pass_strict = True
+    engine.funnel_pass_relaxed = True
+    engine._phase_sequences.clear()
+    for phase in ("BULL", "WEAK BEAR", "BEAR"):
+        engine._phase_sequence("MAIN", phase, advance=True)
+    engine._raw_phase_caps = lambda: _phase_caps("BEAR")
+    assert engine.phase_caps()["scale_allowed"] is True
+    assert asyncio.run(engine.allocate_and_enter(
+        1, "X_TEST", 100.0, 110.0, direction="short")) is None
+    assert len(calls) == before
+
+
+def test_main_trigger_keeps_short_cohort_but_drops_advisory_desirability_and_sr():
+    engine = object.__new__(PluginSlotEngine)
+    engine._strat_entry_meta = {}
+    engine._enabled_plugins = lambda: [("ZERO_DESIR", object())]
+    engine.strategy_pool = {
+        "ZERO_DESIR": SimpleNamespace(in_position=False, desirability=99.0)}
+    signal = SimpleNamespace(
+        trigger=True, proximity_pct=12.0, side="short", desirability=0.0,
+        sr_level="", entry_type="BREAKOUT")
+    engine._strategy_signal = lambda *_args, **_kwargs: signal
+
+    # No funnel means no trigger timing yet.
+    assert engine._plugin_triggers(
+        None, None, None, [], 100.0, 110.0, False, False) == []
+
+    keys = engine._plugin_triggers(
+        None, None, None, [], 100.0, 110.0, True, False)
+    assert keys == ["ZERO_DESIR"]
+    meta = engine._strat_entry_meta["ZERO_DESIR"]
+    assert meta["traffic_eligible"] is True
+    assert meta["desirability"] == 0.0
+    assert meta["sr"] == ""
+
+
+def test_inherited_traffic_owned_allocation_ignores_technical_vetoes():
+    engine, slot, _strat = _base_engine()
+
+    asyncio.run(BASE.V14MultiSlotPortfolioEngine.allocate_and_enter(
+        engine, 1, "X_TEST", 100.0, 101.0,
+        direction="short", is_strict=True))
+
+    assert slot.occupied is True
+    assert slot.active_strat_key == "X_TEST"
+
+
+def test_traffic_owned_entries_keep_operational_safety_and_risk_throttles():
+    allocate = BASE.V14MultiSlotPortfolioEngine.allocate_and_enter
+
+    # Stale data trips the operational safety halt.
+    engine, slot, _ = _base_engine()
+    engine.last_market_data_time = 0.0
+    asyncio.run(allocate(
+        engine, 1, "X_TEST", 100.0, 101.0, direction="short", is_strict=True))
+    assert not slot.occupied
+    assert engine.safety_halt is True
+
+    # Existing safety halt remains a hard stop even with traffic permission.
+    engine, slot, _ = _base_engine()
+    engine.dry_run = False
+    engine.safety_halt = True
+    engine.safety_halt_reason = "exchange mismatch"
+    asyncio.run(allocate(
+        engine, 1, "X_TEST", 100.0, 101.0, direction="short", is_strict=True))
+    assert not slot.occupied
+
+    # Daily loss limit remains a risk throttle.
+    engine, slot, _ = _base_engine()
+    engine.daily_realized_pnl = -(
+        engine.account_equity * BASE.DAILY_LOSS_LIMIT_PCT + 1.0)
+    asyncio.run(allocate(
+        engine, 1, "X_TEST", 100.0, 101.0, direction="short", is_strict=True))
+    assert not slot.occupied
+
+    # Same-strategy re-entry cooldown remains a risk throttle.
+    engine, slot, strat = _base_engine()
+    strat.last_exit_time = time.time()
+    asyncio.run(allocate(
+        engine, 1, "X_TEST", 100.0, 101.0, direction="short", is_strict=True))
+    assert not slot.occupied
+
+    # Paused strategies remain paused.
+    engine, slot, strat = _base_engine()
+    strat.is_paused = True
+    strat.paused_until = time.time() + 3600.0
+    asyncio.run(allocate(
+        engine, 1, "X_TEST", 100.0, 101.0, direction="short", is_strict=True))
+    assert not slot.occupied
+
+
+def test_live_short_entry_status_reports_traffic_not_direction_blockers():
+    engine = object.__new__(PluginSlotEngine)
+    engine.safety_halt = False
+    engine.copy_paper_signals = False
+    engine.last_market_data_time = time.time()
+    engine.phase_caps = lambda: {
+        "phase": "WEAK BEAR", "light": "ORANGE",
+        "sequence_met": True, "permission_allowed": True, "short_max": 1.0}
+    status = engine.short_entry_gate_status(100.0)
+    assert status["ok"] is True
+    assert status["reason"] == "TRAFFIC ORANGE"
+    assert "VWAP" not in status["reason"]
+    assert "DIRECTION" not in status["reason"]
+
+    engine.phase_caps = lambda: {
+        "phase": "BULL", "light": "RED",
+        "sequence_met": False, "permission_allowed": False, "short_max": 0.0}
+    blocked = engine.short_entry_gate_status(100.0)
+    assert blocked["ok"] is False
+    assert blocked["reason"] == "TRAFFIC RED"
+
+    engine.phase_caps = lambda: {
+        "phase": "BEAR", "light": "GREEN",
+        "sequence_met": True, "permission_allowed": False,
+        "entry_allowed": False, "scale_allowed": True, "short_max": 5.0}
+    scale_only = engine.short_entry_gate_status(100.0)
+    assert scale_only["ok"] is False
+    assert scale_only["reason"] == "WAIT SCALE ONLY"
+    assert scale_only["mode"] == "scale"
+
+
+def test_refresh_plugin_signal_state_reports_traffic_funnel_and_all_plugins():
+    engine = object.__new__(PluginSlotEngine)
+    engine.safety_halt = False
+    engine.copy_paper_signals = False
+    profiles = {
+        "A": SimpleNamespace(enabled=True, in_position=False, proximity_pct=0.0),
+        "B": SimpleNamespace(enabled=True, in_position=False, proximity_pct=0.0),
+    }
+
+    class _Plugin:
+        def evaluate(self, *_args):
+            return SimpleNamespace(
+                proximity_pct=14.0, side="short", trigger=True,
+                desirability=0.0, sr_level="", entry_type="BREAKOUT")
+
+    engine.plugin_strategies = {"A": _Plugin(), "B": _Plugin()}
+    engine.strategy_pool = profiles
+    engine._plugin_context = lambda *_args, **_kwargs: {}
+
+    engine.phase_caps = lambda: {
+        "phase": "BULL", "light": "RED", "sequence_met": False,
+        "permission_allowed": False}
+    engine._refresh_plugin_signal_state(
+        None, None, None, 100.0, 110.0, True, True)
+    assert {p.signal_reason for p in profiles.values()} == {"TRAFFIC RED"}
+    assert all(not p.signal_available for p in profiles.values())
+
+    engine.phase_caps = lambda: {
+        "phase": "WEAK BEAR", "light": "ORANGE", "sequence_met": True,
+        "permission_allowed": True}
+    engine._refresh_plugin_signal_state(
+        None, None, None, 100.0, 110.0, False, False)
+    assert {p.signal_reason for p in profiles.values()} == {"WAIT FUNNEL"}
+
+    engine._refresh_plugin_signal_state(
+        None, None, None, 100.0, 110.0, True, False)
+    assert {p.signal_reason for p in profiles.values()} == {"READY"}
+    assert all(p.signal_available for p in profiles.values())
 
 
 def test_main_long_entry_is_blocked_even_at_orange(monkeypatch):
