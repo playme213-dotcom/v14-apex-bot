@@ -3281,10 +3281,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             permitted = bool(traffic.get("permission_allowed")
                              or traffic.get("entry_allowed", False))
             if not permitted:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} phase={phase} light={traffic.get('light')} reason={traffic.get('reason')} perm={traffic.get('permission_allowed')} entry={traffic.get('entry_allowed')}\n")
                 dash_logger.info(
                     "[SUB CANDIDATE] %s blocked: phase=%s light=%s reason=%s",
                     sym, phase, traffic.get("light"), traffic.get("reason"))
                 return None
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_PASS {sym} phase={phase} light={traffic.get('light')} perm={traffic.get('permission_allowed')}\\n")
             signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
             if not signal:
                 dash_logger.info(
