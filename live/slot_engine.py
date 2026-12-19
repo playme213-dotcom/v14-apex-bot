@@ -6616,6 +6616,52 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }.get(state, state.lower().replace("_", " "))
         return f"KDJ J {j_value:.1f} {direction} ({detail})"
 
+
+    @staticmethod
+    def _traffic_atr_spike_fields(atr_spike: dict | None) -> dict:
+        """Flatten a 15m ATR-spike context into traffic-light trace fields."""
+        context = dict(atr_spike or {})
+
+        def finite(key: str):
+            try:
+                value = float(context.get(key))
+            except (TypeError, ValueError):
+                return None
+            return value if math.isfinite(value) else None
+
+        return {
+            "atr_state": str(context.get("state") or "NO_DATA"),
+            "atr_atr": finite("atr"),
+            "atr_atr_pct": finite("atr_pct"),
+            "atr_atr_avg": finite("atr_avg"),
+            "atr_spike": bool(context.get("spike", False)),
+            "atr_direction": str(context.get("direction") or "neutral"),
+            "atr_magnitude": finite("magnitude"),
+            "atr_close": finite("close"),
+            "atr_open": finite("open"),
+            "atr_bars": int(context.get("bars", 0) or 0),
+        }
+
+    @classmethod
+    def _traffic_atr_spike_evidence(cls, atr_spike: dict | None) -> str:
+        """Human-readable ATR-spike evidence attached to the lamp reason."""
+        fields = cls._traffic_atr_spike_fields(atr_spike)
+        state = fields["atr_state"]
+        if state == "NO_DATA" or fields["atr_atr"] is None:
+            return "ATR unavailable"
+        atr_val = float(fields["atr_atr"])
+        atr_pct = float(fields["atr_atr_pct"] or 0.0)
+        magnitude = float(fields["atr_magnitude"] or 1.0)
+        direction = str(fields["atr_direction"] or "neutral")
+        spike = bool(fields["atr_spike"])
+        detail = {
+            "ATR_SPIKE": "large 15m move",
+            "ATR_ELEVATED": "elevated 15m volatility",
+            "ATR_NORMAL": "normal 15m volatility",
+        }.get(state, state.lower().replace("_", " "))
+        tag = "SPIKE" if spike else "watch"
+        return f"ATR {atr_val:.6f} ({atr_pct:.2f}%) {magnitude:.2f}x avg {direction} {tag} ({detail})"
+
     @staticmethod
     def _traffic_kdj_from_info(info: dict | None) -> dict:
         """Rebuild the KDJ context stored on a SUB scan row."""
@@ -8138,18 +8184,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             dash_logger.info(f"🧩 [LIVE STRATEGY POOL] Registered {key}; enable it with the [G] shortcut.")
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        try:
-            self._refresh_plugin_strategies()
-        except Exception as exc:
-            import traceback as _tb
-            ENGINE.logger.error(f"_refresh_plugin_strategies failed: {exc}")
-            ENGINE.logger.debug(_tb.format_exc())
-        try:
-            await super().handle_socket_client(reader, writer)
-        except Exception as exc:
-            import traceback as _tb
-            ENGINE.logger.error(f"super().handle_socket_client failed: {exc}")
-            ENGINE.logger.debug(_tb.format_exc())
+        self._refresh_plugin_strategies()
+        await super().handle_socket_client(reader, writer)
 
     def _plugin_context(self, df_1m: pd.DataFrame, current_price: float,
                         lookback_high: float, strict: bool, relaxed: bool,
