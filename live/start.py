@@ -23,6 +23,12 @@ import urllib.request
 import base64
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(ROOT_DIR / ".env", override=False)
+except Exception:
+    pass
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PACKAGE_DIR.parent
 BASE_URL = os.getenv("V14_UPDATE_BASE",
