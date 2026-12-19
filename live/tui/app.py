@@ -2001,14 +2001,17 @@ class Board(App):
 
     def refresh_snapshot(self) -> None:
         data = snapshot(self.sock_path)
-        # Retry a few times before declaring the engine link lost, so brief
-        # socket blips don't flicker the whole board offline.
+        # Retry several times before declaring the engine link lost, so brief
+        # socket blips (engine restart, drift check) don't flicker the whole
+        # board offline.
         attempts = 0
-        while data.get("status") != "ok" and attempts < 3:
+        max_attempts = int(os.getenv("V14_BOARD_RECONNECT_ATTEMPTS", "10"))
+        retry_delay = float(os.getenv("V14_BOARD_RECONNECT_DELAY", "0.5"))
+        while data.get("status") != "ok" and attempts < max_attempts:
             attempts += 1
             self._query_text("footerbar", Text.from_markup(
-                f"[#e6edf3]reconnecting to engine ({attempts}/3)...[/]"))
-            time.sleep(0.25)
+                f"[#e6edf3]reconnecting to engine ({attempts}/{max_attempts})...[/]"))
+            time.sleep(retry_delay)
             data = snapshot(self.sock_path)
         if data.get("status") != "ok":
             self.last_error = str(data.get("message", "engine unavailable"))

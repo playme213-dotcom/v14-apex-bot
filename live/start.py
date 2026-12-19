@@ -328,15 +328,27 @@ def main() -> int:
             drift: list[str] = []
         else:
             drift = drifted_files(manifest)
-            if (parse_version(remote_version) <= parse_version(local_version())
-                    and not drift):
+            version_ahead = parse_version(remote_version) > parse_version(
+                local_version())
+            if not version_ahead and not drift:
+                continue
+
+            if drift and not version_ahead:
+                # Local files differ from the remote manifest but no new
+                # version exists. Log it without restarting so the engine
+                # keeps trading and the board stays connected.
+                preview = ", ".join(drift[:4])
+                if len(drift) > 4:
+                    preview += f", +{len(drift) - 4} more"
+                log(f"Local release drift (no restart): {preview}")
+                last_check = time.time()
                 continue
 
         if drift:
             preview = ", ".join(drift[:4])
             if len(drift) > 4:
                 preview += f", +{len(drift) - 4} more"
-            log(f"Local release drift in {len(drift)} file(s): {preview}")
+            log(f"Local release drift: {preview}")
         else:
             log(f"New release {remote_version} > {local_version()}; applying patch")
         stop_bot(process)
