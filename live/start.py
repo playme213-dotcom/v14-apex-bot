@@ -211,6 +211,25 @@ def start_telegram() -> subprocess.Popen | None:
         command, cwd=ROOT_DIR, env=env,
     )
 
+def start_tui_board() -> None:
+    """Start the Textual Board in a tmux session when the supervisor launches."""
+    try:
+        subprocess.run(["tmux", "kill-session", "-t", TUI_SESSION],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+    board = ROOT_DIR / "v14_board.py"
+    if not board.is_file():
+        log("TUI board not found; skipping tmux session")
+        return
+    cmd = ["tmux", "new-session", "-d", "-s", TUI_SESSION,
+           f"cd {ROOT_DIR} && exec {sys.executable} {board}"]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=15)
+        log(f"Started Textual Board tmux session {TUI_SESSION}")
+    except Exception as exc:
+        log(f"TUI board start failed: {exc}")
+
 def start_bot() -> subprocess.Popen:
     env = os.environ.copy()
     env["V14_UPDATER_MANAGED"] = "1"
@@ -264,6 +283,9 @@ def main() -> int:
     if root_selection.is_file() and not bundle_selection.exists():
         bundle_selection.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root_selection, bundle_selection)
+
+    # Bring the Textual Board up once when the supervisor starts.
+    start_tui_board()
 
     process: subprocess.Popen | None = None
     tg_process: subprocess.Popen | None = None
@@ -331,6 +353,11 @@ def main() -> int:
 
     stop_bot(process)
     stop_bot(tg_process)
+    try:
+        subprocess.run(["tmux", "kill-session", "-t", TUI_SESSION],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
     log("Stopped")
     return 0
 
