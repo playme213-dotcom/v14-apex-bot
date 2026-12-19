@@ -2517,3 +2517,18 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Added debug logging at candidate_for entry point to trace where sub-market
   candidates are filtered (score, phase, RSI, exhaustion, ATR).
 - Helps diagnose why no new sub-market entries fire despite volatile mode.
+
+## v14.10.183 — ATR spike traffic-light gate + board-engine link fix
+
+- Added causal 15m ATR spike detector (`traffic_atr_spike_context` in
+  `live/timeframe_features.py`): ATR(14) vs trailing average (2x mult),
+  with direction (long/short/neutral) and magnitude.
+- Wired ATR spike into the RED->ORANGE->GREEN traffic light: a bearish ATR
+  spike can confirm the 2->3 reclaim to GREEN; a bullish ATR spike forces a
+  full 3->2 RED reset (bear momentum broken).
+- Surfaces `atr_state`, `atr_spike`, `atr_direction`, `atr_magnitude`,
+  `atr_atr_pct` on the traffic-light snapshot so the board shows upward vs
+  downward 15m spike.
+- Fixed `AttributeError: 'PluginSlotEngine' has no attribute
+  '_traffic_atr_spike_fields'` that caused empty engine replies and broke
+  the Textual board socket link.
