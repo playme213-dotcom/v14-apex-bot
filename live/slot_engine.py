@@ -8138,8 +8138,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             dash_logger.info(f"🧩 [LIVE STRATEGY POOL] Registered {key}; enable it with the [G] shortcut.")
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        self._refresh_plugin_strategies()
-        await super().handle_socket_client(reader, writer)
+        try:
+            self._refresh_plugin_strategies()
+        except Exception as exc:
+            import traceback as _tb
+            ENGINE.logger.error(f"_refresh_plugin_strategies failed: {exc}")
+            ENGINE.logger.debug(_tb.format_exc())
+        try:
+            await super().handle_socket_client(reader, writer)
+        except Exception as exc:
+            import traceback as _tb
+            ENGINE.logger.error(f"super().handle_socket_client failed: {exc}")
+            ENGINE.logger.debug(_tb.format_exc())
 
     def _plugin_context(self, df_1m: pd.DataFrame, current_price: float,
                         lookback_high: float, strict: bool, relaxed: bool,
