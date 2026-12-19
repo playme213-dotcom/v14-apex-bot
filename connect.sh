@@ -374,7 +374,7 @@ restart_remote_bot() {
         tmux kill-session -t v14engine 2>/dev/null || true
         tmux kill-session -t v14bot 2>/dev/null || true
         sleep 1
-        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env V14_HEADLESS=1 /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env V14_HEADLESS=1 DRY_RUN=true /root/v14-bot/venv/bin/python /root/v14-bot/live/slot_engine.py'
         tmux new-session -d -s v14bot 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/v14_board.py'
         sleep 2
         if tmux has-session -t v14engine 2>/dev/null && tmux has-session -t v14bot 2>/dev/null; then
