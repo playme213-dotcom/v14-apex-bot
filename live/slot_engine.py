@@ -265,7 +265,7 @@ from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live import sub_market_training as sub_training  # noqa: E402
 from live.rust_accel import market_features as _market_features  # noqa: E402
-from live.timeframe_features import traffic_kdj_context  # noqa: E402
+from live.timeframe_features import traffic_kdj_context, traffic_atr_spike_context  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
                            rebuild_governor, journal_path_for,
                            fair_sample_rows)
@@ -6654,6 +6654,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "kdj_continuation": bool(state.get("kdj_continuation", False)),
             "kdj_exhaustion": bool(state.get("kdj_exhaustion", False)),
             "kdj_bars": int(state.get("kdj_bars", 0) or 0),
+            "atr_state": state.get("atr_state", "NO_DATA"),
+            "atr_spike": bool(state.get("atr_spike", False)),
+            "atr_direction": state.get("atr_direction", "neutral"),
+            "atr_magnitude": state.get("atr_magnitude"),
+            "atr_atr_pct": state.get("atr_atr_pct"),
+            "atr_bars": int(state.get("atr_bars", 0) or 0),
         }
 
     def _main_traffic_kdj(self) -> dict:
@@ -6664,17 +6670,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return context
         return traffic_kdj_context(None)
 
+
+    def _main_traffic_atr_spike(self) -> dict:
+        """Return causal 15m ATR-spike evidence for the MAIN market entry gate."""
+        for attr in ("_live_df_15m", "cached_df_1h", "cached_df_4h"):
+            context = traffic_atr_spike_context(getattr(self, attr, None))
+            if context.get("has_data"):
+                return context
+        return traffic_atr_spike_context(None)
+
     @classmethod
     def _advance_traffic_light(cls, previous: dict | None,
                                raw_phase: str,
-                               kdj: dict | None = None) -> dict:
+                               kdj: dict | None = None,
+                               atr_spike: dict | None = None) -> dict:
         """Advance one market through RED -> ORANGE -> GREEN.
 
         GREEN is never granted from a raw BEAR label alone. ORANGE (WEAK BEAR)
         must first be observed after RED. Returning to BULL or CONSOLIDATION
         resets to RED. A GREEN -> WEAK BEAR (3 -> 2) degradation and a later
         WEAK BEAR -> BEAR (3 -> 2 -> 3) reclaim are decided by causal KDJ
-        continuation vs bear-exhaustion evidence.
+        continuation vs bear-exhaustion evidence, plus a causal 15m ATR spike:
+        a bearish ATR spike can confirm the 2 -> 3 reclaim, while a bullish
+        ATR spike forces a full 3 -> 2 RED reset.
         """
         phase = cls._normalized_phase(raw_phase)
         prior = dict(previous or {})
@@ -6684,6 +6702,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         prior_retest = bool(prior.get("retest_from_green", False))
         kdj_fields = cls._traffic_kdj_fields(kdj)
         kdj_evidence = cls._traffic_kdj_evidence(kdj)
+        atr_fields = cls._traffic_atr_spike_fields(atr_spike)
+        atr_evidence = cls._traffic_atr_spike_evidence(atr_spike)
+        atr_dir = str(atr_fields["atr_direction"] or "neutral")
+        atr_spiked = bool(atr_fields["atr_spike"])
 
         def result(*, next_stage: int, light: str, reason: str,
                    retest_from_green: bool = False,
@@ -6701,6 +6723,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "transition": transition,
             }
             state.update(kdj_fields)
+            state.update(atr_fields)
             return state
 
         # Scan/candidate/open consumers can call this more than once for the
@@ -6728,12 +6751,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     reason="ORANGE: weak bear confirmed; 1x SHORT probe allowed.",
                     transition="1->2",
                 )
+            # ATR spike can flip 3 -> 2: a bullish spike breaks the bear
+            # and forces a full RED reset; a bearish spike keeps the probe.
+            if atr_spiked and atr_dir == "long":
+                return result(
+                    next_stage=0, light="RED",
+                    reason=(f"RED: 3 -> 2 bullish ATR spike ({atr_evidence}); "
+                            "bear momentum broken, full reset."),
+                    retest_from_green=True, transition="3->2",
+                )
             if (kdj_fields["kdj_continuation"]
                     and not kdj_fields["kdj_exhaustion"]):
                 return result(
                     next_stage=1, light="ORANGE",
                     reason=(f"ORANGE: 3 -> 2 bear continuation confirmed by "
-                            f"{kdj_evidence}; 1x SHORT probe allowed."),
+                            f"{kdj_evidence} {atr_evidence}; "
+                            "1x SHORT probe allowed."),
+                    retest_from_green=True, transition="3->2",
+                )
+            if atr_spiked and atr_dir == "short":
+                return result(
+                    next_stage=1, light="ORANGE",
+                    reason=(f"ORANGE: 3 -> 2 bear ATR spike held ({atr_evidence}); "
+                            "1x SHORT probe allowed."),
                     retest_from_green=True, transition="3->2",
                 )
             if kdj_fields["kdj_exhaustion"]:
@@ -6744,19 +6784,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 detail = "no KDJ continuation edge"
             return result(
                 next_stage=0, light="RED",
-                reason=(f"RED: 3 -> 2 {detail} ({kdj_evidence}); "
-                        "restart the sequence or wait for KDJ confirmation."),
+                reason=(f"RED: 3 -> 2 {detail} ({kdj_evidence} {atr_evidence}); "
+                        "restart the sequence or wait for KDJ/ATR confirmation."),
                 retest_from_green=True, transition="3->2",
             )
 
         # Raw BEAR below: it can only become GREEN after WEAK BEAR was seen.
         if prior_phase == "WEAK BEAR" and prior_retest:
-            if (kdj_fields["kdj_continuation"]
-                    and not kdj_fields["kdj_exhaustion"]):
+            atr_bearish = bool(
+                atr_spiked and atr_dir == "short")
+            # ATR spike can flip 2 -> 3: a bearish spike confirms the reclaim
+            # alongside (or instead of) KDJ continuation.
+            if ((kdj_fields["kdj_continuation"]
+                 and not kdj_fields["kdj_exhaustion"]) or atr_bearish):
                 return result(
                     next_stage=2, light="GREEN",
                     reason=(f"GREEN: 3 -> 2 -> 3 reclaim confirmed by "
-                            f"{kdj_evidence}; scale-in allowed."),
+                            f"{kdj_evidence} {atr_evidence}; scale-in allowed."),
                     transition="3->2->3",
                 )
             if kdj_fields["kdj_exhaustion"]:
@@ -6768,7 +6812,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return result(
                 next_stage=0, light="RED",
                 reason=(f"RED: 3 -> 2 -> 3 denied: {detail} "
-                        f"({kdj_evidence}); scale-in stays blocked."),
+                        f"({kdj_evidence} {atr_evidence}); scale-in stays blocked."),
                 transition="3->2->3",
             )
         if prior_phase == "WEAK BEAR" and stage >= 1:
@@ -6792,12 +6836,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _phase_sequence(self, scope: str, raw_phase: str,
                         *, advance: bool = True,
-                        kdj: dict | None = None) -> dict:
+                        kdj: dict | None = None,
+                        atr_spike: dict | None = None) -> dict:
         """Return one scope's traffic light, optionally advancing its state."""
         key = str(scope or "MAIN").strip().upper()
         store = self._phase_sequences_store()
         prior = store.get(key)
-        state = self._advance_traffic_light(prior, raw_phase, kdj=kdj)
+        state = self._advance_traffic_light(prior, raw_phase, kdj=kdj,
+                                            atr_spike=atr_spike)
         if advance:
             store[key] = dict(state)
         return state
@@ -6846,7 +6892,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         scaling an existing ORANGE probe.
         """
         caps = self._raw_phase_caps()
-        light = self._phase_sequence("MAIN", caps.get("phase", ""), advance=False)
+        light = self._phase_sequence(
+            "MAIN", caps.get("phase", ""), advance=False,
+            atr_spike=self._main_traffic_atr_spike())
         caps.update(light)
         caps["permission_allowed"] = bool(light.get("entry_allowed", False))
         if light.get("light") == "ORANGE":
@@ -6895,7 +6943,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             raw_phase = self._raw_phase_caps().get("phase", "NEUTRAL")
             self._phase_sequence(
                 "MAIN", raw_phase, advance=True,
-                kdj=self._main_traffic_kdj())
+                kdj=self._main_traffic_kdj(),
+                atr_spike=self._main_traffic_atr_spike())
         except Exception as exc:
             ENGINE.logger.debug(f"main phase sequence update failed: {exc}")
 
