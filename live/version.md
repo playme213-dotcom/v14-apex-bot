@@ -2544,3 +2544,10 @@ ATR spike is now the fast flipper on the RED->ORANGE->GREEN traffic light:
 - ATR spike evaluated before KDJ in WEAK BEAR and BEAR phases.
 - Snapshots carry `atr_state`, `atr_spike`, `atr_direction`, `atr_magnitude`,
   `atr_atr_pct`.
+
+## v14.10.186 — Textual ATR spike monitor on SYSTEM OVERVIEW
+
+Added an ATR SPIKE cell (15m) to the board SYSTEM OVERVIEW showing:
+  ▲/▼ Up/Down price direction from the 15m ATR spike
+  SPIKE/watch tag with magnitude vs trailing average and ATR%
+Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.

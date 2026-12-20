@@ -1784,7 +1784,7 @@ class Board(App):
                         yield Static("", id="overview-market-text", classes="summary-cell")
                         yield Static("", id="overview-capital-text", classes="summary-cell")
                         yield Static("", id="overview-status-text", classes="summary-cell")
-                        yield Static("", id="overview-atr-spike-text", classes="summary-cell")
+                        yield Static("", id="overview-atr_spike-text", classes="summary-cell")
                 with Panel("▶ BROKER SUMMARY", id="overview-broker"):
                     yield Static("", id="overview-broker-text", classes="summary-row")
                 with Panel("🧠 GOVERNOR — POOLED SIGNAL TYPE", id="governor-compact"):
