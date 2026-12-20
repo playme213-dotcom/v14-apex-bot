@@ -401,7 +401,10 @@ def _chart_plot(rows: list[list[Any]], height: int = 7,
     return lines
 
 
-def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16) -> list[str]:
+BOOK_DEPTH_LEVELS = 8
+
+
+def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 21) -> list[str]:
     """Render book ladder as labelled ASK (red) then BID (green) blocks."""
     rows = max(rows, 8)
     depth = data.get("depth") or {}
@@ -471,7 +474,7 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
                 spike_txt = f"[white]\u2500 {atr_mag:.2f}x[/]"
             summary.append(f"[#738794]SPIKE[/] {spike_txt}")
 
-    half = max(1, (rows - 2 - len(summary)) // 2)
+    half = min(BOOK_DEPTH_LEVELS, max(1, (rows - 2 - len(summary)) // 2))
 
     def fmt(price: float, size: float, color: str) -> str:
         filled = (max(1, int(round(size / largest * bar_width)))
@@ -480,8 +483,9 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
         return f"[{color}]{price:>7.0f} {bar} {label:<5}[/]"
 
-    # Asks: highest at top down to best ask (nearest spread) at bottom.
-    asks_sorted = sorted(asks, key=lambda x: x[0], reverse=True)[:half]
+    # Asks: nearest `half` levels, highest at top down to best ask (nearest
+    # spread) at bottom. Bids: nearest `half` levels, highest first.
+    asks_sorted = sorted(asks, key=lambda x: x[0])[:half][::-1]
     bids_sorted = sorted(bids, key=lambda x: x[0], reverse=True)[:half]
     lines = list(summary)
     lines.append("[#ef6b6b bold]── ASK ──[/]")
@@ -2836,8 +2840,16 @@ class Board(App):
 
     def _render_book_depth(self, data: dict[str, Any]) -> None:
         """Fill the right-side book ladder beside ledger and desk."""
-        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL", rows=16)))
-        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows=16)))
+        rows = 21
+        try:
+            widget = self.query_one("#book-depth-text", Static)
+            measured = int(getattr(widget.size, "height", 0) or 0)
+            if measured > 0:
+                rows = max(8, measured)
+        except Exception:
+            pass
+        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL", rows)))
+        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows)))
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
 

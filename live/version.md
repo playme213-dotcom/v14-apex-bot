@@ -1,3 +1,11 @@
+## v14.10.199 — Book depth 8 ASK + 8 BID rows
+
+- BOOK DEPTH SOL/BTC panels now show 8 ASK rows and 8 BID rows (adaptive in
+  compact layouts).
+- Fixed ask slice to show the nearest 8 ask levels (highest at top down to
+  best ask) instead of the farthest levels of the ladder.
+- Bump VERSION v14.10.199.
+
 ## v14.10.198 — SUB phase spike monitor fix + depth book items
 
 - Root cause: SUB `_phase_sequence` calls advanced the traffic light without
