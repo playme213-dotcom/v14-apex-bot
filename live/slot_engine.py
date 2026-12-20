@@ -7438,7 +7438,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         try:
             main_macro_phase, main_macro_bias = self._main_macro_phase()
             snap["phase_confirmation"] = self._phase_sequence(
-                "MAIN", main_macro_phase, advance=False)
+                "MAIN", main_macro_phase, advance=False,
+                atr_spike=self._main_traffic_atr_spike())
         except Exception:
             snap["phase_confirmation"] = self._advance_traffic_light(
                 None, "NEUTRAL")
