@@ -374,14 +374,20 @@ restart_remote_bot() {
         tmux kill-session -t v14engine 2>/dev/null || true
         tmux kill-session -t v14bot 2>/dev/null || true
         sleep 1
-        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env V14_HEADLESS=1 DRY_RUN=true /root/v14-bot/venv/bin/python /root/v14-bot/live/slot_engine.py'
-        tmux new-session -d -s v14bot 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/v14_board.py'
-        sleep 2
-        if tmux has-session -t v14engine 2>/dev/null && tmux has-session -t v14bot 2>/dev/null; then
-            echo "   ✅ v14engine + Textual v14bot restarted."
+        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env DRY_RUN=true /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        sleep 3
+        if tmux has-session -t v14engine 2>/dev/null; then
+            echo "   ✅ v14engine (supervisor: engine + telegram + https) restarted."
         else
-            echo "   ❌ Sessions failed to start; check logs/start.log and logs/supervisor.log"
+            echo "   ❌ v14engine session failed to start; check logs/start.log"
             exit 1
+        fi
+        # The supervisor brings up the Textual Board in its own tmux session.
+        sleep 2
+        if tmux has-session -t v14bot 2>/dev/null; then
+            echo "   ✅ Textual v14bot session is up."
+        else
+            echo "   ⚠️  v14bot not yet up; it may start on the next supervisor cycle."
         fi
 RESTART_BOT
 }

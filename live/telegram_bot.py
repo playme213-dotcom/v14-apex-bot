@@ -68,6 +68,9 @@ class TelegramBot:
         self._running = False
         self._last_update_id = 0
         self._awaiting_broadcast: set[str] = set()
+        # Tracks the live menu message id per chat so menus edit in place
+        # instead of piling up residue in the chat.
+        self._menu_msg_id: dict[str, int] = {}
 
     # ------------------------------------------------------------------ send
 
@@ -85,6 +88,34 @@ class TelegramBot:
 
     async def answer_callback(self, callback_id: object, text: str = "") -> bool:
         return await self.alerter.answer_callback_query(callback_id, text)
+
+    # ------------------------------------------------------------- menu send (residue-free)
+
+    async def send_menu(self, chat_id: object, text: str,
+                        buttons: list[list[dict[str, str]]],
+                        key: str = "menu", force: bool = True) -> bool | int:
+        """Render a menu, editing the previous menu message in place when
+        possible so the chat never accumulates residue.
+
+        Falls back to deleting the old message and sending a new one when the
+        existing message can no longer be edited.
+        """
+        target = str(chat_id)
+        prior_id = self._menu_msg_id.get(target)
+        if prior_id:
+            ok = await self.alerter.edit_message(target, prior_id, text, buttons)
+            if ok:
+                return prior_id
+            try:
+                await self.alerter.delete_message(target, prior_id)
+            except Exception:
+                pass
+        result = await self.send_text(
+            text, chat_id=chat_id, buttons=buttons, key=key, force=force,
+            delete_prior=True)
+        if isinstance(result, int):
+            self._menu_msg_id[target] = result
+        return result
 
     # ------------------------------------------------------------- formatting
 
@@ -180,12 +211,18 @@ class TelegramBot:
 
     def admin_menu_buttons(self) -> list[list[dict[str, str]]]:
         return [
-            _row(_button("📋 Pending applications", f"{CB_ADMIN}:pending")),
-            _row(_button("👥 List users", f"{CB_ADMIN}:users")),
-            _row(_button("🎫 Assign / unassign slot", f"{CB_ADMIN}:slots")),
-            _row(_button("📣 Broadcast", f"{CB_ADMIN}:broadcast")),
-            _row(_button("🌐 HTTPS monitor", f"{CB_ADMIN}:monitor")),
-            _row(_button("🏠 Home", f"{CB_ADMIN}:home")),
+            _row(
+                _button("📋 Pending", f"{CB_ADMIN}:pending"),
+                _button("👥 Users", f"{CB_ADMIN}:users"),
+            ),
+            _row(
+                _button("🎫 Slots", f"{CB_ADMIN}:slots"),
+                _button("📣 Broadcast", f"{CB_ADMIN}:broadcast"),
+            ),
+            _row(
+                _button("🌐 HTTPS monitor", f"{CB_ADMIN}:monitor"),
+                _button("🏠 Home", f"{CB_ADMIN}:home"),
+            ),
         ]
 
     def admin_home_buttons(self) -> list[list[dict[str, str]]]:
@@ -363,7 +400,7 @@ class TelegramBot:
         self.alerter.save_user_name(chat_id, name)
         is_admin = self._is_admin(chat_id)
         text, buttons = self.render_welcome(uid, name, is_admin)
-        await self.send_text(text, chat_id=chat_id, buttons=buttons, key=f"start:{uid}", force=True)
+        await self.send_menu(chat_id, text, buttons, key=f"start:{uid}", force=True)
 
     async def handle_help(self, chat_id: object) -> None:
         text = (
@@ -375,7 +412,7 @@ class TelegramBot:
             "Commands: /start  /menu  /status  /wallet  /deposit  /help\n"
             "Admin: /admin  /monitor\n"
         )
-        await self.send_text(text, chat_id=chat_id, buttons=self.client_menu_buttons(), key="help", force=True)
+        await self.send_menu(chat_id, text, self.client_menu_buttons(), key="help", force=True)
 
     async def handle_monitor(self, chat_id: object) -> None:
         if not self._is_admin(chat_id):
@@ -405,7 +442,7 @@ class TelegramBot:
         row = registry.get(uid, {})
         name = str(names.get(uid) or (row or {}).get("name") or uid)
         text, buttons = self.render_client_status(registry, uid, name)
-        await self.send_text(text, chat_id=chat_id, buttons=buttons, key=f"status:{uid}", force=True)
+        await self.send_menu(chat_id, text, buttons, key=f"status:{uid}", force=True)
 
     # ------------------------------------------------------------- wallet / topup
 
@@ -456,8 +493,8 @@ class TelegramBot:
 
     async def handle_wallet(self, chat_id: object, uid: str) -> None:
         text, buttons = self.render_wallet_menu(uid)
-        await self.send_text(
-            text, chat_id=chat_id, buttons=buttons, key=f"wallet:{uid}", force=True
+        await self.send_menu(
+            chat_id, text, buttons, key=f"wallet:{uid}", force=True
         )
 
     async def _send_deposit_prompt(self, chat_id: object, uid: str) -> None:
@@ -499,9 +536,8 @@ class TelegramBot:
                 "Credits appear after the transfer is confirmed."
             )
             buttons = [[_button("◀ Back", f"{CB_MENU}:wallet")]]
-        await self.send_text(
-            text, chat_id=chat_id, buttons=buttons,
-            key=f"deposit:prompt:{uid}", force=True)
+        await self.send_menu(
+            chat_id, text, buttons, key=f"deposit:prompt:{uid}", force=True)
 
     async def handle_deposit(
         self, chat_id: object, uid: str, txid: str | None
@@ -512,9 +548,10 @@ class TelegramBot:
         registry = self.alerter.load_user_registry()
         row = registry.get(uid, {})
         if not isinstance(row, dict) or row.get("status") != "approved":
-            await self.send_text(
+            await self.send_menu(
+                chat_id,
                 "Register with /start and wait for admin approval before topping up.",
-                chat_id=chat_id,
+                [[_button("◀ Back", f"{CB_MENU}:wallet")]],
                 key=f"deposit:not_approved:{uid}",
                 force=True,
             )
@@ -677,7 +714,7 @@ class TelegramBot:
         if data == f"{CB_MENU}:home":
             registry = self.alerter.load_user_registry()
             text, buttons = self.render_client_status(registry, uid, name)
-            await self.send_text(text, chat_id=chat_id, buttons=buttons, key=f"menu:{uid}", force=True)
+            await self.send_menu(chat_id, text, buttons, key=f"menu:{uid}", force=True)
             return
         if data == f"{CB_MENU}:status":
             await self.handle_status(chat_id, uid)

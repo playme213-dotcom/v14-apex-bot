@@ -22,6 +22,18 @@ class TelegramAlerter:
         self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
         self.chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
         self.cooldown = max(0.0, float(os.getenv("TELEGRAM_ALERT_COOLDOWN", "60")))
+        # Anti-DDoS: per-chat token bucket so one chat cannot flood the bot.
+        self._chat_rate: dict[str, list[float]] = {}
+        # Tracks the most recent menu/message id per chat so residue can be cleared.
+        self._prior_message: dict[str, int] = {}
+        try:
+            self._rate_limit = max(1, int(os.getenv("TELEGRAM_RATE_LIMIT", "20")))
+        except (TypeError, ValueError):
+            self._rate_limit = 20
+        try:
+            self._rate_window = max(1.0, float(os.getenv("TELEGRAM_RATE_WINDOW", "60.0")))
+        except (TypeError, ValueError):
+            self._rate_window = 60.0
         self._last: dict[str, float] = {}
         allowed = os.getenv("TELEGRAM_STATUS_CHAT_IDS", self.chat_id)
         configured_chats = [x.strip() for x in allowed.split(",") if x.strip()]
@@ -267,16 +279,48 @@ class TelegramAlerter:
     def enabled(self) -> bool:
         return bool(self.token and self.chat_id)
 
+    def _rate_ok(self, chat_id: object | None) -> bool:
+        """Anti-DDoS: allow at most _rate_limit messages per chat per _rate_window."""
+        if chat_id is None:
+            return True
+        now = time.time()
+        window_start = now - self._rate_window
+        stamps = [t for t in self._chat_rate.get(str(chat_id), []) if t > window_start]
+        if len(stamps) >= self._rate_limit:
+            return False
+        stamps.append(now)
+        self._chat_rate[str(chat_id)] = stamps
+        return True
+
     async def send(self, message: str, key: str = "general", force: bool = False,
-                   chat_id: object | None = None, buttons: list[list[dict]] | None = None) -> bool:
+                   chat_id: object | None = None, buttons: list[list[dict]] | None = None,
+                   delete_prior: bool = False) -> bool | int:
+        """Send a Telegram message with inline buttons.
+
+        Returns the sent ``message_id`` (int) on success so callers can edit or
+        delete it later, or False when disabled/rate-limited/failed.
+
+        ``delete_prior`` removes the chat's previously tracked menu message
+        first, which keeps the chat free of menu residue.
+        """
         if not self.enabled:
+            return False
+        target = str(chat_id if chat_id is not None else self.chat_id)
+        # Anti-DDoS: reject messages from a flooding chat (unless forced).
+        if not force and not self._rate_ok(chat_id):
             return False
         now = time.time()
         if not force and now - self._last.get(key, 0.0) < self.cooldown:
             return False
         self._last[key] = now
+
+        if delete_prior:
+            prior = self._prior_message.pop(target, None)
+            if prior:
+                await self.delete_message(target, prior)
+
         fields: dict[str, str] = {
-            "chat_id": str(chat_id if chat_id is not None else self.chat_id),
+            "chat_id": target,
             "text": message,
         }
         if buttons:
@@ -284,15 +328,67 @@ class TelegramAlerter:
         payload = urllib.parse.urlencode(fields).encode()
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
 
-        def _post() -> bool:
+        def _post():
             try:
                 req = urllib.request.Request(url, data=payload, method="POST")
                 with urllib.request.urlopen(req, timeout=5) as response:
-                    return 200 <= int(response.status) < 300
+                    body = json.loads(response.read().decode("utf-8"))
+                    if 200 <= int(response.status) < 300 and body.get("ok"):
+                        return int(((body.get("result") or {}).get("message_id")) or 0)
+            except Exception:
+                pass
+            return 0
+
+        msg_id = await asyncio.to_thread(_post)
+        if msg_id:
+            self._prior_message[target] = msg_id
+        return msg_id or False
+
+    async def delete_message(self, chat_id: object, message_id: int) -> bool:
+        """Delete a message from a chat (used to clear menu residue)."""
+        if not self.enabled or not message_id:
+            return False
+        fields = {"chat_id": str(chat_id), "message_id": str(int(message_id))}
+        payload = urllib.parse.urlencode(fields).encode()
+        url = f"https://api.telegram.org/bot{self.token}/deleteMessage"
+
+        def _delete():
+            try:
+                req = urllib.request.Request(url, data=payload, method="POST")
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    body = json.loads(response.read().decode("utf-8"))
+                    return 200 <= int(response.status) < 300 and body.get("ok")
             except Exception:
                 return False
 
-        return await asyncio.to_thread(_post)
+        return await asyncio.to_thread(_delete)
+
+    async def edit_message(self, chat_id: object, message_id: int, text: str,
+                           buttons: list[list[dict]] | None = None) -> bool:
+        """Edit an existing message in place (keeps the chat tidy)."""
+        if not self.enabled or not message_id:
+            return False
+        fields: dict[str, str] = {
+            "chat_id": str(chat_id),
+            "message_id": str(int(message_id)),
+            "text": text,
+            "parse_mode": "HTML",
+        }
+        if buttons:
+            fields["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+        payload = urllib.parse.urlencode(fields).encode()
+        url = f"https://api.telegram.org/bot{self.token}/editMessageText"
+
+        def _edit():
+            try:
+                req = urllib.request.Request(url, data=payload, method="POST")
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    body = json.loads(response.read().decode("utf-8"))
+                    return 200 <= int(response.status) < 300 and body.get("ok")
+            except Exception:
+                return False
+
+        return await asyncio.to_thread(_edit)
 
     async def updates(self, offset: int = 0) -> list[dict]:
         """Read bot updates for read-only status commands."""

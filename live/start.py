@@ -23,6 +23,8 @@ import urllib.request
 import base64
 from pathlib import Path
 
+from live.follower_onboarding import start_https_thread
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PACKAGE_DIR.parent
 
@@ -293,6 +295,15 @@ def main() -> int:
 
     # Bring the Textual Board up once when the supervisor starts.
     start_tui_board()
+    # Start the HTTPS server for remote top-up / monitor / credential intake
+    # when TLS cert + origin are configured (bot on https).
+    try:
+        https_thread = start_https_thread()
+        if https_thread:
+            https_thread.start()
+            log("HTTPS server started for follower setup / top-up / monitor")
+    except Exception as exc:
+        log(f"HTTPS server not started: {exc}")
 
     process: subprocess.Popen | None = None
     tg_process: subprocess.Popen | None = None
