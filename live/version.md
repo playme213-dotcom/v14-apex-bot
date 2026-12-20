@@ -1,3 +1,8 @@
+## v14.10.194 — Narrower slot ledger / strategy desk
+
+- book-left (SLOT LEDGER + STRATEGY DESK) narrowed to 0.5fr
+- book-right (BOOK DEPTH + phase panels) widened to 1.5fr
+- Bump VERSION v14.10.194.
 ## v14.10.193 — Increased phase panel height to 40 lines
 
 - book-row/book-right/book-depth increased from 29 to 40 lines
