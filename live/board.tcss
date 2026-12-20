@@ -51,16 +51,22 @@ Header {
     max-height: 29;
     layout: horizontal;
 }
-#phase-stack {
+#phase-row {
+    layout: horizontal;
     width: 1fr;
     height: 29;
     min-height: 29;
     max-height: 29;
-    layout: vertical;
+}
+#phase-row > Panel {
+    width: 1fr;
+    height: 29;
+    min-height: 29;
+    max-height: 29;
 }
 #phase, #phase-sub {
     height: 1fr;
-    min-height: 10;
+    min-height: 20;
     width: 1fr;
 }
 #book-depth {

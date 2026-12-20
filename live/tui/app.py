@@ -1782,9 +1782,9 @@ class Board(App):
                                 yield Static("", id="book-depth-text")
                             with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
-                        with Vertical(id="phase-stack"):
-                            yield Panel("◈ MAIN PHASE", id="phase")
-                            yield Panel("◈ SUB PHASE", id="phase-sub")
+                        with Horizontal(id="phase-row"):
+                            yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
+                            yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -2907,10 +2907,42 @@ class Board(App):
             empty_line = ("[#738794]No scanned market in this SUB view.[/]\n"
                           if view is not None else
                           "[#738794]No sub-market picked yet.[/]\n")
+            sub_atr_state_wait = str(sm.get("atr_state") or "NO_DATA").strip().upper()
+            sub_atr_line_wait = ""
+            if sub_atr_state_wait != "NO_DATA":
+                sub_atr_direction_wait = str(sm.get("atr_direction") or "neutral").strip().lower()
+                sub_atr_spike_wait = bool(sm.get("atr_spike", False))
+                sub_atr_mag_wait = sm.get("atr_magnitude")
+                sub_atr_pct_wait = sm.get("atr_atr_pct")
+                sub_atr_slope_wait = sm.get("atr_slope_pct")
+                sub_atr_stiff_wait = bool(sm.get("atr_slope_stiff", False))
+                try:
+                    sub_mag_wait = float(sub_atr_mag_wait)
+                except (TypeError, ValueError):
+                    sub_mag_wait = 0.0
+                try:
+                    sub_pct_wait = float(sub_atr_pct_wait)
+                except (TypeError, ValueError):
+                    sub_pct_wait = 0.0
+                try:
+                    sub_slope_wait = float(sub_atr_slope_wait)
+                except (TypeError, ValueError):
+                    sub_slope_wait = 0.0
+                sub_stiff_wait = "stiff" if sub_atr_stiff_wait else "flat"
+                if sub_atr_spike_wait:
+                    sub_arrow_wait = "\u25b2" if sub_atr_direction_wait == "long" else "\u25bc"
+                    sub_atr_col_wait = STATUS_GREEN if sub_atr_direction_wait == "long" else STATUS_RED
+                    sub_atr_line_wait = (f"\n[#738794]ATR[/] [{sub_atr_col_wait}]{sub_arrow_wait} SPIKE "
+                                         f"{sub_mag_wait:.2f}x · {sub_pct_wait:.2f}% · slope {sub_slope_wait:+.2f}% {sub_stiff_wait}[/]")
+                else:
+                    sub_atr_line_wait = (f"\n[#738794]ATR[/] "
+                                         f"[#738794]\u2500 watch {sub_mag_wait:.2f}x · {sub_pct_wait:.2f}% · "
+                                         f"slope {sub_slope_wait:+.2f}% {sub_stiff_wait}[/]")
+
             sub_text = (f"{view_prefix}[bold {STATUS_WHITE}]WAITING[/]\n"
                         f"{empty_line}"
                         "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]\n"
-                        f"{sub_light_line}\n{sub_kdj}")
+                        f"{sub_light_line}\n{sub_kdj}{sub_atr_line_wait}")
         else:
             rsi = float(info.get("rsi", 0.0) or 0.0)
             st = int(float(info.get("supertrend", 0) or 0))
@@ -2925,11 +2957,44 @@ class Board(App):
             exh_col = STATUS_RED if exhausted else STATUS_WHITE
             used_margin = float(sm.get("margin_used", 0.0) or 0.0)
             margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
+            # Sub market ATR spike info (15m)
+            sub_atr_state = str(view.get("atr_state") or sm.get("atr_state") or "NO_DATA").strip().upper()
+            sub_atr_line = ""
+            if sub_atr_state != "NO_DATA":
+                sub_atr_direction = str(view.get("atr_direction") or sm.get("atr_direction") or "neutral").strip().lower()
+                sub_atr_spike = bool(view.get("atr_spike") or sm.get("atr_spike", False))
+                sub_atr_magnitude = view.get("atr_magnitude") or sm.get("atr_magnitude")
+                sub_atr_pct = view.get("atr_atr_pct") or sm.get("atr_atr_pct")
+                sub_atr_slope = view.get("atr_slope_pct") or sm.get("atr_slope_pct")
+                sub_atr_stiff = bool(view.get("atr_slope_stiff") or sm.get("atr_slope_stiff", False))
+                try:
+                    sub_mag = float(sub_atr_magnitude)
+                except (TypeError, ValueError):
+                    sub_mag = 0.0
+                try:
+                    sub_pct = float(sub_atr_pct)
+                except (TypeError, ValueError):
+                    sub_pct = 0.0
+                try:
+                    sub_slope = float(sub_atr_slope)
+                except (TypeError, ValueError):
+                    sub_slope = 0.0
+                sub_stiff = "stiff" if sub_atr_stiff else "flat"
+                if sub_atr_spike:
+                    sub_arrow = "\u25b2" if sub_atr_direction == "long" else "\u25bc"
+                    sub_atr_col = STATUS_GREEN if sub_atr_direction == "long" else STATUS_RED
+                    sub_atr_line = (f"\n[#738794]ATR[/] [{sub_atr_col}]{sub_arrow} SPIKE "
+                                    f"{sub_mag:.2f}x · {sub_pct:.2f}% · slope {sub_slope:+.2f}% {sub_stiff}[/]")
+                else:
+                    sub_atr_line = (f"\n[#738794]ATR[/] "
+                                    f"[#738794]\u2500 watch {sub_mag:.2f}x · {sub_pct:.2f}% · "
+                                    f"slope {sub_slope:+.2f}% {sub_stiff}[/]")
+
             sub_text = (
                 f"{view_prefix}[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
                 f"{sub_light_line}\n"
-                f"{sub_kdj}\n"
+                f"{sub_kdj}{sub_atr_line}\n"
                 f"[#738794]SLOT[/] {sub_id} {roll_id}  "
                 f"[#738794]PICKED[/] {_markup(picked)}\n"
                 f"[#738794]EXH[/] [{exh_col}]{exh:.0f}"

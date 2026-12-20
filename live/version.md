@@ -1,3 +1,10 @@
+## v14.10.192 — Expanded MAIN/SUB phase panels side-by-side
+
+- Phase panels now side-by-side (Horizontal phase-row) instead of stacked vertically
+- Each panel gets 29 lines height, full width — much more visible
+- MAIN PHASE shows ATR spike details: direction ▲/▼, magnitude, ATR%, slope %, stiff/flat tag
+- SUB PHASE shows ATR spike info + expanded market data (RSI, ST, ADX, drop, budget, slot cap)
+- Bump VERSION v14.10.192.
 ## v14.10.191 — ATR spike compacted into phase panel TRAFFIC line
 
 - Combined ATR spike state/direction/slope into the TRAFFIC line on MAIN
