@@ -1,3 +1,17 @@
+## v14.10.201 — leverage-first execution + notional-driven SUB leverage
+
+- Every live entry / scale-in (main book, long overlay, swing, SUB) now sets
+  the market to 5x isolated first via
+  `await exchange.set_leverage(5, market, {"marginMode": "isolated"})` before
+  submitting the actual order (through `prepare_copier_account`).
+- SUB exchange leverage is always 5x isolated; effective leverage is driven by
+  notional against the slot's allocated margin (fractional 0.1x-5x), scaling
+  toward the Governor cap on GREEN.
+- SUB `entry_margin` now anchors to the allocated slot margin and
+  `entry_lev = filled_notional / allocated_margin`.
+- Live SUB budget now re-reads the fresh exchange balance before sizing.
+- Bump VERSION v14.10.201.
+
 ## v14.10.200 — Book depth 11 ASK + 11 BID rows
 
 - BOOK DEPTH SOL/BTC panels now show 11 ASK rows and 11 BID rows (still

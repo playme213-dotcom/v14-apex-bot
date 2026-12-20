@@ -8490,6 +8490,11 @@ class V14MultiSlotPortfolioEngine:
 
     async def _submit_long_entry(self, qty: float) -> None:
         try:
+            if not self.dry_run:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
             await self.exchange.create_order(
                 self.market, "market", "buy", qty,
                 params={"reduceOnly": False, "_copier_trade_id": "long_bull"}
@@ -8645,6 +8650,10 @@ class V14MultiSlotPortfolioEngine:
 
         if not self.dry_run:
             try:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
                 _scale_order = await self.exchange.create_order(
                     self.market, "market", _scale_side, additional_qty,
                     params={"reduceOnly": False,
@@ -9273,6 +9282,13 @@ class V14MultiSlotPortfolioEngine:
         self._entry_intents[intent_key] = now + max(30.0, ENTRY_REJECT_BACKOFF_SECS / 10.0)
         if not self.dry_run:
             try:
+                # First step of every trade execution: fix the market at
+                # 5x isolated. Notional sizing carries the effective leverage
+                # (0.1x-5x) for this order.
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
                 order = await self.exchange.create_order(
                     self.market, "market", order_side, target_qty,
                     params={"reduceOnly": False,

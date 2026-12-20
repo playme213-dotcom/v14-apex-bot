@@ -20,11 +20,14 @@ class FakeExchange:
         self.raise_on_order = raise_on_order
         self.orders = []
         self.cancelled = []
+        self.leverage_calls = []
+        self.events = []
 
     async def fetch_positions(self, symbols):
         return list(self.positions)
 
     async def create_order(self, market, kind, side, amount, price=None, params=None):
+        self.events.append("create_order")
         self.orders.append({"market": market, "kind": kind, "side": side,
                             "amount": amount, "params": dict(params or {})})
         if self.raise_on_order:
@@ -34,6 +37,16 @@ class FakeExchange:
     async def cancel_order(self, order_id, market, params=None):
         self.cancelled.append(str(order_id))
         return {"id": order_id, "status": "canceled"}
+
+    async def set_position_mode(self, hedged, symbol=None):
+        return {"mode": "dual"}
+
+    async def set_leverage(self, leverage, symbol=None, params=None):
+        self.events.append("set_leverage")
+        self.leverage_calls.append(
+            (leverage, symbol, dict(params or {})))
+        return {"leverage": str(leverage), "pos_margin_mode": "isolated",
+                "cross_leverage_limit": "0"}
 
 
 def _slot(direction="short", size=2.0):
@@ -162,6 +175,10 @@ def test_scale_in_is_direction_aware(direction, side, sign):
     eng, slot = _scale_engine(direction=direction, exchange=exchange)
     asyncio.run(eng.scale_in_slot(1, 100.0, 105.0))
     assert exchange.orders, "scale-in should submit an order"
+    assert exchange.leverage_calls == [
+        (5, "SOL/USDT:USDT", {"marginMode": "isolated"})]
+    assert exchange.events.index("set_leverage") < exchange.events.index(
+        "create_order")
     assert exchange.orders[0]["side"] == side
     assert exchange.orders[0]["amount"] > 2.0
     assert slot.scale_stage == 2

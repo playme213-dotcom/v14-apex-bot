@@ -578,7 +578,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_roll_seq = int(getattr(self, "sub_market_roll_seq", 0) or 0) + 1
         slot['sl_price'] = float(sl_price)
         slot['tp2_price'] = float(tp2_price or 0.0)
-        slot['leverage'] = int(leverage or 0)
+        slot['leverage'] = float(leverage or 0.0)
         slot['entry_lev'] = float(leverage or 0.0)
         slot['entry_cap'] = float(leverage or 0.0)
         slot['market_leverage'] = float(leverage or 0.0)
@@ -3607,11 +3607,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             try:
                 from live.copier_trading import prepare_copier_account
                 await prepare_copier_account(
-                    self.exchange, market, requested_leverage,
+                    self.exchange, market, int(SUB_MARKET_MAX_LEVERAGE),
                     require_flat=False)
                 self.trade_setup_ready = True
                 self.trade_setup_market = market
-                self.trade_setup_leverage = int(requested_leverage)
+                self.trade_setup_leverage = int(SUB_MARKET_MAX_LEVERAGE)
             except Exception as exc:
                 return {"status": "error",
                         "message": f"Swing market setup failed: {exc}"}
@@ -4085,13 +4085,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return False
 
         live_path = not (bool(slot.get("paper")) or bool(self.dry_run))
-        previous_market_leverage = max(1.0, float(
-            slot.get("market_leverage")
-            or slot.get("entry_lev")
-            or current_leverage
-            or 1.0))
-        leverage_raised = False
-        prepare_copier_account = None
+        exchange_leverage = int(SUB_MARKET_MAX_LEVERAGE)
         if live_path:
             from live.copier_trading import prepare_copier_account
             try:
@@ -4107,32 +4101,33 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return False
         fill_price = price
 
-        if live_path and approved_cap > previous_market_leverage + 1e-9:
+        # Always set the market leverage first, immediately before the
+        # execution command. Exposure is controlled by notional, never by
+        # steering the exchange leverage between 1x and the governor cap.
+        if live_path:
             try:
                 await prepare_copier_account(
-                    self.exchange, market, int(approved_cap),
+                    self.exchange, market, exchange_leverage,
                     require_flat=False)
-                leverage_raised = True
                 self.trade_setup_ready = True
                 self.trade_setup_market = market
-                self.trade_setup_leverage = int(approved_cap)
+                self.trade_setup_leverage = exchange_leverage
                 with open(str(SUB_DEBUG_LOG), "a") as _lf:
                     _lf.write(
                         f"[DEBUG {time.time()}] SUB_LEVERAGE ok "
-                        f"market={market} from={previous_market_leverage:g}x "
-                        f"to={approved_cap:g}x\n")
+                        f"market={market} exchange_leverage={exchange_leverage}x "
+                        f"effective_cap={approved_cap:g}x\n")
             except Exception as exc:
                 try:
                     with open(str(SUB_DEBUG_LOG), "a") as _le:
                         _le.write(
                             f"[DEBUG {time.time()}] SUB_LEVERAGE_FAIL "
-                            f"market={market} from={previous_market_leverage:g}x "
-                            f"to={approved_cap:g}x "
+                            f"market={market} exchange_leverage={exchange_leverage}x "
                             f"reason={type(exc).__name__}: {exc}\n")
                 except OSError:
                     pass
                 logger.warning(
-                    "Sub-market leverage steer failed for %s: %s",
+                    "Sub-market leverage setup failed for %s: %s",
                     market, exc)
                 return False
 
@@ -4146,18 +4141,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     logger.warning(
                         "Sub-market scale held: could not cancel old stop for "
                         "slot %s: %s", slot_no, exc)
-                    if leverage_raised and prepare_copier_account is not None:
-                        try:
-                            await prepare_copier_account(
-                                self.exchange, market,
-                                int(previous_market_leverage),
-                                require_flat=False)
-                            self.trade_setup_leverage = int(
-                                previous_market_leverage)
-                        except Exception as rollback_exc:
-                            logger.error(
-                                "Sub-market leverage rollback failed for %s: %s",
-                                market, rollback_exc)
                     return False
                 slot["stop_order_id"] = None
                 self._save_sub_market_slots()
@@ -4181,16 +4164,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "Sub-market scale order failed for slot %s: %s", slot_no, exc)
                 if slot.get("stop_order_id") is None:
                     await self._arm_sub_market_stop(slot_no)
-                if leverage_raised and prepare_copier_account is not None:
-                    try:
-                        await prepare_copier_account(
-                            self.exchange, market,
-                            int(previous_market_leverage), require_flat=False)
-                        self.trade_setup_leverage = int(previous_market_leverage)
-                    except Exception as rollback_exc:
-                        logger.error(
-                            "Sub-market leverage rollback failed for %s: %s",
-                            market, rollback_exc)
                 return False
 
         old_entry = float(slot.get("entry_price", 0.0) or 0.0)
@@ -4199,7 +4172,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             (old_entry * current_size + fill_price * additional_qty)
             / max(final_size, 1e-9))
         final_notional = final_size * weighted_entry * contract_size
-        actual_leverage = max(1.0, min(
+        actual_leverage = max(0.0, min(
             approved_cap, final_notional / max(entry_margin, 1e-9)))
 
         if live_path:
@@ -4219,7 +4192,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "notional": round(final_notional, 4),
             "entry_lev": round(actual_leverage, 4),
             "leverage": round(actual_leverage, 4),
-            "market_leverage": round(float(approved_cap), 4),
+            "market_leverage": float(exchange_leverage),
             "scale_stage": 2,
             "risk_per_unit": round(
                 abs(float(slot.get("sl_price", 0.0) or 0.0) - weighted_entry), 8),
@@ -4402,9 +4375,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 approved_cap,
                 int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
         approved_cap = max(1, int(approved_cap))
-        # Every new SHORT starts as a 1x probe. The approved ceiling is kept
-        # separately and becomes usable only after GREEN is confirmed.
-        leverage = 1
+        # Exchange leverage is always 5x isolated (set immediately before each
+        # order). Effective leverage comes from notional vs allocated margin,
+        # so the sleeve can express fractional 0.1x-5x sizing like the main book.
+        exchange_leverage = int(SUB_MARKET_MAX_LEVERAGE)
+        leverage = 1.0
         try:
             with open(str(SUB_DEBUG_LOG), "a") as _sg:
                 _sg.write(f"[DEBUG {time.time()}] SUB_SIGNAL {market} "
@@ -4430,6 +4405,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"${budget['total_budget']:.2f} "
                     f"({budget['budget_pct']:.0f}% of free margin)."),
             }
+        allocated_margin = max(
+            0.0, float(budget.get("allowed_margin", 0.0) or 0.0))
         signal_fields = {
             "side": side,
             "strategy": str(info.get("strategy", "") or ""),
@@ -4456,7 +4433,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "governor_leverage": approved_cap,
             "entry_lev": float(leverage),
             "entry_cap": float(approved_cap),
-            "market_leverage": float(leverage),
+            "market_leverage": float(exchange_leverage),
             "scale_stage": 1,
             "governor_size_mult": governor_mult,
             "governor_wr": float(info.get("governor_wr", 0.0) or 0.0),
@@ -4490,25 +4467,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if notional <= 0:
                 return {"status": "error", "message": "No paper margin budget."}
             size = notional / price
+            effective_lev = (
+                notional / allocated_margin if allocated_margin > 0 else 1.0)
+            effective_lev = max(0.0, min(float(approved_cap), effective_lev))
             self.sub_market_open_slot(
                 slot_no, market, price, size, sl_price,
-                tp2_price=tp2_for(price), leverage=leverage, be_price=price,
+                tp2_price=tp2_for(price), leverage=effective_lev, be_price=price,
                 side=side)
             slot = self.sub_market_slots[slot_no]
             slot.update({"tp_price": tp_price, "paper": True,
                          "order_id": f"sub-paper-{slot_no}-{time.time_ns()}",
                          "sl_pct": sl_pct, "last_score": float(info.get("score", 0.0) or 0.0),
-                         "tp2_price": tp2_for(price), "leverage": leverage,
-                         "entry_lev": float(leverage),
+                         "tp2_price": tp2_for(price), "leverage": effective_lev,
+                         "entry_lev": float(effective_lev),
                          "entry_cap": float(approved_cap),
-                         "scale_stage": 1,
+                         "market_leverage": float(exchange_leverage),
+                         "scale_stage": (
+                             1 if effective_lev < approved_cap - 1e-9 else 2),
                          "be_price": price, "be_active": False,
                          "initial_sl_price": sl_price,
                          "risk_per_unit": abs(sl_price - price),
-                         "entry_margin": round(notional / max(leverage, 1), 4),
+                         "entry_margin": round(allocated_margin, 4),
                          "budget_pct": budget["budget_pct"],
                          "slot_margin_pct": budget["slot_margin_pct"],
                          "status": "open", **signal_fields})
+            slot["entry_lev"] = float(effective_lev)
+            slot["leverage"] = float(effective_lev)
+            slot["entry_cap"] = float(approved_cap)
+            slot["market_leverage"] = float(exchange_leverage)
+            slot["entry_margin"] = round(allocated_margin, 4)
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
 
@@ -4526,6 +4513,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error", "message": f"Balance check failed: {exc}"}
         if free <= 0 or equity <= 0:
             return {"status": "error", "message": "No free margin for a sub-market sleeve."}
+        budget = self.sub_market_budget_state(free, 1, cfg)
+        if budget["notional_cap"] <= 0:
+            return {
+                "status": "error",
+                "message": (
+                    "Shared SUB budget exhausted: "
+                    f"${budget['used_margin']:.2f} used of "
+                    f"${budget['total_budget']:.2f} "
+                    f"({budget['budget_pct']:.0f}% of free margin)."),
+            }
+        allocated_margin = max(
+            0.0, float(budget.get("allowed_margin", 0.0) or 0.0))
 
         contract_size = float(market_spec.get("contractSize") or 1.0)
         limits = ((market_spec.get("limits") or {}).get("amount") or {})
@@ -4547,29 +4546,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if notional > budget["notional_cap"] * 1.01:
             return {"status": "error",
                     "message": "Minimum order exceeds the shared SUB margin cap."}
+        effective_lev = (
+            notional / allocated_margin if allocated_margin > 0 else 1.0)
+        effective_lev = max(0.0, min(float(approved_cap), effective_lev))
 
         try:
-            # Start the ORANGE probe on real 1x isolated margin. The scale-in
-            # step raises the exchange market leverage to the Governor cap
-            # only after GREEN is confirmed.
+            # First step of every trade execution: fix the exchange market to
+            # 5x isolated. Notional sizing below carries the 0.1x-5x effective
+            # leverage (probe scales toward the governor cap on GREEN).
             from live.copier_trading import prepare_copier_account
             await prepare_copier_account(
-                self.exchange, market, int(leverage), require_flat=False)
+                self.exchange, market, exchange_leverage, require_flat=False)
             self.trade_setup_ready = True
             self.trade_setup_market = market
-            self.trade_setup_leverage = int(leverage)
+            self.trade_setup_leverage = exchange_leverage
             try:
                 with open(str(SUB_DEBUG_LOG), "a") as _sf:
                     _sf.write(f"[DEBUG {time.time()}] SUB_SETUP ok market={market} "
-                              f"side={side} market_leverage={leverage}x "
-                              f"entry_lev={leverage}x cap={approved_cap}x\n")
+                              f"side={side} market_leverage={exchange_leverage}x "
+                              f"entry_lev={effective_lev:g}x cap={approved_cap}x\n")
             except OSError:
                 pass
         except Exception as exc:
             try:
                 with open(str(SUB_DEBUG_LOG), "a") as _ef:
                     _ef.write(f"[DEBUG {time.time()}] SUB_SETUP_FAIL market={market} "
-                              f"side={side} market_leverage={leverage}x "
+                              f"side={side} market_leverage={exchange_leverage}x "
                               f"reason={type(exc).__name__}: {exc}\n")
             except OSError:
                 pass
@@ -4618,26 +4620,37 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl_price = entry_price * (1.0 + sl_pct / 100.0)
             tp_price = entry_price * (1.0 - tp_pct / 100.0)
         tp2_price = tp2_for(entry_price)
+        filled_notional = filled * entry_price * contract_size
+        effective_lev = (
+            filled_notional / allocated_margin if allocated_margin > 0 else 1.0)
+        effective_lev = max(0.0, min(float(approved_cap), effective_lev))
         self.sub_market_open_slot(
             slot_no, market, entry_price, filled, sl_price,
             contract_size=contract_size, tp2_price=tp2_price,
-            leverage=leverage, be_price=entry_price, side=side)
+            leverage=effective_lev, be_price=entry_price, side=side)
         slot = self.sub_market_slots[slot_no]
         slot.update({"tp_price": tp_price, "paper": False,
                      "order_id": str((order or {}).get("id") or ""),
                      "sl_pct": sl_pct,
                      "last_score": float(info.get("score", 0.0) or 0.0),
-                     "tp2_price": tp2_price, "leverage": leverage,
-                     "entry_lev": float(leverage),
+                     "tp2_price": tp2_price, "leverage": effective_lev,
+                     "entry_lev": float(effective_lev),
                      "entry_cap": float(approved_cap),
-                     "scale_stage": 1,
+                     "market_leverage": float(exchange_leverage),
+                     "scale_stage": (
+                         1 if effective_lev < approved_cap - 1e-9 else 2),
                      "be_price": entry_price, "be_active": False,
                      "initial_sl_price": sl_price,
                      "risk_per_unit": abs(sl_price - entry_price),
-                     "entry_margin": round(notional / max(leverage, 1), 4),
+                     "entry_margin": round(allocated_margin, 4),
                      "budget_pct": budget["budget_pct"],
                      "slot_margin_pct": budget["slot_margin_pct"],
                      "status": "open", **signal_fields, **slot_extra})
+        slot["entry_lev"] = float(effective_lev)
+        slot["leverage"] = float(effective_lev)
+        slot["entry_cap"] = float(approved_cap)
+        slot["market_leverage"] = float(exchange_leverage)
+        slot["entry_margin"] = round(allocated_margin, 4)
         if not await self._arm_sub_market_stop(slot_no):
             closed_ok = False
             try:

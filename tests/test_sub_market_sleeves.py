@@ -406,11 +406,12 @@ def test_sub_market_open_applies_governor_leverage_and_size(tmp_path, monkeypatc
 
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
-    assert slot["leverage"] == 1
-    assert slot["entry_lev"] == 1
+    assert slot["leverage"] == 0.5
+    assert slot["entry_lev"] == 0.5
     assert slot["entry_cap"] == 2
     assert slot["governor_level"] == 2
     assert slot["notional"] == 100.0
+    assert slot["entry_margin"] == 200.0
     assert slot["risk_per_unit"] == 5.0
 
 
@@ -434,10 +435,12 @@ def test_sub_market_live_entry_runs_full_account_preflight(
         _cfg()))
 
     assert result["status"] == "ok"
-    assert calls == [(engine.exchange, "BTC/USDT:USDT", 1, False)]
+    assert calls == [(engine.exchange, "BTC/USDT:USDT", 5, False)]
     assert engine.sub_market_slots[11]["order_id"] == "order-1"
-    assert engine.sub_market_slots[11]["market_leverage"] == 1
+    assert engine.sub_market_slots[11]["market_leverage"] == 5
+    assert engine.sub_market_slots[11]["entry_lev"] == 1
     assert engine.sub_market_slots[11]["entry_cap"] == 3
+    assert engine.trade_setup_leverage == 5
 
 
 def test_sub_market_volatility_guard_widens_stop_without_extreme_atr_veto(
@@ -867,11 +870,48 @@ def test_sub_market_live_scale_drives_exchange_leverage_to_cap(
 
     assert scaled is True
     assert leverage_calls == [
-        (engine.exchange, "BTC/USDT:USDT", 3, False)]
-    assert slot["market_leverage"] == 3.0
+        (engine.exchange, "BTC/USDT:USDT", 5, False)]
+    assert slot["market_leverage"] == 5.0
     assert slot["entry_lev"] == pytest.approx(3.0)
     assert slot["size"] == pytest.approx(3.0)
-    assert engine.trade_setup_leverage == 3
+    assert engine.trade_setup_leverage == 5
+
+
+def test_sub_market_live_scale_always_sets_exchange_leverage_first(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    leverage_calls = []
+
+    async def fake_prepare(exchange, market, leverage, *, require_flat=True):
+        leverage_calls.append((exchange, market, leverage, require_flat))
+
+    monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.exchange = LiveSleeveExchange()
+    engine._phase_sequences = {}
+    engine._save_sub_market_slots = lambda: None
+    engine.portfolio_notional_limit = lambda: 100000.0
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "BTC/USDT:USDT", "side": "short",
+        "entry_price": 100.0, "size": 2.0, "notional": 200.0,
+        "contract_size": 1.0, "entry_lev": 1.0, "entry_cap": 3.0,
+        "market_leverage": 3.0, "leverage": 1.0, "scale_stage": 1,
+        "entry_margin": 100.0, "paper": False, "sl_price": 105.0,
+        "tp_price": 95.0, "stop_order_id": "stop-1", "tp_order_id": "tp-1",
+    })
+    slot = engine.sub_market_slots[11]
+
+    engine._phase_sequence("SUB:BTC/USDT:USDT", "BULL", advance=True)
+    engine._phase_sequence("SUB:BTC/USDT:USDT", "WEAK BEAR", advance=True)
+    scaled = asyncio.run(engine._scale_sub_market_slot(
+        11, 100.0, {"phase": "BEAR", "rsi": 65.0}, _cfg(leverage=3)))
+
+    assert scaled is True
+    assert leverage_calls == [(engine.exchange, "BTC/USDT:USDT", 5, False)]
+    assert slot["market_leverage"] == 5.0
+    assert slot["entry_lev"] == pytest.approx(3.0)
+    assert slot["size"] == pytest.approx(3.0)
 
 
 def test_bear_exhaustion_flags_stretched_oversold_leg():
