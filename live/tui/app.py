@@ -428,6 +428,12 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         summary.append(
             f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/]"
             f"[#738794] lead[/]{bias_txt}")
+        btc_bid = float(depth.get("btc_bid_usd") or 0.0)
+        btc_ask = float(depth.get("btc_ask_usd") or 0.0)
+        if btc_bid > 0 or btc_ask > 0:
+            summary.append(
+                f"[#738794]BOOK[/] [#5aa9ff]B ${btc_bid/1e6:.1f}M[/]  "
+                f"[#ef6b6b]A ${btc_ask/1e6:.1f}M[/]")
     else:
         imb_pct = float(depth.get("imbalance") or 0.0) * 100.0
         imb_col = "#5aa9ff" if imb_pct >= 0 else "#ef6b6b"
@@ -438,6 +444,16 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         summary.append(
             f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/] "
             f"[{guard_col}]{guard_txt}[/]")
+        vacuum = str(depth.get("vacuum_side") or "").strip().upper()
+        thin = str(depth.get("thin_side") or "").strip().upper()
+        if vacuum:
+            struct_txt, struct_col = f"VACUUM {vacuum}", "#ef6b6b"
+        elif thin:
+            struct_txt, struct_col = f"THIN {thin}", "#ef6b6b"
+        else:
+            struct_txt, struct_col = "DEPTH OK", "#5aa9ff"
+        summary.append(
+            f"[#738794]BOOK[/] [{struct_col}]{struct_txt}[/]")
         pc = data.get("phase_confirmation") or {}
         atr_state = str(pc.get("atr_state") or "NO_DATA").strip().upper()
         if atr_state != "NO_DATA":
@@ -2955,15 +2971,25 @@ class Board(App):
             empty_line = ("[#738794]No scanned market in this SUB view.[/]\n"
                           if view is not None else
                           "[#738794]No sub-market picked yet.[/]\n")
-            sub_atr_state_wait = str(sm.get("atr_state") or "NO_DATA").strip().upper()
-            sub_atr_line_wait = ""
+            _atr_src_wait = view if view is not None else sm
+            if not isinstance(_atr_src_wait, dict):
+                _atr_src_wait = sm
+
+            def _wait_atr(key: str):
+                value = _atr_src_wait.get(key)
+                return sm.get(key) if value is None else value
+
+            sub_atr_state_wait = str(
+                _wait_atr("atr_state") or "NO_DATA").strip().upper()
+            sub_atr_line_wait = (
+                "\n[#738794]SPIKE[/] [white]\u2500 no data[/]")
             if sub_atr_state_wait != "NO_DATA":
-                sub_atr_direction_wait = str(sm.get("atr_direction") or "neutral").strip().lower()
-                sub_atr_spike_wait = bool(sm.get("atr_spike", False))
-                sub_atr_mag_wait = sm.get("atr_magnitude")
-                sub_atr_pct_wait = sm.get("atr_atr_pct")
-                sub_atr_slope_wait = sm.get("atr_slope_pct")
-                sub_atr_stiff_wait = bool(sm.get("atr_slope_stiff", False))
+                sub_atr_direction_wait = str(_wait_atr("atr_direction") or "neutral").strip().lower()
+                sub_atr_spike_wait = bool(_wait_atr("atr_spike") or False)
+                sub_atr_mag_wait = _wait_atr("atr_magnitude")
+                sub_atr_pct_wait = _wait_atr("atr_atr_pct")
+                sub_atr_slope_wait = _wait_atr("atr_slope_pct")
+                sub_atr_stiff_wait = bool(_wait_atr("atr_slope_stiff") or False)
                 try:
                     sub_mag_wait = float(sub_atr_mag_wait)
                 except (TypeError, ValueError):
@@ -3007,7 +3033,7 @@ class Board(App):
             margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
             # Sub market ATR spike info (15m)
             sub_atr_state = str(view.get("atr_state") or sm.get("atr_state") or "NO_DATA").strip().upper()
-            sub_atr_line = ""
+            sub_atr_line = "\n[#738794]SPIKE[/] [white]\u2500 no data[/]"
             if sub_atr_state != "NO_DATA":
                 sub_atr_direction = str(view.get("atr_direction") or sm.get("atr_direction") or "neutral").strip().lower()
                 sub_atr_spike = bool(view.get("atr_spike") or sm.get("atr_spike", False))

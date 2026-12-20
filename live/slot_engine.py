@@ -1136,12 +1136,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     info["phase"], info["bias"] = self._phase_confirm(
                         sym, df, info, min_score, phase_cfg)
                     kdj_context = traffic_kdj_context(df)
-                    traffic = self._phase_sequence(
-                        f"SUB:{sym}", info["phase"], advance=True,
-                        kdj=kdj_context)
-                    info.update(self._traffic_info_fields(traffic))
                     # Causal 15m ATR-spike monitor so the SUB phase shows a
-                    # SPIKE line just like the MAIN phase (slope-gated).
+                    # SPIKE line just like the MAIN phase (slope-gated). It is
+                    # computed BEFORE the traffic sequence so the light sees
+                    # the same spike evidence the board displays.
+                    atr_context = None
                     try:
                         rows15 = await self.exchange.fetch_ohlcv(
                             sym, timeframe="15m", limit=120)
@@ -1152,10 +1151,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                          "close", "volume"])
                             df15 = df15.drop_duplicates(
                                 subset="ts").sort_values("ts")
-                            info.update(self._traffic_atr_spike_fields(
-                                traffic_atr_spike_context(df15)))
+                            atr_context = traffic_atr_spike_context(df15)
                     except Exception:
-                        pass
+                        atr_context = None
+                    traffic = self._phase_sequence(
+                        f"SUB:{sym}", info["phase"], advance=True,
+                        kdj=kdj_context, atr_spike=atr_context)
+                    info.update(self._traffic_info_fields(traffic))
                     results[sym] = info
                 except Exception as exc:
                     scan_errors[str(sym)] = f"{type(exc).__name__}: {exc}"
@@ -3023,9 +3025,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not info and slot:
                     phase = self._normalized_phase(slot.get("phase") or "NEUTRAL")
                     bias = str(slot.get("bias") or self._phase_bias(phase))
-                kdj = self._traffic_kdj_from_info(info)
+                ctx_info = info
+                if slot and str(info.get("atr_state") or "NO_DATA") == "NO_DATA":
+                    ctx_info = {**slot, **info}
+                kdj = self._traffic_kdj_from_info(ctx_info)
+                atr_ctx = self._traffic_atr_spike_from_info(ctx_info)
                 light = self._phase_sequence(
-                    f"SUB:{symbol}", phase, advance=False, kdj=kdj)
+                    f"SUB:{symbol}", phase, advance=False, kdj=kdj,
+                    atr_spike=atr_ctx)
             else:
                 phase, bias = "NEUTRAL", "NEUTRAL"
                 light = self._advance_traffic_light(None, "NEUTRAL")
@@ -3081,14 +3088,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "continuation": kdj_continuation,
                     "exhaustion": kdj_exhaustion,
                 },
-                "atr_state": str(info.get("atr_state") or "NO_DATA"),
-                "atr_spike": bool(info.get("atr_spike", False)),
-                "atr_direction": str(info.get("atr_direction") or "neutral"),
-                "atr_magnitude": info.get("atr_magnitude"),
-                "atr_slope_pct": info.get("atr_slope_pct"),
-                "atr_slope_stiff": bool(info.get("atr_slope_stiff", False)),
-                "atr_atr_pct": info.get("atr_atr_pct"),
-                "atr_bars": int(info.get("atr_bars", 0) or 0),
+                "atr_state": str(info.get("atr_state")
+                                 or slot.get("atr_state") or "NO_DATA"),
+                "atr_spike": bool(info.get("atr_spike",
+                                           slot.get("atr_spike", False))),
+                "atr_direction": str(info.get("atr_direction")
+                                     or slot.get("atr_direction") or "neutral"),
+                "atr_magnitude": (info.get("atr_magnitude")
+                                  if info.get("atr_magnitude") is not None
+                                  else slot.get("atr_magnitude")),
+                "atr_slope_pct": (info.get("atr_slope_pct")
+                                  if info.get("atr_slope_pct") is not None
+                                  else slot.get("atr_slope_pct")),
+                "atr_slope_stiff": bool(info.get("atr_slope_stiff",
+                                                slot.get("atr_slope_stiff", False))),
+                "atr_atr_pct": (info.get("atr_atr_pct")
+                                if info.get("atr_atr_pct") is not None
+                                else slot.get("atr_atr_pct")),
+                "atr_bars": int(info.get("atr_bars",
+                                         slot.get("atr_bars", 0)) or 0),
             })
         return views
 
@@ -3298,7 +3316,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             phase, bias = self._effective_phase(info, float(cfg["min_score"]))
             traffic = self._phase_sequence(
                 f"SUB:{sym}", phase, advance=True,
-                kdj=self._traffic_kdj_from_info(info))
+                kdj=self._traffic_kdj_from_info(info),
+                atr_spike=self._traffic_atr_spike_from_info(info))
             info["phase"] = phase
             info["bias"] = bias
             info.update(self._traffic_info_fields(traffic))
@@ -3400,7 +3419,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             normalized = self._normalized_phase(_phase)
             traffic = self._phase_sequence(
                 f"SUB:{sym}", normalized, advance=True,
-                kdj=self._traffic_kdj_from_info(info))
+                kdj=self._traffic_kdj_from_info(info),
+                atr_spike=self._traffic_atr_spike_from_info(info))
             info.update(self._traffic_info_fields(traffic))
             permitted = bool(traffic.get("permission_allowed")
                              or traffic.get("entry_allowed", False))
@@ -3731,6 +3751,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             market = str(slot.get("market", ""))
             info = ranked.get(market) or {}
+            if str(info.get("atr_state") or "NO_DATA") != "NO_DATA":
+                for _key in ("atr_state", "atr_spike", "atr_direction",
+                             "atr_magnitude", "atr_slope_pct",
+                             "atr_slope_stiff", "atr_atr_pct", "atr_bars"):
+                    if _key in info:
+                        slot[_key] = info.get(_key)
             price = float(info.get("price", 0.0) or 0.0)
             score = float(info.get("score", 0.0) or 0.0)
             entry = float(slot.get("entry_price", 0.0) or 0.0)
@@ -4006,7 +4032,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 info or {}, float(cfg.get("min_score", 45.0) or 45.0))[0])
         traffic = self._phase_sequence(
             f"SUB:{market}", raw_phase, advance=True,
-            kdj=self._traffic_kdj_from_info(info))
+            kdj=self._traffic_kdj_from_info(info),
+            atr_spike=self._traffic_atr_spike_from_info(info))
         if not traffic.get("scale_allowed"):
             dash_logger.info(
                 "[SUB SCALE HELD] %s phase=%s light=%s — %s",
@@ -4299,7 +4326,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 info, float(cfg.get("min_score", 45.0) or 45.0))[0])
         traffic = self._phase_sequence(
             f"SUB:{market}", raw_phase, advance=True,
-            kdj=self._traffic_kdj_from_info(info))
+            kdj=self._traffic_kdj_from_info(info),
+            atr_spike=self._traffic_atr_spike_from_info(info))
         permitted = bool(traffic.get("permission_allowed")
                          or traffic.get("entry_allowed", False))
         if not permitted:
@@ -4415,6 +4443,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "entry_rsi": float(info.get("rsi", 0.0) or 0.0),
             "entry_supertrend": float(info.get("supertrend", 0.0) or 0.0),
             "entry_volume_ratio": float(info.get("volume_ratio", 0.0) or 0.0),
+            "atr_state": str(info.get("atr_state") or "NO_DATA"),
+            "atr_spike": bool(info.get("atr_spike", False)),
+            "atr_direction": str(info.get("atr_direction") or "neutral"),
+            "atr_magnitude": info.get("atr_magnitude"),
+            "atr_slope_pct": info.get("atr_slope_pct"),
+            "atr_slope_stiff": bool(info.get("atr_slope_stiff", False)),
+            "atr_atr_pct": info.get("atr_atr_pct"),
+            "atr_bars": int(info.get("atr_bars", 0) or 0),
             "governor_cell": str(info.get("governor_cell", "") or ""),
             "governor_level": int(info.get("governor_level", 0) or 0),
             "governor_leverage": approved_cap,
@@ -6705,6 +6741,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }
 
     @staticmethod
+    def _traffic_atr_spike_from_info(info: dict | None) -> dict:
+        """Rebuild the causal 15m ATR-spike context stored on a SUB row."""
+        row = info if isinstance(info, dict) else {}
+        return {
+            "state": row.get("atr_state") or "NO_DATA",
+            "atr": row.get("atr_atr"),
+            "atr_pct": row.get("atr_atr_pct"),
+            "atr_avg": row.get("atr_atr_avg"),
+            "spike": bool(row.get("atr_spike", False)),
+            "direction": row.get("atr_direction", "neutral"),
+            "magnitude": row.get("atr_magnitude"),
+            "slope_pct": row.get("atr_slope_pct"),
+            "slope_stiff": bool(row.get("atr_slope_stiff", False)),
+            "close": row.get("atr_close"),
+            "open": row.get("atr_open"),
+            "bars": int(row.get("atr_bars", 0) or 0),
+        }
+
+    @staticmethod
     def _traffic_info_fields(traffic: dict | None) -> dict:
         """Fields copied from a traffic-light state onto a SUB scan row."""
         state = dict(traffic or {})
@@ -6727,12 +6782,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "kdj_exhaustion": bool(state.get("kdj_exhaustion", False)),
             "kdj_bars": int(state.get("kdj_bars", 0) or 0),
             "atr_state": state.get("atr_state", "NO_DATA"),
+            "atr_atr": state.get("atr_atr"),
+            "atr_atr_pct": state.get("atr_atr_pct"),
+            "atr_atr_avg": state.get("atr_atr_avg"),
             "atr_spike": bool(state.get("atr_spike", False)),
             "atr_direction": state.get("atr_direction", "neutral"),
             "atr_magnitude": state.get("atr_magnitude"),
             "atr_slope_pct": state.get("atr_slope_pct"),
             "atr_slope_stiff": bool(state.get("atr_slope_stiff", False)),
-            "atr_atr_pct": state.get("atr_atr_pct"),
+            "atr_close": state.get("atr_close"),
+            "atr_open": state.get("atr_open"),
             "atr_bars": int(state.get("atr_bars", 0) or 0),
         }
 
@@ -7704,6 +7763,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             picked_entry_type = ""
             picked_slot_no = None
             active_roll_id = ""
+            picked_slot: dict = {}
             for slot_no, slot in sorted(self.sub_market_slots.items()):
                 if slot.get("status") == "open" and slot.get("market"):
                     picked_market = str(slot.get("market"))
@@ -7711,6 +7771,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     picked_entry_type = str(slot.get("entry_type", "") or "")
                     picked_slot_no = int(slot_no)
                     active_roll_id = str(slot.get("roll_id", "") or "")
+                    picked_slot = dict(slot)
                     break
             if not picked_market:
                 for sym, info in sm_scan.items():
@@ -7721,10 +7782,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         break
             sub_info = sm_scan.get(picked_market) if picked_market else {}
             sub_info = sub_info if isinstance(sub_info, dict) else {}
+            ctx_info = sub_info
+            if (picked_slot
+                    and str(sub_info.get("atr_state") or "NO_DATA") == "NO_DATA"):
+                ctx_info = {**picked_slot, **sub_info}
             sub_phase, sub_bias = self._effective_phase(
-                sub_info, float(sm_cfg.get("min_score", 45)))
+                sub_info or picked_slot, float(sm_cfg.get("min_score", 45)))
             sub_light = self._phase_sequence(
-                f"SUB:{picked_market}", sub_phase, advance=False
+                f"SUB:{picked_market}", sub_phase, advance=False,
+                kdj=self._traffic_kdj_from_info(ctx_info),
+                atr_spike=self._traffic_atr_spike_from_info(ctx_info),
             ) if picked_market else self._advance_traffic_light(None, "NEUTRAL")
             if not picked_strategy:
                 picked_strategy = str(sub_info.get("strategy", "") or "")
@@ -7792,13 +7859,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "picked_kdj_exhaustion": bool(
                     sub_light.get("kdj_exhaustion")
                     or sub_info.get("kdj_exhaustion", False)),
-                "atr_state": str(sub_info.get("atr_state") or "NO_DATA"),
-                "atr_spike": bool(sub_info.get("atr_spike", False)),
-                "atr_direction": str(sub_info.get("atr_direction") or "neutral"),
-                "atr_magnitude": sub_info.get("atr_magnitude"),
-                "atr_slope_pct": sub_info.get("atr_slope_pct"),
-                "atr_slope_stiff": bool(sub_info.get("atr_slope_stiff", False)),
-                "atr_atr_pct": sub_info.get("atr_atr_pct"),
+                "atr_state": str(sub_info.get("atr_state")
+                                 or picked_slot.get("atr_state") or "NO_DATA"),
+                "atr_spike": bool(sub_info.get("atr_spike",
+                                               picked_slot.get("atr_spike", False))),
+                "atr_direction": str(sub_info.get("atr_direction")
+                                     or picked_slot.get("atr_direction")
+                                     or "neutral"),
+                "atr_magnitude": (sub_info.get("atr_magnitude")
+                                  if sub_info.get("atr_magnitude") is not None
+                                  else picked_slot.get("atr_magnitude")),
+                "atr_slope_pct": (sub_info.get("atr_slope_pct")
+                                  if sub_info.get("atr_slope_pct") is not None
+                                  else picked_slot.get("atr_slope_pct")),
+                "atr_slope_stiff": bool(sub_info.get("atr_slope_stiff",
+                                                     picked_slot.get("atr_slope_stiff", False))),
+                "atr_atr_pct": (sub_info.get("atr_atr_pct")
+                                if sub_info.get("atr_atr_pct") is not None
+                                else picked_slot.get("atr_atr_pct")),
                 "picked_score": float(sub_info.get("score", 0.0) or 0.0),
                 "picked_strategy": picked_strategy,
                 "picked_entry_type": picked_entry_type,

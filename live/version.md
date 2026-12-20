@@ -1,3 +1,21 @@
+## v14.10.198 — SUB phase spike monitor fix + depth book items
+
+- Root cause: SUB `_phase_sequence` calls advanced the traffic light without
+  the 15m ATR context, and `_traffic_info_fields` overwrote the scan row with
+  `NO_DATA` defaults on every autopilot/candidate pass.
+- Added `_traffic_atr_spike_from_info` and pass ATTR context into every SUB
+  traffic advance (scan, phase views, autopilot, candidate, scale, entry,
+  dashboard snapshot). ATR fields now round-trip through the traffic light.
+- 15m ATR context is computed BEFORE the scan traffic advance so the light
+  and board see the same spike evidence; open slots keep the last ATR snapshot
+  so phase views survive scan gaps.
+- Board SUB PHASE waits read the active VIEW's ATR fields (fallback to
+  sub_market) and always render the SPIKE item (`─ no data` until populated).
+- BOOK DEPTH SOL adds a BOOK structure item (DEPTH OK / THIN / VACUUM);
+  BOOK DEPTH BTC adds a BOOK notional balance item.
+- Regression test: SUB traffic advance preserves ATR context from scan rows.
+- Bump VERSION v14.10.198.
+
 ## v14.10.197 — SUB phase spike monitor + book depth items
 
 - SUB market scan now computes a causal 15m ATR-spike context per symbol

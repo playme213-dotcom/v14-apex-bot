@@ -653,3 +653,35 @@ def test_main_scale_requires_green_and_short_side(monkeypatch):
     engine._raw_phase_caps = lambda: _phase_caps("BULL")
     asyncio.run(engine.scale_in_slot(1, 100.0, 110.0))
     assert calls == [(1, 100.0, 110.0)]
+
+
+def test_sub_traffic_advance_preserves_atr_spike_context_from_scan_row():
+    """SUB traffic advances must keep the 15m ATR context (never NO_DATA)."""
+    atr_fields = PluginSlotEngine._traffic_atr_spike_fields({
+        "state": "ATR_NORMAL",
+        "atr": 0.7,
+        "atr_pct": 0.0193,
+        "atr_avg": 0.875,
+        "spike": False,
+        "direction": "neutral",
+        "magnitude": 0.8,
+        "slope_pct": 0.0225,
+        "slope_stiff": False,
+        "close": 3634.43,
+        "open": 3634.41,
+        "bars": 119,
+    })
+    context = PluginSlotEngine._traffic_atr_spike_from_info(atr_fields)
+    state = PluginSlotEngine._advance_traffic_light(
+        None, "WEAK BEAR", atr_spike=context)
+    assert state["light"] == "ORANGE"
+    assert state["atr_state"] == "ATR_NORMAL"
+    assert state["atr_bars"] == 119
+    assert state["atr_magnitude"] == 0.8
+    assert state["atr_slope_pct"] == 0.0225
+
+    copied = PluginSlotEngine._traffic_info_fields(state)
+    assert copied["atr_state"] == "ATR_NORMAL"
+    assert copied["atr_atr"] == 0.7
+    assert copied["atr_atr_avg"] == 0.875
+    assert copied["atr_bars"] == 119
