@@ -23,8 +23,6 @@ import urllib.request
 import base64
 from pathlib import Path
 
-from live.follower_onboarding import start_https_thread
-
 PACKAGE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PACKAGE_DIR.parent
 
@@ -52,6 +50,8 @@ for path in (ROOT_DIR, PACKAGE_DIR):
     value = str(path)
     if value not in sys.path:
         sys.path.insert(0, value)
+
+from live.follower_onboarding import start_https_thread
 
 
 def log(message: str) -> None:
@@ -300,7 +300,6 @@ def main() -> int:
     try:
         https_thread = start_https_thread()
         if https_thread:
-            https_thread.start()
             log("HTTPS server started for follower setup / top-up / monitor")
     except Exception as exc:
         log(f"HTTPS server not started: {exc}")
