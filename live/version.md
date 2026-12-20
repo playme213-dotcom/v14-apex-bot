@@ -2532,3 +2532,15 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Fixed `AttributeError: 'PluginSlotEngine' has no attribute
   '_traffic_atr_spike_fields'` that caused empty engine replies and broke
   the Textual board socket link.
+
+## v14.10.185 — ATR spike fast-flipper transitions
+
+ATR spike is now the fast flipper on the RED->ORANGE->GREEN traffic light:
+
+- Bearish 15m ATR spike flips UP: RED->ORANGE (1->2) and ORANGE->GREEN (2->3)
+  without waiting for KDJ confirmation.
+- Bullish ATR spike (against trend) forces safety reset DOWN to RED:
+  ORANGE->RED (2->1) and GREEN->RED (3->1).
+- ATR spike evaluated before KDJ in WEAK BEAR and BEAR phases.
+- Snapshots carry `atr_state`, `atr_spike`, `atr_direction`, `atr_magnitude`,
+  `atr_atr_pct`.
