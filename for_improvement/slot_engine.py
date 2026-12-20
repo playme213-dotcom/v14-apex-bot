@@ -294,6 +294,8 @@ DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "24"))
 # independent conviction modifier for SOL entries.
 DEPTH_BTC_ENABLED = os.getenv("DEPTH_BTC_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_BTC_SYMBOL = os.getenv("DEPTH_BTC_SYMBOL", "BTC_USDT")
+# Gate BTC_USDT futures quote sizes in contracts of 0.0001 BTC.
+DEPTH_BTC_CONTRACT_SIZE = float(os.getenv("DEPTH_BTC_CONTRACT_SIZE", "0.0001") or 0.0001)
 DEPTH_BTC_IMBALANCE_THRESHOLD = float(os.getenv("DEPTH_BTC_IMBALANCE_THRESHOLD", "0.20"))
 DEPTH_BTC_IMPACT_MAX = float(os.getenv("DEPTH_BTC_IMPACT_MAX", "0.30"))  # max scale on strong signal
 
@@ -9891,8 +9893,10 @@ class V14MultiSlotPortfolioEngine:
                     for row in payload.get("bids", [])]
             asks = [(float(row["p"]), float(row["s"]))
                     for row in payload.get("asks", [])]
-            bid_usd = sum(b * s for b, s in bids)
-            ask_usd = sum(a * s for a, s in asks)
+            # Gate's order-book sizes are contracts, not BTC; convert to USD
+            # notional with the contract size (0.0001 BTC per contract).
+            bid_usd = sum(b * s for b, s in bids) * DEPTH_BTC_CONTRACT_SIZE
+            ask_usd = sum(a * s for a, s in asks) * DEPTH_BTC_CONTRACT_SIZE
             self.depth_btc_bid_ladder = [(int(b[0]), float(b[1]))
                                          for b in bids[:DEPTH_LADDER_ROWS]]
             self.depth_btc_ask_ladder = [(int(a[0]), float(a[1]))

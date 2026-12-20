@@ -12,7 +12,8 @@
 - Board SUB PHASE waits read the active VIEW's ATR fields (fallback to
   sub_market) and always render the SPIKE item (`─ no data` until populated).
 - BOOK DEPTH SOL adds a BOOK structure item (DEPTH OK / THIN / VACUUM);
-  BOOK DEPTH BTC adds a BOOK notional balance item.
+  BOOK DEPTH BTC adds a BOOK notional balance item (Gate BTC contracts
+  converted with 0.0001 BTC contract size; previously 10,000x too large).
 - Regression test: SUB traffic advance preserves ATR context from scan rows.
 - Bump VERSION v14.10.198.
 
