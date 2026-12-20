@@ -2813,23 +2813,32 @@ class Board(App):
         main_traffic = (
             f"[#738794]TRAFFIC[/] {_phase_light_line(main_light)}  "
             f"[{main_action_col}]{main_action}[/]")
-        # Compact ATR spike info appended to TRAFFIC line (no extra vertical space)
+        # Dedicated 15m ATR SPIKE monitor line (direction + magnitude + slope)
         atr_state = str(main_confirm.get("atr_state") or "NO_DATA").strip().upper()
+        main_spike = ""
         if atr_state != "NO_DATA":
             atr_direction = str(main_confirm.get("atr_direction") or "neutral").strip().lower()
             atr_spike = bool(main_confirm.get("atr_spike", False))
-            atr_slope_pct = main_confirm.get("atr_slope_pct")
             try:
-                slope = float(atr_slope_pct)
+                slope = float(main_confirm.get("atr_slope_pct") or 0.0)
             except (TypeError, ValueError):
                 slope = 0.0
-            if atr_spike:
-                arrow = "\u25b2" if atr_direction == "long" else "\u25bc"
-                atr_col = STATUS_GREEN if atr_direction == "long" else STATUS_RED
-                main_traffic += f"   [{atr_col}]{arrow} SPIKE {slope:+.2f}%[/]"
+            try:
+                mag = float(main_confirm.get("atr_magnitude") or 0.0)
+            except (TypeError, ValueError):
+                mag = 0.0
+            if atr_spike and atr_direction == "long":
+                main_spike = (f"[#738794]SPIKE[/] [#58d68d]\u25b2 UP {mag:.2f}x[/] "
+                              f"[#738794]slope {slope:+.2f}%[/]")
+            elif atr_spike and atr_direction == "short":
+                main_spike = (f"[#738794]SPIKE[/] [#ef6b6b]\u25bc DOWN {mag:.2f}x[/] "
+                              f"[#738794]slope {slope:+.2f}%[/]")
             else:
-                main_traffic += f"   [#738794]\u2500 ATR watch[/]"
+                main_spike = (f"[#738794]SPIKE[/] [white]\u2500 neutral {mag:.2f}x[/] "
+                              f"[#738794]slope {slope:+.2f}%[/]")
         main_line += f"\n{main_traffic}"
+        if main_spike:
+            main_line += f"\n{main_spike}"
         if main_kdj:
             main_line += f"\n{main_kdj}"
         if main_reason:
@@ -3159,6 +3168,25 @@ class Board(App):
             items.append(("CONSOL", R, f"ADX{adx_1h:.0f}"))
         else:
             items.append(("CONSOL", G, f"ADX{adx_1h:.0f}"))
+
+        # ATR SPIKE (15m): always-visible direction + magnitude monitor
+        pc = data.get("phase_confirmation") or {}
+        atr_state = str(pc.get("atr_state") or "NO_DATA").strip().upper()
+        if atr_state == "NO_DATA":
+            items.append(("SPIKE", W, "no data"))
+        else:
+            atr_dir = str(pc.get("atr_direction") or "neutral").strip().lower()
+            atr_spiked = bool(pc.get("atr_spike", False))
+            try:
+                atr_mag = float(pc.get("atr_magnitude") or 0.0)
+            except (TypeError, ValueError):
+                atr_mag = 0.0
+            if atr_spiked and atr_dir == "long":
+                items.append(("SPIKE\u2191", G, f"UP {atr_mag:.1f}x"))
+            elif atr_spiked and atr_dir == "short":
+                items.append(("SPIKE\u2193", R, f"DOWN {atr_mag:.1f}x"))
+            else:
+                items.append(("SPIKE", W, f"{atr_mag:.1f}x"))
 
         # RSI regime
         rsi = float(data.get("rsi_1h") or 0)
