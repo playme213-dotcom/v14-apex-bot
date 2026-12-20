@@ -6637,6 +6637,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "atr_spike": bool(context.get("spike", False)),
             "atr_direction": str(context.get("direction") or "neutral"),
             "atr_magnitude": finite("magnitude"),
+            "atr_slope_pct": finite("slope_pct"),
+            "atr_slope_stiff": bool(context.get("slope_stiff", False)),
             "atr_close": finite("close"),
             "atr_open": finite("open"),
             "atr_bars": int(context.get("bars", 0) or 0),
@@ -6704,6 +6706,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "atr_spike": bool(state.get("atr_spike", False)),
             "atr_direction": state.get("atr_direction", "neutral"),
             "atr_magnitude": state.get("atr_magnitude"),
+            "atr_slope_pct": state.get("atr_slope_pct"),
+            "atr_slope_stiff": bool(state.get("atr_slope_stiff", False)),
             "atr_atr_pct": state.get("atr_atr_pct"),
             "atr_bars": int(state.get("atr_bars", 0) or 0),
         }

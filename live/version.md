@@ -1,3 +1,17 @@
+## v14.10.187 — ATR spike slope gate + board slope display
+
+- **ATR spike now requires stiff slope**: `traffic_atr_spike_context()` declares an
+  ATR spike only when BOTH volatility expansion (`ATR >= spike_mult * trailing ATR avg`)
+  AND a stiff directional slope (`|slope_pct| >= slope_threshold`) hold over the
+  15m lookback window. Without a stiff slope, elevated ATR is treated as chop and the
+  spike stays neutral — no fast-flip up the traffic light.
+- **New fields**: `atr_slope_pct` (window-slope % change) and `atr_slope_stiff`
+  (boolean) added to the ATR context, traffic-light fields, and the engine socket
+  snapshot under `phase_confirmation`.
+- **Board slope display**: both the grid MARKET panel KV cell and the compact
+  SYSTEM OVERVIEW ATR SPIKE cell now show `slope +X.XX% (stiff|flat)` alongside
+  magnitude and ATR%.
+
 ## v14.10.183 — SUB leverage steering + 1:1 SL/TP1 floor
 
 - **Rotating SUB phase panel**: the Textual board now receives three engine

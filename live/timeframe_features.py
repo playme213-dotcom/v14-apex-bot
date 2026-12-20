@@ -188,14 +188,21 @@ def traffic_atr_spike_context(frame: pd.DataFrame | None,
                               *, completed_only: bool = True,
                               lookback: int = 14,
                               atr_period: int = 14,
-                              spike_mult: float = 2.0) -> dict:
+                              spike_mult: float = 2.0,
+                              slope_threshold: float = 1.0) -> dict:
     """Return a causal 15m ATR-spike verdict for the traffic-light entry gate.
 
     Detects a large move on the 15m timeframe: the most recent completed
     candle's ATR(14) exceeds ``spike_mult`` times the average ATR over the
-    trailing ``lookback`` completed candles. The spike direction is read from
-    that candle's close vs open: close > open = long bias, close < open =
-    short bias, otherwise neutral.
+    trailing ``lookback`` completed candles. A spike is only declared when
+    BOTH conditions hold:
+
+      1. ATR magnitude expansion (current ATR >= spike_mult * trailing ATR avg)
+      2. Stiff directional slope over the lookback window
+         (|slope_pct| >= slope_threshold).
+
+    Without a stiff slope, an elevated ATR is treated as noise/chop and the
+    spike stays neutral (not actionable). Direction is read from the slope sign.
 
     The final OHLCV row is treated as the live/in-progress candle by default,
     so only closed candles can influence the spike decision.
@@ -210,6 +217,8 @@ def traffic_atr_spike_context(frame: pd.DataFrame | None,
         "spike": False,
         "direction": "neutral",
         "magnitude": 0.0,
+        "slope_pct": 0.0,
+        "slope_stiff": False,
         "close": 0.0,
         "open": 0.0,
         "bars": 0,
@@ -261,8 +270,7 @@ def traffic_atr_spike_context(frame: pd.DataFrame | None,
     # Average ATR over the trailing lookback completed candles ending at the
     # spiking candle (inclusive). Requires at least `lookback` finite values.
     start = last_index - int(lookback) + 1
-    window = atr_values[start:last_index + 1] if start >= 0 else \
-        atr_values[:last_index + 1]
+    window = atr_values[start:last_index + 1] if start >= 0 else         atr_values[:last_index + 1]
     window = window[np.isfinite(window)]
     if len(window) == 0:
         empty["bars"] = int(len(work))
@@ -273,21 +281,35 @@ def traffic_atr_spike_context(frame: pd.DataFrame | None,
         return empty
 
     magnitude = current_atr / atr_avg
-    spiked = magnitude >= float(spike_mult)
 
-    if close_last > open_last:
-        direction = "long"
-    elif close_last < open_last:
-        direction = "short"
-    else:
-        direction = "neutral"
+    # Causal slope over the lookback window ending at the spiking candle.
+    start = max(0, last_index - int(lookback) + 1)
+    window_closes = close[start:last_index + 1]
+    slope_pct = 0.0
+    if len(window_closes) >= 2:
+        x = np.arange(len(window_closes), dtype=float)
+        x_mean = float(x.mean())
+        y_mean = float(window_closes.mean())
+        denom = float(np.sum((x - x_mean) ** 2))
+        if denom > 0.0:
+            slope_per_bar = float(
+                np.sum((x - x_mean) * (window_closes - y_mean)) / denom)
+            slope_pct = (slope_per_bar * len(window_closes)
+                         / window_closes[0] * 100.0)
+    slope_stiff = abs(slope_pct) >= float(slope_threshold)
+
+    # ATR spike requires BOTH volatility expansion AND stiff directional slope.
+    spiked = bool(magnitude >= float(spike_mult) and slope_stiff)
 
     if spiked:
         state = "ATR_SPIKE"
+        direction = "long" if slope_pct > 0 else "short"
     elif magnitude >= float(spike_mult) * 0.75:
         state = "ATR_ELEVATED"
+        direction = "long" if slope_pct > 0 else ("short" if slope_pct < 0 else "neutral")
     else:
         state = "ATR_NORMAL"
+        direction = "neutral"
 
     return {
         "state": state,
@@ -299,7 +321,10 @@ def traffic_atr_spike_context(frame: pd.DataFrame | None,
         "spike": bool(spiked),
         "direction": direction,
         "magnitude": round(magnitude, 3),
+        "slope_pct": round(slope_pct, 4),
+        "slope_stiff": bool(slope_stiff),
         "close": round(close_last, 8),
         "open": round(open_last, 8),
         "bars": int(len(work)),
     }
+

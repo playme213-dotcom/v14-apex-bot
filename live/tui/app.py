@@ -289,6 +289,12 @@ def _phase_atr_spike_line(payload: dict[str, Any], prefix: str = "atr_") -> str:
     except (TypeError, ValueError):
         pct = 0.0
 
+    slope_pct = phase_confirmation.get("atr_slope_pct")
+    slope_stiff = bool(phase_confirmation.get("atr_slope_stiff", False))
+    try:
+        slope = float(slope_pct)
+    except (TypeError, ValueError):
+        slope = 0.0
     if state == "NO_DATA":
         return "[#738794]ATR SPIKE[/] [white]NO DATA[/]"
 
@@ -306,6 +312,7 @@ def _phase_atr_spike_line(payload: dict[str, Any], prefix: str = "atr_") -> str:
         color = STATUS_WHITE
 
     tag = "SPIKE" if spiked else "watch"
+    stiff_tag = "stiff" if slope_stiff else "flat"
     if state == "ATR_SPIKE":
         tag_color = STATUS_RED if direction == "short" else STATUS_GREEN
     elif state == "ATR_ELEVATED":
@@ -315,7 +322,7 @@ def _phase_atr_spike_line(payload: dict[str, Any], prefix: str = "atr_") -> str:
 
     return (f"[#738794]ATR SPIKE[/] {arrow} [{color}]{verdict}[/] "
             f"[{tag_color}]{tag}[/] "
-            f"({mag:.2f}x avg · {pct:.2f}%)")
+            f"({mag:.2f}x avg · {pct:.2f}% · slope {slope:+.2f}% {stiff_tag})")
 
 
 def _rotating_phase_view(sub_market: dict[str, Any], *,
@@ -2119,6 +2126,46 @@ class Board(App):
         except Exception:
             pass
 
+    def _atr_spike_kv(self, data: dict[str, Any]) -> str:
+        """ATR spike key-value for the grid MARKET panel."""
+        phase_confirmation = data.get("phase_confirmation") or {}
+        state = str(phase_confirmation.get("atr_state") or "NO_DATA").strip().upper()
+        spiked = bool(phase_confirmation.get("atr_spike", False))
+        direction = str(phase_confirmation.get("atr_direction") or "neutral").strip().lower()
+        magnitude = phase_confirmation.get("atr_magnitude")
+        atr_pct = phase_confirmation.get("atr_atr_pct")
+        try:
+            mag = float(magnitude)
+        except (TypeError, ValueError):
+            mag = 0.0
+        try:
+            pct = float(atr_pct)
+        except (TypeError, ValueError):
+            pct = 0.0
+        slope_pct = phase_confirmation.get("atr_slope_pct")
+        slope_stiff = bool(phase_confirmation.get("atr_slope_stiff", False))
+        try:
+            slope = float(slope_pct)
+        except (TypeError, ValueError):
+            slope = 0.0
+        if state == "NO_DATA":
+            return "[#738794]NO DATA[/]"
+        if direction == "long":
+            arrow = "[#58d68d]▲[/]"
+            col = STATUS_GREEN
+        elif direction == "short":
+            arrow = "[#ef6b6b]▼[/]"
+            col = STATUS_RED
+        else:
+            arrow = "[#738794]─[/]"
+            col = STATUS_WHITE
+        tag = "SPIKE" if spiked else "watch"
+        tag_col = (STATUS_RED if direction == "short" else STATUS_GREEN)             if state == "ATR_SPIKE" else (
+                STATUS_ORANGE if state == "ATR_ELEVATED" else STATUS_WHITE)
+        stiff_tag = "stiff" if slope_stiff else "flat"
+        return (f"{arrow} [{col}]{tag}[/] "
+                f"[{tag_col}]{mag:.2f}x · {pct:.2f}% · slope {slope:+.2f}% ({stiff_tag})[/]")
+
     def _render_market(self, data: dict[str, Any]) -> None:
         price = float(data.get("price") or 0.0)
         vwap = float(data.get("vwap") or 0.0)
@@ -2154,6 +2201,7 @@ class Board(App):
             _kv("MODE", "DRY" if data.get('dry_run') else "LIVE"),
             _kv("RSI", f"[#8fd7ff]{_markup(data.get('rsi_mode')) or 'normal'}[/] "
                        f"{_markup(data.get('rsi_reason')) or 'no override'}"),
+            _kv("ATR SPIKE", _atr_spike_kv(data)) + "  " +
             _kv("BUILD", _markup(data.get('build_date')) or "—"),
         ]
         sm = data.get("sub_market") or {}
