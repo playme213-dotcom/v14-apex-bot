@@ -1782,9 +1782,9 @@ class Board(App):
                                 yield Static("", id="book-depth-text")
                             with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
-                        with Horizontal(id="phase-row"):
-                            yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
-                            yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
+                with Horizontal(id="phase-row"):
+                    yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
+                    yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):

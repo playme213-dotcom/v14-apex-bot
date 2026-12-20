@@ -79,36 +79,34 @@ Header {
 }
 #depth-row {
     width: 1fr;
-    height: auto;
+    height: 1fr;
     min-height: 0;
-    max-height: 20;
     layout: horizontal;
 }
 #book-depth {
     width: 1fr;
     min-width: 0;
-    height: auto;
+    height: 1fr;
     min-height: 0;
-    max-height: 20;
 }
 #book-depth-btc {
     width: 1fr;
     min-width: 0;
-    height: auto;
-    min-height: 0;
-    max-height: 20;
-}
-#phase-stack {
-    width: 1fr;
     height: 1fr;
-    min-height: 8;
-    max-height: 1fr;
-    layout: vertical;
+    min-height: 0;
+}
+#phase-row {
+    width: 1fr;
+    height: 14;
+    min-height: 14;
+    max-height: 14;
+    layout: horizontal;
 }
 #phase, #phase-sub {
     width: 1fr;
-    height: 1fr;
-    min-height: 6;
+    height: 14;
+    min-height: 14;
+    max-height: 14;
 }
 #phase-text, #phase-sub-text {
     width: 1fr;
