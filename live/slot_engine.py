@@ -6791,20 +6791,41 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if phase == "WEAK BEAR":
             degraded_from_green = bool(
                 prior_light == "GREEN" or stage >= 2 or prior_phase == "BEAR")
+
+            # ATR spike safety flip: a bullish spike invalidates bear momentum
+            # and forces a full RED reset (2 -> 1 or 3 -> 1).
+            if atr_spiked and atr_dir == "long":
+                return result(
+                    next_stage=0, light="RED",
+                    reason=(f"RED: bullish ATR spike safety reset "
+                            f"({atr_evidence}); bear momentum invalidated."),
+                    retest_from_green=True, transition="->1",
+                )
+
+            # ATR spike fast flipper: a bearish spike flips up the ladder
+            # without waiting for KDJ confirmation.
+            if atr_spiked and atr_dir == "short":
+                if stage >= 1:
+                    # 2 -> 3: ORANGE to GREEN, scale-in allowed.
+                    return result(
+                        next_stage=2, light="GREEN",
+                        reason=(f"GREEN: bearish ATR spike fast-flip 2 -> 3 "
+                                f"({atr_evidence}); scale-in allowed."),
+                        retest_from_green=True, transition="2->3",
+                    )
+                # 1 -> 2: RED to ORANGE, 1x SHORT probe allowed.
+                return result(
+                    next_stage=1, light="ORANGE",
+                    reason=(f"ORANGE: bearish ATR spike fast-flip 1 -> 2 "
+                            f"({atr_evidence}); 1x SHORT probe allowed."),
+                    transition="1->2",
+                )
+
             if not degraded_from_green:
                 return result(
                     next_stage=1, light="ORANGE",
                     reason="ORANGE: weak bear confirmed; 1x SHORT probe allowed.",
                     transition="1->2",
-                )
-            # ATR spike can flip 3 -> 2: a bullish spike breaks the bear
-            # and forces a full RED reset; a bearish spike keeps the probe.
-            if atr_spiked and atr_dir == "long":
-                return result(
-                    next_stage=0, light="RED",
-                    reason=(f"RED: 3 -> 2 bullish ATR spike ({atr_evidence}); "
-                            "bear momentum broken, full reset."),
-                    retest_from_green=True, transition="3->2",
                 )
             if (kdj_fields["kdj_continuation"]
                     and not kdj_fields["kdj_exhaustion"]):
@@ -6837,6 +6858,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         # Raw BEAR below: it can only become GREEN after WEAK BEAR was seen.
         if prior_phase == "WEAK BEAR" and prior_retest:
+            # ATR spike safety flip: a bullish spike denies reclaim and forces
+            # a full RED reset (3 -> 1).
+            if atr_spiked and atr_dir == "long":
+                return result(
+                    next_stage=0, light="RED",
+                    reason=(f"RED: 3 -> 2 -> 3 denied by bullish ATR spike "
+                            f"({atr_evidence}); scale-in blocked."),
+                    transition="3->1",
+                )
             atr_bearish = bool(
                 atr_spiked and atr_dir == "short")
             # ATR spike can flip 2 -> 3: a bearish spike confirms the reclaim
@@ -6862,6 +6892,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 transition="3->2->3",
             )
         if prior_phase == "WEAK BEAR" and stage >= 1:
+            # ATR spike fast flipper: bearish spike confirms ORANGE -> GREEN.
+            if atr_spiked and atr_dir == "short":
+                return result(
+                    next_stage=2, light="GREEN",
+                    reason=(f"GREEN: bearish ATR spike fast-flip 2 -> 3 "
+                            f"({atr_evidence}); scale-in allowed."),
+                    transition="2->3",
+                )
             return result(
                 next_stage=2, light="GREEN",
                 reason="GREEN: BEAR confirmed after WEAK BEAR; scale-in allowed.",
