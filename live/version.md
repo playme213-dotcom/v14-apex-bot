@@ -1,3 +1,12 @@
+## v14.10.190 — Grid view crash fix + ATR spike monitor on phase panel
+
+- Fixed `NameError: name '_atr_spike_kv' is not defined` in grid MARKET panel
+  (`self._atr_spike_kv(data)` instead of bare `_atr_spike_kv(data)`), which
+  crashed the board when switching to grid view.
+- Removed duplicate `Static` children from MAIN PHASE / SUB PHASE panels in
+  compose — `_build_tables()` already mounts them, preventing `DuplicateIds`.
+- ATR spike monitor (15m) displays on MAIN PHASE panel beside TRAFFIC line,
+  showing direction, magnitude, slope, and stiff/flat tag.
 ## v14.10.188 — ATR spike on consolidation/phase panel
 
 - Fixed phase panel rendering: MAIN PHASE / SUB PHASE panels now target

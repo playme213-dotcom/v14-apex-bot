@@ -1783,10 +1783,8 @@ class Board(App):
                             with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
                         with Vertical(id="phase-stack"):
-                            with Panel("◈ MAIN PHASE", id="phase"):
-                                yield Static("", id="phase-text")
-                            with Panel("◈ SUB PHASE", id="phase-sub"):
-                                yield Static("", id="phase-sub-text")
+                            yield Panel("◈ MAIN PHASE", id="phase")
+                            yield Panel("◈ SUB PHASE", id="phase-sub")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -2203,7 +2201,7 @@ class Board(App):
             _kv("MODE", "DRY" if data.get('dry_run') else "LIVE"),
             _kv("RSI", f"[#8fd7ff]{_markup(data.get('rsi_mode')) or 'normal'}[/] "
                        f"{_markup(data.get('rsi_reason')) or 'no override'}"),
-            _kv("ATR SPIKE", _atr_spike_kv(data)) + "  " +
+            _kv("ATR SPIKE", self._atr_spike_kv(data)) + "  " +
             _kv("BUILD", _markup(data.get('build_date')) or "—"),
         ]
         sm = data.get("sub_market") or {}
