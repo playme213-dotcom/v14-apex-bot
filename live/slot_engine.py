@@ -1140,6 +1140,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         f"SUB:{sym}", info["phase"], advance=True,
                         kdj=kdj_context)
                     info.update(self._traffic_info_fields(traffic))
+                    # Causal 15m ATR-spike monitor so the SUB phase shows a
+                    # SPIKE line just like the MAIN phase (slope-gated).
+                    try:
+                        rows15 = await self.exchange.fetch_ohlcv(
+                            sym, timeframe="15m", limit=120)
+                        if rows15 and len(rows15) >= 20:
+                            df15 = pd.DataFrame(
+                                rows15,
+                                columns=["ts", "open", "high", "low",
+                                         "close", "volume"])
+                            df15 = df15.drop_duplicates(
+                                subset="ts").sort_values("ts")
+                            info.update(self._traffic_atr_spike_fields(
+                                traffic_atr_spike_context(df15)))
+                    except Exception:
+                        pass
                     results[sym] = info
                 except Exception as exc:
                     scan_errors[str(sym)] = f"{type(exc).__name__}: {exc}"
@@ -3065,6 +3081,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "continuation": kdj_continuation,
                     "exhaustion": kdj_exhaustion,
                 },
+                "atr_state": str(info.get("atr_state") or "NO_DATA"),
+                "atr_spike": bool(info.get("atr_spike", False)),
+                "atr_direction": str(info.get("atr_direction") or "neutral"),
+                "atr_magnitude": info.get("atr_magnitude"),
+                "atr_slope_pct": info.get("atr_slope_pct"),
+                "atr_slope_stiff": bool(info.get("atr_slope_stiff", False)),
+                "atr_atr_pct": info.get("atr_atr_pct"),
+                "atr_bars": int(info.get("atr_bars", 0) or 0),
             })
         return views
 
@@ -7768,6 +7792,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "picked_kdj_exhaustion": bool(
                     sub_light.get("kdj_exhaustion")
                     or sub_info.get("kdj_exhaustion", False)),
+                "atr_state": str(sub_info.get("atr_state") or "NO_DATA"),
+                "atr_spike": bool(sub_info.get("atr_spike", False)),
+                "atr_direction": str(sub_info.get("atr_direction") or "neutral"),
+                "atr_magnitude": sub_info.get("atr_magnitude"),
+                "atr_slope_pct": sub_info.get("atr_slope_pct"),
+                "atr_slope_stiff": bool(sub_info.get("atr_slope_stiff", False)),
+                "atr_atr_pct": sub_info.get("atr_atr_pct"),
                 "picked_score": float(sub_info.get("score", 0.0) or 0.0),
                 "picked_strategy": picked_strategy,
                 "picked_entry_type": picked_entry_type,

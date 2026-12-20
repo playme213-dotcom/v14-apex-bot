@@ -417,7 +417,45 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         return ["[#738794]waiting for book…[/]"]
     largest = max([s for _, s in asks] + [s for _, s in bids], default=0.0)
     bar_width = 6
-    half = max(1, (rows - 2) // 2)
+
+    # Summary item(s) at the top of each book-depth panel.
+    summary: list[str] = []
+    if market == "BTC":
+        imb_pct = float(depth.get("btc_imbalance_pct") or 0.0)
+        imb_col = "#5aa9ff" if imb_pct >= 0 else "#ef6b6b"
+        bias = str(depth.get("btc_bias_side") or "").strip().upper()
+        bias_txt = f" {bias}" if bias else ""
+        summary.append(
+            f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/]"
+            f"[#738794] lead[/]{bias_txt}")
+    else:
+        imb_pct = float(depth.get("imbalance") or 0.0) * 100.0
+        imb_col = "#5aa9ff" if imb_pct >= 0 else "#ef6b6b"
+        sg = depth.get("short_guard") or {}
+        guard_ok = bool(sg.get("ok", True)) if sg else True
+        guard_col = "#5aa9ff" if guard_ok else "#ef6b6b"
+        guard_txt = "SHORT OK" if guard_ok else "SHORT BLOCK"
+        summary.append(
+            f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/] "
+            f"[{guard_col}]{guard_txt}[/]")
+        pc = data.get("phase_confirmation") or {}
+        atr_state = str(pc.get("atr_state") or "NO_DATA").strip().upper()
+        if atr_state != "NO_DATA":
+            atr_dir = str(pc.get("atr_direction") or "neutral").strip().lower()
+            atr_spiked = bool(pc.get("atr_spike", False))
+            try:
+                atr_mag = float(pc.get("atr_magnitude") or 0.0)
+            except (TypeError, ValueError):
+                atr_mag = 0.0
+            if atr_spiked and atr_dir == "long":
+                spike_txt = f"[#58d68d]\u25b2 UP {atr_mag:.2f}x[/]"
+            elif atr_spiked and atr_dir == "short":
+                spike_txt = f"[#ef6b6b]\u25bc DOWN {atr_mag:.2f}x[/]"
+            else:
+                spike_txt = f"[white]\u2500 {atr_mag:.2f}x[/]"
+            summary.append(f"[#738794]SPIKE[/] {spike_txt}")
+
+    half = max(1, (rows - 2 - len(summary)) // 2)
 
     def fmt(price: float, size: float, color: str) -> str:
         filled = (max(1, int(round(size / largest * bar_width)))
@@ -429,7 +467,8 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
     # Asks: highest at top down to best ask (nearest spread) at bottom.
     asks_sorted = sorted(asks, key=lambda x: x[0], reverse=True)[:half]
     bids_sorted = sorted(bids, key=lambda x: x[0], reverse=True)[:half]
-    lines = ["[#ef6b6b bold]── ASK ──[/]"]
+    lines = list(summary)
+    lines.append("[#ef6b6b bold]── ASK ──[/]")
     lines += [fmt(p, sz, "#ef6b6b") for p, sz in asks_sorted]
     lines.append("[#5aa9ff bold]── BID ──[/]")
     lines += [fmt(p, sz, "#5aa9ff") for p, sz in bids_sorted]
@@ -2941,12 +2980,12 @@ class Board(App):
                 if sub_atr_spike_wait:
                     sub_arrow_wait = "\u25b2" if sub_atr_direction_wait == "long" else "\u25bc"
                     sub_atr_col_wait = STATUS_GREEN if sub_atr_direction_wait == "long" else STATUS_RED
-                    sub_atr_line_wait = (f"\n[#738794]ATR[/] [{sub_atr_col_wait}]{sub_arrow_wait} SPIKE "
-                                         f"{sub_mag_wait:.2f}x · {sub_pct_wait:.2f}% · slope {sub_slope_wait:+.2f}% {sub_stiff_wait}[/]")
+                    verdict_wait = "UP" if sub_atr_direction_wait == "long" else "DOWN"
+                    sub_atr_line_wait = (f"\n[#738794]SPIKE[/] [{sub_atr_col_wait}]{sub_arrow_wait} {verdict_wait} "
+                                         f"{sub_mag_wait:.2f}x[/] [#738794]slope {sub_slope_wait:+.2f}%[/]")
                 else:
-                    sub_atr_line_wait = (f"\n[#738794]ATR[/] "
-                                         f"[#738794]\u2500 watch {sub_mag_wait:.2f}x · {sub_pct_wait:.2f}% · "
-                                         f"slope {sub_slope_wait:+.2f}% {sub_stiff_wait}[/]")
+                    sub_atr_line_wait = (f"\n[#738794]SPIKE[/] [white]\u2500 neutral {sub_mag_wait:.2f}x[/] "
+                                         f"[#738794]slope {sub_slope_wait:+.2f}%[/]")
 
             sub_text = (f"{view_prefix}[bold {STATUS_WHITE}]WAITING[/]\n"
                         f"{empty_line}"
@@ -2992,12 +3031,12 @@ class Board(App):
                 if sub_atr_spike:
                     sub_arrow = "\u25b2" if sub_atr_direction == "long" else "\u25bc"
                     sub_atr_col = STATUS_GREEN if sub_atr_direction == "long" else STATUS_RED
-                    sub_atr_line = (f"\n[#738794]ATR[/] [{sub_atr_col}]{sub_arrow} SPIKE "
-                                    f"{sub_mag:.2f}x · {sub_pct:.2f}% · slope {sub_slope:+.2f}% {sub_stiff}[/]")
+                    verdict = "UP" if sub_atr_direction == "long" else "DOWN"
+                    sub_atr_line = (f"\n[#738794]SPIKE[/] [{sub_atr_col}]{sub_arrow} {verdict} "
+                                    f"{sub_mag:.2f}x[/] [#738794]slope {sub_slope:+.2f}%[/]")
                 else:
-                    sub_atr_line = (f"\n[#738794]ATR[/] "
-                                    f"[#738794]\u2500 watch {sub_mag:.2f}x · {sub_pct:.2f}% · "
-                                    f"slope {sub_slope:+.2f}% {sub_stiff}[/]")
+                    sub_atr_line = (f"\n[#738794]SPIKE[/] [white]\u2500 neutral {sub_mag:.2f}x[/] "
+                                    f"[#738794]slope {sub_slope:+.2f}%[/]")
 
             sub_text = (
                 f"{view_prefix}[bold {sub_color}]{sub_phase}[/]  "

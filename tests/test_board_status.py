@@ -274,7 +274,7 @@ def test_sub_phase_panel_renders_the_selected_rotating_view(monkeypatch):
     board = FakeBoard()
     Board._render_phase(board, data)
 
-    text = board.rendered["phase-sub"]
+    text = board.rendered["phase-sub-text"]
     assert "VIEW 2/3" in text
     assert "COMPANY" in text
     assert "NVDA/USDT:USDT" in text

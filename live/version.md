@@ -1,3 +1,27 @@
+## v14.10.197 — SUB phase spike monitor + book depth items
+
+- SUB market scan now computes a causal 15m ATR-spike context per symbol
+  (slope-gated, same as MAIN) and exposes it on each rotating phase view and
+  the sub_market snapshot.
+- SUB PHASE panel renders the same SPIKE line as MAIN PHASE:
+  `SPIKE ▲ UP Xx slope +Y%` / `SPIKE ▼ DOWN` / `SPIKE ─ neutral`.
+- BOOK DEPTH SOL/BTC panels show summary items at the top: imbalance %,
+  SHORT guard verdict (SOL), BTC lead bias, and the 15m SPIKE state.
+- Updated stale board test to the `phase-sub-text` widget id.
+- Bump VERSION v14.10.197.
+## v14.10.196 — Phase row below strategy desk
+
+- Moved MAIN/SUB PHASE row out of the 60-col book-right column to a full-width
+  row below #book-row (under the strategy desk + book depth).
+- Book depth now fills the right column (1fr, no 20-line cap); phase row is a
+  fixed 14-line horizontal row.
+- Bump VERSION v14.10.196.
+## v14.10.195 — Always-visible ATR spike monitor
+
+- MAIN PHASE panel shows a dedicated SPIKE line (direction, magnitude, slope).
+- Gate strip shows an always-visible SPIKE indicator (UP/DOWN/neutral + mag)
+  so the 15m ATR monitor is never scrolled off at small terminal sizes.
+- Bump VERSION v14.10.195.
 ## v14.10.194 — Narrower slot ledger / strategy desk
 
 - book-left (SLOT LEDGER + STRATEGY DESK) narrowed to 0.5fr
