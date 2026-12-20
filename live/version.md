@@ -1,3 +1,12 @@
+## v14.10.191 — ATR spike compacted into phase panel TRAFFIC line
+
+- Combined ATR spike state/direction/slope into the TRAFFIC line on MAIN
+  PHASE / SUB PHASE panels instead of a separate line (phase panel too small
+  for extra rows).
+- Shows: `▲/▼ SPIKE +X.XX%` when spiking, `─ ATR watch` when neutral.
+- SYSTEM OVERVIEW compact cell retains full ATR spike details (magnitude,
+  ATR%, slope, stiff/flat tag).
+- Bump VERSION v14.10.191.
 ## v14.10.190 — Grid view crash fix + ATR spike monitor on phase panel
 
 - Fixed `NameError: name '_atr_spike_kv' is not defined` in grid MARKET panel

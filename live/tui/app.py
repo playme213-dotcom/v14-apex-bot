@@ -2810,18 +2810,30 @@ class Board(App):
             main_permission)
         main_reason = _markup(main_confirm.get("reason") or "")
         main_kdj = _phase_kdj_line(main_confirm)
-        main_line += (
-            f"\n[#738794]TRAFFIC[/] {_phase_light_line(main_light)}  "
+        main_traffic = (
+            f"[#738794]TRAFFIC[/] {_phase_light_line(main_light)}  "
             f"[{main_action_col}]{main_action}[/]")
+        # Compact ATR spike info appended to TRAFFIC line (no extra vertical space)
+        atr_state = str(main_confirm.get("atr_state") or "NO_DATA").strip().upper()
+        if atr_state != "NO_DATA":
+            atr_direction = str(main_confirm.get("atr_direction") or "neutral").strip().lower()
+            atr_spike = bool(main_confirm.get("atr_spike", False))
+            atr_slope_pct = main_confirm.get("atr_slope_pct")
+            try:
+                slope = float(atr_slope_pct)
+            except (TypeError, ValueError):
+                slope = 0.0
+            if atr_spike:
+                arrow = "\u25b2" if atr_direction == "long" else "\u25bc"
+                atr_col = STATUS_GREEN if atr_direction == "long" else STATUS_RED
+                main_traffic += f"   [{atr_col}]{arrow} SPIKE {slope:+.2f}%[/]"
+            else:
+                main_traffic += f"   [#738794]\u2500 ATR watch[/]"
+        main_line += f"\n{main_traffic}"
         if main_kdj:
             main_line += f"\n{main_kdj}"
         if main_reason:
             main_line += f"\n[#738794]{main_reason}[/]"
-
-        # Consolidation-view ATR spike monitor (15m) beside the phase.
-        atr_spike_line = _phase_atr_spike_line(main_confirm)
-        if atr_spike_line and "NO_DATA" not in atr_spike_line:
-            main_line += f"\n{atr_spike_line}"
         setup = data.get("account_setup") or {}
         setup_line = ""
         if setup:
