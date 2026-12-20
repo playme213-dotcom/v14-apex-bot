@@ -267,6 +267,57 @@ def _phase_kdj_line(payload: dict[str, Any], prefix: str = "kdj_") -> str:
             f"[{color}]{verdict}[/]")
 
 
+def _phase_atr_spike_line(payload: dict[str, Any], prefix: str = "atr_") -> str:
+    """Render causal 15m ATR-spike evidence beside the phase traffic light.
+
+    Shows the spike direction as Up (long-biased price move) or Down
+    (short-biased price move) with magnitude vs the trailing ATR average.
+    """
+    data = payload if isinstance(payload, dict) else {}
+    state = str(data.get(f"{prefix}state") or "NO_DATA").strip().upper()
+    spiked = bool(data.get(f"{prefix}spike", False))
+    direction = str(data.get(f"{prefix}direction") or "neutral").strip().lower()
+    magnitude = data.get(f"{prefix}magnitude")
+    atr_pct = data.get(f"{prefix}atr_pct")
+
+    try:
+        mag = float(magnitude)
+    except (TypeError, ValueError):
+        mag = 0.0
+    try:
+        pct = float(atr_pct)
+    except (TypeError, ValueError):
+        pct = 0.0
+
+    if state == "NO_DATA":
+        return "[#738794]ATR SPIKE[/] [white]NO DATA[/]"
+
+    if direction == "long":
+        arrow = "[#58d68d]▲[/]"
+        verdict = "UP"
+        color = STATUS_GREEN
+    elif direction == "short":
+        arrow = "[#ef6b6b]▼[/]"
+        verdict = "DOWN"
+        color = STATUS_RED
+    else:
+        arrow = "[#738794]─[/]"
+        verdict = "NEUTRAL"
+        color = STATUS_WHITE
+
+    tag = "SPIKE" if spiked else "watch"
+    if state == "ATR_SPIKE":
+        tag_color = STATUS_RED if direction == "short" else STATUS_GREEN
+    elif state == "ATR_ELEVATED":
+        tag_color = STATUS_ORANGE
+    else:
+        tag_color = STATUS_WHITE
+
+    return (f"[#738794]ATR SPIKE[/] {arrow} [{color}]{verdict}[/] "
+            f"[{tag_color}]{tag}[/] "
+            f"({mag:.2f}x avg · {pct:.2f}%)")
+
+
 def _rotating_phase_view(sub_market: dict[str, Any], *,
                          now: float | None = None) -> tuple[
                              dict[str, Any] | None, int, int]:
@@ -1733,6 +1784,7 @@ class Board(App):
                         yield Static("", id="overview-market-text", classes="summary-cell")
                         yield Static("", id="overview-capital-text", classes="summary-cell")
                         yield Static("", id="overview-status-text", classes="summary-cell")
+                        yield Static("", id="overview-atr-spike-text", classes="summary-cell")
                 with Panel("▶ BROKER SUMMARY", id="overview-broker"):
                     yield Static("", id="overview-broker-text", classes="summary-row")
                 with Panel("🧠 GOVERNOR — POOLED SIGNAL TYPE", id="governor-compact"):
@@ -1981,7 +2033,7 @@ class Board(App):
 
     def _query_text(self, widget_id: str, value: Any) -> None:
         targets = [widget_id]
-        if widget_id in ("market", "capital", "status"):
+        if widget_id in ("market", "capital", "status", "atr_spike"):
             targets.append(f"overview-{widget_id}")
         if widget_id in ("gates", "events"):
             targets.append(f"{widget_id}-compact")
@@ -2041,6 +2093,7 @@ class Board(App):
         self.last_snapshot = data
         self.sub_title = f"{data.get('market', '?')} | {data.get('engine_version', '?')}"
         self._render_market(data)
+        self._render_atr_spike(data)
         self._render_chart(data)
         self._render_capital(data)
         self._render_status(data)
@@ -2056,6 +2109,15 @@ class Board(App):
         if self.compact:
             self._render_compact_events(data)
         self._render_footer(data)
+
+    def _render_atr_spike(self, data: dict[str, Any]) -> None:
+        """Render the 15m ATR spike monitor into SYSTEM OVERVIEW."""
+        phase_confirmation = data.get("phase_confirmation") or {}
+        line = _phase_atr_spike_line(phase_confirmation)
+        try:
+            self._query_text("atr_spike", Text.from_markup(line))
+        except Exception:
+            pass
 
     def _render_market(self, data: dict[str, Any]) -> None:
         price = float(data.get("price") or 0.0)
