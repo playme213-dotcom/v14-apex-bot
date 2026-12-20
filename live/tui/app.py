@@ -289,8 +289,8 @@ def _phase_atr_spike_line(payload: dict[str, Any], prefix: str = "atr_") -> str:
     except (TypeError, ValueError):
         pct = 0.0
 
-    slope_pct = phase_confirmation.get("atr_slope_pct")
-    slope_stiff = bool(phase_confirmation.get("atr_slope_stiff", False))
+    slope_pct = data.get("atr_slope_pct")
+    slope_stiff = bool(data.get("atr_slope_stiff", False))
     try:
         slope = float(slope_pct)
     except (TypeError, ValueError):
@@ -1783,8 +1783,10 @@ class Board(App):
                             with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
                         with Vertical(id="phase-stack"):
-                            yield Panel("◈ MAIN PHASE", id="phase")
-                            yield Panel("◈ SUB PHASE", id="phase-sub")
+                            with Panel("◈ MAIN PHASE", id="phase"):
+                                yield Static("", id="phase-text")
+                            with Panel("◈ SUB PHASE", id="phase-sub"):
+                                yield Static("", id="phase-sub-text")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -2817,6 +2819,11 @@ class Board(App):
             main_line += f"\n{main_kdj}"
         if main_reason:
             main_line += f"\n[#738794]{main_reason}[/]"
+
+        # Consolidation-view ATR spike monitor (15m) beside the phase.
+        atr_spike_line = _phase_atr_spike_line(main_confirm)
+        if atr_spike_line and "NO_DATA" not in atr_spike_line:
+            main_line += f"\n{atr_spike_line}"
         setup = data.get("account_setup") or {}
         setup_line = ""
         if setup:
@@ -2827,7 +2834,7 @@ class Board(App):
                 f"\n[#738794]ACCOUNT[/] HEDGE · "
                 f"{float(setup.get('leverage', 5) or 5):.0f}x · ISOLATED · "
                 f"[{setup_col}]{setup_state}[/]")
-        self._query_text("phase", Text.from_markup(
+        self._query_text("phase-text", Text.from_markup(
             f"[bold {macro_color}]{main_phase}[/]\n"
             f"[#738794]{macro_detail}[/]\n{main_line}{setup_line}"))
 
@@ -2935,7 +2942,7 @@ class Board(App):
                 sub_text += "\n" + train_line
         if sub_reason:
             sub_text += f"\n[#738794]{sub_reason}[/]"
-        self._query_text("phase-sub", Text.from_markup(sub_text))
+        self._query_text("phase-sub-text", Text.from_markup(sub_text))
 
     def _render_governor(self, data: dict[str, Any]) -> None:
         """Read-only summary of the pooled signal-type cells.

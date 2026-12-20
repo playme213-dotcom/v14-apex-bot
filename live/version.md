@@ -1,3 +1,14 @@
+## v14.10.188 — ATR spike on consolidation/phase panel
+
+- Fixed phase panel rendering: MAIN PHASE / SUB PHASE panels now target
+  `phase-text` / `phase-sub-text` Static children (previously `_query_text`
+  silently failed because the panels were bare `Panel` containers with no
+  Static body widget).
+- ATR spike monitor (15m) now renders on the consolidation/phase panel
+  beside the MAIN phase TRAFFIC line, showing direction, magnitude, slope,
+  and stiff/flat tag — visible in grid view.
+- Bump VERSION v14.10.188.
+
 ## v14.10.187 — ATR spike slope gate + board slope display
 
 - **ATR spike now requires stiff slope**: `traffic_atr_spike_context()` declares an
