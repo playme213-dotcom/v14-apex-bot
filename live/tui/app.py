@@ -401,10 +401,10 @@ def _chart_plot(rows: list[list[Any]], height: int = 7,
     return lines
 
 
-BOOK_DEPTH_LEVELS = 8
+BOOK_DEPTH_LEVELS = 11
 
 
-def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 21) -> list[str]:
+def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 27) -> list[str]:
     """Render book ladder as labelled ASK (red) then BID (green) blocks."""
     rows = max(rows, 8)
     depth = data.get("depth") or {}
@@ -2840,7 +2840,7 @@ class Board(App):
 
     def _render_book_depth(self, data: dict[str, Any]) -> None:
         """Fill the right-side book ladder beside ledger and desk."""
-        rows = 21
+        rows = 27
         try:
             widget = self.query_one("#book-depth-text", Static)
             measured = int(getattr(widget.size, "height", 0) or 0)

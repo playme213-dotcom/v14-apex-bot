@@ -1,3 +1,9 @@
+## v14.10.200 — Book depth 11 ASK + 11 BID rows
+
+- BOOK DEPTH SOL/BTC panels now show 11 ASK rows and 11 BID rows (still
+  height-adaptive in compact layouts).
+- Bump VERSION v14.10.200.
+
 ## v14.10.199 — Book depth 8 ASK + 8 BID rows
 
 - BOOK DEPTH SOL/BTC panels now show 8 ASK rows and 8 BID rows (adaptive in
