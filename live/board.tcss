@@ -40,50 +40,50 @@ Header {
 #book-row {
     layout: horizontal;
     width: 1fr;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 40;
+    min-height: 40;
+    max-height: 40;
 }
 #book-right {
     width: 1fr;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 40;
+    min-height: 40;
+    max-height: 40;
     layout: horizontal;
 }
 #phase-row {
     layout: horizontal;
     width: 1fr;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 40;
+    min-height: 40;
+    max-height: 40;
 }
 #phase-row > Panel {
     width: 1fr;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 40;
+    min-height: 40;
+    max-height: 40;
 }
 #phase, #phase-sub {
     height: 1fr;
-    min-height: 20;
+    min-height: 30;
     width: 1fr;
 }
 #book-depth {
     width: 34;
     min-width: 34;
     max-width: 34;
-    height: 29;
-    min-height: 29;
-    max-height: 29;
+    height: 40;
+    min-height: 40;
+    max-height: 40;
 }
 #book-depth-btc {
     width: 34;
     min-width: 34;
     max-width: 34;
-    height: 29;
-    min-height: 29;
-    max-height: 29;}
+    height: 40;
+    min-height: 40;
+    max-height: 40;}
 
 
 #strategies, #strategies-compact {

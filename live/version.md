@@ -1,3 +1,9 @@
+## v14.10.193 — Increased phase panel height to 40 lines
+
+- book-row/book-right/book-depth increased from 29 to 40 lines
+- phase-row/phase-panel increased from 29 to 40 lines
+- MAIN/SUB phase panels show more detail without cramping
+- Bump VERSION v14.10.193.
 ## v14.10.192 — Expanded MAIN/SUB phase panels side-by-side
 
 - Phase panels now side-by-side (Horizontal phase-row) instead of stacked vertically
