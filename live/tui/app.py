@@ -424,10 +424,10 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         imb_pct = float(depth.get("btc_imbalance_pct") or 0.0)
         imb_col = "#5aa9ff" if imb_pct >= 0 else "#ef6b6b"
         bias = str(depth.get("btc_bias_side") or "").strip().upper()
-        bias_txt = f" {bias}" if bias else ""
+        lead_txt = (f"[#738794] lead[/] {bias}" if bias
+                    else "[#738794] neutral[/]")
         summary.append(
-            f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/]"
-            f"[#738794] lead[/]{bias_txt}")
+            f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/]{lead_txt}")
         btc_bid = float(depth.get("btc_bid_usd") or 0.0)
         btc_ask = float(depth.get("btc_ask_usd") or 0.0)
         if btc_bid > 0 or btc_ask > 0:
