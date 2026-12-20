@@ -48,9 +48,11 @@ Header {
 #gates { width: 1.35fr; }
 #status { width: 1.3fr; min-width: 30; }
 #chart { width: 0.7fr; min-width: 20; }
-#slots { width: 1fr; height: 1fr; min-height: 0; max-height: 1fr; }
+#slots { width: 38; max-width: 38; height: 1fr; min-height: 0; max-height: 1fr; overflow: hidden; }
 #book-left {
-    width: 1fr;
+    width: 40;
+    max-width: 40;
+    min-width: 0;
     height: 1fr;
     min-height: 0;
     max-height: 1fr;
@@ -68,9 +70,7 @@ Header {
     max-height: 1fr;
 }
 #book-right {
-    width: 60;
-    min-width: 60;
-    max-width: 60;
+    width: 1fr;
     height: 1fr;
     min-height: 0;
     max-height: 1fr;
@@ -120,7 +120,8 @@ Header {
 #strategies, #strategies-compact {
     height: 1fr;
     min-height: 5;
-    width: 1fr;
+    width: 38;
+    max-width: 38;
 }
 #events {
     height: 1fr;
