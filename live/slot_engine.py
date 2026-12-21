@@ -7978,6 +7978,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             }
         except Exception:
             snap["sub_market"] = {}
+        # Price reaction zone context for the Textual board: current zone
+        # level, bias, approach direction, and distance from current price.
+        try:
+            snap["price_reaction"] = self._price_reaction_context()
+        except Exception:
+            snap["price_reaction"] = {"enabled": False}
         return snap
 
     # ------------------------------------------------------------------
