@@ -197,14 +197,17 @@ This complements the indicator-based S/R system with pure market-reaction eviden
    - **CHOP** — price oscillated around zone, no clear direction
 4. **Tracks approach context** — direction (UP/DOWN), sweep vs clean test, velocity (ATR-normalized), volume ratio
 5. **Aggregates** per-zone statistics: reversal rate, bounce rate, reject rate, continue rate
-6. **Outputs** a watchlist of zones with high reversal probability (≥55% by default)
+6. **Outputs** the top-ranked zones by reversal probability × confidence **plus**
+   the 15 learned zones nearest the latest price, so a new lower price range is
+   still covered when older high-price zones dominate the global ranking.
 
 ### Output files
 
 | File | Purpose |
 |------|---------|
 | `live/learning_data/price_reaction_map.json` | Full zone map with all statistics and events |
-| `live/learning_data/price_watchlist.json` | Top N zones worth watching, ranked by reversal probability × confidence |
+| `live/learning_data/price_watchlist.json` | Top N ranked zones plus the nearest zones around the latest price |
+| `live/learning_data/price_reaction_summary.json` | Compact runtime summary of the same watchlist for fast live loading |
 
 ### CLI usage
 
@@ -214,8 +217,13 @@ python3 live/price_reaction_learner.py \
     --csv SOL_USDT_1m_1year.csv \
     --zone-pct 0.005 \
     --min-touches 5 \
-    --top-n 30
+    --top-n 30 \
+    --near-n 15
 ```
+
+`--near-n` adds nearest learned zones on both sides of the latest dataset price
+without removing the global top-ranked zones. The generated watchlist records
+`current_price` and `near_n` for auditability.
 
 ### Sample watchlist output
 
@@ -334,8 +342,13 @@ Governor still owns veto/size/leverage.
 The engine runs a background task (`_price_reaction_relearn_loop`) that
 periodically refetches recent 1m history from the exchange, rescans it with
 `PriceReactionLearner`, and rewrites `price_watchlist.json` +
-`price_reaction_summary.json`. The tracker auto-reloads on the file change, so
-zone levels and fixed trust ratings refresh without a restart.
+`price_reaction_summary.json`. The learner selects the top 30 ranked zones plus
+the 15 zones nearest the latest price (for example, zones in the $50s when SOL
+is trading there), so lower price ranges are learned and surfaced whenever the
+fetched history contains them. The engine logs the latest price, nearest zone,
+watchlist count, and covered range after each relearn. The tracker auto-reloads
+on the file change, so zone levels and fixed trust ratings refresh without a
+restart.
 
 | Var | Default | Effect |
 |-----|---------|--------|

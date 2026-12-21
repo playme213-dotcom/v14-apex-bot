@@ -3159,14 +3159,43 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         cfg = ReactionConfig()
                         learner = PriceReactionLearner(cfg)
                         summary = learner.scan(df, market=market)
-                        learner.save_watchlist(cfg.watchlist_file, top_n=30)
-                        learner.save_summary(top_n=30)
-                        return summary
-                    summary = await asyncio.to_thread(_run)
+                        current_price = learner.last_price
+                        watchlist = learner.watchlist(
+                            top_n=30,
+                            current_price=current_price,
+                        )
+                        learner.save_watchlist(
+                            cfg.watchlist_file,
+                            top_n=30,
+                            current_price=current_price,
+                        )
+                        learner.save_summary(
+                            top_n=30,
+                            current_price=current_price,
+                        )
+                        return summary, current_price, watchlist
+                    summary, current_price, watchlist = await asyncio.to_thread(
+                        _run)
+                    nearest = min(
+                        watchlist,
+                        key=lambda zone: abs(
+                            float(zone["zone_center"]) - float(current_price)),
+                    ) if watchlist else None
+                    zone_range = (
+                        f"{min(z['zone_center'] for z in watchlist):.2f}-"
+                        f"{max(z['zone_center'] for z in watchlist):.2f}"
+                        if watchlist else "none"
+                    )
                     dash_logger.info(
                         "[PRICE REACTION] relearned %s zones from %s rows "
-                        "(last %sd)",
-                        summary.get("zones_learned", 0), len(df), days)
+                        "(last %sd); price=$%.2f nearest=%s "
+                        "watchlist=%s range=$%s",
+                        summary.get("zones_learned", 0), len(df), days,
+                        float(current_price or 0),
+                        (f"${float(nearest['zone_center']):.2f} "
+                         f"{nearest['bias']} rev={nearest['reversal_rate']:.0%}")
+                        if nearest else "none",
+                        len(watchlist), zone_range)
                     try:
                         if self._price_reaction is not None:
                             self._price_reaction.reload()

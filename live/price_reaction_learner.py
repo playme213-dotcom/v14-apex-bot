@@ -33,6 +33,7 @@ import pandas as pd
 class ReactionConfig:
     zone_pct: float = 0.005          # zone width as fraction of price (0.5%)
     min_touches: int = 5             # min touches before zone is "learned"
+    near_zones: int = 15             # extra zones selected nearest current price
     reaction_lookback: int = 20      # bars to classify reaction after a touch
     min_reaction_pct: float = 0.003  # min move (fraction of price) for real reaction
     sweep_pct: float = 0.002         # wick must pierce this beyond zone to count as sweep
@@ -124,6 +125,7 @@ class PriceReactionLearner:
         self.cfg = config or ReactionConfig()
         self.zones: Dict[str, ZoneStats] = {}
         self.events: List[dict] = []
+        self.last_price: Optional[float] = None
 
     def _price_to_zone(self, price: float) -> Tuple[float, float, float]:
         width = price * self.cfg.zone_pct
@@ -150,6 +152,7 @@ class PriceReactionLearner:
             return {"error": "insufficient data", "rows": n}
 
         close = df["close"].astype(float).to_numpy()
+        self.last_price = float(close[-1])
         high = df["high"].astype(float).to_numpy()
         low = df["low"].astype(float).to_numpy()
         volume = df["volume"].astype(float)
@@ -330,8 +333,21 @@ class PriceReactionLearner:
 
     def watchlist(self, min_reversal: float = 0.55,
                   min_touches: Optional[int] = None,
-                  top_n: int = 30) -> List[dict]:
+                  top_n: int = 30,
+                  current_price: Optional[float] = None,
+                  near_n: Optional[int] = None) -> List[dict]:
+        """Return top-scoring zones plus zones nearest the current price.
+
+        A global top-N list can contain only old high-price zones after price
+        moves into a new range. The nearest-zone selection keeps the live
+        watchlist useful at the current market price without dropping the
+        strongest historical zones.
+        """
         mt = min_touches or self.cfg.min_touches
+        if near_n is None:
+            near_n = self.cfg.near_zones
+        if current_price is None:
+            current_price = self.last_price
         cands = []
         for zs in self.zones.values():
             if zs.touches < mt:
@@ -356,7 +372,24 @@ class PriceReactionLearner:
                 "bias": "SUPPORT" if zs.approach_up >= zs.approach_down else "RESISTANCE",
             })
         cands.sort(key=lambda x: -x["score"])
-        return cands[:top_n]
+        ranked = cands[:max(0, top_n)]
+        if not current_price or current_price <= 0 or near_n <= 0:
+            return ranked
+
+        nearest = sorted(
+            cands,
+            key=lambda x: (abs(x["zone_center"] - current_price),
+                           x["zone_center"]),
+        )[:max(0, near_n)]
+        selected = []
+        seen = set()
+        for zone in ranked + nearest:
+            key = round(float(zone["zone_center"]), 6)
+            if key in seen:
+                continue
+            seen.add(key)
+            selected.append(zone)
+        return selected
 
     def save(self, path: Optional[str] = None) -> str:
         path = path or self.cfg.output_file
@@ -372,15 +405,28 @@ class PriceReactionLearner:
 
     def save_watchlist(self, path: Optional[str] = None,
                        min_reversal: float = 0.55,
-                       top_n: int = 30) -> str:
+                       top_n: int = 30,
+                       current_price: Optional[float] = None,
+                       near_n: Optional[int] = None) -> str:
         path = path or self.cfg.watchlist_file
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        wl = self.watchlist(min_reversal=min_reversal, top_n=top_n)
+        if near_n is None:
+            near_n = self.cfg.near_zones
+        if current_price is None:
+            current_price = self.last_price
+        wl = self.watchlist(
+            min_reversal=min_reversal,
+            top_n=top_n,
+            current_price=current_price,
+            near_n=near_n,
+        )
         p.write_text(json.dumps({
             "market": "SOL/USDT",
             "min_reversal": min_reversal,
             "top_n": top_n,
+            "current_price": current_price,
+            "near_n": near_n,
             "watchlist": wl,
         }, indent=2), encoding="utf-8")
         return str(p)
@@ -389,7 +435,9 @@ class PriceReactionLearner:
 
     def save_summary(self, path: Optional[str] = None,
                      min_reversal: float = 0.55,
-                     top_n: int = 30) -> str:
+                     top_n: int = 30,
+                     current_price: Optional[float] = None,
+                     near_n: Optional[int] = None) -> str:
         """Write a compact summary file for fast reading by the live bot.
 
         Only runtime fields: zone_center, zone_lo/hi, bias, reversal_rate
@@ -401,11 +449,22 @@ class PriceReactionLearner:
             "price_reaction_summary.json"))
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        wl = self.watchlist(min_reversal=min_reversal, top_n=top_n)
+        if near_n is None:
+            near_n = self.cfg.near_zones
+        if current_price is None:
+            current_price = self.last_price
+        wl = self.watchlist(
+            min_reversal=min_reversal,
+            top_n=top_n,
+            current_price=current_price,
+            near_n=near_n,
+        )
         summary = {
             "market": "SOL/USDT",
             "min_reversal": min_reversal,
             "top_n": top_n,
+            "current_price": current_price,
+            "near_n": near_n,
             "generated_at": __import__("time").time(),
             "zones": [
                 {
@@ -475,6 +534,8 @@ def main():
     ap.add_argument("--watchlist", default="live/learning_data/price_watchlist.json")
     ap.add_argument("--summary", default="live/learning_data/price_reaction_summary.json")
     ap.add_argument("--top-n", type=int, default=30)
+    ap.add_argument("--near-n", type=int, default=15,
+                    help="Extra zones selected nearest the latest price")
     args = ap.parse_args()
 
     print(f"[PriceReaction] Loading {args.csv} ...")
@@ -484,6 +545,7 @@ def main():
     cfg = ReactionConfig(
         zone_pct=args.zone_pct,
         min_touches=args.min_touches,
+        near_zones=max(0, args.near_n),
         output_file=args.output,
         watchlist_file=args.watchlist,
     )
@@ -493,14 +555,17 @@ def main():
           f"{summary['zones_scanned']} zones, {summary['zones_learned']} learned")
 
     learner.save(args.output)
-    learner.save_watchlist(args.watchlist, top_n=args.top_n)
-    learner.save_summary(args.summary, top_n=args.top_n)
+    learner.save_watchlist(args.watchlist, top_n=args.top_n,
+                           near_n=args.near_n)
+    learner.save_summary(args.summary, top_n=args.top_n,
+                         near_n=args.near_n)
     print(f"[PriceReaction] Saved map -> {args.output}")
     print(f"[PriceReaction] Saved watchlist -> {args.watchlist}")
     print(f"[PriceReaction] Saved summary -> {args.summary}")
 
-    wl = learner.watchlist(top_n=args.top_n)
-    print(f"\n[PriceReaction] Top {len(wl)} zones to watch:")
+    wl = learner.watchlist(top_n=args.top_n, near_n=args.near_n)
+    print(f"\n[PriceReaction] {len(wl)} zones to watch "
+          f"(latest price ${learner.last_price:.2f}, nearest {args.near_n} included):")
     print(f"{'Center':>10} {'Lo':>10} {'Hi':>10} {'Tch':>4} {'Rev%':>6} {'Bnc%':>6} {'Rej%':>6} {'Con%':>6} {'Bias':>10}")
     for z in wl:
         print(f"{z['zone_center']:>10.2f} {z['zone_lo']:>10.2f} {z['zone_hi']:>10.2f} "
