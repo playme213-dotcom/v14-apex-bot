@@ -361,7 +361,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan_ts: float = 0.0
         self.sub_market_last_exit: dict[str, float] = {}
         self.sub_market_phase_state: dict[str, str] = {}
-        self._phase_sequences: dict[str, dict] = {}
+        self._phase_sequence_state_file = Path(
+            os.getenv("V14_PHASE_SEQUENCE_STATE_PATH")
+            or (self._market_data_dir / "phase_sequences.json")
+        )
+        self._phase_sequences = self._load_phase_sequences()
         self._sub_market_governors: dict[str, Governor] = {}
         # Price reaction tracking for realtime entry confirmation/filter.
         self._price_reaction: Optional[PriceReactionTracker] = None
@@ -7163,6 +7167,65 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             transition="3-HELD",
         )
 
+    def _phase_sequence_state_path(self) -> Optional[Path]:
+        path = getattr(self, "_phase_sequence_state_file", None)
+        if path:
+            return Path(path)
+        data_dir = getattr(self, "_market_data_dir", None)
+        if data_dir:
+            return Path(data_dir) / "phase_sequences.json"
+        return None
+
+    def _load_phase_sequences(self) -> dict[str, dict]:
+        """Restore the RED -> ORANGE -> GREEN sequence after a restart."""
+        path = self._phase_sequence_state_path()
+        if path is None or not path.is_file():
+            return {}
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                return {}
+            saved_market = str(payload.get("market") or "")
+            current_market = str(getattr(self, "market", "") or "")
+            if saved_market and current_market and saved_market != current_market:
+                return {}
+            raw = payload.get("sequences") or {}
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                str(scope).strip().upper(): dict(state)
+                for scope, state in raw.items()
+                if isinstance(state, dict)
+            }
+        except (OSError, ValueError, TypeError):
+            logger.warning("Could not restore phase sequence state")
+            return {}
+
+    def _save_phase_sequences(self) -> None:
+        """Persist phase sequence state atomically; best-effort and non-fatal."""
+        path = self._phase_sequence_state_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            payload = {
+                "schema": "vultr.phase-sequences.v1",
+                "market": str(getattr(self, "market", "") or ""),
+                "saved_at": time.time(),
+                "sequences": {
+                    str(scope): dict(state)
+                    for scope, state in self._phase_sequences_store().items()
+                    if isinstance(state, dict)
+                },
+            }
+            tmp.write_text(json.dumps(payload, indent=2) + "\n",
+                           encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            logger.warning("Could not save phase sequence state")
+
     def _phase_sequences_store(self) -> dict[str, dict]:
         store = getattr(self, "_phase_sequences", None)
         if not isinstance(store, dict):
@@ -7181,7 +7244,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         state = self._advance_traffic_light(prior, raw_phase, kdj=kdj,
                                             atr_spike=atr_spike)
         if advance:
+            previous = store.get(key)
             store[key] = dict(state)
+            if previous != store[key]:
+                self._save_phase_sequences()
         return state
 
     def _raw_phase_caps(self) -> dict:
@@ -8188,6 +8254,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.market = selected
         ENGINE.MARKET = selected
         self._market_data_dir = data_dir
+        self._phase_sequence_state_file = Path(
+            os.getenv("V14_PHASE_SEQUENCE_STATE_PATH")
+            or (data_dir / "phase_sequences.json")
+        )
+        self._phase_sequences = self._load_phase_sequences()
         self.governor_file = str(data_dir / "governor_state.json")
         self.governor = Governor()
         if has_history:

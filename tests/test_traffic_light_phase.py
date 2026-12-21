@@ -685,3 +685,40 @@ def test_sub_traffic_advance_preserves_atr_spike_context_from_scan_row():
     assert copied["atr_atr"] == 0.7
     assert copied["atr_atr_avg"] == 0.875
     assert copied["atr_bars"] == 119
+
+
+def test_phase_sequence_persists_across_restart(tmp_path):
+    state_file = tmp_path / "phase_sequences.json"
+    first = object.__new__(PluginSlotEngine)
+    first.market = "SOL/USDT:USDT"
+    first._phase_sequence_state_file = state_file
+    first._phase_sequences = {}
+
+    orange = first._phase_sequence("MAIN", "WEAK BEAR", advance=True)
+    assert orange["light"] == "ORANGE"
+    assert orange["stage"] == 1
+    assert state_file.is_file()
+
+    restarted = object.__new__(PluginSlotEngine)
+    restarted.market = "SOL/USDT:USDT"
+    restarted._phase_sequence_state_file = state_file
+    restarted._phase_sequences = restarted._load_phase_sequences()
+
+    green = restarted._phase_sequence("MAIN", "BEAR", advance=True)
+    assert green["light"] == "GREEN"
+    assert green["stage"] == 2
+    assert green["transition"] == "1->2->3"
+
+
+def test_phase_sequence_ignores_state_from_another_market(tmp_path):
+    state_file = tmp_path / "phase_sequences.json"
+    sol = object.__new__(PluginSlotEngine)
+    sol.market = "SOL/USDT:USDT"
+    sol._phase_sequence_state_file = state_file
+    sol._phase_sequences = {}
+    sol._phase_sequence("MAIN", "WEAK BEAR", advance=True)
+
+    eth = object.__new__(PluginSlotEngine)
+    eth.market = "ETH/USDT:USDT"
+    eth._phase_sequence_state_file = state_file
+    assert eth._load_phase_sequences() == {}

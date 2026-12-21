@@ -165,6 +165,7 @@ Run `./connect.sh` from the repo root:
 - **Sub-1x leverage eliminated:** all new entries now print `≥1.0x` effective leverage. The already-open position at `0.9342x` (slot 11, XAUT short) keeps its old leverage until it closes — only *new* entries are affected.
 - **Tiny trade size ($18.20 notional observed)** is a *capital* issue, not leverage: with ~$195 free margin and a 20% slot cap, each slot gets ~$19.48 margin, capping notional at ~$19.48 at 1x. Larger notional requires more free margin (a deposit) or a higher `slot_margin_pct`/`budget_pct`.
 - **Restart required for changes:** after deploying new code, kill and restart `v14engine`/`v14bot` tmux sessions for the new leverage floors to take effect on new entries.
+- **Restart-safe traffic light:** each scope's `RED → ORANGE → GREEN` sequence is saved atomically to `live/market_data/<market>/phase_sequences.json` and restored at startup, so a restart no longer discards a confirmed `WEAK BEAR`/`BEAR` sequence. `V14_PHASE_SEQUENCE_STATE_PATH` can override the path; a missing or corrupt file starts safely at `RED`.
 - **Never commit secrets:** `.env`, `id_rsa*`, and `bot_statistics.json` are excluded from deploys and zips.
 
 ---
