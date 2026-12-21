@@ -4172,7 +4172,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             (old_entry * current_size + fill_price * additional_qty)
             / max(final_size, 1e-9))
         final_notional = final_size * weighted_entry * contract_size
-        actual_leverage = max(0.0, min(
+        actual_leverage = max(1.0, min(
             approved_cap, final_notional / max(entry_margin, 1e-9)))
 
         if live_path:
@@ -4469,7 +4469,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             size = notional / price
             effective_lev = (
                 notional / allocated_margin if allocated_margin > 0 else 1.0)
-            effective_lev = max(0.0, min(float(approved_cap), effective_lev))
+            effective_lev = max(1.0, min(float(approved_cap), effective_lev))
             self.sub_market_open_slot(
                 slot_no, market, price, size, sl_price,
                 tp2_price=tp2_for(price), leverage=effective_lev, be_price=price,
@@ -4548,7 +4548,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "message": "Minimum order exceeds the shared SUB margin cap."}
         effective_lev = (
             notional / allocated_margin if allocated_margin > 0 else 1.0)
-        effective_lev = max(0.0, min(float(approved_cap), effective_lev))
+        effective_lev = max(1.0, min(float(approved_cap), effective_lev))
 
         try:
             # First step of every trade execution: fix the exchange market to
@@ -4623,7 +4623,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         filled_notional = filled * entry_price * contract_size
         effective_lev = (
             filled_notional / allocated_margin if allocated_margin > 0 else 1.0)
-        effective_lev = max(0.0, min(float(approved_cap), effective_lev))
+        effective_lev = max(1.0, min(float(approved_cap), effective_lev))
         self.sub_market_open_slot(
             slot_no, market, entry_price, filled, sl_price,
             contract_size=contract_size, tp2_price=tp2_price,

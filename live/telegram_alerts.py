@@ -294,7 +294,8 @@ class TelegramAlerter:
 
     async def send(self, message: str, key: str = "general", force: bool = False,
                    chat_id: object | None = None, buttons: list[list[dict]] | None = None,
-                   delete_prior: bool = False) -> bool | int:
+                   delete_prior: bool = False,
+                   parse_mode: str | None = None) -> bool | int:
         """Send a Telegram message with inline buttons.
 
         Returns the sent ``message_id`` (int) on success so callers can edit or
@@ -323,6 +324,8 @@ class TelegramAlerter:
             "chat_id": target,
             "text": message,
         }
+        if parse_mode:
+            fields["parse_mode"] = parse_mode
         if buttons:
             fields["reply_markup"] = json.dumps({"inline_keyboard": buttons})
         payload = urllib.parse.urlencode(fields).encode()
@@ -343,6 +346,16 @@ class TelegramAlerter:
         if msg_id:
             self._prior_message[target] = msg_id
         return msg_id or False
+
+    async def send_html(self, message: str, key: str = "general",
+                        force: bool = False,
+                        chat_id: object | None = None,
+                        buttons: list[list[dict]] | None = None,
+                        delete_prior: bool = False) -> bool | int:
+        """Send an HTML-formatted message using Telegram's HTML parser."""
+        return await self.send(
+            message, key=key, force=force, chat_id=chat_id,
+            buttons=buttons, delete_prior=delete_prior, parse_mode="HTML")
 
     async def delete_message(self, chat_id: object, message_id: int) -> bool:
         """Delete a message from a chat (used to clear menu residue)."""

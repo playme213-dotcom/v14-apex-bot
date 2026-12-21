@@ -203,23 +203,6 @@ def stop_bot(process: subprocess.Popen | None, timeout: int = 25) -> None:
             process.kill()
 
 
-def start_telegram() -> subprocess.Popen | None:
-    """Start the Telegram bot as a supervised subprocess.
-
-    Returns None when Telegram credentials are not configured, so the
-    supervisor keeps running without it.
-    """
-    if not os.getenv("TELEGRAM_BOT_TOKEN") or not os.getenv("TELEGRAM_CHAT_ID"):
-        log("Telegram bot disabled: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.")
-        return None
-    env = os.environ.copy()
-    env["V14_UPDATER_MANAGED"] = "1"
-    command = [sys.executable, "-m", "live.telegram_bot"]
-    log("Starting Telegram bot supervisor")
-    return subprocess.Popen(
-        command, cwd=ROOT_DIR, env=env,
-    )
-
 def start_tui_board() -> None:
     """Start the Textual Board in a tmux session when the supervisor launches."""
     try:
@@ -305,7 +288,6 @@ def main() -> int:
         log(f"HTTPS server not started: {exc}")
 
     process: subprocess.Popen | None = None
-    tg_process: subprocess.Popen | None = None
     last_check = 0.0
     while not stop_requested:
         now = time.time()
@@ -314,11 +296,6 @@ def main() -> int:
                 log(f"Bot supervisor exited ({process.returncode}); restarting")
                 time.sleep(5)
             process = start_bot()
-        if tg_process is None or tg_process.poll() is not None:
-            if tg_process is not None:
-                log(f"Telegram bot exited ({tg_process.returncode}); restarting")
-                time.sleep(2)
-            tg_process = start_telegram()
 
         if now - last_check < CHECK_INTERVAL_SECONDS:
             time.sleep(1)
@@ -381,7 +358,6 @@ def main() -> int:
         last_check = time.time()
 
     stop_bot(process)
-    stop_bot(tg_process)
     try:
         subprocess.run(["tmux", "kill-session", "-t", TUI_SESSION],
                        capture_output=True, timeout=10)

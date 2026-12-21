@@ -7533,15 +7533,6 @@ class V14MultiSlotPortfolioEngine:
                 if target_slot:
                     target_slot.conviction_score = chosen_strat.last_conviction_score
                     dash_logger.info(f"🎯 [CONVICTION DISPATCH] [{chosen_strat_key}] -> {chosen_strat.last_conviction} (score {chosen_strat.last_conviction_score:.1f}) -> [SLOT-{target_slot.slot_no:02d} | {target_slot.conviction} {target_slot.max_lev:.0f}x].")
-                    if self.telegram and self.telegram.enabled:
-                        try:
-                            asyncio.create_task(self.telegram.send(
-                                f"🎯 V14 GOVERNOR\n{chosen_strat_key} -> SLOT-{target_slot.slot_no:02d}\n"
-                                f"Conviction: {chosen_strat.last_conviction} | Score: {chosen_strat.last_conviction_score:.1f}\n"
-                                f"Leverage ceiling: {target_slot.max_lev:.1f}x",
-                                key=f"governor:{chosen_strat_key}"))
-                        except RuntimeError:
-                            pass
                     dispatch_candidates.append(
                         (target_slot.slot_no, chosen_strat_key))
             if dispatch_candidates:
@@ -7549,17 +7540,23 @@ class V14MultiSlotPortfolioEngine:
                 # Breaking on the first *scheduled* entry let a strategy whose
                 # TP-room/spread/Gate order failed block every valid trigger
                 # behind it (head-of-line blocking).
-                asyncio.create_task(self._dispatch_first_fill(
-                    dispatch_candidates, current_price, anchor_high,
-                    self.funnel_pass_strict, self.funnel_pass_relaxed,
-                    self.volume_probe_active))
+                active_dispatch = getattr(self, "_dispatch_task", None)
+                if active_dispatch is None or active_dispatch.done():
+                    try:
+                        self._dispatch_task = asyncio.create_task(
+                            self._dispatch_and_notify(
+                                dispatch_candidates, current_price, anchor_high,
+                                self.funnel_pass_strict, self.funnel_pass_relaxed,
+                                self.volume_probe_active))
+                    except RuntimeError:
+                        pass
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
 
     async def _dispatch_first_fill(self, candidates, current_price, anchor_high,
                                    strict: bool, relaxed: bool,
-                                   volume_probe: bool) -> bool:
-        """Allocate the first candidate that actually fills a slot."""
+                                   volume_probe: bool) -> Optional[dict]:
+        """Allocate the first candidate and return its verified fill record."""
         for slot_no, strat_key in candidates:
             slot = self.slots.get(slot_no)
             if slot is None or slot.occupied:
@@ -7573,9 +7570,82 @@ class V14MultiSlotPortfolioEngine:
                     is_strict=strict, volume_probe=volume_probe)
             except Exception as exc:
                 logger.debug(f"dispatch {strat_key} failed: {exc}")
-            if slot.occupied or strat.in_position:
-                return True
-        return False
+            if slot.occupied and slot.active_strat_key == strat_key:
+                strat = self.strategy_pool.get(strat_key)
+                entry_price = float(slot.entry_price or current_price or 0.0)
+                size = float(slot.size or 0.0)
+                return {
+                    "slot_no": int(slot.slot_no),
+                    "strat_key": strat_key,
+                    "market": str(getattr(self, "market", "") or ""),
+                    "side": str(slot.direction or "short").upper(),
+                    "entry_price": entry_price,
+                    "size": size,
+                    "notional": size * entry_price,
+                    "leverage": float(getattr(slot, "entry_lev", 0.0) or 0.0),
+                    "leverage_cap": float(
+                        getattr(slot, "entry_cap", 0.0)
+                        or getattr(slot, "max_lev", 0.0) or 0.0),
+                    "conviction": str(
+                        getattr(strat, "last_conviction", "") or slot.conviction or ""),
+                    "score": float(
+                        getattr(strat, "last_conviction_score", 0.0)
+                        or slot.conviction_score or 0.0),
+                    "paper": bool(getattr(self, "dry_run", False)),
+                    "entry_time": float(
+                        getattr(slot, "entry_time", 0.0) or time.time()),
+                }
+        return None
+
+    def _governor_fill_message(self, fill: dict) -> str:
+        header = ("✅ V14 PAPER FILL" if fill.get("paper")
+                  else "✅ V14 ENTRY EXECUTED")
+        mode = "PAPER" if fill.get("paper") else "LIVE"
+        market = fill.get("market") or "MARKET"
+        side = str(fill.get("side") or "SHORT").upper()
+        slot_no = int(fill.get("slot_no") or 0)
+        strat_key = fill.get("strat_key") or "UNKNOWN"
+        conviction = fill.get("conviction") or "UNKNOWN"
+        score = float(fill.get("score") or 0.0)
+        entry_price = float(fill.get("entry_price") or 0.0)
+        size = float(fill.get("size") or 0.0)
+        notional = float(fill.get("notional") or 0.0)
+        leverage = float(fill.get("leverage") or 0.0)
+        leverage_cap = float(fill.get("leverage_cap") or 0.0)
+        return (
+            f"{header}\n"
+            f"{market} | {side} | {mode}\n"
+            f"SLOT-{slot_no:02d} | {strat_key}\n"
+            f"Conviction: {conviction} | Score: {score:.1f}\n"
+            f"Entry: ${entry_price:,.4f} | Size: {size:,.4f} | "
+            f"Notional: ${notional:,.2f}\n"
+            f"Effective leverage: {leverage:.2f}x | "
+            f"Ceiling: {leverage_cap:.1f}x"
+        )
+
+    async def _dispatch_and_notify(self, candidates, current_price, anchor_high,
+                                   strict: bool, relaxed: bool,
+                                   volume_probe: bool) -> Optional[dict]:
+        """Dispatch once, then notify Telegram only after a verified fill."""
+        try:
+            fill = await self._dispatch_first_fill(
+                candidates, current_price, anchor_high,
+                strict, relaxed, volume_probe)
+            if not fill:
+                return None
+            telegram = getattr(self, "telegram", None)
+            if telegram is not None and getattr(telegram, "enabled", False):
+                stamp = int(float(fill.get("entry_time") or time.time()) * 1000)
+                key = (f"governor_fill:{int(fill.get('slot_no') or 0)}:"
+                       f"{fill.get('strat_key') or 'unknown'}:{stamp}")
+                try:
+                    await telegram.send(
+                        self._governor_fill_message(fill), key=key)
+                except Exception as exc:
+                    logger.debug(f"verified entry Telegram alert failed: {exc}")
+            return fill
+        finally:
+            self._dispatch_task = None
 
     async def _preempt_and_enter(self, slot_no: int, strat_key: str,
                                  price: float, lookback_high: float,
@@ -8176,17 +8246,17 @@ class V14MultiSlotPortfolioEngine:
         a second blocker.
         """
         if max_lev <= min_lev:
-            return max(0.0, max_lev)
+            return max(1.0, max_lev)
         regime = self.directional_regime()
         long_w = float(regime.get("long_weight") or 0.0)
         short_w = float(regime.get("short_weight") or 0.0)
         directional = long_w + short_w
         if directional <= 0:
-            return float(min_lev)
+            return max(1.0, float(min_lev))
         share = (long_w if direction == "long" else short_w) / directional
         # Share of the directional vote: 50% -> min leverage, 100% -> max.
         frac = min(1.0, max(0.0, (share - 0.5) / 0.5))
-        return round(float(min_lev) + frac * (float(max_lev) - float(min_lev)), 2)
+        return max(1.0, round(float(min_lev) + frac * (float(max_lev) - float(min_lev)), 2))
 
     def entry_direction_gate(self, direction: str,
                              price: Optional[float] = None) -> Dict[str, Any]:

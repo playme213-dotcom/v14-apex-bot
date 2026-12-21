@@ -190,6 +190,9 @@ def test_send_attaches_inline_buttons_under_message(monkeypatch):
         def __exit__(self, *_args):
             return False
 
+        def read(self):
+            return b'{"ok":true,"result":{"message_id":77}}'
+
     def fake_urlopen(request, timeout):
         captured["fields"] = parse_qs(request.data.decode())
         return Response()
@@ -203,6 +206,39 @@ def test_send_attaches_inline_buttons_under_message(monkeypatch):
     assert asyncio.run(alert.send("Welcome", buttons=buttons))
     markup = json.loads(captured["fields"]["reply_markup"][0])
     assert markup == {"inline_keyboard": buttons}
+
+
+def test_send_html_uses_telegram_html_parse_mode(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-admin")
+    alert = TelegramAlerter()
+    captured = {}
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"ok":true,"result":{"message_id":78}}'
+
+    def fake_urlopen(request, timeout):
+        captured["fields"] = parse_qs(request.data.decode())
+        return Response()
+
+    async def direct_to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr("live.telegram_alerts.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("live.telegram_alerts.asyncio.to_thread", direct_to_thread)
+
+    assert asyncio.run(alert.send_html("<b>Filled</b>"))
+    assert captured["fields"]["parse_mode"] == ["HTML"]
+    assert captured["fields"]["text"] == ["<b>Filled</b>"]
 
 
 def test_application_review_keyboard_has_approve_and_decline():

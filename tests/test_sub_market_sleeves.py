@@ -406,8 +406,8 @@ def test_sub_market_open_applies_governor_leverage_and_size(tmp_path, monkeypatc
 
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
-    assert slot["leverage"] == 0.5
-    assert slot["entry_lev"] == 0.5
+    assert slot["leverage"] == 1.0
+    assert slot["entry_lev"] == 1.0
     assert slot["entry_cap"] == 2
     assert slot["governor_level"] == 2
     assert slot["notional"] == 100.0

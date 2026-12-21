@@ -16,6 +16,7 @@ class FakeAlerter:
         self.enabled = True
         self.max_copier_slots = 5
         self.sent: list[dict] = []
+        self.html_sent: list[dict] = []
         self.answered: list[tuple] = []
         self.registry: dict[str, dict] = {
             "admin": {"status": "approved", "slot": 1, "name": "Admin"},
@@ -25,11 +26,23 @@ class FakeAlerter:
         }
         self.names: dict[str, str] = {}
 
-    async def send(self, text, key="general", force=False, chat_id=None, buttons=None):
+    async def send(self, text, key="general", force=False, chat_id=None,
+                   buttons=None, delete_prior=False):
         self.sent.append(
-            {"text": text, "key": key, "force": force, "chat_id": chat_id, "buttons": buttons}
+            {"text": text, "key": key, "force": force, "chat_id": chat_id,
+             "buttons": buttons, "delete_prior": delete_prior}
         )
         return True
+
+    async def send_html(self, text, key="general", force=False, chat_id=None,
+                        buttons=None, delete_prior=False):
+        self.html_sent.append(
+            {"text": text, "key": key, "force": force, "chat_id": chat_id,
+             "buttons": buttons, "delete_prior": delete_prior}
+        )
+        return await self.send(
+            text, key=key, force=force, chat_id=chat_id, buttons=buttons,
+            delete_prior=delete_prior)
 
     async def answer_callback_query(self, callback_id, text=""):
         self.answered.append((callback_id, text))
@@ -119,7 +132,7 @@ def test_admin_start_shows_admin_panel():
     run(bot.handle_start(chat_id="admin", uid="admin", name="Admin", first=True))
     msg = sent_to(bot, "admin")
     assert "logged in as" in msg["text"]
-    assert any("Pending applications" in b["text"] for row in msg["buttons"] for b in row)
+    assert any("Pending" in b["text"] for row in msg["buttons"] for b in row)
 
 
 def test_client_status_renders_seat():
@@ -650,3 +663,17 @@ def test_monitor_command_is_admin_only_and_issues_https_link(tmp_path, monkeypat
         }
     }))
     assert "admin-only" in last_sent(bot)["text"].lower()
+
+
+def test_friendly_replies_use_html_mode_and_escape_user_values():
+    alerter = FakeAlerter()
+    bot = bot_with(alerter)
+
+    text, _buttons = bot.render_welcome("100", "<Alice & Co>", False)
+    run(bot.handle_start(chat_id="100", uid="100", name="<Alice & Co>", first=True))
+
+    assert "&lt;Alice &amp; Co&gt;" in text
+    assert "<code>100</code>" in text
+    assert "`" not in text
+    assert alerter.html_sent
+    assert "<b>&lt;Alice &amp; Co&gt;</b>" in alerter.html_sent[-1]["text"]

@@ -200,11 +200,11 @@ def governor_leverage_for_wr(level: int, wr: float,
     """Return leverage == level for the highest level the cell qualifies for.
 
     A cell qualifies for level L when it has at least ``min_trades[L]`` samples
-    and a win rate at or above ``wr_floor[L] - GOVERNOR_TOL``. Returns 0.0
-    (do not trade) when no level is met.
+    and a win rate at or above ``wr_floor[L] - GOVERNOR_TOL``. Returns at least 1.0 (1x);
+     the minimum leverage is 1x so a qualifying cell never trades below 1x.
     """
     wr = 0.0 if wr is None else float(wr)
-    best = 0
+    best = 1  # minimum leverage is 1x; a cell always trades at >= 1x
     cap = max(1, min(GOVERNOR_MAX_LEVEL, int(level)))
     for lev in range(cap, 0, -1):
         req_trades, req_wr = LEVEL_REQS[lev]
@@ -491,9 +491,9 @@ class Governor:
         # sustained evidence alone. This means extra leverage is earned only by
         # a cell that is both fully confirmed *and* a repeatable winner.
         if base_lev > 5 and filter_lev >= 5:
-            level = max(0, min(int(max_leverage), base_lev))
+            level = max(1, min(int(max_leverage), base_lev))
         else:
-            level = max(0, min(int(max_leverage), base_lev, filter_lev))
+            level = max(1, min(int(max_leverage), base_lev, filter_lev))
         lev = float(level)
         if base_lev and filter_lev < base_lev:
             warnings.append(
