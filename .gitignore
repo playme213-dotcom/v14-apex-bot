@@ -63,3 +63,5 @@ skills-lock.json
 
 # vendored coding-agent runtime shims (regenerated)
 agents/.python_shims/
+learning_data/*.json
+*.json

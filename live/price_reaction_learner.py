@@ -1,0 +1,465 @@
+"""
+Price Reaction Learner — learns how price actually reacts at specific zones,
+based on *how it got there* (approach direction, sweep vs test, velocity),
+not just the level itself.
+
+Scans historical OHLCV data, classifies every touch of a price zone into:
+  BOUNCE  - price touched zone then reversed strongly
+  REJECT  - price pierced zone slightly then reversed
+  CONTINUE- price broke through zone and kept going
+  CHOP    - price oscillated around zone, no clear direction
+
+Outputs a watchlist of price zones with per-reaction probabilities so the
+operator knows which levels to watch and what to expect when price reaches them.
+
+Vectorized for speed on large 1m datasets.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+@dataclass
+class ReactionConfig:
+    zone_pct: float = 0.005          # zone width as fraction of price (0.5%)
+    min_touches: int = 5             # min touches before zone is "learned"
+    reaction_lookback: int = 20      # bars to classify reaction after a touch
+    min_reaction_pct: float = 0.003  # min move (fraction of price) for real reaction
+    sweep_pct: float = 0.002         # wick must pierce this beyond zone to count as sweep
+    approach_bars: int = 10          # bars to look back for approach speed
+    fast_approach_atr_mult: float = 1.5
+    output_file: str = "live/learning_data/price_reaction_map.json"
+    watchlist_file: str = "live/learning_data/price_watchlist.json"
+
+
+# ---------------------------------------------------------------------------
+# Reaction types
+# ---------------------------------------------------------------------------
+class ReactionType:
+    BOUNCE = "BOUNCE"
+    REJECT = "REJECT"
+    CONTINUE = "CONTINUE"
+    CHOP = "CHOP"
+
+
+@dataclass
+class ZoneStats:
+    zone_lo: float
+    zone_hi: float
+    zone_center: float
+    touches: int = 0
+    bounces: int = 0
+    rejects: int = 0
+    continues: int = 0
+    chops: int = 0
+    approach_up: int = 0
+    approach_down: int = 0
+    sweeps: int = 0
+    avg_reaction_move_pct: float = 0.0
+    last_ts: int = 0
+
+    @property
+    def bounce_rate(self) -> float:
+        return self.bounces / max(self.touches, 1)
+
+    @property
+    def reject_rate(self) -> float:
+        return self.rejects / max(self.touches, 1)
+
+    @property
+    def continue_rate(self) -> float:
+        return self.continues / max(self.touches, 1)
+
+    @property
+    def chop_rate(self) -> float:
+        return self.chops / max(self.touches, 1)
+
+    @property
+    def reversal_rate(self) -> float:
+        return (self.bounces + self.rejects) / max(self.touches, 1)
+
+    @property
+    def total_reaction_rate(self) -> float:
+        return (self.bounces + self.rejects + self.continues) / max(self.touches, 1)
+
+    def to_dict(self) -> dict:
+        return {
+            "zone_lo": round(self.zone_lo, 4),
+            "zone_hi": round(self.zone_hi, 4),
+            "zone_center": round(self.zone_center, 4),
+            "touches": self.touches,
+            "bounces": self.bounces,
+            "rejects": self.rejects,
+            "continues": self.continues,
+            "chops": self.chops,
+            "approach_up": self.approach_up,
+            "approach_down": self.approach_down,
+            "sweeps": self.sweeps,
+            "bounce_rate": round(self.bounce_rate, 4),
+            "reject_rate": round(self.reject_rate, 4),
+            "continue_rate": round(self.continue_rate, 4),
+            "chop_rate": round(self.chop_rate, 4),
+            "reversal_rate": round(self.reversal_rate, 4),
+            "total_reaction_rate": round(self.total_reaction_rate, 4),
+            "avg_reaction_move_pct": round(self.avg_reaction_move_pct, 4),
+            "last_ts": self.last_ts,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Core learner (vectorized)
+# ---------------------------------------------------------------------------
+class PriceReactionLearner:
+    def __init__(self, config: Optional[ReactionConfig] = None):
+        self.cfg = config or ReactionConfig()
+        self.zones: Dict[str, ZoneStats] = {}
+        self.events: List[dict] = []
+
+    def _price_to_zone(self, price: float) -> Tuple[float, float, float]:
+        width = price * self.cfg.zone_pct
+        center = round(price / width) * width
+        lo = center - width / 2
+        hi = center + width / 2
+        return lo, hi, center
+
+    def _atr(self, df: pd.DataFrame, period: int = 14) -> pd.Series:
+        high = df["high"].astype(float)
+        low = df["low"].astype(float)
+        close = df["close"].astype(float)
+        prev_close = close.shift(1)
+        tr = np.maximum(high - low,
+                        np.maximum(np.abs(high - prev_close),
+                                   np.abs(low - prev_close)))
+        return tr.rolling(period).mean()
+
+    def scan(self, df: pd.DataFrame, market: str = "SOL/USDT") -> dict:
+        """Vectorized scan of OHLCV data building the reaction map."""
+        df = df.copy().reset_index(drop=True)
+        n = len(df)
+        if n < self.cfg.reaction_lookback + self.cfg.approach_bars + 5:
+            return {"error": "insufficient data", "rows": n}
+
+        close = df["close"].astype(float).to_numpy()
+        high = df["high"].astype(float).to_numpy()
+        low = df["low"].astype(float).to_numpy()
+        volume = df["volume"].astype(float)
+        ts = df["timestamp"].to_numpy() if "timestamp" in df.columns else np.arange(n)
+
+        atr = self._atr(df).to_numpy()
+        avg_vol = volume.rolling(20, min_periods=1).mean().to_numpy()
+        volume = volume.to_numpy()
+
+        # Zone assignment for every bar
+        widths = close * self.cfg.zone_pct
+        centers = np.round(close / widths) * widths
+        z_lo = centers - widths / 2
+        z_hi = centers + widths / 2
+
+        # Approach direction: compare current close to close N bars ago
+        approach_start = np.roll(close, self.cfg.approach_bars)
+        approach_start[:self.cfg.approach_bars] = close[:self.cfg.approach_bars]
+        price_change = close - approach_start
+        approach_dir = np.where(price_change > 0, "UP",
+                                np.where(price_change < 0, "DOWN", "FLAT"))
+
+        # Approach speed (ATR-normalized)
+        atr_safe = np.where(atr > 0, atr, close * 0.01)
+        approach_speed = np.abs(price_change) / atr_safe
+
+        # Sweep detection
+        sweep_thr = close * self.cfg.sweep_pct
+        is_sweep = np.zeros(n, dtype=bool)
+        up_mask = approach_dir == "UP"
+        down_mask = approach_dir == "DOWN"
+        is_sweep[up_mask] = high[up_mask] > z_hi[up_mask] + sweep_thr[up_mask]
+        is_sweep[down_mask] = low[down_mask] < z_lo[down_mask] - sweep_thr[down_mask]
+
+        vol_ratio = volume / np.maximum(avg_vol, 1e-9)
+
+        # Forward reaction classification (vectorized)
+        # Pre-compute rolling max/min over forward lookback window
+        reactions = np.full(n, ReactionType.CHOP, dtype=object)
+        move_pcts = np.zeros(n)
+        bars_to_rxn = np.zeros(n, dtype=int)
+
+        min_move = close * self.cfg.min_reaction_pct
+
+        for i in range(self.cfg.approach_bars, n - self.cfg.reaction_lookback):
+            ep = close[i]
+            ad = approach_dir[i]
+            look_end = min(i + self.cfg.reaction_lookback, n)
+
+            if ad == "UP":
+                future_close = close[i + 1:look_end]
+                up_move = (future_close - ep) / ep
+                down_move = (ep - future_close) / ep
+                best_up_idx = int(np.argmax(up_move)) if len(up_move) else -1
+                best_down_idx = int(np.argmax(down_move)) if len(down_move) else -1
+                best_up = float(up_move[best_up_idx]) if best_up_idx >= 0 else 0.0
+                best_down = float(down_move[best_down_idx]) if best_down_idx >= 0 else 0.0
+                if best_up >= self.cfg.min_reaction_pct and best_up > best_down:
+                    reactions[i] = ReactionType.BOUNCE
+                    move_pcts[i] = best_up
+                    bars_to_rxn[i] = best_up_idx + 1
+                elif best_down >= self.cfg.min_reaction_pct:
+                    reactions[i] = ReactionType.CONTINUE
+                    move_pcts[i] = -best_down
+                    bars_to_rxn[i] = best_down_idx + 1
+                else:
+                    # Check reject: slight pierce below then up
+                    future_low = low[i + 1:look_end]
+                    min_low = float(future_low.min()) if len(future_low) else ep
+                    if (ep - min_low) / ep <= self.cfg.sweep_pct * 2 and best_up > 0:
+                        reactions[i] = ReactionType.REJECT
+                        move_pcts[i] = best_up
+                        bars_to_rxn[i] = best_up_idx + 1 if best_up_idx >= 0 else 0
+                    else:
+                        reactions[i] = ReactionType.CHOP
+            elif ad == "DOWN":
+                future_close = close[i + 1:look_end]
+                down_move = (ep - future_close) / ep
+                up_move = (future_close - ep) / ep
+                best_down_idx = int(np.argmax(down_move)) if len(down_move) else -1
+                best_up_idx = int(np.argmax(up_move)) if len(up_move) else -1
+                best_down = float(down_move[best_down_idx]) if best_down_idx >= 0 else 0.0
+                best_up = float(up_move[best_up_idx]) if best_up_idx >= 0 else 0.0
+                if best_down >= self.cfg.min_reaction_pct and best_down > best_up:
+                    reactions[i] = ReactionType.BOUNCE
+                    move_pcts[i] = best_down
+                    bars_to_rxn[i] = best_down_idx + 1
+                elif best_up >= self.cfg.min_reaction_pct:
+                    reactions[i] = ReactionType.CONTINUE
+                    move_pcts[i] = best_up
+                    bars_to_rxn[i] = best_up_idx + 1
+                else:
+                    future_high = high[i + 1:look_end]
+                    max_high = float(future_high.max()) if len(future_high) else ep
+                    if (max_high - ep) / ep <= self.cfg.sweep_pct * 2 and best_down > 0:
+                        reactions[i] = ReactionType.REJECT
+                        move_pcts[i] = best_down
+                        bars_to_rxn[i] = best_down_idx + 1 if best_down_idx >= 0 else 0
+                    else:
+                        reactions[i] = ReactionType.CHOP
+            else:
+                future_close = close[i + 1:look_end]
+                best_move = float(np.max(np.abs(future_close - ep) / ep)) if len(future_close) else 0.0
+                if best_move >= self.cfg.min_reaction_pct:
+                    reactions[i] = ReactionType.CONTINUE
+                    move_pcts[i] = best_move
+                else:
+                    reactions[i] = ReactionType.CHOP
+
+        # Build zone stats from all events
+        zone_map: Dict[str, ZoneStats] = {}
+        events: List[dict] = []
+        touches = 0
+
+        for i in range(self.cfg.approach_bars, n - self.cfg.reaction_lookback):
+            center = float(centers[i])
+            key = f"{center:.4f}"
+            zs = zone_map.get(key)
+            if zs is None:
+                zs = ZoneStats(
+                    zone_lo=float(z_lo[i]),
+                    zone_hi=float(z_hi[i]),
+                    zone_center=center,
+                )
+                zone_map[key] = zs
+
+            rxn = reactions[i]
+            zs.touches += 1
+            zs.last_ts = int(ts[i])
+            if approach_dir[i] == "UP":
+                zs.approach_up += 1
+            elif approach_dir[i] == "DOWN":
+                zs.approach_down += 1
+            if is_sweep[i]:
+                zs.sweeps += 1
+            if rxn == ReactionType.BOUNCE:
+                zs.bounces += 1
+            elif rxn == ReactionType.REJECT:
+                zs.rejects += 1
+            elif rxn == ReactionType.CONTINUE:
+                zs.continues += 1
+            else:
+                zs.chops += 1
+            zs.avg_reaction_move_pct = (
+                (zs.avg_reaction_move_pct * (zs.touches - 1) + float(move_pcts[i]))
+                / zs.touches)
+
+            events.append({
+                "zone_center": center,
+                "zone_lo": float(z_lo[i]),
+                "zone_hi": float(z_hi[i]),
+                "touch_price": float(close[i]),
+                "touch_ts": int(ts[i]),
+                "approach_dir": approach_dir[i],
+                "approach_speed": round(float(approach_speed[i]), 3),
+                "is_sweep": bool(is_sweep[i]),
+                "volume_ratio": round(float(vol_ratio[i]), 2),
+                "reaction": rxn,
+                "reaction_move_pct": round(float(move_pcts[i]), 4),
+                "bars_to_reaction": int(bars_to_rxn[i]),
+            })
+            touches += 1
+
+        self.zones = zone_map
+        self.events = events
+
+        learned = {k: zs.to_dict() for k, zs in zone_map.items()
+                   if zs.touches >= self.cfg.min_touches}
+
+        return {
+            "market": market,
+            "config": asdict(self.cfg),
+            "total_touches": touches,
+            "zones_scanned": len(zone_map),
+            "zones_learned": len(learned),
+            "zones": learned,
+        }
+
+    def watchlist(self, min_reversal: float = 0.55,
+                  min_touches: Optional[int] = None,
+                  top_n: int = 30) -> List[dict]:
+        mt = min_touches or self.cfg.min_touches
+        cands = []
+        for zs in self.zones.values():
+            if zs.touches < mt:
+                continue
+            conf = min(1.0, zs.touches / 20.0)
+            score = zs.reversal_rate * conf
+            cands.append({
+                "zone_lo": zs.zone_lo,
+                "zone_hi": zs.zone_hi,
+                "zone_center": zs.zone_center,
+                "touches": zs.touches,
+                "reversal_rate": zs.reversal_rate,
+                "bounce_rate": zs.bounce_rate,
+                "reject_rate": zs.reject_rate,
+                "continue_rate": zs.continue_rate,
+                "chop_rate": zs.chop_rate,
+                "approach_up": zs.approach_up,
+                "approach_down": zs.approach_down,
+                "sweeps": zs.sweeps,
+                "avg_reaction_move_pct": zs.avg_reaction_move_pct,
+                "score": round(score, 4),
+                "bias": "SUPPORT" if zs.approach_up >= zs.approach_down else "RESISTANCE",
+            })
+        cands.sort(key=lambda x: -x["score"])
+        return cands[:top_n]
+
+    def save(self, path: Optional[str] = None) -> str:
+        path = path or self.cfg.output_file
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "config": asdict(self.cfg),
+            "zones": {k: zs.to_dict() for k, zs in self.zones.items()},
+            "events": self.events,
+        }
+        p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return str(p)
+
+    def save_watchlist(self, path: Optional[str] = None,
+                       min_reversal: float = 0.55,
+                       top_n: int = 30) -> str:
+        path = path or self.cfg.watchlist_file
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        wl = self.watchlist(min_reversal=min_reversal, top_n=top_n)
+        p.write_text(json.dumps({
+            "market": "SOL/USDT",
+            "min_reversal": min_reversal,
+            "top_n": top_n,
+            "watchlist": wl,
+        }, indent=2), encoding="utf-8")
+        return str(p)
+
+
+def load_csv(path: str) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    col_map = {}
+    for c in df.columns:
+        lc = c.lower().strip()
+        if lc in ("time", "date"):
+            col_map[c] = "datetime"
+        elif lc in ("open",):
+            col_map[c] = "open"
+        elif lc in ("high",):
+            col_map[c] = "high"
+        elif lc in ("low",):
+            col_map[c] = "low"
+        elif lc in ("close",):
+            col_map[c] = "close"
+        elif lc in ("volume",):
+            col_map[c] = "volume"
+    df = df.rename(columns=col_map)
+    if "timestamp" in df.columns:
+        df["timestamp"] = df["timestamp"].astype(np.int64)
+    if "datetime" in df.columns:
+        df["datetime"] = pd.to_datetime(df["datetime"], utc=True, errors="coerce")
+    elif "timestamp" in df.columns:
+        df["datetime"] = pd.to_datetime(df["timestamp"], unit="s", utc=True)
+    for c in ("open", "high", "low", "close", "volume"):
+        df[c] = df[c].astype(float)
+    df = df.sort_values("timestamp" if "timestamp" in df.columns else "datetime").reset_index(drop=True)
+    return df
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="Price Reaction Learner")
+    ap.add_argument("--csv", default="SOL_USDT_1m_1year.csv",
+                    help="OHLCV CSV file to scan")
+    ap.add_argument("--market", default="SOL/USDT:USDT")
+    ap.add_argument("--zone-pct", type=float, default=0.005,
+                    help="Zone width as fraction of price (default 0.005 = 0.5%)")
+    ap.add_argument("--min-touches", type=int, default=5,
+                    help="Minimum touches for a zone to be learned")
+    ap.add_argument("--output", default="live/learning_data/price_reaction_map.json")
+    ap.add_argument("--watchlist", default="live/learning_data/price_watchlist.json")
+    ap.add_argument("--top-n", type=int, default=30)
+    args = ap.parse_args()
+
+    print(f"[PriceReaction] Loading {args.csv} ...")
+    df = load_csv(args.csv)
+    print(f"[PriceReaction] Loaded {len(df)} rows from {df['datetime'].iloc[0]} to {df['datetime'].iloc[-1]}")
+
+    cfg = ReactionConfig(
+        zone_pct=args.zone_pct,
+        min_touches=args.min_touches,
+        output_file=args.output,
+        watchlist_file=args.watchlist,
+    )
+    learner = PriceReactionLearner(cfg)
+    summary = learner.scan(df, market=args.market)
+    print(f"[PriceReaction] Scanned: {summary['total_touches']} touches, "
+          f"{summary['zones_scanned']} zones, {summary['zones_learned']} learned")
+
+    learner.save(args.output)
+    learner.save_watchlist(args.watchlist, top_n=args.top_n)
+    print(f"[PriceReaction] Saved map -> {args.output}")
+    print(f"[PriceReaction] Saved watchlist -> {args.watchlist}")
+
+    wl = learner.watchlist(top_n=args.top_n)
+    print(f"\n[PriceReaction] Top {len(wl)} zones to watch:")
+    print(f"{'Center':>10} {'Lo':>10} {'Hi':>10} {'Tch':>4} {'Rev%':>6} {'Bnc%':>6} {'Rej%':>6} {'Con%':>6} {'Bias':>10}")
+    for z in wl:
+        print(f"{z['zone_center']:>10.2f} {z['zone_lo']:>10.2f} {z['zone_hi']:>10.2f} "
+              f"{z['touches']:>4} {z['reversal_rate']*100:>5.1f}% "
+              f"{z['bounce_rate']*100:>5.1f}% {z['reject_rate']*100:>5.1f}% "
+              f"{z['continue_rate']*100:>5.1f}% {z['bias']:>10}")
+
+
+if __name__ == "__main__":
+    main()

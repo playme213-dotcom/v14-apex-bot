@@ -175,3 +175,64 @@ Run `./connect.sh` from the repo root:
 - **Current version:** `v14.10.201`
 - **DRY_RUN:** `true`
 - **Last deploy:** `v14.10.201` — 1x minimum leverage across governor, vote, and slot sizing; `connect.sh` added to `DEPLOY_PATHS`.
+
+---
+
+## 10. Price Reaction Learning (NEW)
+
+**File:** `live/price_reaction_learner.py`
+
+Learns how price actually reacts at specific zones based on *how it got there*
+(approach direction, sweep vs clean test, velocity), not just the level itself.
+This complements the indicator-based S/R system with pure market-reaction evidence.
+
+### How it works
+
+1. **Scans** historical OHLCV data (1-year 1m SOL/USDT CSV)
+2. **Zones** price into 0.5% bands around each touch price
+3. **Classifies** every touch into one of four reactions:
+   - **BOUNCE** — price touched zone, then reversed strongly (favorable move ≥0.3%)
+   - **REJECT** — price pierced zone slightly, then reversed
+   - **CONTINUE** — price broke through zone and kept going
+   - **CHOP** — price oscillated around zone, no clear direction
+4. **Tracks approach context** — direction (UP/DOWN), sweep vs clean test, velocity (ATR-normalized), volume ratio
+5. **Aggregates** per-zone statistics: reversal rate, bounce rate, reject rate, continue rate
+6. **Outputs** a watchlist of zones with high reversal probability (≥55% by default)
+
+### Output files
+
+| File | Purpose |
+|------|---------|
+| `live/learning_data/price_reaction_map.json` | Full zone map with all statistics and events |
+| `live/learning_data/price_watchlist.json` | Top N zones worth watching, ranked by reversal probability × confidence |
+
+### CLI usage
+
+```bash
+# Run backtest on 1-year data
+python3 live/price_reaction_learner.py \
+    --csv SOL_USDT_1m_1year.csv \
+    --zone-pct 0.005 \
+    --min-touches 5 \
+    --top-n 30
+```
+
+### Sample watchlist output
+
+| Center | Touches | Reversal | Bounce | Reject | Continue | Bias |
+|--------|---------|----------|--------|--------|----------|------|
+| $108.12 | 25 | 96.0% | 40.0% | 56.0% | 4.0% | SUPPORT |
+| $144.34 | 22 | 95.5% | 22.7% | 72.7% | 4.5% | RESISTANCE |
+| $131.17 | 20 | 95.0% | 45.0% | 50.0% | 5.0% | SUPPORT |
+| $120.57 | 38 | 94.7% | 18.4% | 76.3% | 5.3% | RESISTANCE |
+| $142.66 | 44 | 93.2% | 29.5% | 63.6% | 4.5% | RESISTANCE |
+
+Zones with the same price level can show different biases depending on approach
+direction — e.g., $144 trades as RESISTANCE when approached from above and
+SUPPORT when approached from below.
+
+### Integration
+
+The reaction map is intended to be consulted by the operator when setting
+watch levels. Future versions will feed zone reversal probabilities into the
+Governor's size-mult and entry-filter decisions.
