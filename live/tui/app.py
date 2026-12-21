@@ -1839,7 +1839,7 @@ class Board(App):
                         with Horizontal(id="depth-row"):
                             with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
                                 yield Static("", id="book-depth-text")
-                            with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
+                            with Panel("⚡ PRICE REACTION", id="book-depth-btc"):
                                 yield Static("", id="book-depth-btc-text")
                 with Horizontal(id="phase-row"):
                     yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
@@ -2167,6 +2167,7 @@ class Board(App):
         self._render_gates(data)
         self._render_slots(data)
         self._render_book_depth(data)
+        self._render_price_reaction(data)
         self._render_phase(data)
         self._render_governor(data)
         self._render_gate_strip(data)
@@ -2852,6 +2853,44 @@ class Board(App):
         btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows)))
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
+
+    def _render_price_reaction(self, data: dict[str, Any]) -> None:
+        """Show current price vs the nearest price-reaction zone level."""
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            self._query_text("book-depth-btc", Text.from_markup(
+                "[#738794]PRICE REACTION[/]\n[#888888]tracker disabled[/]"))
+            return
+        price = float(data.get("price") or 0.0)
+        zone = float(pr.get("zone_center") or 0.0)
+        bias = str(pr.get("bias") or "NEUTRAL")
+        approach = str(pr.get("approach_dir") or "FLAT")
+        in_zone = bool(pr.get("in_zone"))
+        confirm = float(pr.get("confirmation_score") or 0.0)
+        reversal = float(pr.get("reversal_rate") or 0.0)
+        touches = int(pr.get("touches") or 0)
+        size_mult = float(pr.get("size_multiplier") or 1.0)
+
+        bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
+        zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
+        appr_col = "#54d18c" if approach == "UP" else "#ef6b6b" if approach == "DOWN" else "#e2b34b"
+
+        if price > 0 and zone > 0:
+            dist_pct = (price - zone) / zone * 100.0
+            dist_str = f"{dist_pct:+.2f}%"
+            dist_col = "#ef6b6b" if abs(dist_pct) < 0.1 else "#54d18c"
+        else:
+            dist_str = "n/a"
+            dist_col = "#888888"
+
+        lines = [
+            f"[bold #8fd7ff]PRICE[/] {price:.4f}",
+            f"[{bias_col}]ZONE {bias}[/] {zone:.4f}  {zone_state}",
+            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]DIST {dist_str}[/]",
+            f"[#738794]REVERSAL {reversal*100:.0f}%[/]  [#738794]TOUCHES {touches}[/]",
+            f"[#738794]CONFIRM {confirm:.2f}[/]  [#738794]SIZE x{size_mult:.2f}[/]",
+        ]
+        self._query_text("book-depth-btc", Text.from_markup("\n".join(lines)))
 
     def _render_phase(self, data: dict[str, Any]) -> None:
         """Current trading phase derived from all gates and filters.
