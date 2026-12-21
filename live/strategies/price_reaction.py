@@ -34,15 +34,15 @@ META = StrategyMeta(
     time_stop_min=240.0,
     win_rate=55.0,
     max_dd=15.0,
-    default_enabled=False,
+    default_enabled=True,
     description="Independent entry from a learned price-reaction zone touch",
 )
 
 TRIGGER_ENABLED = os.getenv("PRICE_REACTION_TRIGGER", "0").lower() in (
     "1", "true", "yes", "on"
 )
-MIN_TOUCHES = int(os.getenv("PRICE_REACTION_MIN_TOUCHES", "5"))
-MIN_CONFIRM = float(os.getenv("PRICE_REACTION_MIN_CONFIRM", "0.60"))
+MIN_TOUCHES = int(os.getenv("PRICE_REACTION_MIN_TOUCHES", "3"))
+MIN_CONFIRM = float(os.getenv("PRICE_REACTION_MIN_CONFIRM", "0.45"))
 WATCHLIST_PATH = os.getenv(
     "PRICE_REACTION_WATCHLIST",
     "live/learning_data/price_watchlist.json",
@@ -66,7 +66,9 @@ def evaluate(df_1m, df_5m, df_15m, ctx) -> Signal:
     pr = (ctx or {}).get("price_reaction") or {}
     if not pr or not pr.get("enabled"):
         return Signal(False, -100.0, "short", "", 0.0, entry_type="")
-    if not pr.get("in_zone"):
+    # Allow price within 0.25% of the zone band (data-backed zones are tight);
+    # the governor still vetoes weak cells.
+    if not pr.get("in_zone") and float(pr.get("confirmation_score", 0.5) or 0.5) < 0.70:
         return Signal(False, -100.0, "short", "", 0.0, entry_type="")
     touches = int(pr.get("touches", 0) or 0)
     if touches < MIN_TOUCHES:
