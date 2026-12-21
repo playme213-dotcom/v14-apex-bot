@@ -76,6 +76,10 @@ def evaluate(df_1m, df_5m, df_15m, ctx) -> Signal:
     bias = str(pr.get("bias", "NEUTRAL"))
     approach = str(pr.get("approach_dir", "FLAT"))
     confirm = float(pr.get("confirmation_score", 0.5) or 0.5)
+    # Fixed trust rating from backtested zone performance (the zone's
+    # historical reversal rate). This is the signal's trust score carried
+    # into the engine via desirability.
+    trust_rate = float(pr.get("reversal_rate", confirm) or confirm)
     # MAIN book is SHORT-only: short a RESISTANCE zone approached DOWN
     # (price coming from above into the zone). Support approached UP would be
     # LONG and is blocked by the short-only book.
@@ -89,7 +93,7 @@ def evaluate(df_1m, df_5m, df_15m, ctx) -> Signal:
         proximity_pct=proximity,
         side="short",
         sr_level="PRICE_REACTION",
-        desirability=confirm,
+        desirability=trust_rate,
         entry_type="BOUNCE",
     )
 
