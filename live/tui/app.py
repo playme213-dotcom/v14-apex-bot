@@ -3336,6 +3336,23 @@ class Board(App):
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
 
+        # PRICE REACTION: learned zone proximity, always visible.
+        pr = data.get("price_reaction") or {}
+        if not pr.get("enabled"):
+            items.append(("⚡PR", W, ""))
+        else:
+            pr_bias = str(pr.get("bias") or "NEUTRAL")
+            pr_zone = float(pr.get("zone_center") or 0.0)
+            pr_in = bool(pr.get("in_zone"))
+            pr_conf = float(pr.get("confirmation_score") or 0.0)
+            pr_price = float(data.get("price") or 0.0)
+            pr_dist = ((pr_price - pr_zone) / pr_zone * 100.0
+                       if (pr_price > 0 and pr_zone > 0) else 0.0)
+            pr_col = G if pr_in else W
+            pr_short = pr_bias[:4]
+            items.append(("⚡PR", pr_col,
+                          f"{pr_short} {pr_zone:.2f} {pr_dist:+.1f}% c{pr_conf:.2f}"))
+
         # Directional regime: 3-way state + the L/N/S score shares on the dot.
         regime = data.get("directional") or {}
         state = str(regime.get("state") or "neutral")
