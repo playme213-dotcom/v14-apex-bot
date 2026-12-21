@@ -2484,6 +2484,24 @@ class Board(App):
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
 
+    @staticmethod
+    def _price_reaction_line(data: dict[str, Any]) -> str:
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            return "[#738794]⚡ REACTION[/] [#888888]off[/]"
+        price = float(data.get("price") or 0.0)
+        zone = float(pr.get("zone_center") or 0.0)
+        bias = str(pr.get("bias") or "NEUTRAL")
+        approach = str(pr.get("approach_dir") or "FLAT")
+        in_zone = bool(pr.get("in_zone"))
+        confirm = float(pr.get("confirmation_score") or 0.0)
+        bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
+        dist = ((price - zone) / zone * 100.0) if (price > 0 and zone > 0) else 0.0
+        state = "IN" if in_zone else "out"
+        return (f"[#738794]⚡ REACTION[/] [{bias_col}]{bias[:4]}[/] {zone:.2f} "
+                f"[#738794]{state} {dist:+.1f}%[/] "
+                f"[#738794]conf[/] {confirm:.2f} {approach}")
+
     def _render_status(self, data: dict[str, Any]) -> None:
         funnel = data.get("funnel") or {}
         score = sum(bool(funnel.get(k)) for k in ("candle", "sweep", "volume", "m15"))
@@ -2511,6 +2529,7 @@ class Board(App):
                 (lambda sh: f"[#738794]SHADOW[/] L={int(sh.get('long') or 0)} "
                  f"S={int(sh.get('short') or 0)} Total={int(sh.get('active') or 0)}"
                  f"/{int(sh.get('max') or 0)}")(data.get("shadow") or {}),
+                self._price_reaction_line(data),
             ]
             text = Text.from_markup("\n".join(lines))
             self._query_text("status", text)
