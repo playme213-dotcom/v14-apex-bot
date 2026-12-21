@@ -35,6 +35,11 @@ from typing import Any, Dict, Iterable, Mapping, Optional
 import numpy as np
 import pandas as pd
 
+try:
+    from live.price_reaction_tracker import PriceReactionTracker
+except Exception:  # pragma: no cover - optional module
+    PriceReactionTracker = None  # type: ignore
+
 if __package__:
     from live.paths import REPO_ROOT, find_base_engine
 else:
@@ -358,6 +363,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_phase_state: dict[str, str] = {}
         self._phase_sequences: dict[str, dict] = {}
         self._sub_market_governors: dict[str, Governor] = {}
+        # Price reaction tracking for realtime entry confirmation/filter.
+        self._price_reaction: Optional[PriceReactionTracker] = None
+        if PriceReactionTracker is not None:
+            self._price_reaction = PriceReactionTracker()
+        self._last_price_ts: float = 0.0
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
@@ -4987,16 +4997,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         fields = ("atr", "rsi", "supertrend", "volume")
         known = any(float(meta.get(f, 0.0) or 0.0) != 0.0 for f in fields)
         if not known:
-            return self.governor.evaluate(side, tf, entry_type,
-                                          max_leverage=cap_lev)
-        atr = float(meta.get("atr", 0.0) or 0.0)
-        atr_pct = (atr / float(price)) if (atr > 0 and price > 0) else 0.0
-        return self.governor.evaluate(
-            side, tf, entry_type, max_leverage=cap_lev,
-            atr_pct=atr_pct,
-            rsi=float(meta.get("rsi", 0.0) or 0.0),
-            supertrend=float(meta.get("supertrend", 0.0) or 0.0),
-            volume=float(meta.get("volume", 0.0) or 0.0))
+            verdict = self.governor.evaluate(side, tf, entry_type,
+                                             max_leverage=cap_lev)
+        else:
+            atr = float(meta.get("atr", 0.0) or 0.0)
+            atr_pct = (atr / float(price)) if (atr > 0 and price > 0) else 0.0
+            verdict = self.governor.evaluate(
+                side, tf, entry_type, max_leverage=cap_lev,
+                atr_pct=atr_pct,
+                rsi=float(meta.get("rsi", 0.0) or 0.0),
+                supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+                volume=float(meta.get("volume", 0.0) or 0.0))
+
+        # Apply price reaction as a size multiplier filter/confirmation.
+        if _rx_ctx is not None:
+            rx_mult = self._price_reaction.size_multiplier(price, side)
+            verdict.size_mult = float(verdict.size_mult) * float(rx_mult)
+            if _rx_ctx.confirmation_score < 0.25 and _rx_ctx.touches >= 5:
+                verdict.warnings = tuple(list(verdict.warnings) + [
+                    f"price_reaction: {_rx_ctx.bias} zone {_rx_ctx.zone_center:.2f} "
+                    f"confirmation {_rx_ctx.confirmation_score:.2f} "
+                    f"(continue {_rx_ctx.continue_rate*100:.0f}%)"
+                ])
+            elif _rx_ctx.in_zone:
+                verdict.warnings = tuple(list(verdict.warnings) + [
+                    f"price_reaction: {_rx_ctx.bias} zone {_rx_ctx.zone_center:.2f} "
+                    f"confirmation {_rx_ctx.confirmation_score:.2f}"
+                ])
+
+        return verdict
 
     def _governor_gate(self, verdict: Any) -> tuple[bool, str]:
         """Governor as a hard entry-quality gate for LIVE entries.
@@ -5056,6 +5085,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if lev <= 0.0:
             return True, (f"probe 1x WR {wr:.1f}% (n={n}) below floor "
                           f"{min_wr:.1f}%")
+
+        # Price reaction filter: block entries into strong continuation zones.
+        if (os.getenv("PRICE_REACTION_BLOCK", "false").lower() in
+                ("1", "true", "yes", "on")
+                and self._price_reaction is not None
+                and self.current_price > 0):
+            _allowed, _reason = self._price_reaction.filter_reason(
+                self.current_price, side)
+            if not _allowed:
+                return False, _reason
+
         return True, f"quality pass WR {wr:.1f}% (n={n})"
 
     def entry_direction_gate(self, direction: str,
@@ -5684,6 +5724,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                        supertrend=float(meta.get("supertrend", 0.0) or 0.0),
                                        volume=float(meta.get("volume", 0.0) or 0.0),
                                        price=float(entry))
+        # Record live price reaction at the entry zone for online learning.
+        if exit_price > 0 and entry > 0 and self._price_reaction is not None:
+            move_pct = abs(exit_price - entry) / entry
+            if side == "short":
+                # Price moved down = continuation in our favor; up = against us
+                if exit_price < entry * 0.997:
+                    rxn = "CONTINUE"
+                elif exit_price > entry * 1.003:
+                    rxn = "BOUNCE"  # price bounced up against short
+                else:
+                    rxn = "CHOP"
+            else:
+                if exit_price > entry * 1.003:
+                    rxn = "CONTINUE"
+                elif exit_price < entry * 0.997:
+                    rxn = "BOUNCE"
+                else:
+                    rxn = "CHOP"
+            self._price_reaction.record_reaction(
+                zone_center=float(entry),
+                side=side,
+                reaction=rxn,
+                move_pct=move_pct,
+                price=float(exit_price),
+            )
         # The strategy row is rendered from this cache. Refresh it with the
         # post-exit evidence so its Governor tier and sample count change on
         # the next dashboard snapshot, not only after another entry.
@@ -8352,6 +8417,34 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._refresh_plugin_strategies()
         await super().handle_socket_client(reader, writer)
 
+    def _price_reaction_context(self) -> dict:
+        ctx = self._price_reaction.get_context(
+            self.current_price,
+            str(getattr(self, "SUB_MARKET_SIDE", "short")),
+        ) if (self._price_reaction is not None and self.current_price > 0) else None
+        if ctx is None:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "zone_center": ctx.zone_center,
+            "zone_lo": ctx.zone_lo,
+            "zone_hi": ctx.zone_hi,
+            "touches": ctx.touches,
+            "reversal_rate": ctx.reversal_rate,
+            "bounce_rate": ctx.bounce_rate,
+            "reject_rate": ctx.reject_rate,
+            "continue_rate": ctx.continue_rate,
+            "chop_rate": ctx.chop_rate,
+            "bias": ctx.bias,
+            "in_zone": ctx.in_zone,
+            "approach_dir": ctx.approach_dir,
+            "confirmation_score": ctx.confirmation_score,
+            "size_multiplier": self._price_reaction.size_multiplier(
+                self.current_price,
+                str(getattr(self, "SUB_MARKET_SIDE", "short")),
+            ),
+        }
+
     def _plugin_context(self, df_1m: pd.DataFrame, current_price: float,
                         lookback_high: float, strict: bool, relaxed: bool,
                         builtin_triggers: Iterable[str] = ()) -> dict[str, Any]:
@@ -8375,6 +8468,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "builtin_triggers": set(builtin_triggers),
             "feature_cache": cache,
             "tf_sr": dict(self._slot_sr),
+            "price_reaction": self._price_reaction_context(),
             "frames": {
                 "5m": getattr(self, "cached_df_5m_24h", None),
                 "15m": getattr(self, "_live_df_15m", None),

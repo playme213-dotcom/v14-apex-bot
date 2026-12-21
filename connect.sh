@@ -108,6 +108,7 @@ PRESERVE_PATHS=(
     "live/trade_data.csv"
     "live/strategy_pool/governor_state.json"
     "live/strategy_pool/sub_market_config.json"
+    "live/learning_data/live_reactions.jsonl"
 )
 
 REMOTE_PACKAGE_CHECK='

@@ -236,3 +236,53 @@ SUPPORT when approached from below.
 The reaction map is intended to be consulted by the operator when setting
 watch levels. Future versions will feed zone reversal probabilities into the
 Governor's size-mult and entry-filter decisions.
+
+---
+
+## 11. Realtime Price Reaction Filter (LIVE)
+
+**Files:** `live/price_reaction_tracker.py` + `live/slot_engine.py` (integration)
+
+The historical price reaction map from Section 10 is loaded into the live engine
+and used as an **entry filter / confirmation** on every trade.
+
+### How it works live
+
+1. **Loads** `live/learning_data/price_watchlist.json` on engine start
+2. **Auto-reloads** when the watchlist file changes (new backtest scan)
+3. **Tracks** every price tick to determine approach direction (UP/DOWN/FLAT)
+4. **Matches** current price against learned zones before each entry
+5. **Adjusts** entry size via a confirmation score (0.0 = bad zone, 1.0 = strong reversal zone)
+6. **Optionally blocks** entries into strong continuation zones (`PRICE_REACTION_BLOCK=true`)
+7. **Records** live reactions when trades close (append-only JSONL for online learning)
+
+### Confirmation score → size multiplier
+
+| Score | Size Mult | Meaning |
+|-------|-----------|---------|
+| 0.0 - 0.25 | 0.5x | Strong continuation zone — avoid or halve size |
+| 0.25 - 0.50 | 0.5-0.75x | Weak reversal zone |
+| 0.50 - 0.75 | 1.0-1.25x | Neutral / moderate reversal |
+| 0.75 - 1.0 | 1.25-1.5x | Strong reversal zone — increase size |
+
+### Environment variables
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `PRICE_REACTION_ENABLED` | `1` | Turn the tracker on/off |
+| `PRICE_REACTION_BLOCK` | `false` | Hard-block entries into bad zones |
+| `PRICE_REACTION_WATCHLIST` | `live/learning_data/price_watchlist.json` | Path to watchlist JSON |
+| `PRICE_REACTION_LOG` | `live/learning_data/live_reactions.jsonl` | Path to live reaction log |
+| `PRICE_REACTION_MIN_REVERSAL` | `0.50` | Min reversal rate for confirmation |
+
+### Dashboard
+
+Price reaction context is exposed in the strategy context (`price_reaction` key)
+and visible on the Textual Board: current zone, reversal rate, approach
+direction, confirmation score, and size multiplier.
+
+### Online learning
+
+When a trade closes, the engine records what actually happened at the entry
+zone (bounce / reject / continue / chop) to `live_reactions.jsonl`. This
+builds a live evidence set that complements the historical backtest scan.
