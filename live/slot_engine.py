@@ -35,16 +35,16 @@ from typing import Any, Dict, Iterable, Mapping, Optional
 import numpy as np
 import pandas as pd
 
-try:
-    from live.price_reaction_tracker import PriceReactionTracker
-except Exception:  # pragma: no cover - optional module
-    PriceReactionTracker = None  # type: ignore
-
 if __package__:
     from live.paths import REPO_ROOT, find_base_engine
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from live.paths import REPO_ROOT, find_base_engine
+
+try:
+    from live.price_reaction_tracker import PriceReactionTracker
+except Exception:  # pragma: no cover - optional module
+    PriceReactionTracker = None  # type: ignore
 
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
