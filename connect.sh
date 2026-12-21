@@ -80,6 +80,7 @@ SERVER="root@$SERVER_IP"
 APP_DIR="/root/v14-bot"
 DEPLOY_PATHS=(
     "VERSION"
+    "connect.sh"
     "start_bot.py"
     "slot_engine.py"
     "bot.py"
@@ -249,6 +250,7 @@ deploy_local_files() {
 # Use when hot updates have drifted or the remote tree is unknown.
 CLEAN_DEPLOY_PATHS=(
     "VERSION"
+    "connect.sh"
     ".tmux.conf"
     "bot.py"
     "cmd_close.py"
