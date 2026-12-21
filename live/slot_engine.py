@@ -3120,6 +3120,64 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             })
         return views
 
+    async def _price_reaction_relearn_loop(self) -> None:
+        """Periodically refetch recent 1m history and rebuild the learned
+        price-reaction zones (watchlist + summary).
+
+        The live PriceReactionTracker auto-reloads when the files change, so
+        zone levels and fixed trust ratings refresh from fresh past data
+        without restarting the engine.
+        """
+        if os.getenv("PRICE_REACTION_RELEARN_ENABLED", "1").lower() not in (
+                "1", "true", "yes", "on"):
+            return
+        try:
+            hours = float(os.getenv("PRICE_REACTION_RELEARN_HOURS", "6"))
+        except ValueError:
+            hours = 6.0
+        try:
+            days = int(float(os.getenv("PRICE_REACTION_RELEARN_DAYS", "30")))
+        except ValueError:
+            days = 30
+        days = max(7, min(days, 60))
+        interval = max(1800.0, hours * 3600.0)
+        # Give the engine a moment to settle before the first fetch.
+        await asyncio.sleep(min(interval, 120.0))
+        while True:
+            try:
+                market = str(getattr(self, "market", "") or DEFAULT_MARKET)
+                df = await sub_training.fetch_training_candles(
+                    self.exchange, market, days)
+                if df is None or len(df) < 500:
+                    dash_logger.info(
+                        "[PRICE REACTION] relearn skipped: fetch returned %s rows",
+                        len(df) if df is not None else 0)
+                else:
+                    def _run():
+                        from live.price_reaction_learner import (
+                            PriceReactionLearner, ReactionConfig)
+                        cfg = ReactionConfig()
+                        learner = PriceReactionLearner(cfg)
+                        summary = learner.scan(df, market=market)
+                        learner.save_watchlist(cfg.watchlist_file, top_n=30)
+                        learner.save_summary(top_n=30)
+                        return summary
+                    summary = await asyncio.to_thread(_run)
+                    dash_logger.info(
+                        "[PRICE REACTION] relearned %s zones from %s rows "
+                        "(last %sd)",
+                        summary.get("zones_learned", 0), len(df), days)
+                    try:
+                        if self._price_reaction is not None:
+                            self._price_reaction.reload()
+                    except Exception:
+                        pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Price reaction relearn failed: %s", exc)
+            await asyncio.sleep(interval)
+
     async def _sub_market_sniper_loop(self) -> None:
         """Background task: scan bearish sub-markets and manage dedicated
         short sleeves without moving the trained main engine market."""
@@ -9894,6 +9952,8 @@ async def main_async() -> None:
         await engine.init()
         # Start the sub-market auto-sniper background task (flat-account only).
         asyncio.create_task(engine._sub_market_sniper_loop())
+        # Periodically re-learn price-reaction zones from fresh 1m history.
+        asyncio.create_task(engine._price_reaction_relearn_loop())
         textual_start = (
             DISPLAY_MODE == "textual"
             and sys.stdin.isatty()

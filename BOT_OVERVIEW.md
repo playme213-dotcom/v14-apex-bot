@@ -329,6 +329,23 @@ passed to the engine as `desirability` (the trust score that scales conviction
 at entry), so a 96% reversal zone enters with high fixed trust while the
 Governor still owns veto/size/leverage.
 
+### Auto re-learning (fresh past data)
+
+The engine runs a background task (`_price_reaction_relearn_loop`) that
+periodically refetches recent 1m history from the exchange, rescans it with
+`PriceReactionLearner`, and rewrites `price_watchlist.json` +
+`price_reaction_summary.json`. The tracker auto-reloads on the file change, so
+zone levels and fixed trust ratings refresh without a restart.
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `PRICE_REACTION_RELEARN_ENABLED` | `1` | Turn auto re-learn on/off |
+| `PRICE_REACTION_RELEARN_HOURS` | `6` | Hours between re-learn scans |
+| `PRICE_REACTION_RELEARN_DAYS` | `30` | Days of 1m history to refetch |
+
+The engine also records live reactions on trade close to
+`live/learning_data/live_reactions.jsonl` (append-only) for future blending.
+
 ### Safety contract
 
 The Governor can both **filter (veto)** and **scale** this signal — it is not
