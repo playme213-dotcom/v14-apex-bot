@@ -81,6 +81,7 @@ APP_DIR="/root/v14-bot"
 DEPLOY_PATHS=(
     "VERSION"
     "connect.sh"
+    "BOT_OVERVIEW.md"
     "start_bot.py"
     "slot_engine.py"
     "bot.py"
@@ -251,6 +252,7 @@ deploy_local_files() {
 CLEAN_DEPLOY_PATHS=(
     "VERSION"
     "connect.sh"
+    "BOT_OVERVIEW.md"
     ".tmux.conf"
     "bot.py"
     "cmd_close.py"
