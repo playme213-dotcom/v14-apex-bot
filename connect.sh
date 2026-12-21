@@ -235,7 +235,7 @@ deploy_local_files() {
         if [ -f \"\$f\" ]; then mkdir -p \".deploy_stage/\$(dirname \$f)\"; \
         cp -a \"\$f\" \".deploy_stage/\$f\"; fi; done; echo '   📦 preserved live selection & stats'"
     tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' \
-        --exclude='bot_statistics.json' --exclude='.env' \
+        --exclude='bot_statistics.json' --exclude='.env' --exclude='price_reaction_map.json' \
         --exclude='rust/v14_core/target' --exclude='*.whl' \
         -czf - "${DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
