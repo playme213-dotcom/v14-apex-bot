@@ -320,6 +320,15 @@ additional entry origin, independent of the indicator-based plugins.
 | `PRICE_REACTION_BLOCK` | `false` | Governor hard-block into bad zones |
 | `PRICE_REACTION_ENABLED` | `1` | Master switch for the reaction tracker |
 
+### Trust rating (fixed vs dynamic)
+
+Unlike indicator strategies whose trust rating is dynamic (recalculated each
+cycle from live governor cell win rate), `PRICE_REACTION` carries a **fixed**
+trust rating equal to the zone's historical backtested reversal rate. This is
+passed to the engine as `desirability` (the trust score that scales conviction
+at entry), so a 96% reversal zone enters with high fixed trust while the
+Governor still owns veto/size/leverage.
+
 ### Safety contract
 
 The Governor can both **filter (veto)** and **scale** this signal — it is not
