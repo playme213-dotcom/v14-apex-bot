@@ -286,3 +286,45 @@ direction, confirmation score, and size multiplier.
 When a trade closes, the engine records what actually happened at the entry
 zone (bounce / reject / continue / chop) to `live_reactions.jsonl`. This
 builds a live evidence set that complements the historical backtest scan.
+
+## 12. Price Reaction Independent Trigger (LIVE)
+
+**File:** `live/strategies/price_reaction.py` (strategy plugin) — opt-in via `PRICE_REACTION_TRIGGER=1` (default off).
+
+A standalone entry path where a learned price-reaction zone touch itself
+triggers a trade — no strategy-plugin technical signal required. It is an
+additional entry origin, independent of the indicator-based plugins.
+
+### How it works
+
+1. **Loads** `live/learning_data/price_watchlist.json` (same watchlist as the
+   realtime filter in Section 11).
+2. **Watches** the current price against learned zones each scan cycle.
+3. **Triggers SHORT** when price is inside a learned **RESISTANCE** zone,
+   approached from above (**DOWN**), with `touches >= 5` and
+   `confirmation_score >= 0.60` (tunable via env vars).
+4. **Size** scales with confirmation score: 0.0 → 0.5x ... 1.0 → 1.5x.
+5. **Routes through full safety**: phase traffic light, funnel confirmation,
+   spread check, Governor leverage cap + size multiplier, slot cap, and the
+   Governor hard gate (which can veto the entry entirely).
+6. **MAIN book is SHORT-only**: support zones approached UP would imply LONG
+   and are blocked; only RESISTANCE approached DOWN fires.
+
+### Environment variables
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `PRICE_REACTION_TRIGGER` | `0` | Turn the independent trigger on/off |
+| `PRICE_REACTION_MIN_TOUCHES` | `5` | Min zone touches required to fire |
+| `PRICE_REACTION_MIN_CONFIRM` | `0.60` | Min confirmation score to fire |
+| `PRICE_REACTION_BLOCK` | `false` | Governor hard-block into bad zones |
+| `PRICE_REACTION_ENABLED` | `1` | Master switch for the reaction tracker |
+
+### Safety contract
+
+The Governor can both **filter (veto)** and **scale** this signal — it is not
+leverage-only. `_governor_gate()` may veto the entry (WR floor,
+`PRICE_REACTION_BLOCK`), and `_governor_verdict()` caps leverage and scales
+size by the confirmation score. The trigger only decides *whether to propose*
+an entry; risk still decides *whether to execute*.
+

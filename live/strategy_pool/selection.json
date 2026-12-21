@@ -8,6 +8,7 @@
     "FT_STOCH",
     "KDJ_PEAK_EXHAUSTION",
     "OBI_ROUND_25",
+    "PRICE_REACTION",
     "PROP_VWAS",
     "TAKER_DELTA_BURST"
   ],
