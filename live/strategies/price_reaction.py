@@ -6,11 +6,14 @@ trade — no strategy-plugin technical signal required. It carries its own
 direction (short only on the MAIN short book) and its own size percentage
 (confirmation_score maps 0.0 -> 0.5x ... 1.0 -> 1.5x).
 
-It routes through the normal safety layer (spread, phase traffic, slot cap,
-Governor leverage/size) so it never bypasses risk; only the *signal origin* is
-independent of the strategy plugins.
+This signal is ALWAYS active (not disableable). Risk gates (governor veto,
+size, leverage, spread, phase traffic) still gate execution.
 
-Opt-in via PRICE_REACTION_TRIGGER=1 (default off).
+Routes through the normal safety layer so it never bypasses risk; only the
+signal origin is independent of the strategy plugins.
+
+Trust rating is FIXED per zone = the zone's historical backtested reversal
+rate, carried into the engine as `desirability`.
 """
 from __future__ import annotations
 
@@ -38,31 +41,47 @@ META = StrategyMeta(
     description="Independent entry from a learned price-reaction zone touch",
 )
 
-TRIGGER_ENABLED = os.getenv("PRICE_REACTION_TRIGGER", "0").lower() in (
-    "1", "true", "yes", "on"
-)
 MIN_TOUCHES = int(os.getenv("PRICE_REACTION_MIN_TOUCHES", "3"))
 MIN_CONFIRM = float(os.getenv("PRICE_REACTION_MIN_CONFIRM", "0.45"))
 WATCHLIST_PATH = os.getenv(
     "PRICE_REACTION_WATCHLIST",
     "live/learning_data/price_watchlist.json",
 )
+SUMMARY_PATH = os.getenv(
+    "PRICE_REACTION_SUMMARY",
+    "live/learning_data/price_reaction_summary.json",
+)
+
+
+def _load_json(path: str) -> dict:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def _watchlist() -> list:
-    try:
-        data = json.loads(Path(WATCHLIST_PATH).read_text(encoding="utf-8"))
-        return data.get("watchlist", []) or []
-    except (OSError, ValueError):
-        return []
+    data = _load_json(WATCHLIST_PATH)
+    return data.get("watchlist", []) or []
+
+
+def _summary_zones() -> list:
+    """Fast-reading summary zones for the replay/vectorize path."""
+    data = _load_json(SUMMARY_PATH)
+    return data.get("zones", []) or []
+
+
+def _zone_confirm(z: dict) -> float:
+    return float(z.get("score") or z.get("reversal_rate") or 0.5)
 
 
 def evaluate(df_1m, df_5m, df_15m, ctx) -> Signal:
     """Return a SHORT trigger when price sits inside a learned RESISTANCE
     zone approached from above (DOWN), with sufficient touches and reversal
-    confirmation.  Otherwise no trigger."""
-    if not TRIGGER_ENABLED:
-        return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+    confirmation.  Otherwise no trigger.
+
+    The signal is always evaluated; the Governor still vetoes/scales execution.
+    """
     pr = (ctx or {}).get("price_reaction") or {}
     if not pr or not pr.get("enabled"):
         return Signal(False, -100.0, "short", "", 0.0, entry_type="")
@@ -76,13 +95,9 @@ def evaluate(df_1m, df_5m, df_15m, ctx) -> Signal:
     bias = str(pr.get("bias", "NEUTRAL"))
     approach = str(pr.get("approach_dir", "FLAT"))
     confirm = float(pr.get("confirmation_score", 0.5) or 0.5)
-    # Fixed trust rating from backtested zone performance (the zone's
-    # historical reversal rate). This is the signal's trust score carried
-    # into the engine via desirability.
+    # Fixed trust rating from backtested zone performance (reversal rate).
     trust_rate = float(pr.get("reversal_rate", confirm) or confirm)
-    # MAIN book is SHORT-only: short a RESISTANCE zone approached DOWN
-    # (price coming from above into the zone). Support approached UP would be
-    # LONG and is blocked by the short-only book.
+    # MAIN book is SHORT-only: short a RESISTANCE zone approached DOWN.
     if bias != "RESISTANCE" or approach != "DOWN":
         return Signal(False, -100.0, "short", "", 0.0, entry_type="")
     if confirm < MIN_CONFIRM:
@@ -102,36 +117,42 @@ def vectorize(df_1m, shared_cache=None):
     """Replay-aligned arrays for offline backtest parity.
 
     Marks bars whose close falls inside a learned RESISTANCE zone after
-    approaching it from above (previous close above zone_hi).
+    approaching it from above (previous close above zone_hi). Reads the
+    compact summary file for fast loading.
     """
     n = len(df_1m)
     trigger = np.zeros(n, bool)
     proximity = np.full(n, -100.0, float)
-    if not TRIGGER_ENABLED:
-        return {"trigger": trigger, "proximity": proximity}
     zones = [
-        z for z in _watchlist()
+        z for z in _summary_zones()
         if str(z.get("bias", "")).upper() == "RESISTANCE"
     ]
     if not zones or n < 2:
         return {"trigger": trigger, "proximity": proximity}
     close = df_1m["close"].to_numpy(float)
     prev = np.r_[close[0], close[:-1]]
-    for i in range(n):
-        p = float(close[i])
-        for z in zones:
-            touches = int(z.get("touches", 0) or 0)
-            if touches < MIN_TOUCHES:
-                continue
-            confirm = float(z.get("score") or z.get("reversal_rate") or 0.5)
-            if confirm < MIN_CONFIRM:
-                continue
-            lo = float(z["zone_lo"])
-            hi = float(z["zone_hi"])
-            in_zone = lo <= p <= hi
-            approach_down = float(prev[i]) > hi
-            if in_zone and approach_down:
-                trigger[i] = True
-                proximity[i] = clip_proximity(50.0 + confirm * 50.0)
-                break
+    # Vectorized: build a boolean mask per qualifying zone, OR them together.
+    any_trigger = np.zeros(n, bool)
+    best_prox = np.full(n, -100.0, float)
+    for z in zones:
+        touches = int(z.get("touches", 0) or 0)
+        if touches < MIN_TOUCHES:
+            continue
+        confirm = _zone_confirm(z)
+        if confirm < MIN_CONFIRM:
+            continue
+        lo = float(z["zone_lo"])
+        hi = float(z["zone_hi"])
+        in_zone = (close >= lo) & (close <= hi)
+        approach_down = prev > hi
+        trig = in_zone & approach_down
+        if not trig.any():
+            continue
+        pval = clip_proximity(50.0 + confirm * 50.0)
+        any_trigger = any_trigger | trig
+        # First matching zone wins (zones sorted by score desc).
+        upd = trig & (~any_trigger | trig)  # trig not already set
+        best_prox = np.where(trig & (best_prox < 0), pval, best_prox)
+    trigger = any_trigger
+    proximity = best_prox
     return {"trigger": trigger, "proximity": proximity}

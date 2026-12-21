@@ -56,6 +56,10 @@ class PriceReactionTracker:
             "PRICE_REACTION_WATCHLIST",
             "live/learning_data/price_watchlist.json",
         )
+        self.summary_path = os.getenv(
+            "PRICE_REACTION_SUMMARY",
+            "live/learning_data/price_reaction_summary.json",
+        )
         self.reaction_log_path = reaction_log_path or os.getenv(
             "PRICE_REACTION_LOG",
             "live/learning_data/live_reactions.jsonl",
@@ -80,16 +84,24 @@ class PriceReactionTracker:
 
     # ------------------------------------------------------------------ load
     def _load_watchlist(self) -> None:
-        p = Path(self.watchlist_path)
-        if not p.is_file():
-            self.zones = []
-            return
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            self.zones = data.get("watchlist", [])
-            for z in self.zones:
-                self._by_center[float(z["zone_center"])] = z
-        except (OSError, ValueError, KeyError):
+        """Load zones from the summary file for fast reading, falling back
+        to the full watchlist if the summary is missing."""
+        loaded = False
+        for path in (self.summary_path, self.watchlist_path):
+            p = Path(path)
+            if not p.is_file():
+                continue
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                zones = data.get("zones") or data.get("watchlist", [])
+                self.zones = zones
+                for z in self.zones:
+                    self._by_center[float(z["zone_center"])] = z
+                loaded = True
+                break
+            except (OSError, ValueError, KeyError):
+                continue
+        if not loaded:
             self.zones = []
 
     def reload(self) -> None:

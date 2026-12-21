@@ -386,6 +386,51 @@ class PriceReactionLearner:
         return str(p)
 
 
+
+    def save_summary(self, path: Optional[str] = None,
+                     min_reversal: float = 0.55,
+                     top_n: int = 30) -> str:
+        """Write a compact summary file for fast reading by the live bot.
+
+        Only runtime fields: zone_center, zone_lo/hi, bias, reversal_rate
+        (fixed trust rating), touches, score. Small and stable so the tracker
+        and strategy load it quickly each scan cycle instead of parsing the
+        full watchlist.
+        """
+        path = path or str(Path(self.cfg.watchlist_file).with_name(
+            "price_reaction_summary.json"))
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        wl = self.watchlist(min_reversal=min_reversal, top_n=top_n)
+        summary = {
+            "market": "SOL/USDT",
+            "min_reversal": min_reversal,
+            "top_n": top_n,
+            "generated_at": __import__("time").time(),
+            "zones": [
+                {
+                    "zone_center": z["zone_center"],
+                    "zone_lo": z["zone_lo"],
+                    "zone_hi": z["zone_hi"],
+                    "bias": z["bias"],
+                    "reversal_rate": z["reversal_rate"],
+                    "bounce_rate": z["bounce_rate"],
+                    "reject_rate": z["reject_rate"],
+                    "continue_rate": z["continue_rate"],
+                    "chop_rate": z["chop_rate"],
+                    "approach_up": z["approach_up"],
+                    "approach_down": z["approach_down"],
+                    "sweeps": z["sweeps"],
+                    "touches": z["touches"],
+                    "score": z["score"],
+                }
+                for z in wl
+            ],
+        }
+        p.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        return str(p)
+
+
 def load_csv(path: str) -> pd.DataFrame:
     df = pd.read_csv(path)
     col_map = {}
@@ -428,6 +473,7 @@ def main():
                     help="Minimum touches for a zone to be learned")
     ap.add_argument("--output", default="live/learning_data/price_reaction_map.json")
     ap.add_argument("--watchlist", default="live/learning_data/price_watchlist.json")
+    ap.add_argument("--summary", default="live/learning_data/price_reaction_summary.json")
     ap.add_argument("--top-n", type=int, default=30)
     args = ap.parse_args()
 
@@ -448,8 +494,10 @@ def main():
 
     learner.save(args.output)
     learner.save_watchlist(args.watchlist, top_n=args.top_n)
+    learner.save_summary(args.summary, top_n=args.top_n)
     print(f"[PriceReaction] Saved map -> {args.output}")
     print(f"[PriceReaction] Saved watchlist -> {args.watchlist}")
+    print(f"[PriceReaction] Saved summary -> {args.summary}")
 
     wl = learner.watchlist(top_n=args.top_n)
     print(f"\n[PriceReaction] Top {len(wl)} zones to watch:")
