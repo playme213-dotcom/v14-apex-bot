@@ -56,6 +56,12 @@ Header {
     height: 1fr;
     min-height: 0;
 }
+#price-reaction-text {
+    width: 1fr;
+    height: 1fr;
+    content-align: center middle;
+    text-align: center;
+}
 #book-left {
     width: 1fr;
     height: 1fr;
