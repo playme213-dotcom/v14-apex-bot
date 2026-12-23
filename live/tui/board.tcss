@@ -50,13 +50,14 @@ Header {
 #status { width: 1.3fr; min-width: 30; }
 #chart { width: 0.7fr; min-width: 20; }
 #slots { width: 1fr; height: 1fr; min-height: 0; max-height: 1fr; }
-#book-left {
+#price-reaction {
     width: 1fr;
+    min-width: 0;
     height: 1fr;
     min-height: 0;
-    max-height: 1fr;
 }
-#strategies-row {
+#book-left {
+    width: 1fr;
     height: 1fr;
     min-height: 0;
     max-height: 1fr;
@@ -84,12 +85,6 @@ Header {
     layout: horizontal;
 }
 #book-depth {
-    width: 1fr;
-    min-width: 0;
-    height: 1fr;
-    min-height: 0;
-}
-#book-depth-btc {
     width: 1fr;
     min-width: 0;
     height: 1fr;
@@ -366,10 +361,9 @@ Screen.view-grid #ledger { height: 14; min-height: 14; max-height: 14; }
 Screen.view-grid #slots { height: 14; min-height: 14; max-height: 14; }
 Screen.view-grid #broker { width: 1fr; min-width: 28; }
 Screen.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
-/* Right column must end exactly at the desk bottom: ledger (14) + desk (18). */
+/* Right column (book depth) matches the left stack (ledger 14 + price reaction 16). */
 Screen.view-grid #book-right { height: 30; min-height: 30; max-height: 30; }
-Screen.view-grid #strategies-row { height: 18; min-height: 18; max-height: 18; }
-Screen.view-grid #book-left { height: auto; min-height: 0; }
+Screen.view-grid #book-left { height: 30; min-height: 30; max-height: 30; }
 
 Screen.view-grid .panel { padding: 0; }
 Screen.short.view-grid #top { height: 8; min-height: 8; max-height: 8; }

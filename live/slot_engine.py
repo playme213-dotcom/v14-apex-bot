@@ -1225,8 +1225,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             size = float(slot.get("size", 0.0) or 0.0)
             contract_size = float(slot.get("contract_size", 1.0) or 1.0)
             if info and entry > 0 and size > 0:
-                slot["unrealized_pnl"] = round(
-                    (entry - float(info.get("price", 0.0))) * size * contract_size, 4)
+                _side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+                slot["unrealized_pnl"] = self._sub_upnl_net(
+                    entry, float(info.get("price", 0.0)), size, contract_size, _side)
         self.sub_market_scan = ranked
         self.sub_market_scan_ts = time.time()
         return ranked
@@ -3995,12 +3996,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if healed:
                     self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
-                if is_long:
-                    slot["unrealized_pnl"] = round(
-                        (price - entry) * size * contract_size, 4)
-                else:
-                    slot["unrealized_pnl"] = round(
-                        (entry - price) * size * contract_size, 4)
+                _side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+                slot["unrealized_pnl"] = self._sub_upnl_net(
+                    entry, price, size, contract_size, _side)
                 slot["last_score"] = score
             # ---- Swing sleeve management (HTF close-of-candle, wider stops) ----
             if slot.get("type") == "swing":
@@ -7416,6 +7414,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             caps["short_max"] = 0.0
         caps["long_max"] = 0.0
         return caps
+
+    def _sub_upnl_net(self, entry: float, price: float, size: float,
+                      contract_size: float, side: str) -> float:
+        """Sub-market unrealized PnL net of two-way maker/taker fees."""
+        if entry <= 0 or price <= 0 or size <= 0:
+            return 0.0
+        units = size * (contract_size or 1.0)
+        gross = ((price - entry) * units if side == "long"
+                 else (entry - price) * units)
+        fees = (entry * units * float(ENGINE.MAKER_FEE_PCT)
+                + price * units * float(ENGINE.TAKER_FEE_PCT))
+        return round(gross - fees, 4)
 
     def _daily_pnl_reset_if_new_day(self) -> None:
         """Reset daily realized PnL at each UTC day change."""

@@ -1846,13 +1846,12 @@ class Board(App):
                     with Vertical(id="book-left"):
                         with Horizontal(id="ledger"):
                             yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                        with Panel("⚡ PRICE REACTION", id="price-reaction"):
+                            yield Static("", id="price-reaction-text")
                     with Vertical(id="book-right"):
                         with Horizontal(id="depth-row"):
                             with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
                                 yield Static("", id="book-depth-text")
-                with Horizontal(id="reaction-row"):
-                    with Panel("⚡ PRICE REACTION", id="price-reaction"):
-                        yield Static("", id="price-reaction-text")
                 with Horizontal(id="phase-row"):
                     yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
                     yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
@@ -2463,6 +2462,11 @@ class Board(App):
         daily = float(totals.get("daily") or 0.0)
         upnl = float(totals.get("upnl") or 0.0)
         sub_upnl = float(broker.get("sub_upnl") or 0.0)
+        sub_notional = float(broker.get("sub_notional") or 0.0)
+        sub_open = (int(broker.get("sub_short_open") or 0)
+                    + int(broker.get("sub_long_open") or 0))
+        net_upnl = float(broker.get("upnl")
+                         if broker.get("upnl") is not None else upnl)
         closed = int(totals.get("closed_trades") or 0)
         wins = int(totals.get("win_trades") or 0)
         wr = wins / closed * 100.0 if closed else 0.0
@@ -2488,22 +2492,25 @@ class Board(App):
                 f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
                 f"[#738794]({_pct(rpnl_pct)})[/] "
                 f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
+                f"[#738794]UPNL[/] [{col(net_upnl)}]{float(net_upnl):+,.0f}[/] "
                 f"[#738794]W[/] {wr:.0f}%"
-                f"{f'  [#738794]SUB[/] [{col(sub_upnl)}]{float(sub_upnl):+,.0f}[/]' if sub_upnl else ''}",
+                f"{f'  [#738794]SUB[/] [{col(sub_upnl)}]{float(sub_upnl):+,.0f}[/]' if sub_open else ''}",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
             return
+        upnl_break = _kv("UPNL", f"[{col(net_upnl)}]{_money(net_upnl, True)}[/]") + "  " + \
+            _kv("MAIN", f"[{col(upnl)}]{_money(upnl, True)}[/]")
+        if sub_open:
+            upnl_break += "  " + _kv("SUB", f"[{col(sub_upnl)}]{_money(sub_upnl, True)}[/]")
+        total_notional = notional + sub_notional
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
             _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
             _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
-            _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
-            _kv("START", _money(start)),
-            _kv("MARGIN", _money(equity)) if equity else "",
-            _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
-            _kv("USED", _money(totals.get('margin'))),
-            _kv("SUB UPNL", f"[{col(sub_upnl)}]{_money(sub_upnl, True)}[/]") if sub_upnl else "",
+            upnl_break,
+            _kv("START", _money(start)) + "  " + _kv("USED", _money(totals.get('margin'))),
+            _kv("NOTION", f"{_money(total_notional)}/{_money(max_notional)} {util:.0f}%"),
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
 
@@ -3929,12 +3936,22 @@ class Board(App):
         try:
             row = self.query_one("#strategy-desk-row")
             row.display = self.strategy_desk_open
+            if self.strategy_desk_open:
+                self.call_after_refresh(self._scroll_desk_into_view)
         except Exception:
             pass
         self.notify(
             f"Strategy Desk {'open' if self.strategy_desk_open else 'closed'}",
             severity="information",
         )
+
+    def _scroll_desk_into_view(self) -> None:
+        "Keep the freshly opened Strategy Desk visible in the scrollable board."
+        try:
+            row = self.query_one("#strategy-desk-row")
+            self.query_one("#board").scroll_to_widget(row, animate=False)
+        except Exception:
+            pass
 
     def action_open_parameters(self) -> None:
         self.run_worker(self._open_parameters(), exclusive=True)
