@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -70,6 +70,16 @@ class ZoneStats:
     sweeps: int = 0
     avg_reaction_move_pct: float = 0.0
     last_ts: int = 0
+    # delta / volume aggregates for breakout-vs-reversal filtering
+    volume_ratio_sum: float = 0.0
+    approach_speed_sum: float = 0.0
+    avg_volume_ratio: float = 0.0
+    avg_approach_speed: float = 0.0
+    sweep_rate: float = 0.0
+    # TPO (Time Price Opportunity): distinct hour buckets price spent at this
+    # zone. More time at a level = more accepted = stronger reaction zone.
+    tpo_hour_buckets: set = field(default_factory=set)
+    tpo_count: int = 0
     next_lower_center: Optional[float] = None
     next_lower_lo: Optional[float] = None
     next_lower_hi: Optional[float] = None
@@ -104,6 +114,45 @@ class ZoneStats:
     def total_reaction_rate(self) -> float:
         return (self.bounces + self.rejects + self.continues) / max(self.touches, 1)
 
+    @property
+    def breakout_risk(self) -> bool:
+        """True if this zone behaves like a breakout/continuation level rather
+        than a clean reversal zone.
+
+        Evidence from the full-year scan:
+          - Sweeps through the zone + elevated average volume -> price tends to
+            keep going (reversal drops to ~50%, continue rises).
+          - Very slow approach (below 0.5 ATR-normalized speed) -> weak
+            rejection, price chops or continues through.
+        """
+        if self.touches < 5:
+            return False
+        if self.sweep_rate >= 0.25 and self.avg_volume_ratio >= 1.5:
+            return True
+        if self.avg_approach_speed < 0.5:
+            return True
+        return False
+
+    @property
+    def reversal_confidence(self) -> float:
+        """Reversal rate discounted when the zone shows breakout/continuation
+        characteristics. Clean reversal zones keep their empirical rate."""
+        if self.breakout_risk:
+            return self.reversal_rate * 0.5
+        return self.reversal_rate
+
+    @property
+    def tpo_density(self) -> float:
+        """Touches per distinct hour spent at the zone. Higher = price lingered
+        more (accepted level); lower = price just passing through."""
+        return self.touches / max(self.tpo_count, 1)
+
+    @property
+    def tpo_accepted(self) -> bool:
+        """True if price spent meaningful time at this zone across multiple
+        hour buckets (an accepted level worth respecting)."""
+        return self.tpo_count >= 4
+
     def to_dict(self) -> dict:
         return {
             "zone_lo": round(self.zone_lo, 4),
@@ -117,6 +166,14 @@ class ZoneStats:
             "approach_up": self.approach_up,
             "approach_down": self.approach_down,
             "sweeps": self.sweeps,
+            "avg_volume_ratio": round(self.avg_volume_ratio, 4),
+            "avg_approach_speed": round(self.avg_approach_speed, 4),
+            "sweep_rate": round(self.sweep_rate, 4),
+            "breakout_risk": bool(self.breakout_risk),
+            "reversal_confidence": round(self.reversal_confidence, 4),
+            "tpo_count": self.tpo_count,
+            "tpo_density": round(self.tpo_density, 2),
+            "tpo_accepted": bool(self.tpo_accepted),
             "bounce_rate": round(self.bounce_rate, 4),
             "reject_rate": round(self.reject_rate, 4),
             "continue_rate": round(self.continue_rate, 4),
@@ -410,6 +467,7 @@ class PriceReactionLearner:
         # Build zone stats from all events
         zone_map: Dict[str, ZoneStats] = {}
         zone_bar_indices: Dict[str, List[int]] = {}
+        zone_tpo_buckets: Dict[str, set] = {}
         events: List[dict] = []
         touches = 0
 
@@ -425,6 +483,7 @@ class PriceReactionLearner:
                 )
                 zone_map[key] = zs
             zone_bar_indices.setdefault(key, []).append(i)
+            zone_tpo_buckets.setdefault(key, set()).add(int(ts[i]) // 3600)
 
             rxn = reactions[i]
             zs.touches += 1
@@ -435,6 +494,8 @@ class PriceReactionLearner:
                 zs.approach_down += 1
             if is_sweep[i]:
                 zs.sweeps += 1
+            zs.volume_ratio_sum += float(vol_ratio[i])
+            zs.approach_speed_sum += float(approach_speed[i])
             if rxn == ReactionType.BOUNCE:
                 zs.bounces += 1
             elif rxn == ReactionType.REJECT:
@@ -471,6 +532,15 @@ class PriceReactionLearner:
             clustered, low, cluster_indices, n)
         self.zones = clustered
         self.events = events
+
+        # Finalize per-zone delta/volume aggregates before exposing.
+        for key, zs in zone_map.items():
+            t = max(zs.touches, 1)
+            zs.avg_volume_ratio = zs.volume_ratio_sum / t
+            zs.avg_approach_speed = zs.approach_speed_sum / t
+            zs.sweep_rate = zs.sweeps / t
+            zs.tpo_hour_buckets = zone_tpo_buckets.get(key, set())
+            zs.tpo_count = len(zs.tpo_hour_buckets)
 
         learned = {k: zs.to_dict() for k, zs in zone_map.items()
                    if zs.touches >= self.cfg.min_touches}
@@ -520,6 +590,14 @@ class PriceReactionLearner:
                 "approach_up": zs.approach_up,
                 "approach_down": zs.approach_down,
                 "sweeps": zs.sweeps,
+                "avg_volume_ratio": zs.avg_volume_ratio,
+                "avg_approach_speed": zs.avg_approach_speed,
+                "sweep_rate": zs.sweep_rate,
+                "breakout_risk": bool(zs.breakout_risk),
+                "reversal_confidence": round(zs.reversal_confidence, 4),
+                "tpo_count": zs.tpo_count,
+                "tpo_density": round(zs.tpo_density, 2),
+                "tpo_accepted": bool(zs.tpo_accepted),
                 "avg_reaction_move_pct": zs.avg_reaction_move_pct,
                 "next_lower_center": zs.next_lower_center,
                 "next_lower_lo": zs.next_lower_lo,

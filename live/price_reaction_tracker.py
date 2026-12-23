@@ -42,6 +42,15 @@ class ZoneContext:
     in_zone: bool          # current price inside this zone
     approach_dir: str      # "UP" / "DOWN" / "FLAT"
     confirmation_score: float   # 0.0 (continue) .. 1.0 (strong reversal)
+    # delta / volume / TPO aggregates (price reaction relation)
+    avg_volume_ratio: float = 0.0
+    avg_approach_speed: float = 0.0
+    sweep_rate: float = 0.0
+    breakout_risk: bool = False          # zone behaves like breakout/continuation
+    reversal_confidence: float = 0.5     # reversal rate discounted for breakout risk
+    tpo_count: int = 0                   # distinct hour buckets spent at zone
+    tpo_density: float = 0.0             # touches per hour bucket
+    tpo_accepted: bool = False           # price lingered across multiple hours
     next_lower_center: Optional[float] = None
     next_lower_lo: Optional[float] = None
     next_lower_hi: Optional[float] = None
@@ -290,6 +299,22 @@ class PriceReactionTracker:
         cont = float(best.get("continue_rate", 0.0) or 0.0)
         bias = str(best.get("bias", "NEUTRAL") or "NEUTRAL")
         touches = int(best.get("touches", 0) or 0)
+        # Price-reaction relation: discount breakout/continuation zones, reward
+        # accepted TPO levels. reversal_confidence already reflects breakout risk.
+        rev_conf = float(best.get("reversal_confidence", rev) or rev)
+        sweep_rate = float(best.get("sweep_rate", 0.0) or 0.0)
+        tpo_accepted = bool(best.get("tpo_accepted", False))
+        breakout_risk = bool(best.get("breakout_risk", False))
+        avg_volume_ratio = float(best.get("avg_volume_ratio", 0.0) or 0.0)
+        avg_approach_speed = float(best.get("avg_approach_speed", 0.0) or 0.0)
+        tpo_density = float(best.get("tpo_density", 0.0) or 0.0)
+        # A breakout-risk zone approached with high volume/delta is likely a
+        # continuation, not a reversal: push confirmation toward neutral.
+        if breakout_risk and avg_volume_ratio >= 1.5:
+            confirms = 0.5
+        # Accepted TPO level: price spent real time here, trust the zone more.
+        if touches >= 5 and tpo_accepted and rev_conf >= 0.6:
+            rev_conf = min(1.0, rev_conf * 1.1)
 
         # Confirmation logic:
         # - Reversal zone + correct approach direction = strong confirm
@@ -300,10 +325,10 @@ class PriceReactionTracker:
         if touches >= 5:
             if bias == "SUPPORT" and approach_dir == "UP":
                 # Coming up into support = good long setup / bad short
-                confirms = rev if side == "long" else (1.0 - rev)
+                confirms = rev_conf if side == "long" else (1.0 - rev_conf)
             elif bias == "RESISTANCE" and approach_dir == "DOWN":
                 # Coming down into resistance = good short setup / bad long
-                confirms = rev if side == "short" else (1.0 - rev)
+                confirms = rev_conf if side == "short" else (1.0 - rev_conf)
             else:
                 # Approaching from the "wrong" side; zone untested from here
                 confirms = 0.5
@@ -318,10 +343,11 @@ class PriceReactionTracker:
             in_zone
             and bias == "SUPPORT"
             and touches >= 5
-            and rev >= self.min_reversal_for_confirm
+            and rev_conf >= self.min_reversal_for_confirm
+            and not breakout_risk
         )
         bottom_confidence = (
-            round(rev * min(1.0, touches / 20.0), 4)
+            round(rev_conf * min(1.0, touches / 20.0), 4)
             if bottom_candidate else None
         )
 
@@ -338,6 +364,14 @@ class PriceReactionTracker:
             approach_up=int(best.get("approach_up", 0) or 0),
             approach_down=int(best.get("approach_down", 0) or 0),
             sweeps=int(best.get("sweeps", 0) or 0),
+            avg_volume_ratio=avg_volume_ratio,
+            avg_approach_speed=avg_approach_speed,
+            sweep_rate=sweep_rate,
+            breakout_risk=breakout_risk,
+            reversal_confidence=rev_conf,
+            tpo_count=int(best.get("tpo_count", 0) or 0),
+            tpo_density=tpo_density,
+            tpo_accepted=tpo_accepted,
             bias=bias,
             in_zone=in_zone,
             approach_dir=approach_dir,
@@ -373,10 +407,19 @@ class PriceReactionTracker:
 
     # ----------------------------------------------------------------- size mult
     def size_multiplier(self, price: float, side: str) -> float:
-        """Return a size multiplier (0.5 .. 1.5) based on zone context."""
+        """Return a size multiplier (0.5 .. 1.5) based on zone context.
+
+        confirmation_score 0.0 -> 0.5x, 0.5 -> 1.0x, 1.0 -> 1.5x.
+        Breakout-risk zones are pulled toward neutral (1.0x) since they tend to
+        continue rather than reverse; accepted TPO levels keep their full score.
+        """  # noqa: E501
         ctx = self.get_context(price, side)
-        # confirmation_score 0.0 -> 0.5x, 0.5 -> 1.0x, 1.0 -> 1.5x
-        return round(0.5 + ctx.confirmation_score, 3)
+        base = 0.5 + ctx.confirmation_score
+        if ctx.breakout_risk and ctx.avg_volume_ratio >= 1.5:
+            base = 0.5 + (base - 0.5) * 0.5  # pull toward 1.0x neutral
+        if ctx.tpo_accepted and ctx.confirmation_score >= 0.75:
+            base = min(1.5, base + 0.1)      # small boost for accepted levels
+        return round(max(0.5, min(1.5, base)), 3)
 
     def filter_reason(self, price: float, side: str) -> tuple[bool, str]:
         """Return (allowed, reason) for use as an entry filter.
@@ -394,6 +437,17 @@ class PriceReactionTracker:
                 f"price reaction: {ctx.bias} zone at {ctx.zone_center:.2f} "
                 f"shows {ctx.continue_rate*100:.0f}% continue "
                 f"(confirmation {ctx.confirmation_score:.2f})",
+            )
+        # Breakout-risk zone approached on elevated volume/delta: likely a
+        # continuation/breakout, not a reversal. Block entries betting on a
+        # clean reversal here.
+        if ctx.breakout_risk and ctx.avg_volume_ratio >= 1.5:
+            return (
+                False,
+                f"price reaction: {ctx.bias} zone at {ctx.zone_center:.2f} "
+                f"breakout-risk (sweep {ctx.sweep_rate*100:.0f}%, vol "
+                f"{ctx.avg_volume_ratio:.1f}x, speed {ctx.avg_approach_speed:.1f}x "
+                f"ATR) — likely continuation",
             )
         return True, f"price reaction: {ctx.bias} zone {ctx.zone_center:.2f} "
         f"confirmation {ctx.confirmation_score:.2f}"
