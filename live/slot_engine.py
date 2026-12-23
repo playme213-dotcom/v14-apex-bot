@@ -8828,9 +8828,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         saved_selection = self._saved_strategy_selection()
         if saved_selection == launch_selected:
             # Keep the user's live on/off toggles, but never let non-plugin
-            # placeholder profiles run.
+            # placeholders or stale strategies outside this launch selection
+            # run.
             for key, profile in self.strategy_pool.items():
-                if key not in self.plugin_strategies:
+                if (key not in self.plugin_strategies
+                        or key not in launch_selected):
                     profile.enabled = False
             return
         # A different selection was launched: the launcher's choice wins over
@@ -8910,7 +8912,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if key in disabled:
                 profile.enabled = False
             if key in saved_states:
-                if reuse_saved_states:
+                if (reuse_saved_states
+                        and (launch_selected is None
+                             or key in launch_selected)):
                     profile.enabled = saved_states[key]
             if key in reduced:
                 profile.reduced = True

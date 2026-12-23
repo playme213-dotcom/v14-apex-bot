@@ -11,6 +11,7 @@ os.environ["V14_TRACE"] = "0"
 
 import live.slot_engine as live_engine
 import live.timeframe_features as timeframe_features
+from live import strategy_pool
 
 BASE = live_engine.ENGINE
 PluginSlotEngine = live_engine.PluginSlotEngine
@@ -487,6 +488,53 @@ def test_price_reaction_survives_stats_reload_and_strategy_cap(monkeypatch):
                if profile.enabled}
     assert "PRICE_REACTION" in enabled
     assert len(enabled) == 2
+
+
+def test_install_pool_does_not_reuse_saved_toggle_outside_launch_selection(monkeypatch):
+    monkeypatch.setenv("ENABLED_STRATEGIES", "A,PRICE_REACTION")
+    monkeypatch.delenv("DISABLED_STRATEGIES", raising=False)
+    monkeypatch.delenv("REDUCED_STRATEGIES", raising=False)
+    monkeypatch.delenv("STRATEGY_TIER_OVERRIDES", raising=False)
+    monkeypatch.setattr(
+        live_engine, "_profile_from_plugin",
+        lambda _meta, _profile_cls: SimpleNamespace(enabled=True, reduced=False))
+    monkeypatch.setattr(
+        strategy_pool, "load_catalog", lambda *_args: {"_by_key": {}})
+
+    engine = object.__new__(PluginSlotEngine)
+    keys = ("A", "STALE", "PRICE_REACTION")
+    engine.plugin_strategies = {
+        key: SimpleNamespace(META=SimpleNamespace(default_enabled=True))
+        for key in keys
+    }
+    engine.strategy_pool = {
+        key: SimpleNamespace(enabled=False, reduced=False) for key in keys
+    }
+    engine._saved_strategy_states = lambda: {
+        "A": True, "STALE": True, "PRICE_REACTION": False}
+    engine._saved_strategy_selection = lambda: {"A", "PRICE_REACTION"}
+
+    engine._install_plugin_pool()
+
+    assert engine.strategy_pool["A"].enabled is True
+    assert engine.strategy_pool["STALE"].enabled is False
+    assert engine.strategy_pool["PRICE_REACTION"].enabled is True
+
+
+def test_enforce_launch_selection_drops_stale_enabled_flags():
+    engine = object.__new__(PluginSlotEngine)
+    engine.plugin_strategies = {key: object() for key in ("A", "STALE")}
+    engine.strategy_pool = {
+        "A": SimpleNamespace(enabled=True),
+        "STALE": SimpleNamespace(enabled=True),
+    }
+    engine._launch_selection = lambda: {"A", "PRICE_REACTION"}
+    engine._saved_strategy_selection = lambda: {"A", "PRICE_REACTION"}
+
+    engine._enforce_launch_selection()
+
+    assert engine.strategy_pool["A"].enabled is True
+    assert engine.strategy_pool["STALE"].enabled is False
 
 
 def test_governor_verdict_applies_price_reaction_without_name_error():
