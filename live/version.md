@@ -1,3 +1,15 @@
+## v14.10.205 — daily PNL% + fee-adjusted net UPNL%
+
+- DAILY realized PnL now displays its percentage against current account
+  equity in the compact dashboard, Textual capital panel, legacy board, and
+  remote monitor.
+- NET UPNL now displays a percentage of total main + SUB entry notional and
+  consistently deducts both entry maker and exit taker fees.
+- SUB slots persist gross PnL, maker/taker fees, net PnL, and mark price so the
+  board total matches the engine snapshot.
+- Dashboard snapshots expose `daily_pct`, `upnl_pct`, gross PnL, entry/exit
+  fees, and total fees for consistent display across clients.
+
 ## v14.10.204 — live four-factor price-reaction S/R detector
 
 - Added an independent live S/R detector for `PRICE_REACTION` using recent

@@ -1127,10 +1127,22 @@ class Board(App):
 
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
+        broker = data.get("broker") or {}
         equity = float(data.get("equity") or 0.0)
         realized = float(totals.get("realized") or 0.0)
         daily = float(totals.get("daily") or 0.0)
         upnl = float(totals.get("upnl") or 0.0)
+        net_upnl = float(broker.get("upnl")
+                         if broker.get("upnl") is not None else upnl)
+        net_upnl_pct = float(broker.get("upnl_pct") or 0.0)
+        if "upnl_pct" not in broker:
+            entry_notional = float(broker.get("entry_notional")
+                                   or totals.get("notional") or 0.0)
+            net_upnl_pct = (net_upnl / entry_notional * 100.0
+                            if entry_notional > 0 else 0.0)
+        daily_pct = float(totals.get("daily_pct") or 0.0)
+        if "daily_pct" not in totals:
+            daily_pct = daily / equity * 100.0 if equity > 0 else 0.0
         closed = int(totals.get("closed_trades") or 0)
         wins = int(totals.get("win_trades") or 0)
         wr = wins / closed * 100.0 if closed else 0.0
@@ -1155,7 +1167,8 @@ class Board(App):
                 f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
                 f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
                 f"[#738794]({_pct(rpnl_pct)})[/] "
-                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
+                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f} ({_pct(daily_pct)})[/] "
+                f"[#738794]NET UPNL[/] [{col(net_upnl)}]{float(net_upnl):+,.0f} ({_pct(net_upnl_pct)})[/] "
                 f"[#738794]W[/] {wr:.0f}%",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
@@ -1163,8 +1176,8 @@ class Board(App):
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
             _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
-            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
-            _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
+            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)} ({_pct(daily_pct)})[/]") + "  " +
+            _kv("NET UPNL", f"[{col(net_upnl)}]{_money(net_upnl, True)} ({_pct(net_upnl_pct)})[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
             _kv("START", _money(start)),
             _kv("MARGIN", _money(equity)) if equity else "",

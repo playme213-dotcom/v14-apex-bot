@@ -1334,11 +1334,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             info = results.get(str(slot.get("market", "")))
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
-            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
             if info and entry > 0 and size > 0:
-                _side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
-                slot["unrealized_pnl"] = self._sub_upnl_net(
-                    entry, float(info.get("price", 0.0)), size, contract_size, _side)
+                self._refresh_sub_slot_upnl(
+                    slot, float(info.get("price", 0.0)))
         self.sub_market_scan = ranked
         self.sub_market_scan_ts = time.time()
         return ranked
@@ -4111,9 +4109,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if healed:
                     self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
-                _side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
-                slot["unrealized_pnl"] = self._sub_upnl_net(
-                    entry, price, size, contract_size, _side)
+                self._refresh_sub_slot_upnl(slot, price)
                 slot["last_score"] = score
             # ---- Swing sleeve management (HTF close-of-candle, wider stops) ----
             if slot.get("type") == "swing":
@@ -7566,17 +7562,59 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         caps["long_max"] = 0.0
         return caps
 
+    def _fee_adjusted_pnl_components(
+            self, entry: float, price: float, size: float, side: str,
+            contract_size: float = 1.0) -> dict[str, float]:
+        """Return gross PnL and round-trip maker/taker fees for one position."""
+        if entry <= 0 or price <= 0 or size <= 0:
+            return {
+                "gross": 0.0, "entry_fee": 0.0, "exit_fee": 0.0,
+                "fees": 0.0, "net": 0.0,
+            }
+        units = float(size) * float(contract_size or 1.0)
+        gross = ((float(price) - float(entry)) * units
+                 if str(side).lower() == "long"
+                 else (float(entry) - float(price)) * units)
+        entry_fee = float(entry) * units * float(ENGINE.MAKER_FEE_PCT)
+        exit_fee = float(price) * units * float(ENGINE.TAKER_FEE_PCT)
+        fees = entry_fee + exit_fee
+        return {
+            "gross": round(gross, 4),
+            "entry_fee": round(entry_fee, 4),
+            "exit_fee": round(exit_fee, 4),
+            "fees": round(fees, 4),
+            "net": round(gross - fees, 4),
+        }
+
+    def _refresh_sub_slot_upnl(
+            self, slot: dict, price: float) -> float:
+        """Persist SUB gross, fee, net PnL, and the mark used to value it."""
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        size = float(slot.get("size", 0.0) or 0.0)
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+        parts = self._fee_adjusted_pnl_components(
+            entry, float(price), size, side, contract_size)
+        slot["mark_price"] = round(float(price), 8)
+        slot["unrealized_gross"] = parts["gross"]
+        slot["unrealized_fees"] = parts["fees"]
+        slot["unrealized_pnl"] = parts["net"]
+        return parts["net"]
+
     def _sub_upnl_net(self, entry: float, price: float, size: float,
                       contract_size: float, side: str) -> float:
         """Sub-market unrealized PnL net of two-way maker/taker fees."""
-        if entry <= 0 or price <= 0 or size <= 0:
+        return self._fee_adjusted_pnl_components(
+            entry, price, size, side, contract_size)["net"]
+
+    def _daily_pnl_return_pct(self) -> float:
+        """Current UTC-day realized PnL as a percentage of current equity."""
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        if equity <= 0:
+            equity = float(getattr(self, "free_margin", 0.0) or 0.0)
+        if equity <= 0:
             return 0.0
-        units = size * (contract_size or 1.0)
-        gross = ((price - entry) * units if side == "long"
-                 else (entry - price) * units)
-        fees = (entry * units * float(ENGINE.MAKER_FEE_PCT)
-                + price * units * float(ENGINE.TAKER_FEE_PCT))
-        return round(gross - fees, 4)
+        return float(getattr(self, "daily_realized_pnl", 0.0) or 0.0) / equity * 100.0
 
     def _daily_pnl_reset_if_new_day(self) -> None:
         """Reset daily realized PnL at each UTC day change."""
@@ -8208,11 +8246,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # BROKER all agree, and so a long is never valued with the short formula.
         try:
             price = float(snap.get("price") or self.current_price or 0.0)
-            maker = float(ENGINE.MAKER_FEE_PCT)
-            taker = float(ENGINE.TAKER_FEE_PCT)
             long_upnl = short_upnl = 0.0
             long_contracts = short_contracts = 0.0
             long_open = short_open = 0
+            main_entry_notional = 0.0
+            main_gross = 0.0
+            main_entry_fees = main_exit_fees = 0.0
             for row in snap.get("slots") or []:
                 slot = self.slots.get(int(row.get("slot_no") or 0))
                 occupied = bool(row.get("occupied"))
@@ -8227,19 +8266,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if entry <= 0 or size <= 0 or price <= 0:
                     continue
                 if row["long"]:
-                    gross = (price - entry) * size
                     pnl_pct = (price / entry - 1.0) * 100.0
                     r_mult = (price - entry) / (sl_dist + 1e-9)
                     long_open += 1
                     long_contracts += size
                 else:
-                    gross = (entry - price) * size
                     pnl_pct = (entry - price) / entry * 100.0
                     r_mult = (entry - price) / (sl_dist + 1e-9)
                     short_open += 1
                     short_contracts += size
-                fees = entry * size * maker + price * size * taker
-                upnl = gross - fees
+                parts = self._fee_adjusted_pnl_components(
+                    entry, price, size, direction, float(
+                        getattr(slot, "contract_size", 1.0) or 1.0)
+                    if slot is not None else 1.0)
+                main_entry_notional += entry * size
+                main_gross += parts["gross"]
+                main_entry_fees += parts["entry_fee"]
+                main_exit_fees += parts["exit_fee"]
+                upnl = parts["net"]
+                row["gross_pnl_usd"] = parts["gross"]
+                row["fees"] = parts["fees"]
                 row["pnl_usd"] = round(upnl, 4)
                 row["pnl_pct"] = round(pnl_pct, 4)
                 row["r_mult"] = round(r_mult, 4)
@@ -8256,6 +8302,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sub_long_upnl = 0.0
             sub_short_upnl = 0.0
             sub_notional = 0.0
+            sub_gross = sub_fees = 0.0
+            sub_entry_fees = sub_exit_fees = 0.0
             for _slot in self.sub_market_slots.values():
                 if str(_slot.get("status", "")).lower() != "open":
                     continue
@@ -8265,9 +8313,28 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 _upnl = float(_slot.get("unrealized_pnl", 0.0) or 0.0)
                 if _size <= 0:
                     continue
+                _entry = float(_slot.get("entry_price", 0.0) or 0.0)
+                _contract_size = float(_slot.get("contract_size", 1.0) or 1.0)
+                _mark = float(_slot.get("mark_price", 0.0) or 0.0)
+                if _entry > 0 and _mark > 0:
+                    _parts = self._fee_adjusted_pnl_components(
+                        _entry, _mark, _size, _side, _contract_size)
+                    _upnl = _parts["net"]
+                    _gross = _parts["gross"]
+                    _entry_fee = _parts["entry_fee"]
+                    _exit_fee = _parts["exit_fee"]
+                    _fees = _parts["fees"]
+                else:
+                    _fees = float(_slot.get("unrealized_fees", 0.0) or 0.0)
+                    _gross = _upnl + _fees
+                    _entry_fee = _exit_fee = 0.0
                 sub_contracts += _size
-                sub_notional += _notional
+                sub_notional += (_notional or _entry * _size * _contract_size)
                 sub_upnl += _upnl
+                sub_gross += _gross
+                sub_fees += _fees
+                sub_entry_fees += _entry_fee
+                sub_exit_fees += _exit_fee
                 if _side == "long":
                     sub_long_open += 1
                     sub_long_upnl += _upnl
@@ -8275,6 +8342,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     sub_short_open += 1
                     sub_short_upnl += _upnl
             broker = snap.get("broker") or {}
+            total_net_upnl = long_upnl + short_upnl + sub_upnl
+            total_entry_notional = main_entry_notional + sub_notional
+            total_fees = main_entry_fees + main_exit_fees + sub_fees
+            upnl_pct = (total_net_upnl / total_entry_notional * 100.0
+                        if total_entry_notional > 0 else 0.0)
             broker.update({
                 "long_open": long_open + sub_long_open,
                 "short_open": short_open + sub_short_open,
@@ -8286,14 +8358,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "sub_contracts": round(sub_contracts, 4),
                 "sub_notional": round(sub_notional, 4),
                 "sub_margin": round(self.sub_market_margin_used(), 4),
+                "entry_notional": round(total_entry_notional, 4),
+                "gross_upnl": round(main_gross + sub_gross, 4),
+                "entry_fees": round(main_entry_fees + sub_entry_fees, 4),
+                "exit_fees": round(main_exit_fees + sub_exit_fees, 4),
+                "fees": round(total_fees, 4),
                 "long_upnl": round(long_upnl + sub_long_upnl, 4),
                 "short_upnl": round(short_upnl + sub_short_upnl, 4),
                 "sub_upnl": round(sub_upnl, 4),
-                "upnl": round(long_upnl + short_upnl + sub_upnl, 4),
+                "upnl": round(total_net_upnl, 4),
+                "upnl_pct": round(upnl_pct, 4),
             })
             snap["broker"] = broker
             totals = snap.get("totals") or {}
             totals["upnl"] = round(long_upnl + short_upnl, 4)
+            totals["daily_pct"] = round(self._daily_pnl_return_pct(), 4)
+            totals["net_upnl"] = round(total_net_upnl, 4)
+            totals["net_upnl_pct"] = round(upnl_pct, 4)
+            totals["fees"] = round(total_fees, 4)
             snap["totals"] = totals
         except Exception as exc:
             ENGINE.logger.debug(f"direction-aware snapshot failed: {exc}")
@@ -10103,6 +10185,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if self.daily_pnl_date != current_utc_date:
             self.daily_pnl_date = current_utc_date
             self.daily_realized_pnl = 0.0
+        daily_pct = self._daily_pnl_return_pct()
 
         update_notice = ""
         status_file = os.path.join(C.LOG_DIR, "pending_update.txt")
@@ -10158,17 +10241,27 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Direction-aware UPNL with the same fee treatment as the broker
         # summary, so CAPITAL and BROKER can never disagree for a shared slot.
         def _slot_upnl(s) -> float:
-            if str(getattr(s, "direction", "short")).lower() == "long":
-                gross = (self.current_price - s.entry_price) * s.size
-            else:
-                gross = (s.entry_price - self.current_price) * s.size
-            return (gross
-                    - (s.entry_price * s.size) * float(ENGINE.MAKER_FEE_PCT)
-                    - (self.current_price * s.size) * float(ENGINE.TAKER_FEE_PCT))
+            return self._fee_adjusted_pnl_components(
+                s.entry_price, self.current_price, s.size,
+                str(getattr(s, "direction", "short")),
+                float(getattr(s, "contract_size", 1.0) or 1.0))["net"]
 
         upnl = sum(_slot_upnl(s) for s in occupied_slots)
-        upnl_pct = upnl / (total_entry_notional + 1e-9) * 100.0
-        upnl_col = green if upnl >= 0 else red
+        sub_open_slots = [
+            slot for slot in getattr(self, "sub_market_slots", {}).values()
+            if str(slot.get("status", "")).lower() == "open"
+        ]
+        sub_upnl = sum(
+            float(slot.get("unrealized_pnl", 0.0) or 0.0)
+            for slot in sub_open_slots)
+        sub_entry_notional = sum(
+            float(slot.get("notional", 0.0) or 0.0)
+            for slot in sub_open_slots)
+        net_upnl = upnl + sub_upnl
+        net_entry_notional = total_entry_notional + sub_entry_notional
+        net_upnl_pct = (net_upnl / net_entry_notional * 100.0
+                        if net_entry_notional > 0 else 0.0)
+        upnl_col = green if net_upnl >= 0 else red
         notional_col = (green if notional_util < 80.0 else
                         yellow if notional_util < 100.0 else red)
 
@@ -10190,10 +10283,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
              "MARGIN", f"${self.start_margin:,.2f}" if self.start_margin_set else
                        (f"${self.start_equity:,.2f}" if self.start_equity_set else "—")),
             ("RPNL", f"{realized_col}${rpnl:+,.2f} ({realized_pct:+.2f}%){reset}",
-             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}"
+             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f} ({daily_pct:+.2f}%)"
                     f"{' STOP' if getattr(self,'daily_pnl_stop_active',False) else ''}"
                     f" /{self._daily_pnl_target_usd():.0f}{reset}"),
-            ("UPNL", f"{upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset}",
+            ("NET UPNL", f"{upnl_col}${net_upnl:+,.2f} ({net_upnl_pct:+.2f}%){reset}",
              "WR", f"{bot_wr:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"),
             ("RISK", f"{yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}%",
              "NOTIONAL", f"{notional_col}${total_notional:,.2f}{reset} ({notional_util:.0f}%)"),

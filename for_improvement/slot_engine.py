@@ -5544,6 +5544,8 @@ class V14MultiSlotPortfolioEngine:
         bot_wr_str = f"{(self.total_win_trades / self.total_closed_trades * 100.0):.1f}%" if self.total_closed_trades > 0 else "0.0%"
         realized_col = C_GREEN if self.total_realized_pnl >= 0 else C_RED
         daily_col = C_GREEN if self.daily_realized_pnl >= 0 else C_RED
+        daily_pct = (self.daily_realized_pnl / self.account_equity * 100.0
+                     if self.account_equity > 0 else 0.0)
 
         # Broker Master Position
         short_sol_contracts = round(sum(s.size for s in occupied_slots), 2)
@@ -5595,7 +5597,7 @@ class V14MultiSlotPortfolioEngine:
             pnl_pct_str = ""
             start_cap_str = ""
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | RPNL: {realized_col}${rpnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
+            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | RPNL: {realized_col}${rpnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f} ({daily_pct:+.2f}%){C_RESET}) | "
             f"UPnL: {upnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
         )
         dash_logger.info(
@@ -10486,6 +10488,9 @@ class V14MultiSlotPortfolioEngine:
             "totals": {
                 "realized": number(getattr(self, "total_realized_pnl", 0.0)),
                 "daily": number(getattr(self, "daily_realized_pnl", 0.0)),
+                "daily_pct": (
+                    number(getattr(self, "daily_realized_pnl", 0.0)) /
+                    equity * 100.0 if equity > 0 else 0.0),
                 "upnl": number(short_upnl + long_upnl),
                 "closed_trades": int(getattr(self, "total_closed_trades", 0)),
                 "win_trades": int(getattr(self, "total_win_trades", 0)),
