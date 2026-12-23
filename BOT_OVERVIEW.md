@@ -201,6 +201,14 @@ This complements the indicator-based S/R system with pure market-reaction eviden
 6. **Outputs** the top-ranked zones by reversal probability × confidence **plus**
    the 15 learned zones nearest the latest price, so a new lower price range is
    still covered when older high-price zones dominate the global ranking.
+7. **Annotates every learned zone with its next lower reaction** — the nearest
+   lower learned band whose upper edge is below the current band's lower edge.
+   Overlapping/duplicate bands are skipped.
+8. **Measures empirical reach probability** — among past touches of the current
+   zone with a complete forward window, how often did price trade down to the
+   next lower zone's upper edge? The default horizon is 240 one-minute bars
+   (4 hours). When there are no complete historical samples, the result is
+   `None`/`N/A`; the bot never invents a probability.
 
 ### Output files
 
@@ -219,12 +227,14 @@ python3 live/price_reaction_learner.py \
     --zone-pct 0.005 \
     --min-touches 5 \
     --top-n 30 \
-    --near-n 15
+    --near-n 15 \
+    --reach-horizon-bars 240
 ```
 
 `--near-n` adds nearest learned zones on both sides of the latest dataset price
-without removing the global top-ranked zones. The generated watchlist records
-`current_price` and `near_n` for auditability.
+without removing the global top-ranked zones. `--reach-horizon-bars` sets the
+forward window used for the next-lower reach statistic. The generated watchlist
+records `current_price`, `near_n`, and the next-lower fields for auditability.
 
 ### Sample watchlist output
 
@@ -288,7 +298,21 @@ and used as an **entry filter / confirmation** on every trade.
 
 Price reaction context is exposed in the strategy context (`price_reaction` key)
 and visible on the Textual Board: current zone, reversal rate, approach
-direction, confirmation score, and size multiplier.
+direction, confirmation score, size multiplier, next lower reaction, and its
+historical reach chance.
+
+When the current zone is a learned SUPPORT zone containing price (at least 5
+touches and reversal rate at or above `PRICE_REACTION_MIN_REVERSAL`), the board
+also marks it **BOTTOM CANDIDATE** with a confidence derived from the fixed
+zone rating and touch count. This is advisory bottom evidence only. Since the
+MAIN book is SHORT-only, it does not create a long entry and does not bypass
+the traffic light or Governor.
+
+The next-lower reach calculation counts a hit when a future 1-minute low reaches
+the target zone's upper edge within the configured horizon. The board displays
+`REACH 42% (n/N) 4h`; `n/N` is the historical hit/attempt count. This lets the
+operator see both sides of a support test: the zone's own reaction history and
+the data-backed chance that the next lower reaction will be tested.
 
 ### Online learning
 
@@ -343,8 +367,9 @@ Governor still owns veto/size/leverage.
 The engine runs a background task (`_price_reaction_relearn_loop`) that
 periodically refetches recent 1m history from the exchange, rescans it with
 `PriceReactionLearner`, and rewrites `price_watchlist.json` +
-`price_reaction_summary.json`. The learner selects the top 30 ranked zones plus
-the 15 zones nearest the latest price (for example, zones in the $50s when SOL
+`price_reaction_summary.json`. The scan also refreshes each zone's next-lower
+target, empirical reach chance, and bottom-candidate context. The learner
+selects the top 30 ranked zones plus the 15 zones nearest the latest price (for example, zones in the $50s when SOL
 is trading there), so lower price ranges are learned and surfaced whenever the
 fetched history contains them. The engine logs the latest price, nearest zone,
 watchlist count, and covered range after each relearn. The tracker auto-reloads

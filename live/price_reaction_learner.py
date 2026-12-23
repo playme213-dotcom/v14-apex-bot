@@ -41,6 +41,8 @@ class ReactionConfig:
     fast_approach_atr_mult: float = 1.5
     output_file: str = "live/learning_data/price_reaction_map.json"
     watchlist_file: str = "live/learning_data/price_watchlist.json"
+    reach_horizon_bars: int = 240   # forward 1m bars for next-lower reach stats
+    reach_prior: float = 0.5        # Bayesian prior for reach-rate shrinkage
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +70,15 @@ class ZoneStats:
     sweeps: int = 0
     avg_reaction_move_pct: float = 0.0
     last_ts: int = 0
+    next_lower_center: Optional[float] = None
+    next_lower_lo: Optional[float] = None
+    next_lower_hi: Optional[float] = None
+    next_lower_touches: int = 0
+    next_lower_reversal_rate: Optional[float] = None
+    next_lower_reach_attempts: int = 0
+    next_lower_reached: int = 0
+    next_lower_reach_rate: Optional[float] = None
+    next_lower_reach_horizon_bars: int = 0
 
     @property
     def bounce_rate(self) -> float:
@@ -114,6 +125,22 @@ class ZoneStats:
             "total_reaction_rate": round(self.total_reaction_rate, 4),
             "avg_reaction_move_pct": round(self.avg_reaction_move_pct, 4),
             "last_ts": self.last_ts,
+            "next_lower_center": (round(self.next_lower_center, 4)
+                                  if self.next_lower_center is not None else None),
+            "next_lower_lo": (round(self.next_lower_lo, 4)
+                              if self.next_lower_lo is not None else None),
+            "next_lower_hi": (round(self.next_lower_hi, 4)
+                              if self.next_lower_hi is not None else None),
+            "next_lower_touches": self.next_lower_touches,
+            "next_lower_reversal_rate": (
+                round(self.next_lower_reversal_rate, 4)
+                if self.next_lower_reversal_rate is not None else None),
+            "next_lower_reach_attempts": self.next_lower_reach_attempts,
+            "next_lower_reached": self.next_lower_reached,
+            "next_lower_reach_rate": (
+                round(self.next_lower_reach_rate, 4)
+                if self.next_lower_reach_rate is not None else None),
+            "next_lower_reach_horizon_bars": self.next_lower_reach_horizon_bars,
         }
 
 
@@ -143,6 +170,124 @@ class PriceReactionLearner:
                         np.maximum(np.abs(high - prev_close),
                                    np.abs(low - prev_close)))
         return tr.rolling(period).mean()
+
+    def _annotate_next_lower_zones(
+        self,
+        zone_map: Dict[str, ZoneStats],
+        low: np.ndarray,
+        zone_bar_indices: Dict[str, List[int]],
+        n: int,
+    ) -> None:
+        """Attach the nearest distinct lower learned reaction to each zone.
+
+        A zone only qualifies when its upper edge is below the current zone's
+        lower edge. That excludes the overlapping duplicate bands produced by
+        price-proportional zone widths. Reach probability is empirical: among
+        past touches with a complete forward window, how often did the low
+        reach the target zone's upper edge?
+        """
+        horizon = max(1, int(self.cfg.reach_horizon_bars))
+        learned = sorted(
+            (zs for zs in zone_map.values()
+             if zs.touches >= self.cfg.min_touches),
+            key=lambda zs: zs.zone_center,
+        )
+        by_key = {f"{zs.zone_center:.4f}": key for key, zs in zone_map.items()}
+        for pos, current in enumerate(learned):
+            target: Optional[ZoneStats] = None
+            for candidate in reversed(learned[:pos]):
+                if (candidate.zone_center < current.zone_center
+                        and candidate.zone_hi < current.zone_lo):
+                    target = candidate
+                    break
+            if target is None:
+                continue
+
+            current.next_lower_center = target.zone_center
+            current.next_lower_lo = target.zone_lo
+            current.next_lower_hi = target.zone_hi
+            current.next_lower_touches = target.touches
+            current.next_lower_reversal_rate = target.reversal_rate
+            current.next_lower_reach_horizon_bars = horizon
+
+            key = by_key.get(f"{current.zone_center:.4f}", "")
+            indices = [i for i in zone_bar_indices.get(key, [])
+                       if i + horizon < n]
+            current.next_lower_reach_attempts = len(indices)
+            if not indices:
+                current.next_lower_reach_rate = None
+                continue
+            reached = sum(
+                1 for i in indices
+                if float(low[i + 1:i + horizon + 1].min()) <= target.zone_hi
+            )
+            current.next_lower_reached = reached
+            prior = max(0.0, float(self.cfg.reach_prior))
+            current.next_lower_reach_rate = (
+                (reached + prior) / (len(indices) + 2.0 * prior)
+            )
+
+    def _cluster_zones(
+        self,
+        zone_map: Dict[str, ZoneStats],
+        zone_bar_indices: Dict[str, List[int]],
+    ) -> Tuple[Dict[str, ZoneStats], Dict[str, List[int]]]:
+        """Merge overlapping / near-duplicate zones into one representative level.
+
+        The 0.5% price-proportional width produces many adjacent duplicate
+        bands around a single price (e.g. $58.93, $58.94, $58.95 ...). Zones
+        whose price ranges overlap (directly or by chaining) are the same
+        local level, so each cluster is represented by its strongest zone
+        (most touches, then highest reversal rate) while aggregating
+        touch/reaction counts across the whole cluster to preserve evidence.
+        Returns the clustered map keyed by the representative center plus a
+        bar-index lookup keyed by the same representative keys.
+        """
+        items = sorted(
+            ((f"{zs.zone_center:.4f}", zs) for zs in zone_map.values()),
+            key=lambda kv: kv[1].zone_center,
+        )
+        if not items:
+            return {}, {}
+        clusters: List[List[Tuple[str, ZoneStats]]] = []
+        current: List[Tuple[str, ZoneStats]] = [items[0]]
+        cluster_max_hi = items[0][1].zone_hi
+        for key, zs in items[1:]:
+            if zs.zone_lo <= cluster_max_hi:
+                current.append((key, zs))
+                cluster_max_hi = max(cluster_max_hi, zs.zone_hi)
+            else:
+                clusters.append(current)
+                current = [(key, zs)]
+                cluster_max_hi = zs.zone_hi
+        clusters.append(current)
+
+        clustered: Dict[str, ZoneStats] = {}
+        clustered_indices: Dict[str, List[int]] = {}
+        for group in clusters:
+            rep_key, rep = max(
+                group, key=lambda kv: (kv[1].touches, kv[1].reversal_rate))
+            merged = ZoneStats(
+                zone_lo=rep.zone_lo,
+                zone_hi=rep.zone_hi,
+                zone_center=rep.zone_center,
+                touches=sum(z.touches for _, z in group),
+                bounces=sum(z.bounces for _, z in group),
+                rejects=sum(z.rejects for _, z in group),
+                continues=sum(z.continues for _, z in group),
+                chops=sum(z.chops for _, z in group),
+                approach_up=sum(z.approach_up for _, z in group),
+                approach_down=sum(z.approach_down for _, z in group),
+                sweeps=sum(z.sweeps for _, z in group),
+                last_ts=max(z.last_ts for _, z in group),
+            )
+            total = max(merged.touches, 1)
+            merged.avg_reaction_move_pct = (
+                sum(z.avg_reaction_move_pct * z.touches for _, z in group)
+                / total)
+            clustered[rep_key] = merged
+            clustered_indices[rep_key] = zone_bar_indices.get(rep_key, [])
+        return clustered, clustered_indices
 
     def scan(self, df: pd.DataFrame, market: str = "SOL/USDT") -> dict:
         """Vectorized scan of OHLCV data building the reaction map."""
@@ -264,6 +409,7 @@ class PriceReactionLearner:
 
         # Build zone stats from all events
         zone_map: Dict[str, ZoneStats] = {}
+        zone_bar_indices: Dict[str, List[int]] = {}
         events: List[dict] = []
         touches = 0
 
@@ -278,6 +424,7 @@ class PriceReactionLearner:
                     zone_center=center,
                 )
                 zone_map[key] = zs
+            zone_bar_indices.setdefault(key, []).append(i)
 
             rxn = reactions[i]
             zs.touches += 1
@@ -316,7 +463,13 @@ class PriceReactionLearner:
             })
             touches += 1
 
-        self.zones = zone_map
+        # Cluster overlapping / near-duplicate bands into distinct levels so
+        # the next-lower target is a real level, not the adjacent duplicate.
+        clustered, cluster_indices = self._cluster_zones(
+            zone_map, zone_bar_indices)
+        self._annotate_next_lower_zones(
+            clustered, low, cluster_indices, n)
+        self.zones = clustered
         self.events = events
 
         learned = {k: zs.to_dict() for k, zs in zone_map.items()
@@ -368,6 +521,15 @@ class PriceReactionLearner:
                 "approach_down": zs.approach_down,
                 "sweeps": zs.sweeps,
                 "avg_reaction_move_pct": zs.avg_reaction_move_pct,
+                "next_lower_center": zs.next_lower_center,
+                "next_lower_lo": zs.next_lower_lo,
+                "next_lower_hi": zs.next_lower_hi,
+                "next_lower_touches": zs.next_lower_touches,
+                "next_lower_reversal_rate": zs.next_lower_reversal_rate,
+                "next_lower_reach_attempts": zs.next_lower_reach_attempts,
+                "next_lower_reached": zs.next_lower_reached,
+                "next_lower_reach_rate": zs.next_lower_reach_rate,
+                "next_lower_reach_horizon_bars": zs.next_lower_reach_horizon_bars,
                 "score": round(score, 4),
                 "bias": "SUPPORT" if zs.approach_up >= zs.approach_down else "RESISTANCE",
             })
@@ -440,10 +602,10 @@ class PriceReactionLearner:
                      near_n: Optional[int] = None) -> str:
         """Write a compact summary file for fast reading by the live bot.
 
-        Only runtime fields: zone_center, zone_lo/hi, bias, reversal_rate
-        (fixed trust rating), touches, score. Small and stable so the tracker
-        and strategy load it quickly each scan cycle instead of parsing the
-        full watchlist.
+        Runtime fields include the fixed zone trust rating plus the nearest
+        distinct lower reaction and its empirical forward reach rate. Small and
+        stable so the tracker and strategy load it quickly each scan cycle
+        instead of parsing the full map.
         """
         path = path or str(Path(self.cfg.watchlist_file).with_name(
             "price_reaction_summary.json"))
@@ -481,6 +643,16 @@ class PriceReactionLearner:
                     "approach_down": z["approach_down"],
                     "sweeps": z["sweeps"],
                     "touches": z["touches"],
+                    "next_lower_center": z.get("next_lower_center"),
+                    "next_lower_lo": z.get("next_lower_lo"),
+                    "next_lower_hi": z.get("next_lower_hi"),
+                    "next_lower_touches": z.get("next_lower_touches", 0),
+                    "next_lower_reversal_rate": z.get("next_lower_reversal_rate"),
+                    "next_lower_reach_attempts": z.get("next_lower_reach_attempts", 0),
+                    "next_lower_reached": z.get("next_lower_reached", 0),
+                    "next_lower_reach_rate": z.get("next_lower_reach_rate"),
+                    "next_lower_reach_horizon_bars": z.get(
+                        "next_lower_reach_horizon_bars", 0),
                     "score": z["score"],
                 }
                 for z in wl
@@ -536,6 +708,8 @@ def main():
     ap.add_argument("--top-n", type=int, default=30)
     ap.add_argument("--near-n", type=int, default=15,
                     help="Extra zones selected nearest the latest price")
+    ap.add_argument("--reach-horizon-bars", type=int, default=240,
+                    help="Forward bars used to estimate next-lower reach chance")
     args = ap.parse_args()
 
     print(f"[PriceReaction] Loading {args.csv} ...")
@@ -546,6 +720,7 @@ def main():
         zone_pct=args.zone_pct,
         min_touches=args.min_touches,
         near_zones=max(0, args.near_n),
+        reach_horizon_bars=max(1, args.reach_horizon_bars),
         output_file=args.output,
         watchlist_file=args.watchlist,
     )

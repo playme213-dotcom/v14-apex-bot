@@ -1167,7 +1167,7 @@ class Board(App):
             _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
             _kv("START", _money(start)),
-            _kv("MARGIN", _money(start_margin)) if start_margin else "",
+            _kv("MARGIN", _money(equity)) if equity else "",
             _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
             _kv("USED", _money(totals.get('margin'))),
         ]

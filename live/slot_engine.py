@@ -371,6 +371,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._price_reaction: Optional[PriceReactionTracker] = None
         if PriceReactionTracker is not None:
             self._price_reaction = PriceReactionTracker()
+        # Per-SUB-market price-reaction trackers (lazy, market-keyed). Each
+        # loads a market-specific map; SUB markets without a map stay neutral
+        # (SOL zones are never reused for unrelated SUB prices).
+        self._sub_price_reaction_trackers: dict[str, PriceReactionTracker] = {}
         self._last_price_ts: float = 0.0
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
@@ -3168,38 +3172,84 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             top_n=30,
                             current_price=current_price,
                         )
-                        learner.save_watchlist(
-                            cfg.watchlist_file,
-                            top_n=30,
-                            current_price=current_price,
+                        # Read existing merged map BEFORE overwriting, so a full
+                    # historical map (e.g. 100+ price range from a full-year
+                    # backtest) is not clobbered by a recent-only relearn.
+                    existing_path = Path(cfg.watchlist_file)
+                    old_zones = {}
+                    try:
+                        existing = json.loads(
+                            existing_path.read_text(encoding="utf-8")
                         )
-                        learner.save_summary(
-                            top_n=30,
-                            current_price=current_price,
-                        )
-                        return summary, current_price, watchlist
-                    summary, current_price, watchlist = await asyncio.to_thread(
-                        _run)
-                    nearest = min(
-                        watchlist,
-                        key=lambda zone: abs(
-                            float(zone["zone_center"]) - float(current_price)),
-                    ) if watchlist else None
-                    zone_range = (
-                        f"{min(z['zone_center'] for z in watchlist):.2f}-"
-                        f"{max(z['zone_center'] for z in watchlist):.2f}"
-                        if watchlist else "none"
+                        old_zones = {
+                            round(z["zone_center"], 2): z
+                            for z in (existing.get("zones") or [])
+                        }
+                    except (OSError, ValueError, KeyError):
+                        ENGINE.logger.debug(
+                            "price reaction merge: no existing map to merge into")
+
+                    learner.save_watchlist(
+                        cfg.watchlist_file,
+                        top_n=30,
+                        current_price=current_price,
                     )
+                    learner.save_summary(
+                        top_n=30,
+                        current_price=current_price,
+                    )
+
+                    # Merge newly scanned zones into the old zones. Zones are
+                    # deduplicated by center price; the entry with more touches
+                    # / higher score wins. next_lower fields survive because
+                    # they are carried on the winning zone dict.
+                    merged = dict(old_zones)
+                    for z in watchlist:
+                        key = round(z["zone_center"], 2)
+                        cur = merged.get(key)
+                        if cur is None or (
+                            z["touches"], z["score"]
+                        ) > (cur["touches"], cur["score"]):
+                            merged[key] = z
+                    merged_zones = sorted(
+                        merged.values(), key=lambda z: -z["score"]
+                    )
+                    merged_count = len(merged_zones)
+                    merged_range = (
+                        f"{min(z['zone_center'] for z in merged_zones):.2f}-"
+                        f"{max(z['zone_center'] for z in merged_zones):.2f}"
+                        if merged_zones else "none")
+                    added = sum(
+                        1 for z in watchlist
+                        if round(float(z["zone_center"]), 2) not in old_zones)
+                    merged_payload = {
+                        "zones": merged_zones,
+                        "market": existing.get("market", market),
+                        "min_reversal": existing.get("min_reversal", 0.55),
+                        "top_n": len(merged_zones),
+                        "current_price": current_price,
+                        "near_n": existing.get("near_n", 0),
+                        "generated_at": __import__("time").time(),
+                    }
+                    existing_path.write_text(
+                        json.dumps(merged_payload, indent=2), encoding="utf-8"
+                    )
+                    # Keep the summary file in sync with the watchlist.
+                    summary_path = str(
+                        existing_path.with_name("price_reaction_summary.json")
+                    )
+                    Path(summary_path).write_text(
+                        json.dumps(merged_payload, indent=2), encoding="utf-8"
+                    )
+                    return summary, current_price, watchlist, merged_count, merged_range, added
+                    (summary, current_price, watchlist,
+                     merged_count, merged_range, added) = await asyncio.to_thread(
+                         _run)
                     dash_logger.info(
-                        "[PRICE REACTION] relearned %s zones from %s rows "
-                        "(last %sd); price=$%.2f nearest=%s "
-                        "watchlist=%s range=$%s",
-                        summary.get("zones_learned", 0), len(df), days,
-                        float(current_price or 0),
-                        (f"${float(nearest['zone_center']):.2f} "
-                         f"{nearest['bias']} rev={nearest['reversal_rate']:.0%}")
-                        if nearest else "none",
-                        len(watchlist), zone_range)
+                        "[PRICE REACTION] relearn merged +%d total=%d "
+                        "range=$%s from %s rows (last %sd); price=$%.2f",
+                        added, merged_count, merged_range, len(df), days,
+                        float(current_price or 0))
                     try:
                         if self._price_reaction is not None:
                             self._price_reaction.reload()
@@ -3450,6 +3500,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             merged.update(signal)
             merged["market"] = sym
             merged["side"] = side
+            try:
+                _rx_px = float(merged.get("price") or 0.0)
+                if _rx_px > 0:
+                    merged["price_reaction"] = self._sub_price_reaction_context(
+                        sym, _rx_px, side)
+                    if merged["price_reaction"].get("enabled"):
+                        _pr = merged["price_reaction"]
+                        dash_logger.info(
+                            "[SUB REACTION] %s zone=%.4f bias=%s conf=%.2f "
+                            "next_low=%.4f reach=%s",
+                            sym, _pr.get("zone_center", 0.0), _pr.get("bias"),
+                            _pr.get("confirmation_score", 0.0),
+                            _pr.get("next_lower_center") or 0.0,
+                            _pr.get("next_lower_reach_probability"))
+            except Exception:
+                pass
             candidate_cache[sym] = merged
             return merged
 
@@ -6484,6 +6550,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mae_r=round(float(pos.get("mae_r", 0.0)), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow telemetry close failed: {exc}")
+        # Record the shadow close as a price-reaction observation at the
+        # entry zone so online reaction learning builds up while live
+        # entries are gated / traffic-starved. Reaction log only -- never
+        # the live Governor cells.
+        try:
+            if self._price_reaction is not None and entry > 0 and exit_price > 0:
+                _move_pct = abs(exit_price - entry) / entry
+            _side = str(pos.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+            if _side == "short":
+                _rxn = ("CONTINUE" if exit_price < entry * 0.997
+                        else "BOUNCE" if exit_price > entry * 1.003 else "CHOP")
+            else:
+                _rxn = ("CONTINUE" if exit_price > entry * 1.003
+                        else "BOUNCE" if exit_price < entry * 0.997 else "CHOP")
+            self._price_reaction.record_reaction(
+                zone_center=entry, side=_side, reaction=_rxn,
+                move_pct=_move_pct, price=exit_price)
+        except Exception:
+            pass
         # Shadow outcomes never touch the live Governor cells. The shadow
         # journal is aggregated offline into the universal SR scenario, which
         # seeds fresh live cells as *priors*; live strategies then train on
@@ -7509,14 +7594,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             key = (len(df), 0, int(depth_ts))
         cached = getattr(self, "_bottom_cache", None)
         if cached and cached[0] == key:
-            return cached[1]
-        try:
-            result = bottom_detector.evaluate_frame(df, book=book)
-        except Exception as exc:
-            ENGINE.logger.debug(f"bottom detector failed: {exc}")
-            result = {"ok": False, "reason": str(exc),
-                      "score": 0.0, "label": "NO DATA", "evidence": ""}
-        self._bottom_cache = (key, result)
+            base = cached[1]
+        else:
+            try:
+                base = bottom_detector.evaluate_frame(df, book=book)
+            except Exception as exc:
+                ENGINE.logger.debug(f"bottom detector failed: {exc}")
+                base = {"ok": False, "reason": str(exc),
+                        "score": 0.0, "label": "NO DATA", "evidence": ""}
+            self._bottom_cache = (key, base)
+        result = dict(base)
+        rx = self._price_reaction_context()
+        if rx.get("enabled"):
+            result["price_reaction"] = {
+                key_name: rx.get(key_name)
+                for key_name in (
+                    "zone_center", "zone_lo", "zone_hi", "bias", "in_zone",
+                    "touches", "reversal_rate", "approach_dir",
+                    "bottom_candidate", "bottom_confidence",
+                    "next_lower_center", "next_lower_lo", "next_lower_hi",
+                    "next_lower_touches", "next_lower_reversal_rate",
+                    "next_lower_reach_probability", "next_lower_reach_attempts",
+                    "next_lower_reached", "next_lower_reach_horizon_bars",
+                    "next_lower_distance_pct",
+                )
+            }
         self.bottom_state = result
         return result
 
@@ -8607,6 +8709,91 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self.current_price,
                 str(getattr(self, "SUB_MARKET_SIDE", "short")),
             ),
+            "bottom_candidate": ctx.bottom_candidate,
+            "bottom_confidence": ctx.bottom_confidence,
+            "next_lower_center": ctx.next_lower_center,
+            "next_lower_lo": ctx.next_lower_lo,
+            "next_lower_hi": ctx.next_lower_hi,
+            "next_lower_touches": ctx.next_lower_touches,
+            "next_lower_reversal_rate": ctx.next_lower_reversal_rate,
+            "next_lower_reach_probability": ctx.next_lower_reach_probability,
+            "next_lower_reach_attempts": ctx.next_lower_reach_attempts,
+            "next_lower_reached": ctx.next_lower_reached,
+            "next_lower_reach_horizon_bars": ctx.next_lower_reach_horizon_bars,
+            "next_lower_distance_pct": ctx.next_lower_distance_pct,
+        }
+
+    def _sub_market_key(self, market: str) -> str:
+        """Sanitize a market symbol into a filesystem-safe key."""
+        return "".join(
+            ch if ch.isalnum() else "_" for ch in str(market)).strip("_").upper()
+
+    def _sub_price_reaction_tracker(self, market: str) -> PriceReactionTracker:
+        """Lazy per-SUB-market tracker loading a market-specific map.
+
+        Files: live/learning_data/price_reaction_<KEY>_(summary|watchlist).json
+        and a per-market reaction log live_reactions_<KEY>.jsonl. If no map
+        exists for the SUB symbol the tracker stays empty (zones=[]) so the
+        context resolves neutral -- SOL zones are never reused here.
+        """
+        key = self._sub_market_key(market)
+        tracker = self._sub_price_reaction_trackers.get(market)
+        if tracker is not None:
+            return tracker
+        tracker = PriceReactionTracker(
+            watchlist_path=f"live/learning_data/price_reaction_{key}_watchlist.json",
+            reaction_log_path=f"live/learning_data/live_reactions_{key}.jsonl",
+        )
+        tracker.summary_path = (
+            f"live/learning_data/price_reaction_{key}_summary.json")
+        tracker.reload()
+        self._sub_price_reaction_trackers[market] = tracker
+        return tracker
+
+    def _sub_price_reaction_context(self, market: str, price: float,
+                                    side: str = SUB_MARKET_SIDE) -> dict:
+        """Silent price-reaction context for a SUB market.
+
+        Advisory/sizing input only: never a hard gate, never displayed.
+        Returns enabled=False when the SUB symbol has no learned map so the
+        existing traffic/strategy/Governor gates are unchanged.
+        """
+        if price <= 0 or not market:
+            return {"enabled": False, "market": str(market)}
+        try:
+            tracker = self._sub_price_reaction_tracker(market)
+            has_map = len(tracker.zones) > 0
+            if not has_map:
+                return {"enabled": False, "market": str(market)}
+            ctx = tracker.get_context(float(price), side)
+        except Exception:
+            return {"enabled": False, "market": str(market)}
+        return {
+            "enabled": True,
+            "market": str(market),
+            "zone_center": ctx.zone_center,
+            "zone_lo": ctx.zone_lo,
+            "zone_hi": ctx.zone_hi,
+            "touches": ctx.touches,
+            "reversal_rate": ctx.reversal_rate,
+            "bounce_rate": ctx.bounce_rate,
+            "reject_rate": ctx.reject_rate,
+            "continue_rate": ctx.continue_rate,
+            "chop_rate": ctx.chop_rate,
+            "bias": ctx.bias,
+            "in_zone": ctx.in_zone,
+            "approach_dir": ctx.approach_dir,
+            "confirmation_score": ctx.confirmation_score,
+            "size_multiplier": tracker.size_multiplier(float(price), side),
+            "bottom_candidate": ctx.bottom_candidate,
+            "bottom_confidence": ctx.bottom_confidence,
+            "next_lower_center": ctx.next_lower_center,
+            "next_lower_lo": ctx.next_lower_lo,
+            "next_lower_hi": ctx.next_lower_hi,
+            "next_lower_reach_probability": ctx.next_lower_reach_probability,
+            "next_lower_reach_attempts": ctx.next_lower_reach_attempts,
+            "next_lower_reached": ctx.next_lower_reached,
+            "next_lower_distance_pct": ctx.next_lower_distance_pct,
         }
 
     def _plugin_context(self, df_1m: pd.DataFrame, current_price: float,

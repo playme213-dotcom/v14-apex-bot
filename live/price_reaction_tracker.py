@@ -42,6 +42,18 @@ class ZoneContext:
     in_zone: bool          # current price inside this zone
     approach_dir: str      # "UP" / "DOWN" / "FLAT"
     confirmation_score: float   # 0.0 (continue) .. 1.0 (strong reversal)
+    next_lower_center: Optional[float] = None
+    next_lower_lo: Optional[float] = None
+    next_lower_hi: Optional[float] = None
+    next_lower_touches: int = 0
+    next_lower_reversal_rate: Optional[float] = None
+    next_lower_reach_attempts: int = 0
+    next_lower_reached: int = 0
+    next_lower_reach_probability: Optional[float] = None
+    next_lower_reach_horizon_bars: int = 0
+    next_lower_distance_pct: Optional[float] = None
+    bottom_candidate: bool = False
+    bottom_confidence: Optional[float] = None
 
 
 class PriceReactionTracker:
@@ -95,6 +107,7 @@ class PriceReactionTracker:
                 data = json.loads(p.read_text(encoding="utf-8"))
                 zones = data.get("zones") or data.get("watchlist", [])
                 self.zones = zones
+                self._by_center.clear()
                 for z in self.zones:
                     self._by_center[float(z["zone_center"])] = z
                 loaded = True
@@ -140,6 +153,86 @@ class PriceReactionTracker:
                     self._load_watchlist()
         except OSError:
             pass
+
+    @staticmethod
+    def _optional_float(value: object) -> Optional[float]:
+        if value is None or value == "":
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _next_lower_context(self, best: dict, price: float) -> dict:
+        """Resolve the stored nearest lower reaction, with a live fallback.
+
+        New summaries persist the learner's full-history next-lower target and
+        empirical reach rate. Older summaries can still use the nearby loaded
+        zones, but deliberately leave reach probability unknown rather than
+        inventing one.
+        """
+        next_center = self._optional_float(best.get("next_lower_center"))
+        next_lo = self._optional_float(best.get("next_lower_lo"))
+        next_hi = self._optional_float(best.get("next_lower_hi"))
+        next_touches = int(best.get("next_lower_touches", 0) or 0)
+        next_rev = self._optional_float(best.get("next_lower_reversal_rate"))
+        attempts = int(best.get("next_lower_reach_attempts", 0) or 0)
+        reached = int(best.get("next_lower_reached", 0) or 0)
+        reach_prob = self._optional_float(best.get("next_lower_reach_rate"))
+        horizon = int(best.get("next_lower_reach_horizon_bars", 0) or 0)
+
+        # A next-lower reaction must actually be below the live price. A stored
+        # target above current price can happen when current price has fallen
+        # below an older price-range map; in that case search for a true lower.
+        if next_center is not None and price > 0 and next_center >= price:
+            next_center = None
+            next_lo = next_hi = None
+            next_touches = attempts = reached = horizon = 0
+            next_rev = reach_prob = None
+
+        if next_center is None:
+            best_center = float(best.get("zone_center", 0.0) or 0.0)
+            best_lo = float(best.get("zone_lo", best_center) or best_center)
+            lower = [
+                z for z in self.zones
+                if (float(z.get("zone_center", 0.0) or 0.0) < best_center
+                    and float(z.get("zone_hi", 0.0) or 0.0) < best_lo
+                    and (price <= 0
+                         or float(z.get("zone_center", 0.0) or 0.0) < price))
+            ]
+            target = max(
+                lower,
+                key=lambda z: float(z.get("zone_center", 0.0) or 0.0),
+                default=None,
+            )
+            if target is not None:
+                next_center = float(target.get("zone_center"))
+                next_lo = self._optional_float(target.get("zone_lo"))
+                next_hi = self._optional_float(target.get("zone_hi"))
+                next_touches = int(target.get("touches", 0) or 0)
+                next_rev = self._optional_float(
+                    target.get("reversal_rate"))
+                attempts = reached = 0
+                reach_prob = None
+                horizon = 0
+
+        if next_center is None:
+            return {}
+        distance = (((next_center - price) / price * 100.0)
+                    if price > 0 else None)
+        return {
+            "next_lower_center": next_center,
+            "next_lower_lo": next_lo,
+            "next_lower_hi": next_hi,
+            "next_lower_touches": next_touches,
+            "next_lower_reversal_rate": next_rev,
+            "next_lower_reach_attempts": attempts,
+            "next_lower_reached": reached,
+            "next_lower_reach_probability": reach_prob,
+            "next_lower_reach_horizon_bars": horizon,
+            "next_lower_distance_pct": (
+                round(distance, 4) if distance is not None else None),
+        }
 
     def get_context(self, price: float, side: str = "short") -> ZoneContext:
         """Return zone context for the current price.
@@ -220,6 +313,18 @@ class PriceReactionTracker:
         confirms = 0.5 + (confirms - 0.5) * conf
         confirms = max(0.0, min(1.0, confirms))
 
+        next_lower = self._next_lower_context(best, price)
+        bottom_candidate = bool(
+            in_zone
+            and bias == "SUPPORT"
+            and touches >= 5
+            and rev >= self.min_reversal_for_confirm
+        )
+        bottom_confidence = (
+            round(rev * min(1.0, touches / 20.0), 4)
+            if bottom_candidate else None
+        )
+
         return ZoneContext(
             zone_center=float(best["zone_center"]),
             zone_lo=float(best["zone_lo"]),
@@ -237,6 +342,9 @@ class PriceReactionTracker:
             in_zone=in_zone,
             approach_dir=approach_dir,
             confirmation_score=round(confirms, 4),
+            bottom_candidate=bottom_candidate,
+            bottom_confidence=bottom_confidence,
+            **next_lower,
         )
 
     # ----------------------------------------------------------------- learn

@@ -2478,7 +2478,7 @@ class Board(App):
             _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
             _kv("START", _money(start)),
-            _kv("MARGIN", _money(start_margin)) if start_margin else "",
+            _kv("MARGIN", _money(equity)) if equity else "",
             _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
             _kv("USED", _money(totals.get('margin'))),
         ]
@@ -2498,9 +2498,20 @@ class Board(App):
         bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
         dist = ((price - zone) / zone * 100.0) if (price > 0 and zone > 0) else 0.0
         state = "IN" if in_zone else "out"
+        next_text = ""
+        next_center = pr.get("next_lower_center")
+        if next_center is not None:
+            try:
+                next_center = float(next_center)
+                reach = pr.get("next_lower_reach_probability")
+                reach_text = (f"{float(reach) * 100:.0f}%"
+                              if reach is not None else "n/a")
+                next_text = f" [#738794]↓{next_center:.2f} R{reach_text}[/]"
+            except (TypeError, ValueError):
+                next_text = ""
         return (f"[#738794]⚡ REACTION[/] [{bias_col}]{bias[:4]}[/] {zone:.2f} "
                 f"[#738794]{state} {dist:+.1f}%[/] "
-                f"[#738794]conf[/] {confirm:.2f} {approach}")
+                f"[#738794]conf[/] {confirm:.2f} {approach}{next_text}")
 
     def _render_status(self, data: dict[str, Any]) -> None:
         funnel = data.get("funnel") or {}
@@ -2903,12 +2914,52 @@ class Board(App):
             dist_col = "#888888"
 
         lines = [
-            f"[bold #8fd7ff]PRICE[/] {price:.4f}",
-            f"[{bias_col}]ZONE {bias}[/] {zone:.4f}  {zone_state}",
-            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]DIST {dist_str}[/]",
-            f"[#738794]REVERSAL {reversal*100:.0f}%[/]  [#738794]TOUCHES {touches}[/]",
-            f"[#738794]CONFIRM {confirm:.2f}[/]  [#738794]SIZE x{size_mult:.2f}[/]",
+            f"[bold #8fd7ff]PRICE[/] {price:.4f}  {zone_state}",
+            f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
+            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]{dist_str}[/]",
+            f"[#738794]REVERSAL {reversal*100:.0f}% TOUCH {touches}[/]",
+            f"[#738794]CONFIRM {confirm:.2f}  SIZE x{size_mult:.2f}[/]",
         ]
+
+        next_center = pr.get("next_lower_center")
+        if next_center is not None:
+            try:
+                next_center = float(next_center)
+                next_dist = pr.get("next_lower_distance_pct")
+                if next_dist is None and price > 0:
+                    next_dist = (next_center - price) / price * 100.0
+                next_dist = float(next_dist or 0.0)
+                reach = pr.get("next_lower_reach_probability")
+                attempts = int(pr.get("next_lower_reach_attempts") or 0)
+                reached = int(pr.get("next_lower_reached") or 0)
+                if reach is None:
+                    reach_text = "[#e2b34b]n/a[/]"
+                else:
+                    reach_text = f"{float(reach) * 100:.0f}%"
+                    if attempts:
+                        reach_text += f" ({reached}/{attempts})"
+                horizon = int(pr.get("next_lower_reach_horizon_bars") or 0)
+                horizon_text = f" {horizon / 60:.0f}h" if horizon else ""
+                next_rev = pr.get("next_lower_reversal_rate")
+                next_meta = ""
+                if next_rev is not None:
+                    next_meta = (f"  [#738794]REV {float(next_rev) * 100:.0f}%"
+                                 f" TOUCH {int(pr.get('next_lower_touches') or 0)}[/]")
+                next_col = "#ef6b6b" if (reach is not None and float(reach) >= 0.5) else "#54d18c"
+                lines.extend([
+                    f"[#738794]NEXT LOW[/] {next_center:.4f}  [{next_col}]{next_dist:+.2f}%[/]",
+                    f"[#738794]REACH{horizon_text}[/] [{next_col}]{reach_text}[/]{next_meta}",
+                ])
+            except (TypeError, ValueError):
+                pass
+
+        if bool(pr.get("bottom_candidate")):
+            bottom_conf = float(pr.get("bottom_confidence") or 0.0)
+            lines.append(
+                f"[#54d18c]BOTTOM CANDIDATE[/] [#738794]CONF[/] {bottom_conf * 100:.0f}%")
+        else:
+            lines.append("[#738794]BOTTOM[/] [#888888]no support reaction[/]")
+
         self._query_text("book-depth-btc", Text.from_markup("\n".join(lines)))
 
     def _render_phase(self, data: dict[str, Any]) -> None:
@@ -3350,8 +3401,14 @@ class Board(App):
                        if (pr_price > 0 and pr_zone > 0) else 0.0)
             pr_col = G if pr_in else W
             pr_short = pr_bias[:4]
-            items.append(("⚡PR", pr_col,
-                          f"{pr_short} {pr_zone:.2f} {pr_dist:+.1f}% c{pr_conf:.2f}"))
+            pr_value = f"{pr_short} {pr_zone:.2f} {pr_dist:+.1f}% c{pr_conf:.2f}"
+            pr_next = pr.get("next_lower_center")
+            if pr_next is not None:
+                pr_reach = pr.get("next_lower_reach_probability")
+                pr_reach_text = (f"{float(pr_reach) * 100:.0f}%"
+                                 if pr_reach is not None else "n/a")
+                pr_value += f" ↓{float(pr_next):.2f} R{pr_reach_text}"
+            items.append(("⚡PR", pr_col, pr_value))
 
         # Directional regime: 3-way state + the L/N/S score shares on the dot.
         regime = data.get("directional") or {}
