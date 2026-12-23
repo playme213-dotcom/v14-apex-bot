@@ -3193,75 +3193,75 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             current_price=current_price,
                         )
                         # Read existing merged map BEFORE overwriting, so a full
-                    # historical map (e.g. 100+ price range from a full-year
-                    # backtest) is not clobbered by a recent-only relearn.
-                    existing_path = Path(cfg.watchlist_file)
-                    old_zones = {}
-                    try:
-                        existing = json.loads(
-                            existing_path.read_text(encoding="utf-8")
+                        # historical map (e.g. 100+ price range from a full-year
+                        # backtest) is not clobbered by a recent-only relearn.
+                        existing_path = Path(cfg.watchlist_file)
+                        old_zones = {}
+                        try:
+                            existing = json.loads(
+                                existing_path.read_text(encoding="utf-8")
+                            )
+                            old_zones = {
+                                round(z["zone_center"], 2): z
+                                for z in (existing.get("zones") or [])
+                            }
+                        except (OSError, ValueError, KeyError):
+                            ENGINE.logger.debug(
+                                "price reaction merge: no existing map to merge into")
+
+                        learner.save_watchlist(
+                            cfg.watchlist_file,
+                            top_n=30,
+                            current_price=current_price,
                         )
-                        old_zones = {
-                            round(z["zone_center"], 2): z
-                            for z in (existing.get("zones") or [])
+                        learner.save_summary(
+                            top_n=30,
+                            current_price=current_price,
+                        )
+
+                        # Merge newly scanned zones into the old zones. Zones are
+                        # deduplicated by center price; the entry with more touches
+                        # / higher score wins. next_lower fields survive because
+                        # they are carried on the winning zone dict.
+                        merged = dict(old_zones)
+                        for z in watchlist:
+                            key = round(z["zone_center"], 2)
+                            cur = merged.get(key)
+                            if cur is None or (
+                                z["touches"], z["score"]
+                            ) > (cur["touches"], cur["score"]):
+                                merged[key] = z
+                        merged_zones = sorted(
+                            merged.values(), key=lambda z: -z["score"]
+                        )
+                        merged_count = len(merged_zones)
+                        merged_range = (
+                            f"{min(z['zone_center'] for z in merged_zones):.2f}-"
+                            f"{max(z['zone_center'] for z in merged_zones):.2f}"
+                            if merged_zones else "none")
+                        added = sum(
+                            1 for z in watchlist
+                            if round(float(z["zone_center"]), 2) not in old_zones)
+                        merged_payload = {
+                            "zones": merged_zones,
+                            "market": existing.get("market", market),
+                            "min_reversal": existing.get("min_reversal", 0.55),
+                            "top_n": len(merged_zones),
+                            "current_price": current_price,
+                            "near_n": existing.get("near_n", 0),
+                            "generated_at": __import__("time").time(),
                         }
-                    except (OSError, ValueError, KeyError):
-                        ENGINE.logger.debug(
-                            "price reaction merge: no existing map to merge into")
-
-                    learner.save_watchlist(
-                        cfg.watchlist_file,
-                        top_n=30,
-                        current_price=current_price,
-                    )
-                    learner.save_summary(
-                        top_n=30,
-                        current_price=current_price,
-                    )
-
-                    # Merge newly scanned zones into the old zones. Zones are
-                    # deduplicated by center price; the entry with more touches
-                    # / higher score wins. next_lower fields survive because
-                    # they are carried on the winning zone dict.
-                    merged = dict(old_zones)
-                    for z in watchlist:
-                        key = round(z["zone_center"], 2)
-                        cur = merged.get(key)
-                        if cur is None or (
-                            z["touches"], z["score"]
-                        ) > (cur["touches"], cur["score"]):
-                            merged[key] = z
-                    merged_zones = sorted(
-                        merged.values(), key=lambda z: -z["score"]
-                    )
-                    merged_count = len(merged_zones)
-                    merged_range = (
-                        f"{min(z['zone_center'] for z in merged_zones):.2f}-"
-                        f"{max(z['zone_center'] for z in merged_zones):.2f}"
-                        if merged_zones else "none")
-                    added = sum(
-                        1 for z in watchlist
-                        if round(float(z["zone_center"]), 2) not in old_zones)
-                    merged_payload = {
-                        "zones": merged_zones,
-                        "market": existing.get("market", market),
-                        "min_reversal": existing.get("min_reversal", 0.55),
-                        "top_n": len(merged_zones),
-                        "current_price": current_price,
-                        "near_n": existing.get("near_n", 0),
-                        "generated_at": __import__("time").time(),
-                    }
-                    existing_path.write_text(
-                        json.dumps(merged_payload, indent=2), encoding="utf-8"
-                    )
-                    # Keep the summary file in sync with the watchlist.
-                    summary_path = str(
-                        existing_path.with_name("price_reaction_summary.json")
-                    )
-                    Path(summary_path).write_text(
-                        json.dumps(merged_payload, indent=2), encoding="utf-8"
-                    )
-                    return summary, current_price, watchlist, merged_count, merged_range, added
+                        existing_path.write_text(
+                            json.dumps(merged_payload, indent=2), encoding="utf-8"
+                        )
+                        # Keep the summary file in sync with the watchlist.
+                        summary_path = str(
+                            existing_path.with_name("price_reaction_summary.json")
+                        )
+                        Path(summary_path).write_text(
+                            json.dumps(merged_payload, indent=2), encoding="utf-8"
+                        )
+                        return summary, current_price, watchlist, merged_count, merged_range, added
                     (summary, current_price, watchlist,
                      merged_count, merged_range, added) = await asyncio.to_thread(
                          _run)
