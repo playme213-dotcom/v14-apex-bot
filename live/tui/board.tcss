@@ -30,11 +30,12 @@ Header {
     layout: vertical;
     height: 1fr;
     padding: 0 1;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
 }
 #grid-view, #compact-view {
     width: 1fr;
-    height: 1fr;
+    height: auto;
 }
 #top, #mid, #ledger {
     layout: horizontal;
@@ -63,9 +64,8 @@ Header {
 #book-row {
     layout: horizontal;
     width: 1fr;
-    height: 1fr;
+    height: auto;
     min-height: 0;
-    max-height: 1fr;
 }
 #book-right {
     width: 60;
@@ -79,7 +79,7 @@ Header {
 }
 #depth-row {
     width: 1fr;
-    height: 1fr;
+    height: auto;
     min-height: 0;
     layout: horizontal;
 }
@@ -97,22 +97,28 @@ Header {
 }
 #phase-row {
     width: 1fr;
-    height: 14;
-    min-height: 14;
-    max-height: 14;
+    height: 12;
+    min-height: 12;
+    max-height: 12;
     layout: horizontal;
 }
 #phase, #phase-sub {
     width: 1fr;
-    height: 14;
-    min-height: 14;
-    max-height: 14;
+    height: 12;
+    min-height: 12;
+    max-height: 12;
 }
 #phase-text, #phase-sub-text {
     width: 1fr;
     height: 1fr;
     content-align: center middle;
     text-align: center;
+}
+#strategy-desk-row {
+    width: 1fr;
+    height: auto;
+    min-height: 0;
+    layout: horizontal;
 }
 
 #strategies, #strategies-compact {
@@ -239,6 +245,16 @@ Header {
     background: #101821;
     text-style: bold;
 }
+#strategy-desk-toggle {
+    height: 1;
+    width: 7;
+    min-width: 7;
+    max-width: 7;
+    content-align: right middle;
+    color: #c9d6e2;
+    background: #101821;
+    text-style: bold;
+}
 #slot-table, #slot-table-compact {
     height: 1fr;
     min-height: 6;
@@ -351,7 +367,10 @@ Screen.view-grid #slots { height: 14; min-height: 14; max-height: 14; }
 Screen.view-grid #broker { width: 1fr; min-width: 28; }
 Screen.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
 /* Right column must end exactly at the desk bottom: ledger (14) + desk (18). */
-Screen.view-grid #book-right { height: 32; min-height: 32; max-height: 32; }
+Screen.view-grid #book-right { height: 30; min-height: 30; max-height: 30; }
+Screen.view-grid #strategies-row { height: 18; min-height: 18; max-height: 18; }
+Screen.view-grid #book-left { height: auto; min-height: 0; }
+
 Screen.view-grid .panel { padding: 0; }
 Screen.short.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.short.view-grid #mid { height: 6; min-height: 6; max-height: 6; }

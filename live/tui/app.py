@@ -1714,6 +1714,17 @@ class ParametersButton(Static):
         event.stop()
 
 
+class StrategyDeskButton(Static):
+    'Toggle the Strategy Desk panel; kept beside Parameters to free board space.'
+
+    def __init__(self) -> None:
+        super().__init__(" DESK ", id="strategy-desk-toggle")
+
+    def on_click(self, event: events.Click) -> None:
+        self.app.action_toggle_strategy_desk()
+        event.stop()
+
+
 def _enable_tmux_autosize() -> None:
     """Force the enclosing tmux window to follow the attached client size.
 
@@ -1808,6 +1819,7 @@ class Board(App):
         self.compact = False
         self.layout_mode = "compact"
         self.narrow = False
+        self.strategy_desk_open = False
         self.strategy_sort = "default"
         self.strategy_sort_reverse = False
         self.ansi_switch_enabled = bool(os.getenv("V14_BOARD_PARENT"))
@@ -1817,6 +1829,7 @@ class Board(App):
             yield ControlBar()
             yield ClearStatsButton()
             yield ParametersButton()
+            yield StrategyDeskButton()
         yield Header(show_clock=True)
         yield GateStrip("", id="gate-strip")
         with VerticalScroll(id="board"):
@@ -1833,8 +1846,6 @@ class Board(App):
                     with Vertical(id="book-left"):
                         with Horizontal(id="ledger"):
                             yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
-                        with Horizontal(id="strategies-row"):
-                            yield Panel("◉ STRATEGY DESK", id="strategies")
                     with Vertical(id="book-right"):
                         with Horizontal(id="depth-row"):
                             with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
@@ -1845,6 +1856,8 @@ class Board(App):
                 with Horizontal(id="phase-row"):
                     yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
                     yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
+                with Horizontal(id="strategy-desk-row"):
+                    yield Panel("◉ STRATEGY DESK", id="strategies")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -1882,6 +1895,11 @@ class Board(App):
         _enable_tmux_autosize()
         self._build_tables()
         self._sync_layout()
+        # Strategy Desk starts closed to maximize board space; open via DESK toggle.
+        try:
+            self.query_one("#strategy-desk-row").display = False
+        except Exception:
+            pass
         self.set_interval(self.interval, self.refresh_snapshot)
         self.refresh_snapshot()
 
@@ -2439,10 +2457,12 @@ class Board(App):
 
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
+        broker = data.get("broker") or {}
         equity = float(data.get("equity") or 0.0)
         realized = float(totals.get("realized") or 0.0)
         daily = float(totals.get("daily") or 0.0)
         upnl = float(totals.get("upnl") or 0.0)
+        sub_upnl = float(broker.get("sub_upnl") or 0.0)
         closed = int(totals.get("closed_trades") or 0)
         wins = int(totals.get("win_trades") or 0)
         wr = wins / closed * 100.0 if closed else 0.0
@@ -2468,7 +2488,8 @@ class Board(App):
                 f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
                 f"[#738794]({_pct(rpnl_pct)})[/] "
                 f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
-                f"[#738794]W[/] {wr:.0f}%",
+                f"[#738794]W[/] {wr:.0f}%"
+                f"{f'  [#738794]SUB[/] [{col(sub_upnl)}]{float(sub_upnl):+,.0f}[/]' if sub_upnl else ''}",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
             return
@@ -2482,6 +2503,7 @@ class Board(App):
             _kv("MARGIN", _money(equity)) if equity else "",
             _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
             _kv("USED", _money(totals.get('margin'))),
+            _kv("SUB UPNL", f"[{col(sub_upnl)}]{_money(sub_upnl, True)}[/]") if sub_upnl else "",
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
 
@@ -3900,6 +3922,19 @@ class Board(App):
             "levels": {str(level): {"min_wr": wr, "min_trades": 5}
                        for level, wr in zip(range(1, 6), (50, 55, 60, 65, 70))},
         }
+
+    def action_toggle_strategy_desk(self) -> None:
+        "Toggle the Strategy Desk row shown beside Parameters."
+        self.strategy_desk_open = not self.strategy_desk_open
+        try:
+            row = self.query_one("#strategy-desk-row")
+            row.display = self.strategy_desk_open
+        except Exception:
+            pass
+        self.notify(
+            f"Strategy Desk {'open' if self.strategy_desk_open else 'closed'}",
+            severity="information",
+        )
 
     def action_open_parameters(self) -> None:
         self.run_worker(self._open_parameters(), exclusive=True)
