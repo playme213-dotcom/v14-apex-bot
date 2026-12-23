@@ -96,6 +96,12 @@ Header {
     height: 1fr;
     min-height: 0;
 }
+#book-depth-text {
+    width: 1fr;
+    height: 1fr;
+    content-align: center middle;
+    text-align: center;
+}
 #phase-row {
     width: 1fr;
     height: 12;
