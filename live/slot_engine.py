@@ -389,7 +389,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.daily_pnl_stop_enabled = os.getenv(
             "DAILY_PNL_STOP_ENABLED", "1").lower() in ("1", "true", "yes", "on")
         # Once set, prevents re-closing all positions multiple times in one day.
-        self.daily_pnl_stop_closed_all: bool = False
+        self.daily_pnl_stop_active: bool = False
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
@@ -7427,53 +7427,60 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             equity = float(getattr(self, "free_margin", 0.0) or 0.0)
         return equity * (float(self.daily_pnl_target_pct) / 100.0)
 
-    async def _close_all_positions_daily_pnl(self) -> None:
-        # Close every open main slot and SUB sleeve when the daily PnL target
-        # is hit, then stop new entries for the rest of the UTC day.
+    def _preserve_profit_stops_daily_pnl(self) -> None:
+        # Daily PnL target hit: do NOT close open positions early. Instead
+        # tighten stops toward breakeven for in-profit positions so the
+        # realized profit is preserved while winners can still run to TP.
+        price = float(self.current_price or 0.0)
+        if price <= 0:
+            return
+
+        # ---- MAIN slots (PhysicalSlot objects) ----
         try:
-            dash_logger = getattr(ENGINE, "dash_logger", None)
-            if dash_logger:
-                dash_logger.info(
-                    "DAILY PNL STOP target hit "
-                    f"(${self.daily_realized_pnl:+.2f} >= "
-                    f"${self._daily_pnl_target_usd():.2f}) — closing ALL open "
-                    "main + SUB positions for the rest of the day")
+            for slot in list(self.slots.values()):
+                if not getattr(slot, "occupied", False):
+                    continue
+                if getattr(slot, "active_strat_key", "") == "LONG_BULL":
+                    continue
+                entry = float(getattr(slot, "entry_price", 0.0) or 0.0)
+                sl = float(getattr(slot, "sl_price", 0.0) or 0.0)
+                direction = str(getattr(slot, "direction", "short") or "short")
+                if entry <= 0 or sl <= 0:
+                    continue
+                # Short: in profit when price < entry -> raise stop toward entry
+                # Long:  in profit when price > entry -> lower stop toward entry
+                if direction == "short":
+                    if price < entry and sl < entry:
+                        # Lock profit: move stop up to breakeven (entry)
+                        new_sl = entry
+                        if new_sl > sl:
+                            setattr(slot, "sl_price", new_sl)
+                else:
+                    if price > entry and sl > entry:
+                        new_sl = entry
+                        if new_sl < sl:
+                            setattr(slot, "sl_price", new_sl)
         except Exception:
             pass
 
-        # Close all occupied MAIN short slots.
+        # ---- SUB sleeves (dicts) ----
         try:
-            for slot in list(self.slots.values()):
-                if (getattr(slot, "occupied", False)
-                        and getattr(slot, "active_strat_key", None)
-                        and not getattr(self, "is_long_slot", lambda _: False)(slot)
-                        and getattr(slot, "active_strat_key", "") != "LONG_BULL"):
-                    try:
-                        await self.close_slot(slot, reason="DAILY_PNL_STOP")
-                    except Exception as exc:
-                        ENGINE.logger.debug(
-                            "daily pnl stop close slot "
-                            f"{getattr(slot, chr(115)+chr(108)+chr(111)+chr(116)+chr(95)+chr(110)+chr(111), chr(63)+chr(63))} failed: {exc}")
-        except Exception as exc:
-            ENGINE.logger.debug("daily pnl stop main close failed: " + str(exc))
-
-        # Close all open SUB sleeves.
-        try:
-            for slot_no, slot in list(self.sub_market_slots.items()):
-                if slot.get("status") == "open" and slot.get("market"):
-                    try:
-                        cur_price = float(slot.get("sl_price", 0.0)
-                                          or slot.get("entry_price", 0.0)
-                                          or self.current_price or 0.0)
-                        if cur_price <= 0:
-                            cur_price = float(self.current_price or 0.0)
-                        self.sub_market_close_slot(slot_no, cur_price)
-                        if self.dry_run:
-                            self.sub_market_slot_clear(slot_no)
-                    except Exception as exc:
-                        ENGINE.logger.debug(f"daily pnl stop close sub slot {slot_no} failed: {exc}")
-        except Exception as exc:
-            ENGINE.logger.debug("daily pnl stop sub close failed: " + str(exc))
+            for slot in list(self.sub_market_slots.values()):
+                if slot.get("status") != "open":
+                    continue
+                entry = float(slot.get("entry_price", 0.0) or 0.0)
+                sl = float(slot.get("sl_price", 0.0) or 0.0)
+                side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE)
+                if entry <= 0 or sl <= 0:
+                    continue
+                if side == "short":
+                    if price < entry and sl < entry:
+                        slot["sl_price"] = entry
+                else:
+                    if price > entry and sl > entry:
+                        slot["sl_price"] = entry
+        except Exception:
+            pass
 
     def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
         """Report the live entry gate: traffic permission + operational safety."""
@@ -7505,20 +7512,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "light": light, "leverage": 0.0}
         # Daily PnL stop: once the day's realized PnL hits the target (% of
         # account equity), block NEW entries for the rest of the UTC day.
-        # Open positions can still be managed/closed.
+        # Do NOT close open positions early: let winners run to TP while
+        # tightening in-profit stops toward breakeven to preserve profit.
         try:
             self._daily_pnl_reset_if_new_day()
             if self.daily_pnl_stop_enabled:
                 target_usd = self._daily_pnl_target_usd()
                 if target_usd > 0 and self.daily_realized_pnl >= target_usd:
-                    # Close ALL open main + SUB positions once, then block.
-                    if not self.daily_pnl_stop_closed_all:
-                        self.daily_pnl_stop_closed_all = True
-                        try:
-                            asyncio.create_task(
-                                self._close_all_positions_daily_pnl())
-                        except Exception:
-                            pass
+                    self.daily_pnl_stop_active = True
+                    self._preserve_profit_stops_daily_pnl()
                     return {"ok": False,
                             "reason": f"DAILY PNL TARGET HIT "
                                       f"(${self.daily_realized_pnl:+.2f} / "
@@ -9907,7 +9909,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
              "MARGIN", f"${self.start_margin:,.2f}" if self.start_margin_set else
                        (f"${self.start_equity:,.2f}" if self.start_equity_set else "—")),
             ("RPNL", f"{realized_col}${rpnl:+,.2f} ({realized_pct:+.2f}%){reset}",
-             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}{reset}"),
+             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}"
+                    f"{' STOP' if getattr(self,'daily_pnl_stop_active',False) else ''}"
+                    f" /{self._daily_pnl_target_usd():.0f}{reset}"),
             ("UPNL", f"{upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset}",
              "WR", f"{bot_wr:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"),
             ("RISK", f"{yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}%",
