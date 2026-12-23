@@ -2533,6 +2533,7 @@ class Board(App):
         approach = str(pr.get("approach_dir") or "FLAT")
         in_zone = bool(pr.get("in_zone"))
         confirm = float(pr.get("confirmation_score") or 0.0)
+        source = str(pr.get("source") or "LEARNED")
         bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
         dist = ((price - zone) / zone * 100.0) if (price > 0 and zone > 0) else 0.0
         state = "IN" if in_zone else "out"
@@ -2548,6 +2549,7 @@ class Board(App):
             except (TypeError, ValueError):
                 next_text = ""
         return (f"[#738794]⚡ REACTION[/] [{bias_col}]{bias[:4]}[/] {zone:.2f} "
+                f"[#738794]{source[:4]}[/] "
                 f"[#738794]{state} {dist:+.1f}%[/] "
                 f"[#738794]conf[/] {confirm:.2f} {approach}{next_text}")
 
@@ -2949,6 +2951,10 @@ class Board(App):
         tpo_count = int(pr.get("tpo_count", 0) or 0)
         tpo_density = float(pr.get("tpo_density", 0.0) or 0.0)
         tpo_accepted = bool(pr.get("tpo_accepted", False))
+        source = str(pr.get("source") or "LEARNED")
+        live_score = float(pr.get("live_score", 0.0) or 0.0)
+        delta_balance = float(pr.get("delta_balance", 0.0) or 0.0)
+        live_zones = int(pr.get("live_zone_count", 0) or 0)
 
         bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
         zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
@@ -2964,12 +2970,15 @@ class Board(App):
             dist_col = "#888888"
 
         lines = [
-            f"[bold #8fd7ff]PRICE[/] {price:.4f}  {zone_state}",
+            f"[bold #8fd7ff]PRICE[/] {price:.4f}  {zone_state}  "
+            f"[#738794]SRC[/] {source} ({live_zones} live)",
             f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
             f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]{dist_str}[/]",
             f"[#738794]REVERSAL {reversal*100:.0f}% TOUCH {touches}[/]",
             f"[#738794]CONF {confirm:.2f}  REV_CONF {rev_conf:.2f}  SIZE x{size_mult:.2f}[/]",
-            f"[#738794]VOL {avg_vol:.1f}x  SPD {avg_spd:.1f}xATR  SWEEP {sweep_rate*100:.0f}%[/]",
+            f"[#738794]VOL {avg_vol:.1f}x  DELTA {delta_balance:+.2f}  "
+            f"LIVE Q {live_score:.2f}[/]",
+            f"[#738794]SPD {avg_spd:.1f}xATR  SWEEP {sweep_rate*100:.0f}%[/]",
             f"[{br_col}]BREAKOUT {'RISK' if breakout else 'clean'}[/]  "
             f"[#738794]TPO {tpo_count}h x{tpo_density:.1f} {'ACC' if tpo_accepted else ''}[/]",
         ]

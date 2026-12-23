@@ -1,10 +1,12 @@
 """
 Price Reaction independent entry signal.
 
-A standalone entry path: a learned price-reaction zone touch itself triggers a
-trade — no strategy-plugin technical signal required. It carries its own
-direction (short only on the MAIN short book) and its own size percentage
-(confirmation_score maps 0.0 -> 0.5x ... 1.0 -> 1.5x).
+A standalone entry path: a current reaction zone touched by live price itself
+triggers a trade — no strategy-plugin technical signal required. The tracker
+derives current zones from delta, volume, TPO and candle reaction; the learned
+historical map supplies fallback levels and confirmation support. It carries
+its own direction (short only on the MAIN short book) and its own size
+percentage (confirmation_score maps 0.0 -> 0.5x ... 1.0 -> 1.5x).
 
 This signal is ALWAYS active (not disableable). Risk gates (governor veto,
 size, leverage, spread, phase traffic) still gate execution.
@@ -43,6 +45,7 @@ META = StrategyMeta(
 
 MIN_TOUCHES = int(os.getenv("PRICE_REACTION_MIN_TOUCHES", "3"))
 MIN_CONFIRM = float(os.getenv("PRICE_REACTION_MIN_CONFIRM", "0.45"))
+NEAR_ZONE_PCT = float(os.getenv("PRICE_REACTION_NEAR_ZONE_PCT", "0.0025"))
 WATCHLIST_PATH = os.getenv(
     "PRICE_REACTION_WATCHLIST",
     "live/learning_data/price_watchlist.json",
@@ -85,16 +88,28 @@ def evaluate(df_1m, df_5m, df_15m, ctx) -> Signal:
     pr = (ctx or {}).get("price_reaction") or {}
     if not pr or not pr.get("enabled"):
         return Signal(False, -100.0, "short", "", 0.0, entry_type="")
-    # Allow price within 0.25% of the zone band (data-backed zones are tight);
-    # the governor still vetoes weak cells.
-    if not pr.get("in_zone") and float(pr.get("confirmation_score", 0.5) or 0.5) < 0.70:
-        return Signal(False, -100.0, "short", "", 0.0, entry_type="")
+    # Allow price within 0.25% of the zone band. A strong but distant learned
+    # level must never trigger merely because its historical confidence is high.
+    if not pr.get("in_zone"):
+        price = float((ctx or {}).get("price") or 0.0)
+        zone_lo = float(pr.get("zone_lo") or 0.0)
+        zone_hi = float(pr.get("zone_hi") or 0.0)
+        near_zone = True
+        if price > 0 and zone_lo > 0 and zone_hi > 0:
+            distance = min(abs(price - zone_lo), abs(price - zone_hi)) / price
+            near_zone = distance <= NEAR_ZONE_PCT
+        confirm = float(pr.get("confirmation_score", 0.5) or 0.5)
+        if not near_zone or confirm < 0.70:
+            return Signal(False, -100.0, "short", "", 0.0, entry_type="")
     touches = int(pr.get("touches", 0) or 0)
     if touches < MIN_TOUCHES:
         return Signal(False, -100.0, "short", "", 0.0, entry_type="")
     bias = str(pr.get("bias", "NEUTRAL"))
     approach = str(pr.get("approach_dir", "FLAT"))
     confirm = float(pr.get("confirmation_score", 0.5) or 0.5)
+    avg_volume_ratio = float(pr.get("avg_volume_ratio", 0.0) or 0.0)
+    if bool(pr.get("breakout_risk")) and avg_volume_ratio >= 1.5:
+        return Signal(False, -100.0, "short", "", 0.0, entry_type="")
     # Fixed trust rating from backtested zone performance (reversal rate).
     trust_rate = float(pr.get("reversal_rate", confirm) or confirm)
     # MAIN book is SHORT-only: short a RESISTANCE zone approached DOWN.

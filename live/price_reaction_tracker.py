@@ -23,6 +23,8 @@ from typing import Deque, Dict, List, Optional
 
 import numpy as np
 
+from live.live_sr_detector import LiveSRConfig, LiveSRDetector
+
 
 @dataclass
 class ZoneContext:
@@ -63,6 +65,10 @@ class ZoneContext:
     next_lower_distance_pct: Optional[float] = None
     bottom_candidate: bool = False
     bottom_confidence: Optional[float] = None
+    source: str = "LEARNED"       # LIVE / LIVE+LEARNED / LEARNED / NONE
+    live_score: float = 0.0
+    delta_balance: float = 0.0
+    live_zone_count: int = 0
 
 
 class PriceReactionTracker:
@@ -90,7 +96,20 @@ class PriceReactionTracker:
             maxlen=price_history_len
         )
         self.zones: List[dict] = []
+        self.live_zones: List[dict] = []
         self._by_center: Dict[float, dict] = {}
+        self._live_signature: Optional[tuple] = None
+        self._live_sr_enabled = os.getenv(
+            "PRICE_REACTION_LIVE_SR", "1").lower() in (
+                "1", "true", "yes", "on")
+        try:
+            live_min_score = float(os.getenv(
+                "PRICE_REACTION_LIVE_MIN_SCORE", "0.45"))
+        except ValueError:
+            live_min_score = 0.45
+        self.min_live_zone_score = max(0.0, min(1.0, live_min_score))
+        self._live_detector = LiveSRDetector(LiveSRConfig(
+            min_score=self.min_live_zone_score))
         # Fixed-trust, always-active independent signal. It cannot be turned
         # off by the strategy menu or a stale environment toggle.
         self.enabled = True
@@ -146,6 +165,33 @@ class PriceReactionTracker:
         """Reload watchlist from disk (call periodically to pick up new scans)."""
         self._load_watchlist()
         self._watchlist_mtimes = self._current_learning_mtimes()
+
+    def update_market(self, df, current_price: float = 0.0) -> int:
+        """Recalculate live S/R zones from the latest completed candles.
+
+        Cached by candle and price values so repeated calls while one candle is
+        forming do not rebuild the detector for every strategy/context read.
+        """
+        if not self._live_sr_enabled or df is None or len(df) == 0:
+            self.live_zones = []
+            return 0
+        try:
+            tail = df.iloc[-1]
+            signature = (
+                len(df),
+                int(tail.get("timestamp", 0) or 0),
+                round(float(tail.get("close", 0.0) or 0.0), 8),
+                round(float(tail.get("volume", 0.0) or 0.0), 8),
+                round(float(current_price or 0.0), 8),
+            )
+        except Exception:
+            signature = None
+        if signature is not None and signature == self._live_signature:
+            return len(self.live_zones)
+        self.live_zones = self._live_detector.detect(
+            df, float(current_price or 0.0))
+        self._live_signature = signature
+        return len(self.live_zones)
 
     def _learning_paths(self) -> tuple[str, ...]:
         """Return learned sources, loading full watchlist data after summary."""
@@ -300,37 +346,61 @@ class PriceReactionTracker:
 
         approach_dir = self._approach_dir(price)
 
-        # Find the best learned zone containing current price. Price-
-        # proportional bands overlap, so SUPPORT and RESISTANCE reactions can
-        # both cover the same tick. First-match ordering would let a nearby
-        # wrong-side band mask the aligned entry and suppress a valid signal.
-        best: Optional[dict] = None
+        # Price-proportional bands overlap, so first-match ordering can let a
+        # wrong-side band mask the aligned entry. Rank candidates by alignment,
+        # confidence, and touch count before selecting one.
+        def _reaction_rank(zone: dict) -> tuple[float, float, int, float]:
+            zone_bias = str(zone.get("bias", "NEUTRAL") or "NEUTRAL")
+            aligned = ((side == "short" and zone_bias == "RESISTANCE"
+                        and approach_dir == "DOWN")
+                       or (side == "long" and zone_bias == "SUPPORT"
+                           and approach_dir == "UP"))
+            confidence = zone.get("reversal_confidence")
+            if confidence is None:
+                confidence = zone.get("reversal_rate", 0.0)
+            try:
+                confidence = float(confidence or 0.0)
+            except (TypeError, ValueError):
+                confidence = 0.0
+            touches = int(zone.get("touches", 0) or 0)
+            center = float(zone.get("zone_center", 0.0) or 0.0)
+            return (1.0 if aligned else 0.0, confidence, touches, -center)
+
+        # Primary source: independently calculated latest-data zones (delta +
+        # volume + TPO + candle reaction). The learned map is fallback/support.
+        live_containing = [
+            z for z in self.live_zones
+            if z["zone_lo"] <= price <= z["zone_hi"]
+            and float(z.get("live_score", 0.0) or 0.0)
+            >= self.min_live_zone_score
+        ]
         containing = [
             z for z in self.zones if z["zone_lo"] <= price <= z["zone_hi"]
         ]
-        if containing:
-            def _reaction_rank(zone: dict) -> tuple[float, float, int, float]:
-                zone_bias = str(zone.get("bias", "NEUTRAL") or "NEUTRAL")
-                aligned = ((side == "short" and zone_bias == "RESISTANCE"
-                            and approach_dir == "DOWN")
-                           or (side == "long" and zone_bias == "SUPPORT"
-                               and approach_dir == "UP"))
-                confidence = zone.get("reversal_confidence")
-                if confidence is None:
-                    confidence = zone.get("reversal_rate", 0.0)
-                try:
-                    confidence = float(confidence or 0.0)
-                except (TypeError, ValueError):
-                    confidence = 0.0
-                touches = int(zone.get("touches", 0) or 0)
-                center = float(zone.get("zone_center", 0.0) or 0.0)
-                return (1.0 if aligned else 0.0, confidence, touches, -center)
-
-            best = max(containing, key=_reaction_rank)
+        live_best = max(live_containing, key=_reaction_rank) if live_containing else None
+        learned_best = max(containing, key=_reaction_rank) if containing else None
+        best: Optional[dict] = None
+        source = "LEARNED"
+        learned_support: Optional[dict] = None
+        if live_best is not None:
+            # Latest-data detection owns the decision. The learned map may
+            # support an aligned live level, but it must never replace the
+            # current market reading with a stale historical side.
+            best = live_best
+            source = "LIVE"
+            if (best is live_best and learned_best is not None
+                    and str(learned_best.get("bias", "NEUTRAL"))
+                    == str(best.get("bias", "NEUTRAL"))):
+                learned_support = learned_best
+                source = "LIVE+LEARNED"
+        elif learned_best is not None:
+            best = learned_best
         if best is None:
-            # Nearest zone
+            # If no live band contains price, prefer the nearest live level
+            # over the learned map so the board always reflects current data.
+            nearest_pool = self.live_zones or self.zones
             nearest = min(
-                self.zones,
+                nearest_pool,
                 key=lambda z: min(
                     abs(price - z["zone_lo"]),
                     abs(price - z["zone_hi"]),
@@ -339,6 +409,8 @@ class PriceReactionTracker:
                 default=None,
             )
             best = nearest
+            if best is not None:
+                source = "LIVE" if self.live_zones else "LEARNED"
 
         if best is None:
             return ZoneContext(
@@ -348,6 +420,7 @@ class PriceReactionTracker:
                 approach_up=0, approach_down=0, sweeps=0,
                 bias="NEUTRAL", in_zone=False,
                 approach_dir=approach_dir, confirmation_score=0.5,
+                source="NONE", live_zone_count=len(self.live_zones),
             )
 
         in_zone = best["zone_lo"] <= price <= best["zone_hi"]
@@ -358,16 +431,22 @@ class PriceReactionTracker:
         # Price-reaction relation: discount breakout/continuation zones, reward
         # accepted TPO levels. reversal_confidence already reflects breakout risk.
         rev_conf = float(best.get("reversal_confidence", rev) or rev)
+        if learned_support is not None:
+            support_conf = learned_support.get("reversal_confidence")
+            if support_conf is None:
+                support_conf = learned_support.get("reversal_rate", 0.0)
+            support_conf = float(support_conf or 0.0)
+            support_weight = min(1.0, int(
+                learned_support.get("touches", 0) or 0) / 20.0)
+            rev_conf = min(1.0, rev_conf + 0.08 * support_conf * support_weight)
         sweep_rate = float(best.get("sweep_rate", 0.0) or 0.0)
         tpo_accepted = bool(best.get("tpo_accepted", False))
         breakout_risk = bool(best.get("breakout_risk", False))
         avg_volume_ratio = float(best.get("avg_volume_ratio", 0.0) or 0.0)
         avg_approach_speed = float(best.get("avg_approach_speed", 0.0) or 0.0)
         tpo_density = float(best.get("tpo_density", 0.0) or 0.0)
-        # A breakout-risk zone approached with high volume/delta is likely a
-        # continuation, not a reversal: push confirmation toward neutral.
-        if breakout_risk and avg_volume_ratio >= 1.5:
-            confirms = 0.5
+        delta_balance = float(best.get("delta_balance", 0.0) or 0.0)
+        live_score = float(best.get("live_score", 0.0) or 0.0)
         # Accepted TPO level: price spent real time here, trust the zone more.
         if touches >= 5 and tpo_accepted and rev_conf >= 0.6:
             rev_conf = min(1.0, rev_conf * 1.1)
@@ -378,7 +457,8 @@ class PriceReactionTracker:
         # - Wrong approach direction (e.g. resistance approached from below)
         #   = the zone hasn't been tested from this side yet, neutral
         confirms = 0.5  # neutral baseline
-        if touches >= 5:
+        min_context_touches = 4 if source.startswith("LIVE") else 5
+        if touches >= min_context_touches:
             if bias == "SUPPORT" and approach_dir == "UP":
                 # Coming up into support = good long setup / bad short
                 confirms = rev_conf if side == "long" else (1.0 - rev_conf)
@@ -390,20 +470,25 @@ class PriceReactionTracker:
                 confirms = 0.5
 
         # Clamp and weight by confidence (touches)
-        conf = min(1.0, touches / 20.0)
+        conf = min(1.0, touches / (12.0 if source.startswith("LIVE") else 20.0))
         confirms = 0.5 + (confirms - 0.5) * conf
+        # A breakout-risk zone approached with elevated volume/delta is likely
+        # a continuation, so pull confirmation all the way back to neutral.
+        if breakout_risk and avg_volume_ratio >= 1.5:
+            confirms = 0.5
         confirms = max(0.0, min(1.0, confirms))
 
         next_lower = self._next_lower_context(best, price)
         bottom_candidate = bool(
             in_zone
             and bias == "SUPPORT"
-            and touches >= 5
+            and touches >= min_context_touches
             and rev_conf >= self.min_reversal_for_confirm
             and not breakout_risk
         )
         bottom_confidence = (
-            round(rev_conf * min(1.0, touches / 20.0), 4)
+            round(rev_conf * min(
+                1.0, touches / (12.0 if source.startswith("LIVE") else 20.0)), 4)
             if bottom_candidate else None
         )
 
@@ -434,6 +519,10 @@ class PriceReactionTracker:
             confirmation_score=round(confirms, 4),
             bottom_candidate=bottom_candidate,
             bottom_confidence=bottom_confidence,
+            source=source,
+            live_score=round(live_score, 4),
+            delta_balance=round(delta_balance, 4),
+            live_zone_count=len(self.live_zones),
             **next_lower,
         )
 

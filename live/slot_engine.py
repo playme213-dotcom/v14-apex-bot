@@ -1432,6 +1432,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "builtin_triggers": set(),
             "feature_cache": cache,
             "tf_sr": {},
+            "price_reaction": self._sub_price_reaction_context(
+                str(info.get("market", "")), price, SUB_MARKET_SIDE,
+                df_1m=df_1m),
             "frames": {
                 "5m": frames.get("5m"),
                 "15m": frames.get("15m"),
@@ -9042,7 +9045,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         tracker.update_price(price)
         self._price_reaction_last_price = price
 
-    def _price_reaction_context(self) -> dict:
+    def _price_reaction_context(self, df_1m=None) -> dict:
+        if (df_1m is not None and self._price_reaction is not None
+                and self.current_price > 0):
+            self._price_reaction.update_market(df_1m, self.current_price)
         self._sync_price_reaction_price()
         ctx = self._price_reaction.get_context(
             self.current_price,
@@ -9077,6 +9083,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "tpo_count": ctx.tpo_count,
             "tpo_density": ctx.tpo_density,
             "tpo_accepted": bool(ctx.tpo_accepted),
+            "source": ctx.source,
+            "live_score": ctx.live_score,
+            "delta_balance": ctx.delta_balance,
+            "live_zone_count": ctx.live_zone_count,
             "bottom_candidate": ctx.bottom_candidate,
             "bottom_confidence": ctx.bottom_confidence,
             "next_lower_center": ctx.next_lower_center,
@@ -9119,20 +9129,33 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return tracker
 
     def _sub_price_reaction_context(self, market: str, price: float,
-                                    side: str = SUB_MARKET_SIDE) -> dict:
+                                    side: str = SUB_MARKET_SIDE,
+                                    df_1m: pd.DataFrame | None = None) -> dict:
         """Silent price-reaction context for a SUB market.
 
         Advisory/sizing input only: never a hard gate, never displayed.
-        Returns enabled=False when the SUB symbol has no learned map so the
-        existing traffic/strategy/Governor gates are unchanged.
+        Uses the same latest-candle S/R detector as MAIN, with any learned map
+        retained as fallback/support. Returns enabled=False only when neither a
+        live level nor a learned map exists, so existing gates are unchanged.
         """
         if price <= 0 or not market:
             return {"enabled": False, "market": str(market)}
         try:
             tracker = self._sub_price_reaction_tracker(market)
-            has_map = len(tracker.zones) > 0
+            if df_1m is not None:
+                tracker.update_market(df_1m, float(price))
+            has_map = bool(tracker.zones or tracker.live_zones)
             if not has_map:
                 return {"enabled": False, "market": str(market)}
+            last_prices = getattr(self, "_sub_price_reaction_last_price", None)
+            if not isinstance(last_prices, dict):
+                last_prices = {}
+                self._sub_price_reaction_last_price = last_prices
+            last_price = float(last_prices.get(market, 0.0) or 0.0)
+            if abs(float(price) - last_price) > max(
+                    1e-9, float(price) * 1e-8):
+                tracker.update_price(float(price))
+                last_prices[market] = float(price)
             ctx = tracker.get_context(float(price), side)
         except Exception:
             return {"enabled": False, "market": str(market)}
@@ -9153,6 +9176,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "approach_dir": ctx.approach_dir,
             "confirmation_score": ctx.confirmation_score,
             "size_multiplier": tracker.size_multiplier(float(price), side),
+            "source": ctx.source,
+            "live_score": ctx.live_score,
+            "delta_balance": ctx.delta_balance,
+            "live_zone_count": ctx.live_zone_count,
             "bottom_candidate": ctx.bottom_candidate,
             "bottom_confidence": ctx.bottom_confidence,
             "next_lower_center": ctx.next_lower_center,
@@ -9187,7 +9214,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "builtin_triggers": set(builtin_triggers),
             "feature_cache": cache,
             "tf_sr": dict(self._slot_sr),
-            "price_reaction": self._price_reaction_context(),
+            "price_reaction": self._price_reaction_context(df_1m),
             "frames": {
                 "5m": getattr(self, "cached_df_5m_24h", None),
                 "15m": getattr(self, "_live_df_15m", None),

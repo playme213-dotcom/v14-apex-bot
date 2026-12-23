@@ -1,3 +1,21 @@
+## v14.10.204 — live four-factor price-reaction S/R detector
+
+- Added an independent live S/R detector for `PRICE_REACTION` using recent
+  completed 1m candles only: delta proxy, relative volume, hourly TPO
+  acceptance, and candle reaction/rejection.
+- Live zones now own current support/resistance detection. Learned historical
+  zones remain fallback levels and aligned confirmation support instead of
+  overriding the current market read.
+- Added noise controls: volatility-scaled zones, minimum revisited touches and
+  TPO buckets, touch-gap filtering, forming-candle exclusion, and invalid OHLCV
+  row rejection.
+- Wired the same immutable live detector into SUB price-reaction trackers with
+  deduplicated price history and directional approach tracking.
+- Board price-reaction panel now shows source, live-zone count, delta balance,
+  and live score. High-volume breakout-risk zones are neutralized and blocked
+  from independent triggering.
+- Added 13 focused live S/R tests. Bump VERSION v14.10.204.
+
 ## v14.10.201 — leverage-first execution + notional-driven SUB leverage
 
 - Every live entry / scale-in (main book, long overlay, swing, SUB) now sets
