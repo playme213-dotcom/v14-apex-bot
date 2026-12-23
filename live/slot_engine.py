@@ -4954,6 +4954,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 supertrend=float(slot.get("entry_supertrend", 0.0) or 0.0),
                 volume=float(slot.get("entry_volume_ratio", 0.0) or 0.0),
                 entry_type=str(slot.get("entry_type", "") or ""))
+            # Fold SUB net realized PnL into the daily target, mirroring MAIN.
+            try:
+                self._daily_pnl_reset_if_new_day()
+                if self.daily_pnl_stop_enabled:
+                    self.daily_realized_pnl += float(pnl) - float(fees)
+            except Exception:
+                pass
         except Exception as exc:
             ENGINE.logger.debug(f"sub-market shared journal failed: {exc}")
         self.sub_market_last_exit[market] = time.time()
@@ -8072,6 +8079,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sub_long_open = sub_short_open = 0
             sub_contracts = 0.0
             sub_upnl = 0.0
+            sub_long_upnl = 0.0
+            sub_short_upnl = 0.0
             sub_notional = 0.0
             for _slot in self.sub_market_slots.values():
                 if str(_slot.get("status", "")).lower() != "open":
@@ -8087,8 +8096,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 sub_upnl += _upnl
                 if _side == "long":
                     sub_long_open += 1
+                    sub_long_upnl += _upnl
                 else:
                     sub_short_open += 1
+                    sub_short_upnl += _upnl
             broker = snap.get("broker") or {}
             broker.update({
                 "long_open": long_open + sub_long_open,
@@ -8100,8 +8111,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "sub_short_open": sub_short_open,
                 "sub_contracts": round(sub_contracts, 4),
                 "sub_notional": round(sub_notional, 4),
-                "long_upnl": round(long_upnl + sub_upnl if sub_long_open else long_upnl, 4),
-                "short_upnl": round(short_upnl + sub_upnl if sub_short_open else short_upnl, 4),
+                "sub_margin": round(self.sub_market_margin_used(), 4),
+                "long_upnl": round(long_upnl + sub_long_upnl, 4),
+                "short_upnl": round(short_upnl + sub_short_upnl, 4),
                 "sub_upnl": round(sub_upnl, 4),
                 "upnl": round(long_upnl + short_upnl + sub_upnl, 4),
             })

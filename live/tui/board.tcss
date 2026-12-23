@@ -133,11 +133,6 @@ Header {
     min-height: 5;
     width: 1fr;
 }
-#events {
-    height: 1fr;
-    min-height: 5;
-    width: 1fr;
-}
 #overview {
     height: 9;
     min-height: 9;
@@ -347,6 +342,7 @@ Screen.compact #details {
     min-height: 8;
 }
 Screen.narrow #details { display: none; }
+Screen.narrow.view-grid #book-right { display: none; }
 Screen.narrow #strategies-compact { width: 1fr; }
 /* Keep the compact ledger columns unwrapped on 80-column consoles by
    giving the slot table a little more of the split row. */
@@ -383,8 +379,6 @@ Screen.short.view-grid #mid { height: 6; min-height: 6; max-height: 6; }
 Screen.short.view-grid #ledger { height: 14; min-height: 14; max-height: 14; }
 Screen.short.view-grid #slots { height: 14; min-height: 14; max-height: 14; }
 Screen.short.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
-Screen.short.view-grid #events { display: none; }
 Screen.compact.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.compact.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
 Screen.compact.view-grid #ledger { height: 14; min-height: 14; max-height: 14; }
-Screen.compact.view-grid #events { height: 3; min-height: 0; }

@@ -1929,6 +1929,10 @@ class Board(App):
         if headers:
             headers.first().display = not compact_chrome
         self.compact = compact
+        try:
+            self.query_one("#strategy-desk-toggle").display = not compact
+        except Exception:
+            pass
         self._size_strategy_desk()
         self._apply_layout_mode()
 
@@ -2463,6 +2467,7 @@ class Board(App):
         upnl = float(totals.get("upnl") or 0.0)
         sub_upnl = float(broker.get("sub_upnl") or 0.0)
         sub_notional = float(broker.get("sub_notional") or 0.0)
+        sub_margin = float(broker.get("sub_margin") or 0.0)
         sub_open = (int(broker.get("sub_short_open") or 0)
                     + int(broker.get("sub_long_open") or 0))
         net_upnl = float(broker.get("upnl")
@@ -2492,25 +2497,28 @@ class Board(App):
                 f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
                 f"[#738794]({_pct(rpnl_pct)})[/] "
                 f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
-                f"[#738794]UPNL[/] [{col(net_upnl)}]{float(net_upnl):+,.0f}[/] "
+                f"[#738794]NET UPNL[/] [{col(net_upnl)}]{float(net_upnl):+,.0f}[/] "
                 f"[#738794]W[/] {wr:.0f}%"
                 f"{f'  [#738794]SUB[/] [{col(sub_upnl)}]{float(sub_upnl):+,.0f}[/]' if sub_open else ''}",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
             return
-        upnl_break = _kv("UPNL", f"[{col(net_upnl)}]{_money(net_upnl, True)}[/]") + "  " + \
+        upnl_break = _kv("NET UPNL", f"[{col(net_upnl)}]{_money(net_upnl, True)}[/]") + "  " + \
             _kv("MAIN", f"[{col(upnl)}]{_money(upnl, True)}[/]")
         if sub_open:
             upnl_break += "  " + _kv("SUB", f"[{col(sub_upnl)}]{_money(sub_upnl, True)}[/]")
         total_notional = notional + sub_notional
+        total_util = (total_notional / max_notional * 100.0
+                      if max_notional > 0 else util)
+        used_total = float(totals.get('margin') or 0.0) + sub_margin
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
             _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
             _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
             upnl_break,
-            _kv("START", _money(start)) + "  " + _kv("USED", _money(totals.get('margin'))),
-            _kv("NOTION", f"{_money(total_notional)}/{_money(max_notional)} {util:.0f}%"),
+            _kv("START", _money(start)) + "  " + _kv("USED", _money(used_total)),
+            _kv("NOTION", f"{_money(total_notional)}/{_money(max_notional)} {total_util:.0f}%"),
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
 
@@ -2910,9 +2918,7 @@ class Board(App):
         except Exception:
             pass
         sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL", rows)))
-        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows)))
         self._query_text("book-depth", sol_text)
-        self._query_text("book-depth-btc", btc_text)
 
     def _render_price_reaction(self, data: dict[str, Any]) -> None:
         """Show current price vs the nearest price-reaction zone level.
