@@ -3307,28 +3307,32 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         # historical map (e.g. 100+ price range from a full-year
                         # backtest) is not clobbered by a recent-only relearn.
                         existing_path = Path(cfg.watchlist_file)
+                        summary_path = existing_path.with_name(
+                            "price_reaction_summary.json")
+                        legacy_path = existing_path.with_name(
+                            "price_reaction_watchlist.json")
                         old_zones = {}
-                        try:
-                            existing = json.loads(
-                                existing_path.read_text(encoding="utf-8")
-                            )
-                            old_zones = {
-                                round(z["zone_center"], 2): z
-                                for z in (existing.get("zones") or [])
-                            }
-                        except (OSError, ValueError, KeyError):
+                        existing = {"market": market}
+                        for source in (legacy_path, summary_path, existing_path):
+                            try:
+                                loaded = json.loads(source.read_text(encoding="utf-8"))
+                            except (OSError, ValueError):
+                                continue
+                            if not isinstance(loaded, dict):
+                                continue
+                            for meta_key in ("min_reversal", "near_n"):
+                                if (meta_key not in existing
+                                        and loaded.get(meta_key) is not None):
+                                    existing[meta_key] = loaded[meta_key]
+                            for zone in (loaded.get("zones")
+                                         or loaded.get("watchlist") or []):
+                                try:
+                                    old_zones[round(float(zone["zone_center"]), 2)] = zone
+                                except (KeyError, TypeError, ValueError):
+                                    continue
+                        if not old_zones:
                             ENGINE.logger.debug(
                                 "price reaction merge: no existing map to merge into")
-
-                        learner.save_watchlist(
-                            cfg.watchlist_file,
-                            top_n=30,
-                            current_price=current_price,
-                        )
-                        learner.save_summary(
-                            top_n=30,
-                            current_price=current_price,
-                        )
 
                         # Merge newly scanned zones into the old zones. Zones are
                         # deduplicated by center price; the entry with more touches
@@ -3366,10 +3370,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             json.dumps(merged_payload, indent=2), encoding="utf-8"
                         )
                         # Keep the summary file in sync with the watchlist.
-                        summary_path = str(
-                            existing_path.with_name("price_reaction_summary.json")
-                        )
-                        Path(summary_path).write_text(
+                        summary_path.write_text(
                             json.dumps(merged_payload, indent=2), encoding="utf-8"
                         )
                         return summary, current_price, watchlist, merged_count, merged_range, added

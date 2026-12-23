@@ -82,7 +82,6 @@ DEPLOY_PATHS=(
     "VERSION"
     "connect.sh"
     "BOT_OVERVIEW.md"
-    "live/learning_data"
     "start_bot.py"
     "slot_engine.py"
     "bot.py"
@@ -100,8 +99,9 @@ DEPLOY_PATHS=(
     "live"
 )
 
-# Live state that must survive a hot update. These are deployed around, never
-# over: the server keeps whatever pool the user configured on that machine.
+# Live state that must survive a hot update. Learned price-reaction data is
+# excluded from the tar stream below so a stale local checkpoint can never
+# replace newer Vultr learning.
 PRESERVE_PATHS=(
     "bot_statistics.json"
     ".env"
@@ -229,7 +229,7 @@ get_remote_version() {
 # exchange state are deliberately excluded from this stream.
 deploy_local_files() {
     echo "   🚀 Synchronizing complete live bundle to $SERVER:$APP_DIR/..."
-    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs' '$APP_DIR/.deploy_stage'"
+    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs' '$APP_DIR/.deploy_stage' '$APP_DIR/live/learning_data'"
     # Snapshot the live pool & stats BEFORE any code swap, so the restart keeps
     # the same strategies and win/loss history.
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
@@ -237,6 +237,7 @@ deploy_local_files() {
         cp -a \"\$f\" \".deploy_stage/\$f\"; fi; done; echo '   📦 preserved live selection & stats'"
     tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' \
         --exclude='bot_statistics.json' --exclude='.env' --exclude='price_reaction_map.json' \
+        --exclude='live/learning_data' --exclude='live/learning_data/*' \
         --exclude='rust/v14_core/target' --exclude='*.whl' \
         -czf - "${DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
@@ -298,6 +299,7 @@ clean_deploy_live() {
         cp -a live/strategy_pool/governor_state.json '$backup'/governor_state.json 2>/dev/null || true; \
         cp -a live/strategy_pool/sub_market_config.json '$backup'/sub_market_config.json 2>/dev/null || true; \
         cp -a live/trade_data.csv '$backup'/trade_data.csv 2>/dev/null || true; \
+        if [ -d live/learning_data ]; then cp -a live/learning_data '$backup'/learning_data; fi; \
         echo '      backup ready'"
     echo "   2/6 stopping engine and board..."
     ssh -i "$KEY_PATH" "$SERVER" "tmux kill-session -t v14engine 2>/dev/null || true; \
@@ -315,6 +317,7 @@ clean_deploy_live() {
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && chmod +x live/start.py live/start_bot.py live/slot_engine.py scripts/build_rust_core.sh 2>/dev/null || true"
     echo "   4b/6 restoring runtime learning data..."
     ssh -i "$KEY_PATH" "$SERVER" "if [ -f '$backup'/trade_data.csv ]; then cp -a '$backup'/trade_data.csv '$APP_DIR'/live/trade_data.csv; fi; \
+        if [ -d '$backup'/learning_data ]; then rm -rf '$APP_DIR'/live/learning_data; cp -a '$backup'/learning_data '$APP_DIR'/live/learning_data; fi; \
         if [ -f '$backup'/governor_state.json ]; then cp -a '$backup'/governor_state.json '$APP_DIR'/live/strategy_pool/governor_state.json; fi; \
         if [ -f '$backup'/sub_market_config.json ]; then cp -a '$backup'/sub_market_config.json '$APP_DIR'/live/strategy_pool/sub_market_config.json; fi; \
         echo '      runtime data restored'"
@@ -381,7 +384,7 @@ restart_remote_bot() {
         tmux kill-session -t v14engine 2>/dev/null || true
         tmux kill-session -t v14bot 2>/dev/null || true
         sleep 1
-        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env DRY_RUN=true /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
         sleep 3
         if tmux has-session -t v14engine 2>/dev/null; then
             echo "   ✅ v14engine (supervisor: engine + telegram + https) restarted."

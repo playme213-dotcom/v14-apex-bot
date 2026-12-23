@@ -100,35 +100,72 @@ class PriceReactionTracker:
         self._load_watchlist()
         self._reaction_log = Path(self.reaction_log_path)
         self._reaction_log.parent.mkdir(parents=True, exist_ok=True)
-        self._watchlist_mtime: float = 0.0
+        self._watchlist_mtimes: Dict[str, tuple[int, int]] = {}
         self._reload_watchlist_if_stale()
 
     # ------------------------------------------------------------------ load
     def _load_watchlist(self) -> None:
-        """Load zones from the summary file for fast reading, falling back
-        to the full watchlist if the summary is missing."""
-        loaded = False
-        for path in (self.summary_path, self.watchlist_path):
+        """Merge the fast summary and full watchlist into one zone set.
+
+        The summary is capped for quick reads and may not cover a newly reached
+        lower price range.  Loading it alone made the live signal blind even
+        though the watchlist already held a nearby learned reaction zone.
+        """
+        merged: Dict[float, dict] = {}
+        for path in self._learning_paths():
             p = Path(path)
             if not p.is_file():
                 continue
             try:
                 data = json.loads(p.read_text(encoding="utf-8"))
                 zones = data.get("zones") or data.get("watchlist", [])
-                self.zones = zones
-                self._by_center.clear()
-                for z in self.zones:
-                    self._by_center[float(z["zone_center"])] = z
-                loaded = True
-                break
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, AttributeError):
                 continue
-        if not loaded:
-            self.zones = []
+            for zone in zones:
+                if not isinstance(zone, dict) or "zone_center" not in zone:
+                    continue
+                try:
+                    center = round(float(zone["zone_center"]), 6)
+                except (TypeError, ValueError):
+                    continue
+                # Load the compact summary first, then full watchlist sources.
+                # A duplicate level is merged so fresh watchlist values win
+                # while fields omitted by the watchlist keep summary context.
+                if center in merged:
+                    merged[center].update(zone)
+                else:
+                    merged[center] = dict(zone)
+        self.zones = sorted(
+            merged.values(), key=lambda z: float(z.get("zone_center", 0.0)))
+        self._by_center = {
+            float(z["zone_center"]): z for z in self.zones
+            if "zone_center" in z
+        }
 
     def reload(self) -> None:
         """Reload watchlist from disk (call periodically to pick up new scans)."""
         self._load_watchlist()
+        self._watchlist_mtimes = self._current_learning_mtimes()
+
+    def _learning_paths(self) -> tuple[str, ...]:
+        """Return learned sources, loading full watchlist data after summary."""
+        watchlist = Path(self.watchlist_path)
+        paths = [self.summary_path]
+        if watchlist.name == "price_watchlist.json":
+            paths.append(str(watchlist.with_name(
+                "price_reaction_watchlist.json")))
+        paths.append(self.watchlist_path)
+        return tuple(dict.fromkeys(paths))
+
+    def _current_learning_mtimes(self) -> Dict[str, tuple[int, int]]:
+        signature: Dict[str, tuple[int, int]] = {}
+        for path in self._learning_paths():
+            try:
+                stat = Path(path).stat()
+            except OSError:
+                continue
+            signature[str(path)] = (int(stat.st_mtime_ns), int(stat.st_size))
+        return signature
 
     # ----------------------------------------------------------------- price
     def update_price(self, price: float, ts: Optional[float] = None) -> None:
@@ -154,12 +191,10 @@ class PriceReactionTracker:
     # ----------------------------------------------------------------- context
     def _reload_watchlist_if_stale(self) -> None:
         try:
-            p = Path(self.watchlist_path)
-            if p.is_file():
-                m = p.stat().st_mtime
-                if m != self._watchlist_mtime:
-                    self._watchlist_mtime = m
-                    self._load_watchlist()
+            current = self._current_learning_mtimes()
+            if current != self._watchlist_mtimes:
+                self._load_watchlist()
+                self._watchlist_mtimes = current
         except OSError:
             pass
 
@@ -265,12 +300,33 @@ class PriceReactionTracker:
 
         approach_dir = self._approach_dir(price)
 
-        # Find the zone containing current price
+        # Find the best learned zone containing current price. Price-
+        # proportional bands overlap, so SUPPORT and RESISTANCE reactions can
+        # both cover the same tick. First-match ordering would let a nearby
+        # wrong-side band mask the aligned entry and suppress a valid signal.
         best: Optional[dict] = None
-        for z in self.zones:
-            if z["zone_lo"] <= price <= z["zone_hi"]:
-                best = z
-                break
+        containing = [
+            z for z in self.zones if z["zone_lo"] <= price <= z["zone_hi"]
+        ]
+        if containing:
+            def _reaction_rank(zone: dict) -> tuple[float, float, int, float]:
+                zone_bias = str(zone.get("bias", "NEUTRAL") or "NEUTRAL")
+                aligned = ((side == "short" and zone_bias == "RESISTANCE"
+                            and approach_dir == "DOWN")
+                           or (side == "long" and zone_bias == "SUPPORT"
+                               and approach_dir == "UP"))
+                confidence = zone.get("reversal_confidence")
+                if confidence is None:
+                    confidence = zone.get("reversal_rate", 0.0)
+                try:
+                    confidence = float(confidence or 0.0)
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                touches = int(zone.get("touches", 0) or 0)
+                center = float(zone.get("zone_center", 0.0) or 0.0)
+                return (1.0 if aligned else 0.0, confidence, touches, -center)
+
+            best = max(containing, key=_reaction_rank)
         if best is None:
             # Nearest zone
             nearest = min(

@@ -381,6 +381,72 @@ def limit_error(enabled_count: int, adding: int = 1) -> str:
             f"currently {enabled_count}, requested total {total}")
 
 
+def sanitize_selection(
+    selected: Optional[Iterable[str]] = None,
+) -> tuple[list[str], list[str]]:
+    """Drop unavailable picks and enforce the launch limits.
+
+    A strategy catalog can change while an operator's saved selection still
+    contains strategies from an older release.  Launching with those stale
+    picks used to make the supervisor restart forever.  Keep every installed
+    choice, always retain the fixed-trust PRICE_REACTION signal when it is
+    installed, and cap an oversized legacy selection by catalog ranking.
+    """
+    current = sorted(set(
+        str(key).strip()
+        for key in (selected if selected is not None else load_selection())
+        if str(key).strip()
+    ))
+    if not current:
+        return [], []
+
+    installed = set(installed_keys())
+    shadow_only = set(load_shadow_only())
+    dropped = [
+        key for key in current
+        if key not in installed
+        or (key in shadow_only and key != "PRICE_REACTION")
+    ]
+    available = [
+        key for key in current
+        if key in installed
+        and (key not in shadow_only or key == "PRICE_REACTION")
+    ]
+
+    if not available and installed:
+        live_installed = [
+            key for key in installed
+            if key not in shadow_only or key == "PRICE_REACTION"
+        ]
+        catalog = load_catalog()
+        ranked = [key for key in top_strategy_keys(
+            MAX_ENABLED_STRATEGIES, catalog) if key in live_installed]
+        available = (ranked or sorted(live_installed))[:MAX_ENABLED_STRATEGIES]
+
+    if "PRICE_REACTION" in installed and "PRICE_REACTION" not in available:
+        available.append("PRICE_REACTION")
+
+    if len(available) > MAX_ENABLED_STRATEGIES:
+        catalog = load_catalog()
+        ranked = [key for key in top_strategy_keys(
+            MAX_ENABLED_STRATEGIES * 4, catalog) if key in available]
+        preferred: list[str] = []
+        if "PRICE_REACTION" in available:
+            preferred.append("PRICE_REACTION")
+        for key in ranked + sorted(available):
+            if key not in preferred:
+                preferred.append(key)
+        kept = set(preferred[:MAX_ENABLED_STRATEGIES])
+        dropped.extend(key for key in available if key not in kept)
+        available = sorted(kept)
+    else:
+        available = sorted(available)
+
+    if available and set(available) != set(current):
+        save_selection(available)
+    return available, sorted(set(dropped))
+
+
 def effective_selection() -> list[str]:
     if selection_is_all_off():
         return []

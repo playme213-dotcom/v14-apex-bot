@@ -721,21 +721,40 @@ def prepare_strategy_launch() -> bool:
         sys.path.insert(0, BASE_DIR)
     from live import strategy_pool
     if strategy_pool.selection_is_all_off():
-        print("\nCannot start slot engine: all strategies are disabled.")
-        print("Open [1] Manage strategies and enable at least one.")
-        return False
+        installed = set(strategy_pool.installed_keys())
+        if "PRICE_REACTION" not in installed:
+            print("\nCannot start slot engine: all strategies are disabled.")
+            print("Open [1] Manage strategies and enable at least one.")
+            return False
+        os.environ["ENABLED_STRATEGIES"] = "PRICE_REACTION"
+        print("\nSelected strategies: PRICE_REACTION")
+        print("Normal strategy pool is OFF; the fixed-trust signal stays active.")
+        return True
     selected = strategy_pool.load_selection()
     # A selection can drift from strategies/ after a manual remove, a partial
     # sync, or a fresh checkout. Restore missing picks from the master pool so
     # the strategies chosen in start_bot are the ones that actually run.
     installed = set(strategy_pool.installed_keys())
+    shadow_only = set(strategy_pool.load_shadow_only())
     missing = [key for key in (selected or []) if key not in installed]
     if missing:
-        try:
-            strategy_pool.install_strategies(missing, force=True)
-            print("Restored selected strategies:", ", ".join(missing))
-        except Exception as exc:
-            print(f"Could not restore selected strategies {missing}: {exc}")
+        catalog = strategy_pool.load_catalog(
+            strategy_pool.master_catalog_path()).get("_by_key", {})
+        installable = [
+            key for key in missing
+            if key in catalog and key not in shadow_only
+        ]
+        for key in installable:
+            try:
+                strategy_pool.install_strategy(key, force=True)
+                print("Restored selected strategy:", key)
+            except Exception as exc:
+                print(f"Could not restore selected strategy {key}: {exc}")
+    if selected:
+        selected, dropped = strategy_pool.sanitize_selection(selected)
+        if dropped:
+            print("Ignored unavailable/stale selected strategies:",
+                  ", ".join(dropped))
     ok, keys, errors = strategy_pool.validate_selection(selected or None)
     if not ok:
         print("\nCannot start slot engine:")
