@@ -390,6 +390,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "DAILY_PNL_STOP_ENABLED", "1").lower() in ("1", "true", "yes", "on")
         # Once set, prevents re-closing all positions multiple times in one day.
         self.daily_pnl_stop_active: bool = False
+        try:
+            self.daily_pnl_trail_pct = float(
+                os.getenv("DAILY_PNL_TRAIL_PCT", "0.5") or 0.5)
+        except ValueError:
+            self.daily_pnl_trail_pct = 0.5
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
@@ -7429,11 +7434,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _preserve_profit_stops_daily_pnl(self) -> None:
         # Daily PnL target hit: do NOT close open positions early. Instead
-        # tighten stops toward breakeven for in-profit positions so the
-        # realized profit is preserved while winners can still run to TP.
+        # trail in-profit stops beyond breakeven so profit is preserved
+        # while winners keep running to TP. Stop only tightens (never
+        # loosens) and never gives back more than trail_pct below entry.
         price = float(self.current_price or 0.0)
         if price <= 0:
             return
+        trail = float(self.daily_pnl_trail_pct) / 100.0
 
         # ---- MAIN slots (PhysicalSlot objects) ----
         try:
@@ -7447,18 +7454,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 direction = str(getattr(slot, "direction", "short") or "short")
                 if entry <= 0 or sl <= 0:
                     continue
-                # Short: in profit when price < entry -> raise stop toward entry
-                # Long:  in profit when price > entry -> lower stop toward entry
                 if direction == "short":
-                    if price < entry and sl < entry:
-                        # Lock profit: move stop up to breakeven (entry)
-                        new_sl = entry
-                        if new_sl > sl:
+                    # In profit when price < entry. Trail stop down toward
+                    # price + trail offset; never below entry - trail_pct.
+                    if price < entry:
+                        candidate = price * (1.0 + trail)
+                        floor = entry * (1.0 - trail)
+                        new_sl = max(floor, candidate)
+                        if new_sl < sl:
                             setattr(slot, "sl_price", new_sl)
                 else:
-                    if price > entry and sl > entry:
-                        new_sl = entry
-                        if new_sl < sl:
+                    # Long: in profit when price > entry. Trail stop up
+                    # toward price - trail offset; never above entry + trail.
+                    if price > entry:
+                        candidate = price * (1.0 - trail)
+                        ceiling = entry * (1.0 + trail)
+                        new_sl = min(ceiling, candidate)
+                        if new_sl > sl:
                             setattr(slot, "sl_price", new_sl)
         except Exception:
             pass
@@ -7474,11 +7486,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if entry <= 0 or sl <= 0:
                     continue
                 if side == "short":
-                    if price < entry and sl < entry:
-                        slot["sl_price"] = entry
+                    if price < entry:
+                        candidate = price * (1.0 + trail)
+                        floor = entry * (1.0 - trail)
+                        new_sl = max(floor, candidate)
+                        if new_sl < sl:
+                            slot["sl_price"] = new_sl
                 else:
-                    if price > entry and sl > entry:
-                        slot["sl_price"] = entry
+                    if price > entry:
+                        candidate = price * (1.0 - trail)
+                        ceiling = entry * (1.0 + trail)
+                        new_sl = min(ceiling, candidate)
+                        if new_sl > sl:
+                            slot["sl_price"] = new_sl
         except Exception:
             pass
 
