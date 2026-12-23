@@ -62,6 +62,8 @@ SUB_MARKET_PRIORS_FILE = PKG_DIR / "strategy_pool" / "sub_market_priors.json"
 SUB_MARKET_SIDE = "short"
 SHORT_ENTRY_RSI_FLOOR = 60.0
 SUB_MARKET_MAX_LEVERAGE = 5.0
+# MAIN book minimum leverage (ORANGE without KDJ support is the 1x exception).
+MAIN_MIN_LEVERAGE = 2.0
 SUB_PHASE_VIEW_TYPES = (
     ("metals", "METALS"),
     ("company", "COMPANY"),
@@ -342,7 +344,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.stats_file = stats_path
             self.load_statistics()
             self._enforce_launch_selection()
+            self._force_price_reaction_active()
         self._enforce_strategy_cap()
+        self._force_price_reaction_active()
         self._init_governor()
         self._init_slot_switches()
         self._init_shared_slots()
@@ -744,6 +748,113 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "slot_margin_pct": slot_pct,
             "leverage": lev,
         }
+
+    async def _maybe_free_sub_budget(self, need_usd: float) -> float:
+        """Free SUB sleeve margin for a MAIN entry when free margin is short.
+
+        Decision: close a PROFITABLE (positive-PnL) SUB sleeve first to bank the
+        profit and release margin; if none is in profit, close the WORST
+        (most negative) losing sleeve to cut the bleed. Swing sleeves are never
+        touched. Returns the margin reclaimed (USD). Live-only; the MAIN entry
+        path calls this from allocate_and_enter.
+        """
+        need = float(need_usd or 0.0)
+        if need <= 0:
+            return 0.0
+        base_lev = max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0)
+        candidates = []
+        for slot_no, slot in list((self.sub_market_slots or {}).items()):
+            try:
+                if slot.get("status") != "open":
+                    continue
+                if bool(slot.get("paper", False)):
+                    continue
+                if str(slot.get("type", "sub") or "sub") == "swing":
+                    continue
+                notional = float(slot.get("notional", 0.0) or 0.0)
+                budget_margin = float(slot.get("entry_margin", 0.0) or 0.0)
+                if budget_margin <= 0 and notional > 0:
+                    lev = max(1.0, float(slot.get("leverage", 1) or 1.0))
+                    budget_margin = notional / lev
+                # Exchange posts at base_leverage isolated, so that is the
+                # collateral actually returned to free margin on close.
+                exchange_margin = (notional / base_lev
+                                   if notional > 0 else budget_margin)
+                if exchange_margin <= 0 and budget_margin <= 0:
+                    continue
+                pnl = float(slot.get("unrealized_pnl", 0.0) or 0.0)
+                candidates.append(
+                    (int(slot_no), exchange_margin, budget_margin, pnl))
+            except (TypeError, ValueError):
+                continue
+        if not candidates:
+            return 0.0
+        winners = [c for c in candidates if c[3] > 0.0]
+        if winners:
+            slot_no, exchange_margin, budget_margin, pnl = max(
+                winners, key=lambda c: c[3])
+            decision = "POSITIVE"
+        else:
+            slot_no, exchange_margin, budget_margin, pnl = min(
+                candidates, key=lambda c: c[3])
+            decision = "NEGATIVE"
+        # _close_sub_market_slot clears the live dictionary entry in place, so
+        # retain an immutable snapshot for the fallback accounting path.
+        slot = dict(self.sub_market_slots.get(slot_no) or {})
+        market = str(slot.get("market", "") or "")
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        exit_price = entry
+        try:
+            if self.exchange is not None and market:
+                ticker = await self.exchange.fetch_ticker(market)
+                exit_price = float(
+                    (ticker or {}).get("last")
+                    or (ticker or {}).get("close") or entry)
+        except Exception:
+            exit_price = entry
+        before_free = float(getattr(self, "free_margin", 0.0) or 0.0)
+        try:
+            closed = await self._close_sub_market_slot(
+                slot_no, f"MAIN_BUDGET_{decision}", exit_price)
+        except Exception as exc:
+            ENGINE.logger.debug("MAIN budget SUB release failed: %s", exc)
+            return 0.0
+        if not closed:
+            return 0.0
+
+        # The exchange balance is authoritative after the real close. Fall back
+        # to collateral + realized PnL - round-trip fees only if refresh fails.
+        refreshed = None
+        try:
+            balance = await self.exchange.fetch_balance({"settle": self.settle})
+            account = balance.get(str(self.settle).upper()) or {}
+            refreshed = float(account.get("free"))
+        except Exception:
+            refreshed = None
+        if refreshed is not None and math.isfinite(refreshed):
+            self.free_margin = max(0.0, refreshed)
+            balance_delta = self.free_margin - before_free
+            freed = max(0.0, balance_delta)
+        else:
+            size = float(slot.get("size", 0.0) or 0.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).lower()
+            gross = ((entry - exit_price) if side == "short"
+                     else (exit_price - entry)) * size * contract_size
+            fees = (entry * size * contract_size * float(ENGINE.MAKER_FEE_PCT)
+                    + exit_price * size * contract_size
+                    * float(ENGINE.TAKER_FEE_PCT))
+            # Preserve signed net balance movement. A losing close can release
+            # less than the collateral it returns, and must not overstate cash.
+            balance_delta = float(exchange_margin) + gross - fees
+            self.free_margin = max(0.0, before_free + balance_delta)
+            freed = max(0.0, balance_delta)
+        dash_logger.info(
+            "[MAIN BUDGET] closed SUB-%02d %s (%s pnl $%+.2f) -> "
+            "reclaimed $%.2f free margin (budget $%.2f)",
+            slot_no, market, decision, pnl, freed, budget_margin)
+        return float(freed)
 
     def sub_market_open_count(self):
         return sum(1 for s in self.sub_market_slots.values()
@@ -5191,8 +5302,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 volume=float(meta.get("volume", 0.0) or 0.0))
 
         # Apply price reaction as a size multiplier filter/confirmation.
+        tracker = getattr(self, "_price_reaction", None)
+        _rx_ctx = (tracker.get_context(price, side)
+                   if tracker is not None and price > 0 else None)
         if _rx_ctx is not None:
-            rx_mult = self._price_reaction.size_multiplier(price, side)
+            rx_mult = tracker.size_multiplier(price, side)
             verdict.size_mult = float(verdict.size_mult) * float(rx_mult)
             if _rx_ctx.confirmation_score < 0.25 and _rx_ctx.touches >= 5:
                 verdict.warnings = tuple(list(verdict.warnings) + [
@@ -6749,6 +6863,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ENTRY AGENT — signal validation, spread check, slot selection,
     #               allocate_and_enter dispatch (hedge mode: long+short)
     # ------------------------------------------------------------------
+    def _independent_entry_keys(self) -> set[str]:
+        """PRICE_REACTION is the standalone fixed-trust entry signal."""
+        return {"PRICE_REACTION"}
+
     def _plugin_triggers(self, df_1m, df_5m, df_15m, triggers,
                          current_price, lookback_high, strict, relaxed):
         """Dispatch only SHORT plugin signals into the trained MAIN book.
@@ -6759,8 +6877,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """
         # Strategy trigger + funnel are the timing layer. Traffic owns
         # permission; while the funnel is unconfirmed the desk is in WAIT.
-        if not (strict or relaxed):
-            return []
+        # PRICE_REACTION is an independent zone-touch signal and is evaluated
+        # even when the funnel is unconfirmed.
         base_triggers = super()._plugin_triggers(
             df_1m, df_5m, df_15m, triggers, current_price, lookback_high,
             strict, relaxed)
@@ -6769,6 +6887,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         for key, plugin in list(self._enabled_plugins()):
             profile = self.strategy_pool[key]
             if profile.in_position:
+                continue
+            is_price_reaction = str(key).upper() == "PRICE_REACTION"
+            if not (strict or relaxed) and not is_price_reaction:
                 continue
             signal = self._strategy_signal(plugin, key, df_1m, df_5m, df_15m,
                                            current_price, lookback_high,
@@ -7149,6 +7270,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if (prior and prior_phase == phase
                 and prior_light in ("RED", "ORANGE", "GREEN")):
             held = dict(prior)
+            # Preserve the lamp decision for repeat calls, but refresh causal
+            # evidence when the caller supplies a fresh KDJ/ATR snapshot. This
+            # lets an ORANGE book move between its 1x and 2x KDJ-supported entry
+            # ceiling without re-running the traffic sequence.
+            if kdj is not None:
+                held.update(kdj_fields)
+            if atr_spike is not None:
+                held.update(atr_fields)
             held.setdefault("permission_allowed",
                             bool(held.get("entry_allowed", False)))
             return held
@@ -7412,13 +7541,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         caps = self._raw_phase_caps()
         light = self._phase_sequence(
             "MAIN", caps.get("phase", ""), advance=False,
+            kdj=self._main_traffic_kdj(),
             atr_spike=self._main_traffic_atr_spike())
         caps.update(light)
         caps["permission_allowed"] = bool(light.get("entry_allowed", False))
-        if light.get("light") == "ORANGE":
-            caps["short_max"] = 1.0
-        elif light.get("light") != "GREEN":
+        light_name = str(light.get("light", "RED") or "RED").upper()
+        kdj_support = (bool(light.get("kdj_continuation"))
+                       and not bool(light.get("kdj_exhaustion")))
+        caps["kdj_support"] = kdj_support
+        if light_name == "ORANGE":
+            # ORANGE (yellow) MAIN probe: 2x when KDJ confirms continuation,
+            # otherwise stay at 1x. MAIN-only (SUB keeps its own lever caps).
+            caps["short_max"] = 2.0 if kdj_support else 1.0
+        elif light_name != "GREEN":
             caps["short_max"] = 0.0
+        else:
+            # Confirmed GREEN MAIN book: MAIN minimum leverage is 2x.
+            caps["short_max"] = max(
+                MAIN_MIN_LEVERAGE, float(caps.get("short_max", 0.0) or 0.0))
         caps["long_max"] = 0.0
         return caps
 
@@ -7803,19 +7943,27 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if not shadow_bypass:
             current_phase = str(phase_ctx.get("phase", "") or "")
             light = str(phase_ctx.get("light", "RED") or "RED")
+            is_price_reaction = str(strat_key).upper() == "PRICE_REACTION"
             permitted = bool(phase_ctx.get("permission_allowed")
                              or phase_ctx.get("entry_allowed", False))
-            if not permitted:
+            if not permitted and not is_price_reaction:
                 ENGINE.dash_logger.info(
                     f"[{strat_key}] entry blocked by phase traffic light: "
                     f"side={direction} phase={current_phase or 'UNKNOWN'} "
                     f"light={light} ({phase_ctx.get('reason', 'sequence not met')}).")
                 return
+            if is_price_reaction and not permitted:
+                ENGINE.dash_logger.info(
+                    f"[{strat_key}] independent price-reaction trigger: "
+                    f"bypassing phase traffic light {light} "
+                    f"({phase_ctx.get('reason', 'sequence not met')}).")
             # Traffic permission is granted. The strategy trigger and funnel
             # are timing: wait for a confirmed setup instead of treating it
-            # as another permission block.
-            if not (bool(getattr(self, "funnel_pass_strict", False))
-                    or bool(getattr(self, "funnel_pass_relaxed", False))):
+            # as another permission block. PRICE_REACTION is an independent
+            # zone-touch signal and does not wait on the funnel.
+            funnel_ok = (bool(getattr(self, "funnel_pass_strict", False))
+                         or bool(getattr(self, "funnel_pass_relaxed", False)))
+            if not funnel_ok and not is_price_reaction:
                 ENGINE.dash_logger.info(
                     f"⏳ [{strat_key}] WAIT FUNNEL: traffic {light} allows "
                     "entry, waiting for trigger/funnel confirmation.")
@@ -7847,9 +7995,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "indicator_level": 0, "indicator_filters": ()})()
         else:
             caps = phase_ctx
-            # Weak-bear entries execute at 1x, but the Governor-approved
-            # ceiling is recorded on the slot so a later confirmed BEAR phase
-            # can scale into it without a fresh entry decision.
+            # MAIN minimum leverage is 2x. ORANGE (yellow) is the one exception:
+            # 1x-2x, using 2x only when KDJ confirms continuation, else 1x. The
+            # Governor-approved ceiling is recorded on the slot so a later
+            # confirmed BEAR (GREEN) phase can scale into it.
+            light_name = str(caps.get("light", "RED") or "RED").upper()
+            kdj_support = (bool(caps.get("kdj_continuation"))
+                           and not bool(caps.get("kdj_exhaustion")))
+            if direction == "short":
+                if light_name == "ORANGE":
+                    main_entry_lev = 2.0 if kdj_support else 1.0
+                else:
+                    main_entry_lev = MAIN_MIN_LEVERAGE
+            else:
+                main_entry_lev = 1.0
             side_cap = (float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5)
                         if direction == "short" else caps["long_max"])
             slot_cap = min(float(slot.max_lev), float(side_cap))
@@ -7888,20 +8047,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     return
             except Exception as exc:
                 ENGINE.logger.debug(f"spread check failed: {exc}")
-        # Governor cap can only shrink the slot ceiling, never raise it.
+        # Governor cap can only shrink the slot ceiling, never raise it. The
+        # MAIN minimum leverage floor is 2x (ORANGE without KDJ support is the
+        # 1x exception, applied at entry below).
         cap = float(slot_cap) if not shadow_bypass else float(slot.max_lev)
         if not shadow_bypass:
+            floor_lev = MAIN_MIN_LEVERAGE if direction == "short" else 1.0
             if verdict.leverage > 0:
-                cap = max(1.0, min(cap, float(verdict.leverage)))
+                cap = max(floor_lev, min(cap, float(verdict.leverage)))
             elif int(getattr(verdict, "trades", 0) or 0) > 0:
-                cap = max(1.0, min(cap, 1.0))
+                cap = max(floor_lev, min(cap, floor_lev))
+            cap = min(cap, float(slot.max_lev))
+            # A legacy 1x slot must not silently lower a 2x MAIN entry.
+            if direction == "short" and float(main_entry_lev) > cap:
+                cap = float(main_entry_lev)
         original = slot.max_lev
         self._gov_mult = float(verdict.size_mult)
         slot.max_lev = cap
         # The Governor owns leverage for this entry; the base engine must not
         # fall back to the legacy 1x-probe/full stage sizing.
         prev_gov_lev = bool(getattr(self, "_governor_owns_lev", False))
+        prev_entry_lev = float(getattr(self, "_governor_entry_lev", 0.0) or 0.0)
         self._governor_owns_lev = True
+        self._governor_entry_lev = (float(slot.max_lev) if shadow_bypass
+                                    else main_entry_lev)
         prev_source = getattr(self, "sl_atr_source", "1h")
         prev_atr = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
         tf_atr = self._tf_atr_ref(strat_key, slot)
@@ -7924,6 +8093,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot.max_lev = original
             self._gov_mult = 1.0
             self._governor_owns_lev = prev_gov_lev
+            self._governor_entry_lev = prev_entry_lev
             self.sl_atr_source = prev_source
             self.macro_atr_1h = prev_atr
         if slot.occupied and slot.active_strat_key == strat_key:
@@ -8593,21 +8763,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             })
         return rows
 
+    def _force_price_reaction_active(self) -> None:
+        """Enforce the fixed-trust signal invariant after state reloads."""
+        pr_profile = self.strategy_pool.get("PRICE_REACTION")
+        if pr_profile is not None:
+            pr_profile.enabled = True
+            pr_profile.reduced = False
+
     def _enforce_strategy_cap(self) -> None:
         """Never run more than the configured number of live strategies.
 
         Launch selection and the bulk toggle both enforce the cap, but a
         pre-existing stats file can still contain more enabled flags. Keep a
         deterministic first-N set so a restart cannot bypass the limit.
+        PRICE_REACTION is reserved because it is always active.
         """
         from live import strategy_pool as catalog
+        self._force_price_reaction_active()
         enabled = sorted(key for key, profile in self.strategy_pool.items()
                          if getattr(profile, "enabled", False))
         if len(enabled) <= catalog.MAX_ENABLED_STRATEGIES:
             return
-        keep = set(enabled[:catalog.MAX_ENABLED_STRATEGIES])
+        required = ({"PRICE_REACTION"}
+                    if "PRICE_REACTION" in self.strategy_pool else set())
+        optional = [key for key in enabled if key not in required]
+        keep = required | set(optional[:max(
+            0, int(catalog.MAX_ENABLED_STRATEGIES) - len(required))])
         for key, profile in self.strategy_pool.items():
             profile.enabled = key in keep
+        self._force_price_reaction_active()
         ENGINE.dash_logger.info(
             f"⚙️  [STRATEGY CAP] {len(enabled)} saved strategies exceeded "
             f"{catalog.MAX_ENABLED_STRATEGIES}; kept {len(keep)} enabled.")
@@ -8729,6 +8913,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     profile.enabled = saved_states[key]
             if key in reduced:
                 profile.reduced = True
+        self._force_price_reaction_active()
 
     def _saved_strategy_states(self) -> Dict[str, bool]:
         """Read the last saved live on/off state, if the stats file exists."""
@@ -8765,11 +8950,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Load stats, but never let stale toggles override launch selection."""
         before = {key: profile.enabled for key, profile in self.strategy_pool.items()}
         super().load_statistics()
-        if self._saved_states_apply():
-            return
-        for key, profile in self.strategy_pool.items():
-            if key in before:
-                profile.enabled = before[key]
+        if not self._saved_states_apply():
+            for key, profile in self.strategy_pool.items():
+                if key in before:
+                    profile.enabled = before[key]
+        self._force_price_reaction_active()
 
     @staticmethod
     def _tier_overrides() -> Dict[str, int]:
@@ -8820,6 +9005,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Pick up strategy files added after the engine started."""
         refreshed = discover_strategies(self.plugin_dir)
         refreshed.update(discover_strategies(SHADOW_STRATEGY_DIR))
+        added = False
         for key, plugin in refreshed.items():
             if key in self.plugin_strategies:
                 continue
@@ -8830,12 +9016,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.strategy_pool[key].enabled = False
             dash_logger = ENGINE.dash_logger
             dash_logger.info(f"🧩 [LIVE STRATEGY POOL] Registered {key}; enable it with the [G] shortcut.")
+            added = True
+        if added:
+            self._force_price_reaction_active()
+            self._enforce_strategy_cap()
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._refresh_plugin_strategies()
         await super().handle_socket_client(reader, writer)
 
+    def _sync_price_reaction_price(self) -> None:
+        """Feed unique live prices into the tracker so approach direction works."""
+        tracker = self._price_reaction
+        price = float(getattr(self, "current_price", 0.0) or 0.0)
+        if tracker is None or price <= 0:
+            return
+        last = float(getattr(self, "_price_reaction_last_price", 0.0) or 0.0)
+        if abs(price - last) <= max(1e-9, price * 1e-8):
+            return
+        tracker.update_price(price)
+        self._price_reaction_last_price = price
+
     def _price_reaction_context(self) -> dict:
+        self._sync_price_reaction_price()
         ctx = self._price_reaction.get_context(
             self.current_price,
             str(getattr(self, "SUB_MARKET_SIDE", "short")),
@@ -9051,6 +9254,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 sr_level = str(getattr(signal, "sr_level", "") or "")
                 reason = "READY"
                 available = True
+                is_independent = key in self._independent_entry_keys()
                 if not bool(getattr(profile, "enabled", False)):
                     available, reason = False, "OFF"
                 elif profile.in_position:
@@ -9060,11 +9264,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 elif (getattr(self, "copy_paper_signals", False)
                       and not getattr(self, "trade_setup_ready", False)):
                     available, reason = False, "SETUP NOT READY"
-                elif not permission:
+                elif not is_independent and not permission:
                     available, reason = (
                         False, "WAIT SCALE ONLY" if light == "GREEN"
                         else f"TRAFFIC {light}")
-                elif not (strict or relaxed):
+                elif not is_independent and not (strict or relaxed):
                     available, reason = False, "WAIT FUNNEL"
                 elif not trigger:
                     available, reason = False, "WAIT TRIGGER"
@@ -9475,6 +9679,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return {"status": "error", "message": error,
                         "changed": [], "blocked": []}
         for key, strat in self.strategy_pool.items():
+            if not enabled and str(key).upper() == "PRICE_REACTION":
+                # PRICE_REACTION is always active and cannot be disabled.
+                continue
             if strat.enabled == enabled:
                 continue
             if not enabled and strat.in_position:

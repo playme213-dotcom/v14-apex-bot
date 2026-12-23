@@ -91,9 +91,9 @@ class PriceReactionTracker:
         )
         self.zones: List[dict] = []
         self._by_center: Dict[float, dict] = {}
-        self.enabled = os.getenv("PRICE_REACTION_ENABLED", "1").lower() in (
-            "1", "true", "yes", "on"
-        )
+        # Fixed-trust, always-active independent signal. It cannot be turned
+        # off by the strategy menu or a stale environment toggle.
+        self.enabled = True
         self.min_reversal_for_confirm = float(
             os.getenv("PRICE_REACTION_MIN_REVERSAL", "0.50")
         )

@@ -199,6 +199,7 @@ def _patch_main_super(monkeypatch):
         slot = self.slots[slot_no]
         calls.append({
             "max_lev": slot.max_lev,
+            "entry_lev": getattr(self, "_governor_entry_lev", None),
             "governor_owns_lev": self._governor_owns_lev,
             "direction": direction,
             "bypass": kwargs.get("bypass_entry_filter"),
@@ -459,6 +460,99 @@ def test_main_traffic_gate_controls_permission_and_funnel_is_timing(monkeypatch)
     assert len(calls) == before
 
 
+def test_price_reaction_survives_stats_reload_and_strategy_cap(monkeypatch):
+    engine = object.__new__(PluginSlotEngine)
+    engine.strategy_pool = {
+        key: SimpleNamespace(enabled=False if key == "PRICE_REACTION" else True)
+        for key in ("A", "B", "C", "PRICE_REACTION")
+    }
+    engine._selection_scope = None
+
+    def fake_base_load_statistics(self):
+        self.strategy_pool["PRICE_REACTION"].enabled = False
+
+    monkeypatch.setattr(
+        BASE.V14MultiSlotPortfolioEngine, "load_statistics",
+        fake_base_load_statistics)
+    engine.load_statistics()
+    assert engine.strategy_pool["PRICE_REACTION"].enabled is True
+
+    import live.strategy_pool as catalog
+    monkeypatch.setattr(catalog, "MAX_ENABLED_STRATEGIES", 2)
+    engine.save_statistics = lambda: None
+    engine._persist_live_selection = lambda: None
+    engine.strategy_pool["PRICE_REACTION"].enabled = False
+    engine._enforce_strategy_cap()
+    enabled = {key for key, profile in engine.strategy_pool.items()
+               if profile.enabled}
+    assert "PRICE_REACTION" in enabled
+    assert len(enabled) == 2
+
+
+def test_governor_verdict_applies_price_reaction_without_name_error():
+    engine = object.__new__(PluginSlotEngine)
+    engine._strategy_timeframe = lambda _key: "5m"
+    engine._strat_entry_meta = {
+        "PRICE_REACTION": {"entry_type": "BOUNCE"}
+    }
+    verdict = SimpleNamespace(
+        size_mult=1.0, warnings=(), cell="SHORT|BOUNCE", level=2,
+        leverage=2.0, wr=0.6, avg_r=0.5, trades=30, cap=None)
+    engine.governor = SimpleNamespace(evaluate=lambda *_a, **_k: verdict)
+    ctx = SimpleNamespace(
+        confirmation_score=0.8, touches=20, bias="RESISTANCE",
+        zone_center=58.37, continue_rate=0.2, in_zone=True)
+    engine._price_reaction = SimpleNamespace(
+        get_context=lambda _price, _side: ctx,
+        size_multiplier=lambda _price, _side: 1.2)
+
+    out = engine._governor_verdict(
+        "SHORT", "PRICE_REACTION", 2.0, price=58.37)
+
+    assert out is verdict
+    assert out.size_mult == 1.2
+
+
+def test_main_orange_uses_two_x_only_with_kdj_continuation(monkeypatch):
+    calls = _patch_main_super(monkeypatch)
+    engine, _slot = _engine()
+    engine._raw_phase_caps = lambda: _phase_caps("WEAK BEAR")
+    engine._main_traffic_kdj = lambda: _kdj(continuation=False)
+    engine._main_traffic_atr_spike = lambda: {}
+
+    assert asyncio.run(engine.allocate_and_enter(
+        1, "X_TEST", 100.0, 110.0, direction="short")) == {"status": "ok"}
+    assert engine.phase_caps()["short_max"] == 1.0
+    assert calls[-1]["entry_lev"] == 1.0
+
+    engine._phase_sequences.clear()
+    engine._main_traffic_kdj = lambda: _kdj(continuation=True)
+    engine.slots[1].max_lev = 1.0
+    assert asyncio.run(engine.allocate_and_enter(
+        1, "X_TEST", 100.0, 110.0, direction="short")) == {"status": "ok"}
+    assert engine.phase_caps()["short_max"] == 2.0
+    assert calls[-1]["entry_lev"] == 2.0
+    assert calls[-1]["max_lev"] == 2.0
+
+
+def test_price_reaction_is_always_evaluated_without_funnel():
+    engine = object.__new__(PluginSlotEngine)
+    engine._strat_entry_meta = {}
+    profile = SimpleNamespace(
+        in_position=False, desirability=0.0, proximity_pct=0.0)
+    engine.strategy_pool = {"PRICE_REACTION": profile}
+    engine._enabled_plugins = lambda: [("PRICE_REACTION", object())]
+    signal = SimpleNamespace(
+        trigger=True, proximity_pct=73.0, side="short",
+        desirability=0.68, sr_level="PRICE_REACTION", entry_type="BOUNCE")
+    engine._strategy_signal = lambda *_args, **_kwargs: signal
+
+    assert engine._plugin_triggers(
+        None, None, None, [], 58.37, 59.0, False, False
+    ) == ["PRICE_REACTION"]
+    assert engine._strat_entry_meta["PRICE_REACTION"]["side"] == "short"
+
+
 def test_main_trigger_keeps_short_cohort_but_drops_advisory_desirability_and_sr():
     engine = object.__new__(PluginSlotEngine)
     engine._strat_entry_meta = {}
@@ -481,6 +575,20 @@ def test_main_trigger_keeps_short_cohort_but_drops_advisory_desirability_and_sr(
     assert meta["traffic_eligible"] is True
     assert meta["desirability"] == 0.0
     assert meta["sr"] == ""
+
+
+def test_inherited_allocator_exempts_independent_signal_from_cooldown():
+    engine, slot, strat = _base_engine()
+    strat.last_exit_time = time.time()
+    strat.last_exit_reason = "TP1"
+    engine._independent_entry_keys = lambda: {"X_TEST"}
+
+    asyncio.run(BASE.V14MultiSlotPortfolioEngine.allocate_and_enter(
+        engine, 1, "X_TEST", 100.0, 101.0,
+        direction="short", is_strict=True))
+
+    assert slot.occupied is True
+    assert slot.active_strat_key == "X_TEST"
 
 
 def test_inherited_traffic_owned_allocation_ignores_technical_vetoes():

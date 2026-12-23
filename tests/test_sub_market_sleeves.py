@@ -983,3 +983,107 @@ def test_manage_repairs_long_style_levels_and_closes_short_on_stop(tmp_path, mon
     assert slot["tp2_price"] == 92.0
     assert slot["leverage"] == 3
     assert slot["be_price"] == 100.0
+
+
+def test_main_budget_reclaims_best_positive_sub_and_ignores_swing(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = FakeSleeveEngine({}, _cfg())
+    engine.settle = "USDT"
+    engine.free_margin = 100.0
+
+    def open_slot(slot_no, market, pnl, *, kind="sub", paper=False):
+        slot = engine.sub_market_slots.setdefault(
+            slot_no, dict(engine.sub_market_slots[11]))
+        slot.update({
+            "status": "open", "market": market, "entry_price": 100.0,
+            "size": 1.0, "contract_size": 1.0, "notional": 100.0,
+            "leverage": 5.0, "entry_margin": 20.0, "unrealized_pnl": pnl,
+            "paper": paper, "type": kind, "side": "short",
+        })
+
+    open_slot(11, "ONE/USDT:USDT", 5.0)
+    open_slot(12, "TWO/USDT:USDT", 10.0)
+    open_slot(13, "SWING/USDT:USDT", 99.0, kind="swing")
+    open_slot(14, "PAPER/USDT:USDT", 200.0, paper=True)
+
+    class Exchange:
+        async def fetch_ticker(self, _market):
+            return {"last": 99.0}
+
+        async def fetch_balance(self, _params):
+            return {"USDT": {"free": 110.0}}
+
+    engine.exchange = Exchange()
+    freed = asyncio.run(engine._maybe_free_sub_budget(20.0))
+
+    assert engine.closed == [(12, "MAIN_BUDGET_POSITIVE")]
+    assert engine.free_margin == 110.0
+    assert freed == 10.0
+
+
+def test_main_budget_closes_worst_negative_sub_when_no_winner(tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = FakeSleeveEngine({}, _cfg())
+    engine.settle = "USDT"
+    engine.free_margin = 100.0
+    for slot_no, market, pnl in (
+        (11, "ONE/USDT:USDT", -4.0),
+        (12, "TWO/USDT:USDT", -15.0),
+    ):
+        engine.sub_market_slots[slot_no].update({
+            "status": "open", "market": market, "entry_price": 100.0,
+            "size": 1.0, "contract_size": 1.0, "notional": 100.0,
+            "leverage": 5.0, "entry_margin": 20.0, "unrealized_pnl": pnl,
+            "paper": False, "type": "sub", "side": "short",
+        })
+
+    class Exchange:
+        async def fetch_ticker(self, _market):
+            return {"last": 101.0}
+
+        async def fetch_balance(self, _params):
+            return {"USDT": {"free": 104.0}}
+
+    engine.exchange = Exchange()
+    freed = asyncio.run(engine._maybe_free_sub_budget(20.0))
+
+    assert engine.closed == [(12, "MAIN_BUDGET_NEGATIVE")]
+    assert engine.free_margin == 104.0
+    assert freed == 4.0
+
+
+def test_main_budget_fallback_uses_slot_snapshot_after_close_clears_it(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = FakeSleeveEngine({}, _cfg())
+    engine.settle = "USDT"
+    engine.free_margin = 100.0
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "ONE/USDT:USDT", "entry_price": 100.0,
+        "size": 1.0, "contract_size": 1.0, "notional": 100.0,
+        "leverage": 5.0, "entry_margin": 20.0, "unrealized_pnl": -30.0,
+        "paper": False, "type": "sub", "side": "short",
+    })
+
+    class Exchange:
+        async def fetch_ticker(self, _market):
+            return {"last": 130.0}
+
+        async def fetch_balance(self, _params):
+            raise RuntimeError("balance temporarily unavailable")
+
+    async def close_and_clear(slot_no, reason, exit_price=None):
+        engine.closed.append((slot_no, reason))
+        engine.sub_market_slot_clear(slot_no)
+        return True
+
+    engine.exchange = Exchange()
+    engine._close_sub_market_slot = close_and_clear
+    freed = asyncio.run(engine._maybe_free_sub_budget(20.0))
+
+    fees = (100.0 * slot_engine.ENGINE.MAKER_FEE_PCT
+            + 130.0 * slot_engine.ENGINE.TAKER_FEE_PCT)
+    expected_delta = 20.0 - 30.0 - fees
+    assert engine.closed == [(11, "MAIN_BUDGET_NEGATIVE")]
+    assert engine.free_margin == pytest.approx(100.0 + expected_delta)
+    assert freed == 0.0

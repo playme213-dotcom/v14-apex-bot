@@ -145,3 +145,78 @@ def test_tracker_never_reports_next_lower_above_current_price():
     ctx = tracker.get_context(58.50, "short")
     assert ctx.next_lower_center is None
     assert ctx.next_lower_reach_probability is None
+
+
+def test_tracker_is_always_enabled_even_with_stale_env_toggle(monkeypatch):
+    monkeypatch.setenv("PRICE_REACTION_ENABLED", "0")
+    tracker = PriceReactionTracker(
+        watchlist_path='/tmp/missing-rx-watchlist.json',
+        reaction_log_path='/tmp/missing-rx-reactions.jsonl',
+    )
+    assert tracker.enabled is True
+
+
+def test_price_reaction_plugin_fires_when_price_falls_into_resistance(tmp_path: Path):
+    from live.strategies import price_reaction
+
+    zones = [{
+        "zone_center": 100.0,
+        "zone_lo": 99.8,
+        "zone_hi": 100.2,
+        "bias": "RESISTANCE",
+        "touches": 20,
+        "reversal_rate": 0.70,
+        "bounce_rate": 0.65,
+        "reject_rate": 0.05,
+        "continue_rate": 0.20,
+        "chop_rate": 0.10,
+        "approach_up": 5,
+        "approach_down": 15,
+        "sweeps": 1,
+        "reversal_confidence": 0.70,
+        "breakout_risk": False,
+    }]
+    summary = tmp_path / "summary.json"
+    summary.write_text(json.dumps({"zones": zones}), encoding="utf-8")
+    tracker = PriceReactionTracker(
+        watchlist_path=str(tmp_path / "missing.json"),
+        reaction_log_path=str(tmp_path / "reactions.jsonl"),
+    )
+    tracker.summary_path = str(summary)
+    tracker.reload()
+    for price in (100.8, 100.6, 100.4, 100.2, 100.0):
+        tracker.update_price(price)
+
+    ctx = tracker.get_context(100.0, "short")
+    signal = price_reaction.evaluate(
+        None, None, None, {"price_reaction": {
+            "enabled": True,
+            "in_zone": ctx.in_zone,
+            "confirmation_score": ctx.confirmation_score,
+            "touches": ctx.touches,
+            "bias": ctx.bias,
+            "approach_dir": ctx.approach_dir,
+            "reversal_rate": ctx.reversal_rate,
+        }})
+
+    assert ctx.approach_dir == "DOWN"
+    assert ctx.in_zone is True
+    assert signal.trigger is True
+    assert signal.side == "short"
+
+
+def test_live_price_sync_feeds_unique_ticks_for_approach_direction(tmp_path: Path):
+    from live.slot_engine import PluginSlotEngine
+
+    tracker = PriceReactionTracker(
+        watchlist_path=str(tmp_path / "missing.json"),
+        reaction_log_path=str(tmp_path / "reactions.jsonl"),
+    )
+    engine = object.__new__(PluginSlotEngine)
+    engine._price_reaction = tracker
+
+    for price in (100.0, 100.0, 99.8, 99.5):
+        engine.current_price = price
+        engine._sync_price_reaction_price()
+
+    assert [price for _ts, price in tracker.price_history] == [100.0, 99.8, 99.5]

@@ -3287,6 +3287,15 @@ class V14MultiSlotPortfolioEngine:
         return max(0.0, min(float(requested),
                             float(self.free_margin) - MIN_FREE_MARGIN_USD))
 
+    async def _maybe_free_sub_budget(self, need_usd: float) -> float:
+        """Hook: release margin held by SUB sleeves for a MAIN entry.
+
+        The base engine holds no SUB sleeves; the live engine overrides this
+        to close SUB sleeves (positive first, else the worst loser) when the
+        MAIN book needs margin. Returns the margin reclaimed, in USD.
+        """
+        return 0.0
+
     def _record_entry_rejection(self, slot: "PhysicalSlot", strat: "StrategyProfile",
                                 err_text: str) -> None:
         """Surface a broker rejection and back the strategy off instead of retrying."""
@@ -6776,6 +6785,14 @@ class V14MultiSlotPortfolioEngine:
         self.save_statistics()
         return True
 
+    def _independent_entry_keys(self) -> set[str]:
+        """Plugin keys allowed to bypass the shared funnel timing layer.
+
+        The archive engine has no standalone entry plugins. The live engine
+        declares its fixed-trust price-reaction signal here.
+        """
+        return set()
+
     def _plugin_triggers(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
                          df_15m: pd.DataFrame, triggers: List[str],
                          current_price: float, lookback_high: float,
@@ -7377,29 +7394,43 @@ class V14MultiSlotPortfolioEngine:
                     asyncio.create_task(self.scale_in_slot(s.slot_no, current_price, anchor_high))
 
         # Traffic-owned live entries have already passed the single permission
-        # gate. The strategy trigger plus funnel is the timing layer: no
-        # trigger may dispatch while the funnel has not confirmed the setup.
+        # gate. The strategy trigger plus funnel is the timing layer: normal
+        # strategies wait for the funnel, while declared independent plugin
+        # signals (for example PRICE_REACTION) must still reach _plugin_triggers.
+        independent_keys = set(self._independent_entry_keys())
         if (getattr(self, "traffic_gate_owned", False)
-                and not (self.funnel_pass_strict or self.funnel_pass_relaxed)):
+                and not (self.funnel_pass_strict or self.funnel_pass_relaxed)
+                and not independent_keys):
             dash_logger.info(
                 "⏳ [ENTRY TIMING] WAIT FUNNEL: traffic allowed, but the "
                 "strategy funnel has not confirmed a setup yet.")
             return
 
         # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
-        if (BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
-                and rsi_mode not in ("probe_down", "probe_up")
-                and not self.volume_probe_active):
+        block_relaxed = bool(
+            BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
+            and rsi_mode not in ("probe_down", "probe_up")
+            and not self.volume_probe_active)
+        if block_relaxed and not independent_keys:
             return
         triggers = []
-        # Microstructure Round-Number sweeps (self-contained order-book sweeps)
-        if self._can_trigger("OBI_ROUND_25") and sig_obi_25:
-            triggers.append("OBI_ROUND_25")
-        if self._can_trigger("OBI_ROUND_1") and sig_obi_1:
-            triggers.append("OBI_ROUND_1")
+        # Microstructure Round-Number sweeps (self-contained order-book sweeps).
+        # Traffic-owned live books still require funnel timing for every normal
+        # strategy; independent plugin keys are added later by _plugin_triggers.
+        normal_timing_ok = (
+            not getattr(self, "traffic_gate_owned", False)
+            or self.funnel_pass_strict or self.funnel_pass_relaxed)
+        if normal_timing_ok and not block_relaxed:
+            if self._can_trigger("OBI_ROUND_25") and sig_obi_25:
+                triggers.append("OBI_ROUND_25")
+            if self._can_trigger("OBI_ROUND_1") and sig_obi_1:
+                triggers.append("OBI_ROUND_1")
 
-        # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4) passes
-        if self.funnel_pass_strict or self.funnel_pass_relaxed:
+        # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4)
+        # passes.  Independent plugins may still run when relaxed entries are
+        # intentionally blocked; they must not re-open the normal cohort.
+        if ((self.funnel_pass_strict or self.funnel_pass_relaxed)
+                and not block_relaxed):
             # === Tier 1 Snipers (5x Dedicated Leverage | 30.0% Tier Budget) ===
             if self._can_trigger("CVD_ACCEL_SNIPER") and sig_cvd_accel:
                 triggers.append("CVD_ACCEL_SNIPER")
@@ -7471,8 +7502,13 @@ class V14MultiSlotPortfolioEngine:
                     dash_logger.info(f"📋 [WAITING LIST] All 8 physical slots occupied! Strategy [{strat_key}] queued.")
             return
 
-        # Check Waiting Queue if a slot is free
-        if self.waiting_queue and occupied_count < len(self.slots) and not entry_pacing_active:
+        has_independent_trigger = any(
+            key in independent_keys for key in triggers)
+
+        # Check Waiting Queue if a slot is free. An independent zone touch
+        # must not be replaced by an older queued normal strategy.
+        if (self.waiting_queue and occupied_count < len(self.slots)
+                and not entry_pacing_active and not has_independent_trigger):
             queued_item = self.waiting_queue.pop(0)
             q_key = queued_item['strat']
             q_strat = self.strategy_pool[q_key]
@@ -7484,14 +7520,20 @@ class V14MultiSlotPortfolioEngine:
                 triggers = [k for k in triggers if k != q_key]
 
         # Dispatch highest conviction strategy to available slot matching tier (Loop to prevent Head-of-Line Blocking)
-        if triggers and not entry_pacing_active and occupied_count < len(self.slots):
+        if (triggers and (not entry_pacing_active or has_independent_trigger)
+                and occupied_count < len(self.slots)):
             triggers.sort(key=lambda k: self.strategy_pool[k].weight, reverse=True)
             dispatch_candidates = []
             for chosen_strat_key in triggers:
                 chosen_strat = self.strategy_pool[chosen_strat_key]
-                # Pre-filter to avoid picking exhausted signals or strategies currently in cooldown
+                # Pre-filter to avoid picking exhausted signals or strategies
+                # currently in cooldown. PRICE_REACTION is independent and
+                # fixed-trust, so a fresh zone touch is not muted by the
+                # generic strategy re-entry cooldown.
                 if chosen_strat.in_position or (
-                        now - chosen_strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS):
+                        chosen_strat_key not in independent_keys
+                        and now - chosen_strat.last_exit_time
+                        < STRATEGY_REENTRY_COOLDOWN_SECS):
                     continue
                 # Legacy exhaustion filter. It only makes sense for the v14.9
                 # builtin strategies, where a proximity above 90 meant the move
@@ -8882,7 +8924,9 @@ class V14MultiSlotPortfolioEngine:
         if not is_plugin_signal and strat.proximity_pct > 90.0:
             dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
             return
-        if now - strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS:
+        if (strat_key not in self._independent_entry_keys()
+                and now - strat.last_exit_time
+                < STRATEGY_REENTRY_COOLDOWN_SECS):
             remaining = STRATEGY_REENTRY_COOLDOWN_SECS - (now - strat.last_exit_time)
             dash_logger.info(
                 f"⏳ [{strat_key}] Entry Blocked: SAME-STRATEGY COOLDOWN "
@@ -9033,12 +9077,17 @@ class V14MultiSlotPortfolioEngine:
         # much leverage that slot may actually use.
         governor_owns_lev = bool(getattr(self, "_governor_owns_lev", False))
         if governor_owns_lev:
-            # The Governor records the approved ceiling through slot.max_lev,
-            # but every new trade starts as a 1x timing probe. A confirmed
-            # BEAR phase may later scale the probe toward that ceiling.
-            effective_lev = min(1.0, slot.max_lev)
+            # The Governor records the approved ceiling through slot.max_lev.
+            # MAIN entries carry a desired entry leverage (2x minimum; ORANGE
+            # uses 2x with KDJ continuation, else 1x). A confirmed BEAR phase
+            # may later scale the entry toward that ceiling.
+            desired_entry_lev = float(
+                getattr(self, "_governor_entry_lev", 0.0) or 0.0)
+            if desired_entry_lev <= 0:
+                desired_entry_lev = 1.0
+            effective_lev = min(desired_entry_lev, slot.max_lev)
             stage_num = 1
-            stage_name = (f"Stage 1 (Governor probe 1x; "
+            stage_name = (f"Stage 1 (Governor {effective_lev:.1f}x; "
                           f"max {slot.max_lev:.0f}x)")
         elif gate_probe:
             consensus_leverage = 0.0
@@ -9142,13 +9191,38 @@ class V14MultiSlotPortfolioEngine:
                     strat, current_price, is_strict, not is_strict)
             )
 
+        usable_margin = (allocated_margin if self.dry_run
+                         else self.affordable_margin(allocated_margin))
+        # MAIN may reclaim margin from SUB when free margin caps its budget:
+        # close SUB sleeves (positive first, else worst loser) until the MAIN
+        # allocation is funded or no eligible sleeves remain. This must run
+        # before the $2 free-margin hard stop, since reclaim is exactly when
+        # free margin is tight.
+        if (not self.dry_run and governor_owns_lev
+                and usable_margin < allocated_margin - 1e-9):
+            freed_total = 0.0
+            for _attempt in range(12):
+                need = allocated_margin - usable_margin
+                if need <= 1e-9:
+                    break
+                try:
+                    freed = await self._maybe_free_sub_budget(round(need, 2))
+                except Exception:
+                    freed = 0.0
+                if freed <= 0:
+                    break
+                freed_total += float(freed)
+                usable_margin = self.affordable_margin(allocated_margin)
+            if freed_total > 0:
+                dash_logger.info(
+                    f"💰 [MAIN BUDGET] Reclaimed ${freed_total:.2f} from SUB; "
+                    f"usable margin ${usable_margin:.2f} "
+                    f"(allocated ${allocated_margin:.2f}).")
+
         # Available margin safety check: Never exceed real free margin on exchange
         if not self.dry_run and self.free_margin < 2.0:
             dash_logger.info(f"⏸️ [INSUFFICIENT FREE MARGIN] Free margin on exchange (${self.free_margin:.2f}) < $2.00 buffer. Holding [{strat_key}] for open trades to exit/TP.")
             return
-
-        usable_margin = (allocated_margin if self.dry_run
-                         else self.affordable_margin(allocated_margin))
         target_notional = round(usable_margin * effective_lev, 2)
 
         # Tier budget allocator. Each tier owns a fixed notional share, split
@@ -9645,6 +9719,10 @@ class V14MultiSlotPortfolioEngine:
             if strat is None:
                 return {"status": "error", "message": f"Unknown strategy {key!r}"}
             enable = action in ("strategy_enable", "enable_strategy")
+            if key == "PRICE_REACTION" and not enable:
+                return {"status": "error",
+                        "message": "PRICE_REACTION is always active and "
+                                   "cannot be disabled"}
             if enable and not strat.enabled:
                 from live import strategy_pool as catalog
                 enabled_count = sum(1 for row in self.strategy_pool.values()
