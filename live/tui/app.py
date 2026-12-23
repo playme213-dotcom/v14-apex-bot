@@ -1839,8 +1839,9 @@ class Board(App):
                         with Horizontal(id="depth-row"):
                             with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
                                 yield Static("", id="book-depth-text")
-                            with Panel("⚡ PRICE REACTION", id="book-depth-btc"):
-                                yield Static("", id="book-depth-btc-text")
+                with Horizontal(id="reaction-row"):
+                    with Panel("⚡ PRICE REACTION", id="price-reaction"):
+                        yield Static("", id="price-reaction-text")
                 with Horizontal(id="phase-row"):
                     yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
                     yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
@@ -2885,10 +2886,14 @@ class Board(App):
         self._query_text("book-depth-btc", btc_text)
 
     def _render_price_reaction(self, data: dict[str, Any]) -> None:
-        """Show current price vs the nearest price-reaction zone level."""
+        """Show current price vs the nearest price-reaction zone level.
+
+        Independent panel (own row/widget) -- price reaction is a separate
+        confirmation/sizing layer, not part of phase/traffic.
+        """
         pr = data.get("price_reaction") or {}
         if not pr or not pr.get("enabled"):
-            self._query_text("book-depth-btc", Text.from_markup(
+            self._query_text("price-reaction-text", Text.from_markup(
                 "[#738794]PRICE REACTION[/]\n[#888888]tracker disabled[/]"))
             return
         price = float(data.get("price") or 0.0)
@@ -2897,13 +2902,23 @@ class Board(App):
         approach = str(pr.get("approach_dir") or "FLAT")
         in_zone = bool(pr.get("in_zone"))
         confirm = float(pr.get("confirmation_score") or 0.0)
+        rev_conf = float(pr.get("reversal_confidence", confirm) or confirm)
         reversal = float(pr.get("reversal_rate") or 0.0)
         touches = int(pr.get("touches") or 0)
         size_mult = float(pr.get("size_multiplier") or 1.0)
+        # delta / volume / TPO aggregates
+        avg_vol = float(pr.get("avg_volume_ratio", 0.0) or 0.0)
+        avg_spd = float(pr.get("avg_approach_speed", 0.0) or 0.0)
+        sweep_rate = float(pr.get("sweep_rate", 0.0) or 0.0)
+        breakout = bool(pr.get("breakout_risk", False))
+        tpo_count = int(pr.get("tpo_count", 0) or 0)
+        tpo_density = float(pr.get("tpo_density", 0.0) or 0.0)
+        tpo_accepted = bool(pr.get("tpo_accepted", False))
 
         bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
         zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
         appr_col = "#54d18c" if approach == "UP" else "#ef6b6b" if approach == "DOWN" else "#e2b34b"
+        br_col = "#ef6b6b" if breakout else "#54d18c"
 
         if price > 0 and zone > 0:
             dist_pct = (price - zone) / zone * 100.0
@@ -2918,7 +2933,10 @@ class Board(App):
             f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
             f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]{dist_str}[/]",
             f"[#738794]REVERSAL {reversal*100:.0f}% TOUCH {touches}[/]",
-            f"[#738794]CONFIRM {confirm:.2f}  SIZE x{size_mult:.2f}[/]",
+            f"[#738794]CONF {confirm:.2f}  REV_CONF {rev_conf:.2f}  SIZE x{size_mult:.2f}[/]",
+            f"[#738794]VOL {avg_vol:.1f}x  SPD {avg_spd:.1f}xATR  SWEEP {sweep_rate*100:.0f}%[/]",
+            f"[{br_col}]BREAKOUT {'RISK' if breakout else 'clean'}[/]  "
+            f"[#738794]TPO {tpo_count}h x{tpo_density:.1f} {'ACC' if tpo_accepted else ''}[/]",
         ]
 
         next_center = pr.get("next_lower_center")
@@ -2960,7 +2978,7 @@ class Board(App):
         else:
             lines.append("[#738794]BOTTOM[/] [#888888]no support reaction[/]")
 
-        self._query_text("book-depth-btc", Text.from_markup("\n".join(lines)))
+        self._query_text("price-reaction-text", Text.from_markup("\n".join(lines)))
 
     def _render_phase(self, data: dict[str, Any]) -> None:
         """Current trading phase derived from all gates and filters.

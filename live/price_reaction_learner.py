@@ -293,10 +293,12 @@ class PriceReactionLearner:
 
         The 0.5% price-proportional width produces many adjacent duplicate
         bands around a single price (e.g. $58.93, $58.94, $58.95 ...). Zones
-        whose price ranges overlap (directly or by chaining) are the same
-        local level, so each cluster is represented by its strongest zone
+        whose price ranges overlap the representative level directly are the
+        same local level, so each cluster is represented by its strongest zone
         (most touches, then highest reversal rate) while aggregating
         touch/reaction counts across the whole cluster to preserve evidence.
+        Chaining is bounded to the representative zone's range so a cluster
+        cannot swallow unrelated levels across the price range.
         Returns the clustered map keyed by the representative center plus a
         bar-index lookup keyed by the same representative keys.
         """
@@ -308,26 +310,30 @@ class PriceReactionLearner:
             return {}, {}
         clusters: List[List[Tuple[str, ZoneStats]]] = []
         current: List[Tuple[str, ZoneStats]] = [items[0]]
-        cluster_max_hi = items[0][1].zone_hi
+        # Representative = strongest zone in the cluster; overlap is checked
+        # against it directly (not a running max) to bound chaining.
+        rep: Tuple[str, ZoneStats] = items[0]
         for key, zs in items[1:]:
-            if zs.zone_lo <= cluster_max_hi:
+            if zs.zone_lo <= rep[1].zone_hi:
                 current.append((key, zs))
-                cluster_max_hi = max(cluster_max_hi, zs.zone_hi)
+                if (zs.touches, zs.reversal_rate) > (
+                        rep[1].touches, rep[1].reversal_rate):
+                    rep = (key, zs)
             else:
                 clusters.append(current)
                 current = [(key, zs)]
-                cluster_max_hi = zs.zone_hi
+                rep = (key, zs)
         clusters.append(current)
 
         clustered: Dict[str, ZoneStats] = {}
         clustered_indices: Dict[str, List[int]] = {}
         for group in clusters:
-            rep_key, rep = max(
+            rep_key, rep_zs = max(
                 group, key=lambda kv: (kv[1].touches, kv[1].reversal_rate))
             merged = ZoneStats(
-                zone_lo=rep.zone_lo,
-                zone_hi=rep.zone_hi,
-                zone_center=rep.zone_center,
+                zone_lo=rep_zs.zone_lo,
+                zone_hi=rep_zs.zone_hi,
+                zone_center=rep_zs.zone_center,
                 touches=sum(z.touches for _, z in group),
                 bounces=sum(z.bounces for _, z in group),
                 rejects=sum(z.rejects for _, z in group),
@@ -342,6 +348,16 @@ class PriceReactionLearner:
             merged.avg_reaction_move_pct = (
                 sum(z.avg_reaction_move_pct * z.touches for _, z in group)
                 / total)
+            merged.avg_volume_ratio = (
+                sum(z.avg_volume_ratio * z.touches for _, z in group)
+                / total)
+            merged.avg_approach_speed = (
+                sum(z.avg_approach_speed * z.touches for _, z in group)
+                / total)
+            merged.sweep_rate = merged.sweeps / max(merged.touches, 1)
+            merged.tpo_hour_buckets = set().union(
+                *(z.tpo_hour_buckets for _, z in group))
+            merged.tpo_count = len(merged.tpo_hour_buckets)
             clustered[rep_key] = merged
             clustered_indices[rep_key] = zone_bar_indices.get(rep_key, [])
         return clustered, clustered_indices
@@ -524,6 +540,17 @@ class PriceReactionLearner:
             })
             touches += 1
 
+        # Finalize per-zone delta/volume/TPO aggregates on the unclustered
+        # map BEFORE clustering, so the cluster merge can aggregate from
+        # finalized member values.
+        for key, zs in zone_map.items():
+            t = max(zs.touches, 1)
+            zs.avg_volume_ratio = zs.volume_ratio_sum / t
+            zs.avg_approach_speed = zs.approach_speed_sum / t
+            zs.sweep_rate = zs.sweeps / t
+            zs.tpo_hour_buckets = zone_tpo_buckets.get(key, set())
+            zs.tpo_count = len(zs.tpo_hour_buckets)
+
         # Cluster overlapping / near-duplicate bands into distinct levels so
         # the next-lower target is a real level, not the adjacent duplicate.
         clustered, cluster_indices = self._cluster_zones(
@@ -533,16 +560,7 @@ class PriceReactionLearner:
         self.zones = clustered
         self.events = events
 
-        # Finalize per-zone delta/volume aggregates before exposing.
-        for key, zs in zone_map.items():
-            t = max(zs.touches, 1)
-            zs.avg_volume_ratio = zs.volume_ratio_sum / t
-            zs.avg_approach_speed = zs.approach_speed_sum / t
-            zs.sweep_rate = zs.sweeps / t
-            zs.tpo_hour_buckets = zone_tpo_buckets.get(key, set())
-            zs.tpo_count = len(zs.tpo_hour_buckets)
-
-        learned = {k: zs.to_dict() for k, zs in zone_map.items()
+        learned = {k: zs.to_dict() for k, zs in clustered.items()
                    if zs.touches >= self.cfg.min_touches}
 
         return {
@@ -721,6 +739,14 @@ class PriceReactionLearner:
                     "approach_down": z["approach_down"],
                     "sweeps": z["sweeps"],
                     "touches": z["touches"],
+                    "avg_volume_ratio": z.get("avg_volume_ratio", 0.0),
+                    "avg_approach_speed": z.get("avg_approach_speed", 0.0),
+                    "sweep_rate": z.get("sweep_rate", 0.0),
+                    "breakout_risk": bool(z.get("breakout_risk", False)),
+                    "reversal_confidence": z.get("reversal_confidence", 0.0),
+                    "tpo_count": z.get("tpo_count", 0),
+                    "tpo_density": z.get("tpo_density", 0.0),
+                    "tpo_accepted": bool(z.get("tpo_accepted", False)),
                     "next_lower_center": z.get("next_lower_center"),
                     "next_lower_lo": z.get("next_lower_lo"),
                     "next_lower_hi": z.get("next_lower_hi"),

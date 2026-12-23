@@ -376,6 +376,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # (SOL zones are never reused for unrelated SUB prices).
         self._sub_price_reaction_trackers: dict[str, PriceReactionTracker] = {}
         self._last_price_ts: float = 0.0
+        # Daily PnL stop: once realized PnL for the UTC day hits the target
+        # (pct of account equity), block NEW entries for the rest of the day.
+        # Open positions can still be managed/closed. Resets at UTC day change.
+        self.daily_pnl_date: str = ""
+        self.daily_realized_pnl: float = 0.0
+        try:
+            self.daily_pnl_target_pct = float(
+                os.getenv("DAILY_PNL_TARGET_PCT", "1.0") or 1.0)
+        except ValueError:
+            self.daily_pnl_target_pct = 1.0
+        self.daily_pnl_stop_enabled = os.getenv(
+            "DAILY_PNL_STOP_ENABLED", "1").lower() in ("1", "true", "yes", "on")
+        # Once set, prevents re-closing all positions multiple times in one day.
+        self.daily_pnl_stop_closed_all: bool = False
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
@@ -5842,6 +5856,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 + exit_price * entry_size * float(ENGINE.TAKER_FEE_PCT))
         pnl_usd = gross_usd - fees
         risk_usd = dist * max(entry_size, 0.1)
+        # Accumulate realized live PnL for the daily stop target.
+        try:
+            self._daily_pnl_reset_if_new_day()
+            if self.daily_pnl_stop_enabled:
+                self.daily_realized_pnl += float(pnl_usd)
+        except Exception:
+            pass
         reward_r = pnl_usd / max(risk_usd, 1e-9)
         mfe_r = (float(getattr(slot, "mfe", 0.0)) / 100.0 * entry) / dist
         mae_r = (float(getattr(slot, "mae", 0.0)) / 100.0 * entry) / dist
@@ -7391,6 +7412,69 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         caps["long_max"] = 0.0
         return caps
 
+    def _daily_pnl_reset_if_new_day(self) -> None:
+        """Reset daily realized PnL at each UTC day change."""
+        current_utc_date = ENGINE.time.strftime("%Y-%m-%d",
+                                                ENGINE.time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+
+    def _daily_pnl_target_usd(self) -> float:
+        """Daily PnL target in USD: pct of current account equity."""
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        if equity <= 0:
+            equity = float(getattr(self, "free_margin", 0.0) or 0.0)
+        return equity * (float(self.daily_pnl_target_pct) / 100.0)
+
+    async def _close_all_positions_daily_pnl(self) -> None:
+        # Close every open main slot and SUB sleeve when the daily PnL target
+        # is hit, then stop new entries for the rest of the UTC day.
+        try:
+            dash_logger = getattr(ENGINE, "dash_logger", None)
+            if dash_logger:
+                dash_logger.info(
+                    "DAILY PNL STOP target hit "
+                    f"(${self.daily_realized_pnl:+.2f} >= "
+                    f"${self._daily_pnl_target_usd():.2f}) — closing ALL open "
+                    "main + SUB positions for the rest of the day")
+        except Exception:
+            pass
+
+        # Close all occupied MAIN short slots.
+        try:
+            for slot in list(self.slots.values()):
+                if (getattr(slot, "occupied", False)
+                        and getattr(slot, "active_strat_key", None)
+                        and not getattr(self, "is_long_slot", lambda _: False)(slot)
+                        and getattr(slot, "active_strat_key", "") != "LONG_BULL"):
+                    try:
+                        await self.close_slot(slot, reason="DAILY_PNL_STOP")
+                    except Exception as exc:
+                        ENGINE.logger.debug(
+                            "daily pnl stop close slot "
+                            f"{getattr(slot, chr(115)+chr(108)+chr(111)+chr(116)+chr(95)+chr(110)+chr(111), chr(63)+chr(63))} failed: {exc}")
+        except Exception as exc:
+            ENGINE.logger.debug("daily pnl stop main close failed: " + str(exc))
+
+        # Close all open SUB sleeves.
+        try:
+            for slot_no, slot in list(self.sub_market_slots.items()):
+                if slot.get("status") == "open" and slot.get("market"):
+                    try:
+                        cur_price = float(slot.get("sl_price", 0.0)
+                                          or slot.get("entry_price", 0.0)
+                                          or self.current_price or 0.0)
+                        if cur_price <= 0:
+                            cur_price = float(self.current_price or 0.0)
+                        self.sub_market_close_slot(slot_no, cur_price)
+                        if self.dry_run:
+                            self.sub_market_slot_clear(slot_no)
+                    except Exception as exc:
+                        ENGINE.logger.debug(f"daily pnl stop close sub slot {slot_no} failed: {exc}")
+        except Exception as exc:
+            ENGINE.logger.debug("daily pnl stop sub close failed: " + str(exc))
+
     def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
         """Report the live entry gate: traffic permission + operational safety."""
         if getattr(self, "safety_halt", False):
@@ -7419,6 +7503,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"ok": False, "reason": reason,
                     "mode": "scale" if light == "GREEN" else "block",
                     "light": light, "leverage": 0.0}
+        # Daily PnL stop: once the day's realized PnL hits the target (% of
+        # account equity), block NEW entries for the rest of the UTC day.
+        # Open positions can still be managed/closed.
+        try:
+            self._daily_pnl_reset_if_new_day()
+            if self.daily_pnl_stop_enabled:
+                target_usd = self._daily_pnl_target_usd()
+                if target_usd > 0 and self.daily_realized_pnl >= target_usd:
+                    # Close ALL open main + SUB positions once, then block.
+                    if not self.daily_pnl_stop_closed_all:
+                        self.daily_pnl_stop_closed_all = True
+                        try:
+                            asyncio.create_task(
+                                self._close_all_positions_daily_pnl())
+                        except Exception:
+                            pass
+                    return {"ok": False,
+                            "reason": f"DAILY PNL TARGET HIT "
+                                      f"(${self.daily_realized_pnl:+.2f} / "
+                                      f"${target_usd:.2f})",
+                            "mode": "block", "light": light,
+                            "leverage": 0.0}
+        except Exception:
+            pass
         return {"ok": True, "reason": f"TRAFFIC {light}",
                 "mode": "normal", "light": light,
                 "leverage": float(caps.get("short_max", 0.0) or 0.0)}
@@ -8709,6 +8817,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self.current_price,
                 str(getattr(self, "SUB_MARKET_SIDE", "short")),
             ),
+            "reversal_confidence": ctx.reversal_confidence,
+            "avg_volume_ratio": ctx.avg_volume_ratio,
+            "avg_approach_speed": ctx.avg_approach_speed,
+            "sweep_rate": ctx.sweep_rate,
+            "breakout_risk": bool(ctx.breakout_risk),
+            "tpo_count": ctx.tpo_count,
+            "tpo_density": ctx.tpo_density,
+            "tpo_accepted": bool(ctx.tpo_accepted),
             "bottom_candidate": ctx.bottom_candidate,
             "bottom_confidence": ctx.bottom_confidence,
             "next_lower_center": ctx.next_lower_center,
