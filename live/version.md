@@ -1,3 +1,19 @@
+## v14.10.208 — MAIN direction mode parameter (Short only / Long only / Both)
+
+- Added `direction_mode` to `governor_config.json` and the PARAMS modal:
+  - `short` (default) — preserves the historical short-only MAIN book.
+  - `long` — blocks shorts, allows LONG entries in a bullish regime (1x-2x).
+  - `both` — shorts use the bear traffic light; longs use the bull regime.
+- PARAMS read-only tab now shows the active DIRECTION (Short only / Long only /
+  Both) next to the MAIN leverage ladder.
+- Engine enforcement (defense in depth): `_plugin_triggers`, `allocate_and_enter`
+  and `_refresh_plugin_signal_state` all filter by `_side_allowed`, so a side
+  that PARAMS disallows never reaches the book or shows READY.
+- Long entries use the bullish funnel mirror + `long_permission_allowed`
+  (BULL phase or long directional vote); long leverage is capped at 2x.
+- Operator saves apply live via `governor_config_save` -> `_reload_governor_config`.
+- Added `tests/test_direction_mode.py`; full suite 360 passed, 3 skipped.
+
 ## v14.10.207 — Textual board display fix (desk tab + scroll-safe layout)
 
 - Root cause: `live/tui/board.tcss` (the stylesheet Textual actually loads for

@@ -64,6 +64,24 @@ LEVEL_REQS: Dict[int, Tuple[int, float]] = {
 # limits and per-slot ceiling; this only controls the Governor's own ladder.
 GOVERNOR_MAX_LEVEL = max(5, min(10, int(os.getenv("GOVERNOR_MAX_LEVEL", "5") or 5)))
 
+# Operator-selectable MAIN trade direction. ``short`` preserves the historical
+# short-only book; ``long`` blocks shorts; ``both`` lets the regime decide.
+DIRECTION_MODES = ("short", "long", "both")
+
+
+def normalize_direction_mode(value: object, default: str = "short") -> str:
+    """Coerce a direction-mode setting to ``short``/``long``/``both``."""
+    raw = str(value if value is not None else "").strip().lower()
+    if raw in DIRECTION_MODES:
+        return raw
+    if raw in ("long only", "long_only", "longs", "long-only"):
+        return "long"
+    if raw in ("short only", "short_only", "shorts", "short-only"):
+        return "short"
+    if raw in ("mixed", "both sides", "all", "both-sides"):
+        return "both"
+    return default
+
 
 def default_config() -> dict:
     """Serializable defaults for the Textual parameters screen."""
@@ -80,6 +98,8 @@ def default_config() -> dict:
     return {
         "schema": "vultr.governor.config.v1",
         "tolerance": float(GOVERNOR_TOL),
+        "direction_mode": normalize_direction_mode(
+            os.getenv("DIRECTION_MODE", "short")),
         "entry_min_sl_pct": round(min_sl_pct, 2),
         "entry_spacing_atr": round(spacing_atr, 2),
         "levels": {
@@ -106,6 +126,8 @@ def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
     except (TypeError, ValueError):
         pass
     result["tolerance"] = float(GOVERNOR_TOL)
+    result["direction_mode"] = normalize_direction_mode(
+        payload.get("direction_mode", result.get("direction_mode", "short")))
     levels = payload.get("levels")
     if isinstance(levels, Mapping):
         for level in range(1, GOVERNOR_MAX_LEVEL + 1):

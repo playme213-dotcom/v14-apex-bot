@@ -5201,6 +5201,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             PKG_DIR / "strategy_pool" / "governor_config.json")
         self.governor.load(self.governor_file)
         self._governor_config_mtime = 0.0
+        self._governor_config = governor_mod.default_config()
         self._reload_governor_config(force=True)
         self._governor_last = {}
         self._slot_sr = {}
@@ -5263,9 +5264,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             mtime = 0.0
         if not force and mtime and mtime == getattr(
                 self, "_governor_config_mtime", 0.0):
-            return governor_mod.default_config()
+            return dict(getattr(self, "_governor_config", {})
+                        or governor_mod.default_config())
         config = governor_mod.load_config(path)
         self._governor_config_mtime = mtime
+        self._governor_config = dict(config)
         # Apply operator execution parameters to the shared base engine.
         # TP1 is 1R, so this minimum SL/TP1 movement controls both legs.
         try:
@@ -5277,6 +5280,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except (TypeError, ValueError):
             pass
         return config
+
+    def _direction_mode(self) -> str:
+        """Operator-selected MAIN direction: short (default), long, or both."""
+        config = getattr(self, "_governor_config", None) or {}
+        mode = str(config.get("direction_mode", "") or "").strip().lower()
+        if mode not in governor_mod.DIRECTION_MODES:
+            mode = governor_mod.normalize_direction_mode(mode, "short")
+        return mode
+
+    def _side_allowed(self, side: str) -> bool:
+        """True when the configured direction mode permits ``side``."""
+        mode = self._direction_mode()
+        side = str(side or "").strip().lower()
+        if side not in ("long", "short"):
+            return False
+        if mode == "both":
+            return True
+        return side == mode
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -6947,11 +6968,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     def _plugin_triggers(self, df_1m, df_5m, df_15m, triggers,
                          current_price, lookback_high, strict, relaxed):
-        """Dispatch only SHORT plugin signals into the trained MAIN book.
+        """Dispatch plugin signals for the side(s) PARAMS permits.
 
         Shadow research is intentionally separate: ``_feed_shadow_book`` and
         ``_try_open_shadow`` still record raw LONG and SHORT signals. The live
-        and paper MAIN slots never accept a LONG trigger.
+        and paper MAIN slots accept only SHORT (default), LONG, or BOTH,
+        according to the operator's ``direction_mode`` setting.
         """
         # Strategy trigger + funnel are the timing layer. Traffic owns
         # permission; while the funnel is unconfirmed the desk is in WAIT.
@@ -6960,14 +6982,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         base_triggers = super()._plugin_triggers(
             df_1m, df_5m, df_15m, triggers, current_price, lookback_high,
             strict, relaxed)
-        fresh_short: list[str] = []
+        long_strict = bool(getattr(self, "funnel_pass_strict_long", False))
+        long_relaxed = bool(getattr(self, "funnel_pass_relaxed_long", False))
+        mode = self._direction_mode()
+        fresh: list[str] = []
         builtin = set(triggers)
         for key, plugin in list(self._enabled_plugins()):
             profile = self.strategy_pool[key]
             if profile.in_position:
                 continue
             is_price_reaction = str(key).upper() == "PRICE_REACTION"
-            if not (strict or relaxed) and not is_price_reaction:
+            if (not (strict or relaxed) and not (long_strict or long_relaxed)
+                    and not is_price_reaction):
                 continue
             signal = self._strategy_signal(plugin, key, df_1m, df_5m, df_15m,
                                            current_price, lookback_high,
@@ -6979,10 +7005,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
             sr_level = str(getattr(signal, "sr_level", "") or "")
             side = str(getattr(signal, "side", "short") or "short").lower()
-            if side != "short":
+            if side not in ("long", "short") or not self._side_allowed(side):
                 ENGINE.logger.debug(
-                    "MAIN short cohort ignored non-short signal: %s side=%s",
-                    key, side)
+                    "MAIN direction_mode=%s ignored signal: %s side=%s",
+                    mode, key, side)
+                continue
+            side_funnel_ok = ((strict or relaxed) if side == "short"
+                              else (long_strict or long_relaxed))
+            if not side_funnel_ok and not is_price_reaction:
                 continue
             desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
             self._strat_entry_meta[key] = {"tf": self._strategy_timeframe(key),
@@ -6992,10 +7022,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                            "traffic_eligible": True,
                                            "entry_type": str(getattr(signal, "entry_type", "") or "")}
             self.strategy_pool[key].desirability = desirability
-            if key not in fresh_short:
-                fresh_short.append(key)
-        ordered = [key for key in base_triggers if key in fresh_short]
-        for key in fresh_short:
+            if key not in fresh:
+                fresh.append(key)
+        ordered = [key for key in base_triggers if key in fresh]
+        for key in fresh:
             if key not in ordered:
                 ordered.append(key)
         return ordered
@@ -7621,6 +7651,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         scaling an existing ORANGE probe.
         """
         caps = self._raw_phase_caps()
+        mode = self._direction_mode()
+        caps["direction_mode"] = mode
         light = self._phase_sequence(
             "MAIN", caps.get("phase", ""), advance=False,
             kdj=self._main_traffic_kdj(),
@@ -7641,7 +7673,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # Confirmed GREEN MAIN book: MAIN minimum leverage is 2x.
             caps["short_max"] = max(
                 MAIN_MIN_LEVERAGE, float(caps.get("short_max", 0.0) or 0.0))
-        caps["long_max"] = 0.0
+        # Direction mode gates the allowed side(s). Default "short" preserves
+        # the historical short-only book byte-for-byte.
+        if mode == "long":
+            caps["short_max"] = 0.0
+        caps["short_allowed"] = mode in ("short", "both")
+        caps["long_allowed"] = mode in ("long", "both")
+        gov_max = float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5)
+        phase_name = str(caps.get("phase", "") or "").upper()
+        try:
+            regime_state = str(self.directional_regime().get("state", "neutral"))
+        except Exception:
+            regime_state = "neutral"
+        # Longs trade only with a bullish regime (Governor caps longs at 2x);
+        # the bullish funnel mirror + entry gate still gate each entry.
+        long_permitted = (mode in ("long", "both")
+                          and (phase_name == "BULL" or regime_state == "long"))
+        caps["long_permission_allowed"] = bool(long_permitted)
+        caps["long_max"] = min(2.0, gov_max) if long_permitted else 0.0
+        if mode == "long":
+            caps["permission_allowed"] = False
         return caps
 
     def _fee_adjusted_pnl_components(
@@ -8113,15 +8164,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                  lookback_high, direction="short", **kwargs):
         slot = self.slots[slot_no]
         direction = self._resolve_side(strat_key, direction)
-        if direction != "short":
+        mode = self._direction_mode()
+        if not self._side_allowed(direction):
             ENGINE.dash_logger.info(
-                f"[{strat_key}] MAIN entry blocked: SHORT ONLY "
-                f"(side={direction}).")
-            return
-        if sr_long_side_blocked(strat_key, direction):
-            ENGINE.dash_logger.info(
-                f"\U0001F9ED [{strat_key}] Long setup skipped: SR long side disabled "
-                f"(SR_LONG_SIDE_ENABLED=false).")
+                f"[{strat_key}] MAIN entry blocked: direction_mode={mode} "
+                f"does not allow {direction}.")
             return
         if not self._slot_is_enabled(slot):
             ENGINE.dash_logger.info(
@@ -8144,11 +8191,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             current_phase = str(phase_ctx.get("phase", "") or "")
             light = str(phase_ctx.get("light", "RED") or "RED")
             is_price_reaction = str(strat_key).upper() == "PRICE_REACTION"
-            permitted = bool(phase_ctx.get("permission_allowed")
-                             or phase_ctx.get("entry_allowed", False))
+            if direction == "long":
+                # Longs use the long-side permission (bull regime), not the
+                # bear traffic light, which is short-only by design.
+                permitted = bool(phase_ctx.get("long_permission_allowed", False))
+                gate_name = "long direction"
+            else:
+                permitted = bool(phase_ctx.get("permission_allowed")
+                                 or phase_ctx.get("entry_allowed", False))
+                gate_name = "phase traffic light"
             if not permitted and not is_price_reaction:
                 ENGINE.dash_logger.info(
-                    f"[{strat_key}] entry blocked by phase traffic light: "
+                    f"[{strat_key}] entry blocked by {gate_name}: "
                     f"side={direction} phase={current_phase or 'UNKNOWN'} "
                     f"light={light} ({phase_ctx.get('reason', 'sequence not met')}).")
                 return
@@ -8161,8 +8215,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # are timing: wait for a confirmed setup instead of treating it
             # as another permission block. PRICE_REACTION is an independent
             # zone-touch signal and does not wait on the funnel.
-            funnel_ok = (bool(getattr(self, "funnel_pass_strict", False))
-                         or bool(getattr(self, "funnel_pass_relaxed", False)))
+            if direction == "long":
+                funnel_ok = (bool(getattr(self, "funnel_pass_strict_long", False))
+                             or bool(getattr(self, "funnel_pass_relaxed_long", False)))
+            else:
+                funnel_ok = (bool(getattr(self, "funnel_pass_strict", False))
+                             or bool(getattr(self, "funnel_pass_relaxed", False)))
             if not funnel_ok and not is_price_reaction:
                 ENGINE.dash_logger.info(
                     f"⏳ [{strat_key}] WAIT FUNNEL: traffic {light} allows "
@@ -8611,6 +8669,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             snap["governor"] = {
                 "cells": len(self.governor.buckets),
                 "tol": float(GOVERNOR_TOL),
+                "direction_mode": self._direction_mode(),
                 "levels": {str(lev): {"trades": req[0], "wr": req[1]}
                            for lev, req in LEVEL_REQS.items()},
                 # Pooled signal-type evidence shared by every strategy/TF.
@@ -9547,6 +9606,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 reason = "READY"
                 available = True
                 is_independent = key in self._independent_entry_keys()
+                direction_ok = self._side_allowed(side)
+                if side == "long":
+                    side_permission = bool(phase.get("long_permission_allowed", False))
+                    side_funnel = (
+                        bool(getattr(self, "funnel_pass_strict_long", False))
+                        or bool(getattr(self, "funnel_pass_relaxed_long", False)))
+                    side_light = "BULL" if side_permission else "RED"
+                else:
+                    side_permission = permission
+                    side_funnel = bool(strict or relaxed)
+                    side_light = light
                 if not bool(getattr(profile, "enabled", False)):
                     available, reason = False, "OFF"
                 elif profile.in_position:
@@ -9556,18 +9626,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 elif (getattr(self, "copy_paper_signals", False)
                       and not getattr(self, "trade_setup_ready", False)):
                     available, reason = False, "SETUP NOT READY"
-                elif not is_independent and not permission:
+                elif not direction_ok:
+                    available, reason = False, "DIRECTION OFF"
+                elif not is_independent and not side_permission:
                     available, reason = (
-                        False, "WAIT SCALE ONLY" if light == "GREEN"
-                        else f"TRAFFIC {light}")
-                elif not is_independent and not (strict or relaxed):
+                        False, "WAIT SCALE ONLY"
+                        if (side == "short" and light == "GREEN")
+                        else f"TRAFFIC {side_light}")
+                elif not is_independent and not side_funnel:
                     available, reason = False, "WAIT FUNNEL"
                 elif not trigger:
                     available, reason = False, "WAIT TRIGGER"
-                elif side != "short":
-                    # Cohort selection keeps live execution short-only; this is
-                    # a neutral wait, never a second permission blocker.
-                    available, reason = False, "WAITING"
                 else:
                     available, reason = True, "READY"
                 profile.proximity_pct = proximity
@@ -10760,8 +10829,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             levels = ", ".join(
                 f"L{lev}:{applied['levels'][str(lev)]['min_wr']:.1f}%"
                 for lev in range(1, 6))
+            direction = str(applied.get("direction_mode", "short"))
             return {"status": "ok",
-                    "message": f"Governor thresholds saved · {levels}",
+                    "message": (f"Governor thresholds saved · {levels} · "
+                                f"direction {direction}"),
                     "config": applied}
         if action == "market_options":
             options = []

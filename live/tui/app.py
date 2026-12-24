@@ -1360,6 +1360,15 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Static("BOT MARKET · shared by every active copier")
             yield Select(choices, value=self.current_market or choices[0][0],
                          allow_blank=False, id="market-select")
+            direction_value = str(
+                self.config.get("direction_mode", "short") or "short").lower()
+            if direction_value not in ("short", "long", "both"):
+                direction_value = "short"
+            yield Static("MAIN TRADE DIRECTION · SHORT ONLY / LONG ONLY / BOTH")
+            yield Select(
+                [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
+                value=direction_value, allow_blank=False,
+                id="direction-mode-select")
             yield Static("EXECUTION · SL/TP1 FLOOR · 4H-ATR GRID GAP")
             with Horizontal(classes="gov-row"):
                 yield Static("SL/TP1 MIN %")
@@ -1531,6 +1540,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 raise ValueError("SL/TP1 minimum must be between 0.1 and 25%")
             if not 0.0 <= entry_spacing_atr <= 20.0:
                 raise ValueError("Grid gap must be between 0 and 20× 4H ATR")
+            direction_mode = str(
+                self.query_one("#direction-mode-select", Select).value)
+            if direction_mode not in ("short", "long", "both"):
+                direction_mode = "short"
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
             return
@@ -1634,6 +1647,7 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
+                      "direction_mode": direction_mode,
                       "entry_min_sl_pct": round(entry_min_sl_pct, 2),
                       "entry_spacing_atr": round(entry_spacing_atr, 2),
                       "levels": levels,
@@ -2944,6 +2958,11 @@ class Board(App):
         l1 = levels.get("1") or {}
         tol = _number(gov.get("tol"), 0.0)
         phase, phase_col = _phase_context(data)
+        direction = str(gov.get("direction_mode", "short") or "short").lower()
+        direction_label = {"short": "Short only", "long": "Long only",
+                           "both": "Both"}.get(direction, direction)
+        direction_col = {"short": "#ef6b6b", "long": "#54d18c",
+                         "both": "#61c7ff"}.get(direction, "#e2b34b")
         lines = [
             "[bold #8fd7ff]GOVERNOR PARAMETERS[/] (read-only)",
             f"[#738794]POOL[/] cells [{filled}/10]  "
@@ -2951,6 +2970,8 @@ class Board(App):
             f"[#738794]L1[/] {int(_number(l1.get('trades'), 0))}"
             f"@{_number(l1.get('wr')):.0f}%  "
             f"[#738794]tol[/] ±{tol:.1f}",
+            f"[#738794]DIRECTION[/] [{direction_col}]{direction_label}[/]  "
+            f"[#738794]MAIN min 1x · ORANGE 1-2x · GREEN 1-5x[/]",
             "[#738794]Use PARAMS button to edit thresholds.[/]",
         ]
         try:
