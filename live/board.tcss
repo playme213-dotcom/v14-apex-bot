@@ -101,22 +101,22 @@ Header {
 }
 
 #desk-tabs {
-    height: 1fr;
+    height: 12;
 }
 #desk-tabs TabPane {
     padding: 0;
-    height: 1fr;
+    height: auto;
 }
 #params-panel,
 #watch-panel,
 #strategies {
-    height: 1fr;
+    height: auto;
     min-height: 5;
     width: 1fr;
 }
 
 #strategies, #strategies-compact {
-    height: 1fr;
+    height: auto;
     min-height: 5;
     width: 1fr;
 }
