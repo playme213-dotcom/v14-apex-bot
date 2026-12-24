@@ -33,26 +33,73 @@ Header {
     overflow-y: auto;
     overflow-x: hidden;
 }
+/* Let the two view roots grow to their content so #board actually scrolls
+   instead of clipping everything below the first screenful. */
 #grid-view, #compact-view {
     width: 1fr;
     height: auto;
 }
-#top, #mid, #ledger {
+#top, #mid {
     layout: horizontal;
     width: 1fr;
 }
-#top { height: 11; min-height: 11; max-height: 11; }
-#mid { height: 9; min-height: 9; max-height: 9; }
-#ledger { height: 1fr; min-height: 0; max-height: 1fr; }
+#top { height: 13; min-height: 13; max-height: 13; }
+#mid { height: 10; min-height: 10; max-height: 10; }
 #market { width: 1.1fr; }
 #capital { width: 1fr; }
 #gates { width: 1.35fr; }
 #status { width: 1.3fr; min-width: 30; }
 #chart { width: 0.7fr; min-width: 20; }
-#slots { width: 1fr; height: 1fr; min-height: 0; max-height: 1fr; }
+#broker { width: 1fr; min-width: 28; }
+
+/* Main book row: slot ledger | centered BTC depth | price reaction */
+#book-row {
+    layout: horizontal;
+    width: 1fr;
+    height: 22;
+    min-height: 22;
+    max-height: 22;
+}
+#book-left {
+    width: 1.5fr;
+    height: 22;
+    min-height: 22;
+    max-height: 22;
+    layout: vertical;
+}
+#book-center {
+    width: 0.7fr;
+    min-width: 28;
+    height: 22;
+    min-height: 22;
+    max-height: 22;
+    layout: vertical;
+}
+#book-right {
+    width: 1.1fr;
+    height: 22;
+    min-height: 22;
+    max-height: 22;
+    layout: vertical;
+}
+#slots {
+    width: 1fr;
+    height: 1fr;
+    min-height: 0;
+}
+#book-depth-btc {
+    width: 1fr;
+    height: 1fr;
+    min-height: 0;
+}
+#book-depth-btc-text {
+    width: 1fr;
+    height: 1fr;
+    content-align: center middle;
+    text-align: center;
+}
 #price-reaction {
     width: 1fr;
-    min-width: 0;
     height: 1fr;
     min-height: 0;
 }
@@ -62,112 +109,54 @@ Header {
     content-align: center middle;
     text-align: center;
 }
-#book-left {
-    width: 1fr;
-    height: 1fr;
-    min-height: 0;
-    max-height: 1fr;
-}
-#book-row {
-    layout: horizontal;
-    width: 1fr;
-    height: auto;
-    min-height: 0;
-}
-#book-right {
-    width: 60;
-    min-width: 60;
-    max-width: 60;
-    height: 1fr;
-    min-height: 0;
-    max-height: 1fr;
-    align: left top;
-    layout: vertical;
-}
-#depth-row {
-    width: 1fr;
-    height: auto;
-    min-height: 0;
-    layout: horizontal;
-}
-#book-depth {
-    width: 1fr;
-    min-width: 0;
-    height: 1fr;
-    min-height: 0;
-}
-#book-depth-text {
-    width: 1fr;
-    height: 1fr;
-    content-align: center middle;
-    text-align: center;
-}
+
+/* Phase row: MAIN | SUB, each scrolls internally */
 #phase-row {
-    width: 1fr;
-    height: 12;
-    min-height: 12;
-    max-height: 12;
     layout: horizontal;
-}
-#phase, #phase-sub {
     width: 1fr;
     height: 12;
     min-height: 12;
     max-height: 12;
 }
-#phase-text, #phase-sub-text {
+#phase-row > Panel {
+    height: 12;
+    min-height: 12;
+    max-height: 12;
+}
+#phase {
+    width: 2fr;
+    height: 12;
+    min-height: 12;
+    max-height: 12;
+}
+#phase-sub {
     width: 1fr;
+    height: 12;
+    min-height: 12;
+    max-height: 12;
+}
+#phase-scroll,
+#phase-sub-scroll {
     height: 1fr;
-    content-align: center middle;
-    text-align: center;
-}
-#strategy-desk-row {
-    width: 1fr;
-    height: auto;
-    min-height: 0;
-    layout: horizontal;
 }
 
-#strategies, #strategies-compact {
+/* Desk tabs: Parameters | Strategy Desk | Watch Zones */
+#desk-tabs {
+    width: 1fr;
+    height: 18;
+    min-height: 18;
+    max-height: 18;
+}
+#desk-tabs TabPane {
+    padding: 0;
+    height: 1fr;
+}
+#params-panel,
+#watch-panel,
+#strategies {
     height: 1fr;
     min-height: 5;
     width: 1fr;
-}
-#overview {
-    height: 9;
-    min-height: 9;
-    max-height: 12;
-    width: 1fr;
-}
-#overview-cols {
-    height: 1fr;
-    width: 1fr;
-}
-#overview-broker {
-    height: 5;
-    min-height: 5;
-    max-height: 5;
-    width: 1fr;
-}
-#governor-compact {
-    height: 9;
-    min-height: 9;
-    max-height: 9;
-    width: 1fr;
-}
-#governor-compact-text {
-    height: auto;
-    min-height: 7;
-}
-.panel {
-    background: #0e151c;
-    border: round #2b6f92;
-    border-title-color: #8fd7ff;
-    border-title-style: bold;
-    padding: 0 1;
-    height: 100%;
-    min-width: 10;
-    overflow: hidden;
 }
 .summary-row {
     height: 1fr;
@@ -201,6 +190,82 @@ Header {
     min-width: 10;
     overflow: hidden;
 }
+.panel {
+    background: #0e151c;
+    border: round #2b6f92;
+    border-title-color: #8fd7ff;
+    border-title-style: bold;
+    padding: 0 1;
+    height: 100%;
+    min-width: 10;
+    overflow: hidden;
+}
+
+/* Compact (CELL) view */
+#overview {
+    height: 7;
+    min-height: 7;
+    max-height: 7;
+    width: 1fr;
+}
+#overview-cols {
+    height: 2;
+    min-height: 2;
+    max-height: 2;
+    width: 1fr;
+}
+#overview-broker {
+    height: 5;
+    min-height: 5;
+    max-height: 5;
+    width: 1fr;
+}
+#governor-compact {
+    height: 9;
+    min-height: 9;
+    max-height: 9;
+    width: 1fr;
+}
+#governor-compact-text {
+    height: auto;
+    min-height: 7;
+}
+#cell-mid {
+    height: 11;
+    min-height: 11;
+    max-height: 11;
+    width: 1fr;
+}
+#cell-lower {
+    height: auto;
+    width: 1fr;
+    layout: horizontal;
+}
+#chart-compact { width: 0.85fr; }
+#slots-compact {
+    height: 11;
+    min-height: 11;
+    max-height: 11;
+    width: 1.15fr;
+}
+#strategies-compact {
+    height: 18;
+    min-height: 18;
+    max-height: 18;
+    width: 1fr;
+}
+#details {
+    height: 10;
+    min-height: 8;
+    max-height: 10;
+    width: 1fr;
+}
+#details ContentTabs {
+    height: 1;
+    min-height: 1;
+    max-height: 1;
+}
+#details .tabs-list-bar { height: 1; }
 .waiting { color: #e6edf3; }
 .good { color: #5aa9ff; }
 .bad { color: #ef6b6b; }
@@ -282,6 +347,7 @@ DataTable > .datatable--header {
     background: #14232e;
     color: #8fd7ff;
     text-style: bold;
+    border-bottom: solid #2b6f92 100%;
 }
 DataTable > .datatable--odd-row {
     background: #163547 50%;
@@ -295,90 +361,24 @@ DataTable > .datatable--cursor {
 DataTable > .datatable--row {
     border-bottom: solid #1d3a4d 50%;
 }
-DataTable > .datatable--header {
-    border-bottom: solid #2b6f92 100%;
-}
 
 Screen.view-grid #compact-view { display: none; }
 Screen.view-compact #grid-view { display: none; }
-/* Let the board scroll the cell summary when the pooled Governor panel is
-   present, so the Strategy Desk and bottom controls stay reachable. */
-Screen.view-compact #compact-view {
-    height: auto;
-    min-height: 1fr;
-}
 
-Screen.compact #overview {
-    height: 7;
-    min-height: 7;
-    max-height: 7;
-}
-Screen.compact #overview-cols {
-    height: 2;
-    min-height: 2;
-    max-height: 2;
-}
-Screen.compact #strategies-compact {
-    height: 18;
-    min-height: 18;
-    max-height: 18;
-    width: 1fr;
-}
-Screen.compact #cell-mid {
-    height: 11;
-    min-height: 11;
-    max-height: 11;
-    width: 1fr;
-}
-Screen.compact #chart-compact { width: 1fr; }
-Screen.compact #cell-lower {
-    height: 18;
-    min-height: 18;
-    max-height: 18;
-    width: 1fr;
-}
-Screen.compact #details {
-    height: 1fr;
-    min-height: 8;
-}
-Screen.narrow #details { display: none; }
-Screen.narrow.view-grid #book-right { display: none; }
-Screen.narrow #strategies-compact { width: 1fr; }
-/* Keep the compact ledger columns unwrapped on 80-column consoles by
-   giving the slot table a little more of the split row. */
-Screen.narrow #chart-compact { width: 0.85fr; }
-Screen.narrow #slots-compact { width: 1.15fr; }
-Screen.compact #details ContentTabs {
-    height: 1;
-    min-height: 1;
-    max-height: 1;
-}
-Screen.compact #details .tabs-list-bar { height: 1; }
-Screen.compact .panel { padding: 0; }
-Screen.compact #strategy-table-compact { min-height: 1; }
-Screen.compact #slots-compact {
-    height: 11;
-    min-height: 11;
-    max-height: 11;
-    width: 1fr;
-}
-
-Screen.view-grid #top { height: 13; min-height: 13; max-height: 13; }
-Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
-Screen.view-grid #ledger { height: 14; min-height: 14; max-height: 14; }
-Screen.view-grid #slots { height: 14; min-height: 14; max-height: 14; }
-Screen.view-grid #broker { width: 1fr; min-width: 28; }
-Screen.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
-/* Right column (book depth) matches the left stack (ledger 14 + price reaction 16). */
-Screen.view-grid #book-right { height: 30; min-height: 30; max-height: 30; }
-Screen.view-grid #book-left { height: 30; min-height: 30; max-height: 30; }
-
-Screen.view-grid .panel { padding: 0; }
+/* Short terminals: trim the fixed top bands; the board still scrolls. */
 Screen.short.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.short.view-grid #mid { height: 6; min-height: 6; max-height: 6; }
-Screen.short.view-grid #ledger { height: 14; min-height: 14; max-height: 14; }
-Screen.short.view-grid #slots { height: 14; min-height: 14; max-height: 14; }
-Screen.short.view-grid #strategies { height: 18; min-height: 18; max-height: 18; }
-Screen.compact.view-grid #top { height: 8; min-height: 8; max-height: 8; }
-Screen.compact.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
-Screen.compact.view-grid #ledger { height: 14; min-height: 14; max-height: 14; }
+Screen.short.view-grid #desk-tabs { height: 18; min-height: 18; max-height: 18; }
+
+/* Never hide the price reaction or desk columns on narrow consoles; the
+   board scrolls horizontally-safe and stacks if needed. */
+Screen.compact #chart-compact { width: 0.85fr; }
+Screen.compact #slots-compact { width: 1.15fr; }
+Screen.compact .panel { padding: 0; }
+Screen.compact #strategy-table-compact { min-height: 1; }
+
+/* Narrow consoles: stack the compact strategy desk and details tabs full
+   width instead of hiding the detail tabs or squeezing both side by side. */
+Screen.narrow #cell-lower { layout: vertical; }
+Screen.narrow #strategies-compact { width: 1fr; }
+Screen.narrow #details { width: 1fr; }

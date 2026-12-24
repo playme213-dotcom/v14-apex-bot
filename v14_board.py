@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--venv", default=str(ROOT / ".venv-tui"))
     parser.add_argument("--socket", default="/tmp/v14_engine.sock")
     parser.add_argument("--interval", type=float, default=1.0)
-    parser.add_argument("--layout", choices=("compact", "grid"), default="compact")
+    parser.add_argument("--layout", choices=("compact", "grid"), default="grid")
     args, remainder = parser.parse_known_args(argv)
     if args.install:
         return _install(Path(args.venv))

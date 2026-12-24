@@ -1,3 +1,19 @@
+## v14.10.207 — Textual board display fix (desk tab + scroll-safe layout)
+
+- Root cause: `live/tui/board.tcss` (the stylesheet Textual actually loads for
+  `live/tui/app.py`) was stale and missing rules for current widget IDs
+  (`#desk-tabs`, `#book-center`, `#book-depth-btc`, `#phase-scroll`). Earlier
+  display fixes had been applied to the unused root `live/board.tcss`.
+- Rewrote `live/tui/board.tcss` to match the current compose: fixed heights for
+  top/mid/book-row/phase-row/desk-tabs, `#grid-view`/`#compact-view` height auto
+  so `#board` scrolls instead of clipping everything below the fold.
+- STRATEGY DESK tab (Params | Strategy Desk | Watch Zones) now renders at 18
+  rows with its panel filling the tab; DESK button stays visible in both CELL
+  and CONSOLIDATED views and switches to grid before opening the desk tab.
+- Price reaction and centered BTC book depth are no longer hidden on narrow
+  consoles; compact detail tabs stack full-width under the strategy desk.
+- `v14_board.py` / `Board` now default to the CONSOLIDATED (grid) view.
+
 ## v14.10.206 — daily profit guard (<=1% daily PNL rest rule)
 
 - Added `DAILY_PNL_STOP_PCT` param (default 1.0) of current equity.

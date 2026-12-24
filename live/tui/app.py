@@ -1819,7 +1819,9 @@ class Board(App):
         self.last_snapshot: dict[str, Any] = {}
         self.last_error = "connecting to engine"
         self.compact = False
-        self.layout_mode = "compact"
+        # Consolidated (grid) is the full dashboard: it owns the desk tabs
+        # (Params | Strategy Desk | Watch Zones) and the price-reaction row.
+        self.layout_mode = "grid"
         self.narrow = False
         self.strategy_sort = "default"
         self.strategy_sort_reverse = False
@@ -1934,7 +1936,9 @@ class Board(App):
             headers.first().display = not compact_chrome
         self.compact = compact
         try:
-            self.query_one("#strategy-desk-toggle").display = not compact
+            # The DESK control opens the Strategy Desk tab (grid view) from
+            # either layout, so it must stay visible in compact mode too.
+            self.query_one("#strategy-desk-toggle").display = True
         except Exception:
             pass
         self._size_strategy_desk()
@@ -4049,10 +4053,24 @@ class Board(App):
     def action_toggle_strategy_desk(self) -> None:
         "Show the Strategy Desk tab (Params | Desk | Watch Zones)."
         try:
+            # The desk tabs live in the Consolidated (grid) view. If the board
+            # is currently in Cell (compact) view, switch to grid first so the
+            # tab strip is actually on-screen and force the desk tab open
+            # (only toggle Params<->Desk when already in grid).
+            was_compact = self._resolved_layout() != "grid"
+            if was_compact:
+                self.layout_mode = "grid"
+                self._sync_layout()
             tabs = self.query_one("#desk-tabs", TabbedContent)
-            tabs.active = "tab-params" if tabs.active == "tab-desk" else "tab-desk"
+            if was_compact:
+                tabs.active = "tab-desk"
+            else:
+                tabs.active = ("tab-params" if tabs.active == "tab-desk"
+                               else "tab-desk")
             if tabs.active == "tab-desk":
                 self.call_after_refresh(self._scroll_desk_into_view)
+            if self.last_snapshot:
+                self.call_after_refresh(self._repaint)
         except Exception:
             pass
         self.notify("Strategy Desk tab opened", severity="information")
@@ -4153,7 +4171,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V14 Textual trading board")
     parser.add_argument("--socket", default=DEFAULT_SOCKET)
     parser.add_argument("--interval", type=float, default=1.0)
-    parser.add_argument("--layout", choices=("compact", "grid"), default="compact")
+    parser.add_argument("--layout", choices=("compact", "grid"), default="grid")
     args = parser.parse_args(argv)
     board = Board(sock_path=args.socket, interval=args.interval)
     board.layout_mode = "grid" if args.layout == "grid" else "compact"
