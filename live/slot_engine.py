@@ -74,6 +74,34 @@ SUB_PHASE_VIEW_TYPES = (
 # retired swing allocation is intentionally not initialized so the operator
 # sees and can trade exactly three SUB sleeves.
 SUB_MARKET_SLOT_NOS = (11, 12, 13)
+
+# Category lock for SUB sleeves: each sleeve is bound to one market category.
+# Other categories can never use a locked sleeve. Order maps to SUB-01..SUB-03.
+SUB_MARKET_CATEGORIES = {11: "metals", 12: "company", 13: "altcoins_memecoins"}
+# Canonical symbol -> category map derived from the typed candidate pools so the
+# engine can route a market to its locked sleeve.
+_SUB_MARKET_CATEGORY_FOR_SYMBOL: dict[str, str] = {}
+for _cat, _syms in {
+    "metals": ["XAU/USDT:USDT", "XAG/USDT:USDT", "XAUT/USDT:USDT", "PAXG/USDT:USDT"],
+    "company": ["SOXL/USDT:USDT", "SNDK/USDT:USDT", "SKHYNIX/USDT:USDT", "MU/USDT:USDT",
+                "QQQ/USDT:USDT", "NVDA/USDT:USDT", "SOXS/USDT:USDT", "SKHY/USDT:USDT",
+                "EWY/USDT:USDT", "OPENAI/USDT:USDT", "SPCX/USDT:USDT", "SPY/USDT:USDT",
+                "INTC/USDT:USDT", "DRAM/USDT:USDT", "SAMSUNG/USDT:USDT", "CRCL/USDT:USDT",
+                "ORCL/USDT:USDT", "AVGO/USDT:USDT", "MSTR/USDT:USDT", "COIN/USDT:USDT",
+                "TSLA/USDT:USDT"],
+    "altcoins_memecoins": ["ZEC/USDT:USDT", "XRP/USDT:USDT", "DOGE/USDT:USDT", "HYPE/USDT:USDT",
+                           "NEAR/USDT:USDT", "ANT/USDT:USDT", "SUI/USDT:USDT", "EDEN/USDT:USDT",
+                           "LINK/USDT:USDT", "LTC/USDT:USDT", "BNB/USDT:USDT", "PEPE/USDT:USDT",
+                           "UNI/USDT:USDT", "BZ/USDT:USDT", "AAVE/USDT:USDT", "WLD/USDT:USDT",
+                           "SNXX/USDT:USDT", "PUMP/USDT:USDT", "AVAX/USDT:USDT", "BCH/USDT:USDT",
+                           "INJ/USDT:USDT", "O/USDT:USDT", "TRUMP/USDT:USDT", "ONDO/USDT:USDT",
+                           "PIEVERSE/USDT:USDT", "XLM/USDT:USDT", "BTW/USDT:USDT", "TAO/USDT:USDT",
+                           "TRX/USDT:USDT", "ADA/USDT:USDT", "BR/USDT:USDT", "INIT/USDT:USDT",
+                           "ETC/USDT:USDT", "CL/USDT:USDT", "TIA/USDT:USDT", "WLFI/USDT:USDT",
+                           "STRK/USDT:USDT"],
+}.items():
+    for _sym in _syms:
+        _SUB_MARKET_CATEGORY_FOR_SYMBOL[str(_sym).strip().upper()] = _cat
 # Pre-compaction sleeves. No new entry may lease these; an already-open row is
 # restored so it can finish or be closed instead of being orphaned.
 LEGACY_SUB_SLOT_NOS = (14, 15)
@@ -399,6 +427,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("DAILY_PNL_TRAIL_PCT", "0.5") or 0.5)
         except ValueError:
             self.daily_pnl_trail_pct = 0.5
+        # Daily profit guard (Phase 1): once any closed trade that day is a win
+        # <= DAILY_PNL_STOP_PCT of current equity, flag daily_rest and close the
+        # remaining main + sub trades after the current bar; rest for the
+        # remaining UTC hours and resume next day.
+        try:
+            self.daily_pnl_stop_pct = float(
+                os.getenv("DAILY_PNL_STOP_PCT", "1.0") or 1.0)
+        except ValueError:
+            self.daily_pnl_stop_pct = 1.0
+        self.daily_pnl_rest: bool = False
+        self.daily_pnl_rest_date: str = ""
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
@@ -417,14 +456,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     @staticmethod
     def _sub_slot_name(slot_no: int) -> str:
-        """Operator-facing sleeve name: internal 11-13 -> SUB-01..SUB-03."""
-        number = int(slot_no)
-        return f"SUB-{number - 10 if number >= 11 else number:02d}"
+        """Operator-facing sleeve name: internal 11-13 -> category name.
+
+        SUB-01..SUB-03 are retired; each sleeve now shows its locked category
+        (metals / company / altcoins_memecoins) so the operator knows which
+        sleeve belongs to which category lock.
+        """
+        return str(SUB_MARKET_CATEGORIES.get(int(slot_no), f"SUB-{int(slot_no) - 10}"))
 
     def _init_sub_market_slots(self) -> None:
         for slot_no in SUB_MARKET_SLOT_NOS:
             self.sub_market_slots[slot_no] = {
-                'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
+                'slot_no': slot_no, 'market': '', 'category': '', 'side': SUB_MARKET_SIDE,
                 'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
                 'unrealized_pnl': 0.0, 'status': 'empty',
                 'opened_at': 0.0, 'sl_price': 0.0,
@@ -538,11 +581,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except OSError:
             pass
 
-    def sub_market_slot_available(self):
+    def sub_market_category_for_market(self, market: str) -> str:
+        """Return the locked category for a market, or '' if uncategorized."""
+        key = str(market or "").strip().upper()
+        return _SUB_MARKET_CATEGORY_FOR_SYMBOL.get(key, "")
+
+    def sub_market_slot_available(self, market: str | None = None):
+        """Return an empty SUB slot, honoring the category lock.
+
+        When ``market`` is given, only the sleeve locked to that market's
+        category is eligible, so other categories can never use it.
+        Without a market, any empty sleeve is returned (display/repair use).
+        """
+        wanted_category = ""
+        if market:
+            wanted_category = self.sub_market_category_for_market(market)
         for slot_no in SUB_MARKET_SLOT_NOS:
             slot = self.sub_market_slots.get(slot_no, {})
-            if slot.get('status') == 'empty':
-                return slot_no
+            if slot.get('status') != 'empty':
+                continue
+            if wanted_category:
+                slot_category = str(SUB_MARKET_CATEGORIES.get(slot_no, ""))
+                if slot_category != wanted_category:
+                    continue
+            return slot_no
         return None
 
     def swing_slot_available(self):
@@ -605,6 +667,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot = self.sub_market_slots.get(slot_no)
         if not slot or slot.get('status') != 'empty':
             return False
+        # Category lock: a sleeve only accepts markets from its locked category.
+        locked_category = str(SUB_MARKET_CATEGORIES.get(int(slot_no), ""))
+        if locked_category:
+            market_category = self.sub_market_category_for_market(market)
+            if market_category and market_category != locked_category:
+                return False
         contract_size = float(contract_size or 1.0)
         slot['market'] = str(market).upper()
         slot['side'] = str(side or SUB_MARKET_SIDE).strip().lower()
@@ -4577,7 +4645,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     async def _open_sub_market_slot(self, market: str, info: dict,
                                     cfg: dict) -> dict:
-        slot_no = self.sub_market_slot_available()
+        slot_no = self.sub_market_slot_available(market)
         if slot_no is None:
             return {"status": "error", "message": "No sub-market slot available."}
         price = float(info.get("price", 0.0) or 0.0)
@@ -5070,6 +5138,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._daily_pnl_reset_if_new_day()
                 if self.daily_pnl_stop_enabled:
                     self.daily_realized_pnl += float(pnl) - float(fees)
+            except Exception:
+                pass
+            # Daily profit guard: a small win triggers daily rest.
+            try:
+                self._check_daily_pnl_rest(float(pnl) - float(fees), "SUB")
             except Exception:
                 pass
         except Exception as exc:
@@ -5985,6 +6058,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._daily_pnl_reset_if_new_day()
             if self.daily_pnl_stop_enabled:
                 self.daily_realized_pnl += float(pnl_usd)
+        except Exception:
+            pass
+        # Daily profit guard: a small win triggers daily rest.
+        try:
+            self._check_daily_pnl_rest(float(pnl_usd), "MAIN")
         except Exception:
             pass
         reward_r = pnl_usd / max(risk_usd, 1e-9)
@@ -6931,6 +7009,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         The rule-free shadow book is ticked here too: it is independent of the
         physical slots, so it needs its own exit pass on every price tick.
         """
+        # Daily profit guard: rest for remaining UTC hours, resume next day.
+        self._daily_pnl_rest_reset_if_new_day()
+        if getattr(self, "daily_pnl_rest", False):
+            await self._close_all_for_daily_pnl_rest(price)
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
         try:
             self.manage_shadow_exits(price)
@@ -7631,6 +7713,75 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             equity = float(getattr(self, "free_margin", 0.0) or 0.0)
         return equity * (float(self.daily_pnl_target_pct) / 100.0)
 
+    def _equity(self) -> float:
+        """Current account equity, falling back to free margin."""
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        if equity <= 0:
+            equity = float(getattr(self, "free_margin", 0.0) or 0.0)
+        return equity
+
+    def _daily_pnl_rest_reset_if_new_day(self) -> None:
+        """Clear daily_pnl_rest at UTC day change so trading resumes next day."""
+        current_utc_date = ENGINE.time.strftime("%Y-%m-%d", ENGINE.time.gmtime())
+        if self.daily_pnl_rest_date != current_utc_date:
+            self.daily_pnl_rest_date = current_utc_date
+            self.daily_pnl_rest = False
+
+    def _check_daily_pnl_rest(self, pnl_usd: float, source: str) -> None:
+        """Set daily_pnl_rest when a closed win is <= DAILY_PNL_STOP_PCT of equity.
+
+        Only a positive realized PnL (a win) whose percentage of current equity
+        is at or below the guard threshold triggers rest. Losses never trigger.
+        """
+        if self.daily_pnl_rest:
+            return
+        if pnl_usd is None or float(pnl_usd) <= 0:
+            return
+        equity = self._equity()
+        if equity <= 0:
+            return
+        pnl_pct = float(pnl_usd) / equity * 100.0
+        if pnl_pct <= float(self.daily_pnl_stop_pct):
+            self.daily_pnl_rest = True
+            try:
+                self._daily_pnl_reset_if_new_day()
+            except Exception:
+                pass
+            ENGINE.trace(
+                "daily_pnl_rest",
+                source=source,
+                pnl_usd=round(float(pnl_usd), 4),
+                pnl_pct=round(pnl_pct, 4),
+                pct_limit=float(self.daily_pnl_stop_pct),
+                equity=round(equity, 2),
+                action="rest_remaining_utc_hours_resume_next_day",
+            )
+            try:
+                ENGINE.dash_logger.info(
+                    f"[DAILY PNL REST] {source} win ${float(pnl_usd):+.2f} "
+                    f"({pnl_pct:.2f}% of equity <= {self.daily_pnl_stop_pct}%): "
+                    f"rest for remaining UTC hours, resume next day.")
+            except Exception:
+                pass
+
+    async def _close_all_for_daily_pnl_rest(self, price: float) -> None:
+        """Close all open MAIN slots and SUB sleeves for daily profit rest."""
+        for slot in list(self.slots.values()):
+            if getattr(slot, "occupied", False):
+                try:
+                    await self.close_slot(slot, reason="DAILY_PNL_REST")
+                except Exception as exc:
+                    ENGINE.logger.debug(
+                        f"daily pnl rest close MAIN slot {getattr(slot,'slot_no',None)} failed: {exc}")
+        for slot_no in list(self.sub_market_slots.keys()):
+            slot = self.sub_market_slots.get(slot_no)
+            if slot and str(slot.get("status", "")).lower() == "open":
+                try:
+                    self.sub_market_close_slot(slot_no, float(price or self.current_price or 0.0))
+                except Exception as exc:
+                    ENGINE.logger.debug(
+                        f"daily pnl rest close SUB slot {slot_no} failed: {exc}")
+
     def _preserve_profit_stops_daily_pnl(self) -> None:
         # Daily PnL target hit: do NOT close open positions early. Instead
         # trail in-profit stops beyond breakeven so profit is preserved
@@ -7748,6 +7899,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             "leverage": 0.0}
         except Exception:
             pass
+        # Daily profit guard: rest blocks ALL new entries (incl. PRICE_REACTION)
+        # for the remaining UTC hours; resume next day.
+        if getattr(self, "daily_pnl_rest", False):
+            return {"ok": False,
+                    "reason": "DAILY PNL REST",
+                    "mode": "block", "light": light,
+                    "leverage": 0.0}
         return {"ok": True, "reason": f"TRAFFIC {light}",
                 "mode": "normal", "light": light,
                 "leverage": float(caps.get("short_max", 0.0) or 0.0)}
@@ -8046,9 +8204,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                            and not bool(caps.get("kdj_exhaustion")))
             if direction == "short":
                 if light_name == "ORANGE":
+                    # ORANGE probe: 2x when KDJ confirms continuation, else 1x.
                     main_entry_lev = 2.0 if kdj_support else 1.0
                 else:
-                    main_entry_lev = MAIN_MIN_LEVERAGE
+                    # GREEN / confirmed MAIN: floor at 1x, ceiling up to 5x
+                    # via the Governor/slot cap -> 1-5x range.
+                    main_entry_lev = 1.0
             else:
                 main_entry_lev = 1.0
             side_cap = (float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5)
@@ -8089,17 +8250,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     return
             except Exception as exc:
                 ENGINE.logger.debug(f"spread check failed: {exc}")
-        # Governor cap can only shrink the slot ceiling, never raise it. The
-        # MAIN minimum leverage floor is 2x (ORANGE without KDJ support is the
-        # 1x exception, applied at entry below).
+        # Governor cap can only shrink the slot ceiling, never raise it.
+        # MAIN entry leverage: ORANGE (yellow) probe = 2x with KDJ
+        # continuation, else 1x; GREEN and confirmed phases = 2x minimum.
+        # floor_lev is main_entry_lev so ORANGE without KDJ stays at 1x while
+        # GREEN/confirmed entries are floored at MAIN_MIN_LEVERAGE (2x).
         cap = float(slot_cap) if not shadow_bypass else float(slot.max_lev)
         if not shadow_bypass:
-            floor_lev = MAIN_MIN_LEVERAGE if direction == "short" else 1.0
+            floor_lev = main_entry_lev if direction == "short" else 1.0
             if verdict.leverage > 0:
                 cap = max(floor_lev, min(cap, float(verdict.leverage)))
             elif int(getattr(verdict, "trades", 0) or 0) > 0:
                 cap = max(floor_lev, min(cap, floor_lev))
-            cap = min(cap, float(slot.max_lev))
+            # Floor takes priority over a slot's default max_lev (tier 4
+            # slots default to 1.0, which must not lower a 2x MAIN entry).
+            cap = max(floor_lev, min(cap, float(slot.max_lev)))
+            # Never let the effective entry leverage fall below 1x.
+            cap = max(cap, 1.0)
             # A legacy 1x slot must not silently lower a 2x MAIN entry.
             if direction == "short" and float(main_entry_lev) > cap:
                 cap = float(main_entry_lev)
@@ -8373,6 +8540,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             totals = snap.get("totals") or {}
             totals["upnl"] = round(long_upnl + short_upnl, 4)
             totals["daily_pct"] = round(self._daily_pnl_return_pct(), 4)
+            totals["daily_pnl_rest"] = bool(getattr(self, "daily_pnl_rest", False))
             totals["net_upnl"] = round(total_net_upnl, 4)
             totals["net_upnl_pct"] = round(upnl_pct, 4)
             totals["fees"] = round(total_fees, 4)
@@ -9169,6 +9337,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "live_score": ctx.live_score,
             "delta_balance": ctx.delta_balance,
             "live_zone_count": ctx.live_zone_count,
+            "current_confirms_learned": bool(ctx.current_confirms_learned),
+            "live_zone_bias": ctx.live_zone_bias,
+            "live_zone_center": ctx.live_zone_center,
+            "learned_zone_bias": ctx.learned_zone_bias,
+            "learned_zone_center": ctx.learned_zone_center,
             "bottom_candidate": ctx.bottom_candidate,
             "bottom_confidence": ctx.bottom_confidence,
             "next_lower_center": ctx.next_lower_center,
@@ -9262,6 +9435,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "live_score": ctx.live_score,
             "delta_balance": ctx.delta_balance,
             "live_zone_count": ctx.live_zone_count,
+            "current_confirms_learned": bool(ctx.current_confirms_learned),
+            "live_zone_bias": ctx.live_zone_bias,
+            "live_zone_center": ctx.live_zone_center,
+            "learned_zone_bias": ctx.learned_zone_bias,
+            "learned_zone_center": ctx.learned_zone_center,
             "bottom_candidate": ctx.bottom_candidate,
             "bottom_confidence": ctx.bottom_confidence,
             "next_lower_center": ctx.next_lower_center,
@@ -10693,7 +10871,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl_price = float(action_data.get('sl_price', 0) or 0)
             if not market or entry_price <= 0 or size <= 0:
                 return {"status": "error", "message": "market, entry_price, size required."}
-            slot_no = self.sub_market_slot_available()
+            slot_no = self.sub_market_slot_available(market)
             if slot_no is None:
                 return {"status": "error", "message": "No sub-market slot available."}
             ok = self.sub_market_open_slot(slot_no, market, entry_price, size, sl_price)

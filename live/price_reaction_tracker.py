@@ -69,6 +69,15 @@ class ZoneContext:
     live_score: float = 0.0
     delta_balance: float = 0.0
     live_zone_count: int = 0
+    # Learned vs current-data comparison: current data is the source of truth.
+    # current_confirms_learned is True only when a live/current zone exists at
+    # or near the price AND it agrees with the learned zone on bias/direction,
+    # so the operator can see whether today's price action supports the level.
+    current_confirms_learned: bool = False
+    live_zone_bias: str = "NEUTRAL"
+    live_zone_center: Optional[float] = None
+    learned_zone_bias: str = "NEUTRAL"
+    learned_zone_center: Optional[float] = None
 
 
 class PriceReactionTracker:
@@ -486,11 +495,48 @@ class PriceReactionTracker:
             and rev_conf >= self.min_reversal_for_confirm
             and not breakout_risk
         )
+        bottom_candidate = bool(
+            in_zone
+            and bias == "SUPPORT"
+            and touches >= min_context_touches
+            and rev_conf >= self.min_reversal_for_confirm
+            and not breakout_risk
+        )
         bottom_confidence = (
             round(rev_conf * min(
                 1.0, touches / (12.0 if source.startswith("LIVE") else 20.0)), 4)
             if bottom_candidate else None
         )
+
+        # Learned vs current-data comparison: current data is the source of
+        # truth. current_confirms_learned is True only when a live/current zone
+        # exists at or near the price AND agrees with the learned zone on bias,
+        # so the operator can see whether today's price action supports the level.
+        live_zone_bias = "NEUTRAL"
+        live_zone_center = None
+        learned_zone_bias = "NEUTRAL"
+        learned_zone_center = None
+        current_confirms_learned = False
+        if live_best is not None:
+            live_zone_bias = str(live_best.get("bias", "NEUTRAL") or "NEUTRAL")
+            try:
+                live_zone_center = round(
+                    float(live_best.get("zone_center", 0.0) or 0.0), 6)
+            except (TypeError, ValueError):
+                live_zone_center = None
+        if learned_best is not None:
+            learned_zone_bias = str(
+                learned_best.get("bias", "NEUTRAL") or "NEUTRAL")
+            try:
+                learned_zone_center = round(
+                    float(learned_best.get("zone_center", 0.0) or 0.0), 6)
+            except (TypeError, ValueError):
+                learned_zone_center = None
+        if (live_zone_center is not None and learned_zone_center is not None
+                and price > 0
+                and str(live_zone_bias) == str(learned_zone_bias)
+                and abs(live_zone_center - learned_zone_center) <= price * 0.01):
+            current_confirms_learned = True
 
         return ZoneContext(
             zone_center=float(best["zone_center"]),
@@ -523,6 +569,11 @@ class PriceReactionTracker:
             live_score=round(live_score, 4),
             delta_balance=round(delta_balance, 4),
             live_zone_count=len(self.live_zones),
+            current_confirms_learned=current_confirms_learned,
+            live_zone_bias=live_zone_bias,
+            live_zone_center=live_zone_center,
+            learned_zone_bias=learned_zone_bias,
+            learned_zone_center=learned_zone_center,
             **next_lower,
         )
 

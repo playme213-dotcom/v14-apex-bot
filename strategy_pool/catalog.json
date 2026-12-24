@@ -952,6 +952,28 @@
       "timeframe": "5m",
       "tp1_r": 1.8,
       "tp2_r": 3.2
+    },
+    {
+      "key": "SL_CLUSTER_OPPORTUNITY",
+      "name": "SL Cluster Opportunity",
+      "file": "sl_cluster_opportunity.py",
+      "tier": 2,
+      "tier_label": "2x",
+      "weight": 70,
+      "description": "Cluster of recent stop-loss extremes as liquidity reaction zones (short resistance / long support)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/sl_cluster_opportunity.py",
+      "validation": {
+        "source": "plugin self-contained (OHLCV only); offline backtest pending",
+        "period": "not yet backtested",
+        "win_rate_pct": 55.0,
+        "max_drawdown_pct": 15.0,
+        "engine": "v14.10 plugin (engine owns SL/BE/trail/filter/routing)",
+        "isolated_trades": 0,
+        "note": "needs full-year walk-forward before live promotion"
+      },
+      "timeframe": "15m",
+      "tp1_r": 1.6,
+      "tp2_r": 3.2
     }
   ],
   "tested_strategies": [

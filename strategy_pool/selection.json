@@ -9,7 +9,8 @@
     "KDJ_PEAK_EXHAUSTION",
     "OBI_ROUND_25",
     "PROP_VWAS",
-    "TAKER_DELTA_BURST"
+    "TAKER_DELTA_BURST",
+    "SL_CLUSTER_OPPORTUNITY"
   ],
   "shadow_only": [
     "MOM_PPO",

@@ -78,16 +78,18 @@ def _kv(label: str, value: str) -> str:
 
 
 def _sub_slot_label(slot_no: Any) -> str:
-    """Display the compact sub sleeves as SUB-01..SUB-03.
+    """Display the compact sub sleeves by their locked category name.
 
     Internally they stay at 11-13 so they never collide with the main slots;
-    the board and logs show the operator-facing 1-3 numbering.
+    the board and logs show the category (metals / company / altcoins_memecoins)
+    so the operator sees which sleeve belongs to which category lock.
     """
     try:
         number = int(slot_no)
     except (TypeError, ValueError):
         return str(slot_no)
-    return f"SUB-{number - 10 if number >= 11 else number:02d}"
+    return {11: "metals", 12: "company", 13: "altcoins_memecoins"}.get(
+        number, f"SUB-{number - 10 if number >= 11 else number:02d}")
 
 
 def _slot_entry_notional(slot: dict[str, Any], occupied: bool = True) -> float:
@@ -1819,7 +1821,6 @@ class Board(App):
         self.compact = False
         self.layout_mode = "compact"
         self.narrow = False
-        self.strategy_desk_open = False
         self.strategy_sort = "default"
         self.strategy_sort_reverse = False
         self.ansi_switch_enabled = bool(os.getenv("V14_BOARD_PARENT"))
@@ -1844,19 +1845,27 @@ class Board(App):
                     yield Panel("▶ BROKER", id="broker")
                 with Horizontal(id="book-row"):
                     with Vertical(id="book-left"):
-                        with Horizontal(id="ledger"):
-                            yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                        yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                    with Vertical(id="book-center"):
+                        with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
+                            yield Static("", id="book-depth-btc-text")
+                    with Vertical(id="book-right"):
                         with Panel("⚡ PRICE REACTION", id="price-reaction"):
                             yield Static("", id="price-reaction-text")
-                    with Vertical(id="book-right"):
-                        with Horizontal(id="depth-row"):
-                            with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
-                                yield Static("", id="book-depth-text")
                 with Horizontal(id="phase-row"):
-                    yield Panel("◈ MAIN PHASE", id="phase", classes="phase-panel")
-                    yield Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel")
-                with Horizontal(id="strategy-desk-row"):
-                    yield Panel("◉ STRATEGY DESK", id="strategies")
+                    with Panel("◈ MAIN PHASE", id="phase", classes="phase-panel"):
+                        yield VerticalScroll(id="phase-scroll")
+                    with Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel"):
+                        yield VerticalScroll(id="phase-sub-scroll")
+                with TabbedContent(id="desk-tabs", initial="tab-params"):
+                    with TabPane("⚙ PARAMS", id="tab-params"):
+                        with Panel("⚙ GOVERNOR PARAMETERS", id="params-panel"):
+                            yield Static("", id="params-text")
+                    with TabPane("◉ STRATEGY DESK", id="tab-desk"):
+                        yield Panel("◉ STRATEGY DESK", id="strategies")
+                    with TabPane("⚡ WATCH ZONES", id="tab-watch"):
+                        with Panel("⚡ PRICE REACTION WATCH ZONES", id="watch-panel"):
+                            yield Static("", id="watch-text")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
@@ -1894,11 +1903,6 @@ class Board(App):
         _enable_tmux_autosize()
         self._build_tables()
         self._sync_layout()
-        # Strategy Desk starts closed to maximize board space; open via DESK toggle.
-        try:
-            self.query_one("#strategy-desk-row").display = False
-        except Exception:
-            pass
         self.set_interval(self.interval, self.refresh_snapshot)
         self.refresh_snapshot()
 
@@ -1956,10 +1960,13 @@ class Board(App):
 
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart",
-                         "chart-compact", "broker", "broker-compact",
-                         "phase", "phase-sub"):
+                         "chart-compact", "broker", "broker-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
+        self.query_one("#phase-scroll", VerticalScroll).mount(
+            Static("", id="phase-text"))
+        self.query_one("#phase-sub-scroll", VerticalScroll).mount(
+            Static("", id="phase-sub-text"))
         for panel_id in ("gates-compact", "status-compact", "events-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
@@ -2191,6 +2198,8 @@ class Board(App):
         self._render_book_depth(data)
         self._render_price_reaction(data)
         self._render_phase(data)
+        self._render_params(data)
+        self._render_watch_zones(data)
         self._render_governor(data)
         self._render_gate_strip(data)
         self._render_strategies(data)
@@ -2546,6 +2555,9 @@ class Board(App):
         bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
         dist = ((price - zone) / zone * 100.0) if (price > 0 and zone > 0) else 0.0
         state = "IN" if in_zone else "out"
+        confirms = bool(pr.get("current_confirms_learned"))
+        conf_tag = "\u2713" if confirms else "\u2717"
+        conf_col = "#54d18c" if confirms else "#ef6b6b"
         next_text = ""
         next_center = pr.get("next_lower_center")
         if next_center is not None:
@@ -2559,6 +2571,7 @@ class Board(App):
                 next_text = ""
         return (f"[#738794]⚡ REACTION[/] [{bias_col}]{bias[:4]}[/] {zone:.2f} "
                 f"[#738794]{source[:4]}[/] "
+                f"[{conf_col}]cur{conf_tag}[/] "
                 f"[#738794]{state} {dist:+.1f}%[/] "
                 f"[#738794]conf[/] {confirm:.2f} {approach}{next_text}")
 
@@ -2918,18 +2931,86 @@ class Board(App):
         for table in tables:
             _restore_table_view(table, views.get(table.id))
 
+    def _render_params(self, data: dict[str, Any]) -> None:
+        "Read-only governor parameter summary (no data changes)."
+        gov = data.get("governor") or {}
+        levels = gov.get("levels") or {}
+        by_cell = _gov_cell_map(data)
+        filled = sum(1 for cell in GOV_CELL_ORDER if by_cell.get(cell))
+        l1 = levels.get("1") or {}
+        tol = _number(gov.get("tol"), 0.0)
+        phase, phase_col = _phase_context(data)
+        lines = [
+            "[bold #8fd7ff]GOVERNOR PARAMETERS[/] (read-only)",
+            f"[#738794]POOL[/] cells [{filled}/10]  "
+            f"[#738794]phase[/] [{phase_col}]{phase}[/]  "
+            f"[#738794]L1[/] {int(_number(l1.get('trades'), 0))}"
+            f"@{_number(l1.get('wr')):.0f}%  "
+            f"[#738794]tol[/] ±{tol:.1f}",
+            "[#738794]Use PARAMS button to edit thresholds.[/]",
+        ]
+        try:
+            self.query_one("#params-text", Static).update(
+                Text.from_markup("\n".join(lines)))
+        except Exception:
+            pass
+
+    def _render_watch_zones(self, data: dict[str, Any]) -> None:
+        "Read-only price-reaction watch zones (no data changes)."
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            text = Text.from_markup(
+                "[#738794]PRICE REACTION WATCH ZONES[/]\n"
+                "[#888888]tracker disabled[/]")
+        else:
+            price = float(data.get("price") or 0.0)
+            zone = float(pr.get("zone_center") or 0.0)
+            bias = str(pr.get("bias") or "NEUTRAL")
+            approach = str(pr.get("approach_dir") or "FLAT")
+            in_zone = bool(pr.get("in_zone"))
+            confirm = float(pr.get("confirmation_score") or 0.0)
+            size_mult = float(pr.get("size_multiplier") or 1.0)
+            reversal = float(pr.get("reversal_rate") or 0.0)
+            touches = int(pr.get("touches") or 0)
+            live_zones = int(pr.get("live_zone_count", 0) or 0)
+            breakout = bool(pr.get("breakout_risk", False))
+            bias_col = ("#54d18c" if bias == "SUPPORT"
+                        else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b")
+            zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
+            lines = [
+                "[bold #8fd7ff]PRICE REACTION WATCH ZONES[/] (read-only)",
+                f"[#738794]PRICE[/] {price:.4f}  {zone_state}  "
+                f"[#738794]ZONES[/] {live_zones} live",
+                f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
+                f"[#738794]APPROACH {approach}[/]  "
+                f"[#738794]CONF {confirm:.2f}  SIZE x{size_mult:.2f}[/]",
+                f"[#738794]REVERSAL {reversal*100:.0f}%  TOUCHES {touches}[/]  "
+                f"[#738794]{'BREAKOUT RISK' if breakout else 'no breakout'}[/]",
+            ]
+            if price > 0 and zone > 0:
+                dist_pct = (price - zone) / zone * 100.0
+                lines.append(f"[#738794]DIST[/] {dist_pct:+.2f}% from zone")
+            text = Text.from_markup("\n".join(lines))
+        try:
+            self.query_one("#watch-text", Static).update(text)
+        except Exception:
+            pass
+
     def _render_book_depth(self, data: dict[str, Any]) -> None:
-        """Fill the right-side book ladder beside ledger and desk."""
+        """Center the BTC book-depth ladder."""
         rows = 27
         try:
-            widget = self.query_one("#book-depth-text", Static)
+            widget = self.query_one("#book-depth-btc-text", Static)
             measured = int(getattr(widget.size, "height", 0) or 0)
             if measured > 0:
                 rows = max(8, measured)
         except Exception:
             pass
-        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL", rows)))
-        self._query_text("book-depth", sol_text)
+        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows)))
+        try:
+            self.query_one("#book-depth-btc-text", Static).update(btc_text)
+        except Exception:
+            pass
 
     def _render_price_reaction(self, data: dict[str, Any]) -> None:
         """Show current price vs the nearest price-reaction zone level.
@@ -3030,6 +3111,17 @@ class Board(App):
                 f"[#54d18c]BOTTOM CANDIDATE[/] [#738794]CONF[/] {bottom_conf * 100:.0f}%")
         else:
             lines.append("[#738794]BOTTOM[/] [#888888]no support reaction[/]")
+
+
+        # Learned vs current-data comparison: current data is source of truth.
+        confirms = bool(pr.get("current_confirms_learned"))
+        conf_col = "#54d18c" if confirms else "#ef6b6b"
+        live_bias = str(pr.get("live_zone_bias") or "NEUTRAL")
+        learned_bias = str(pr.get("learned_zone_bias") or "NEUTRAL")
+        lines.append(
+            f"[#738794]LIVE vs LEARNED[/] [{conf_col}]"
+            f"{'CONFIRMS' if confirms else 'DIFFERS'}[/] "
+            f"live {live_bias[:4]} / learned {learned_bias[:4]}")
 
         self._query_text("price-reaction-text", Text.from_markup("\n".join(lines)))
 
@@ -3955,25 +4047,21 @@ class Board(App):
         }
 
     def action_toggle_strategy_desk(self) -> None:
-        "Toggle the Strategy Desk row shown beside Parameters."
-        self.strategy_desk_open = not self.strategy_desk_open
+        "Show the Strategy Desk tab (Params | Desk | Watch Zones)."
         try:
-            row = self.query_one("#strategy-desk-row")
-            row.display = self.strategy_desk_open
-            if self.strategy_desk_open:
+            tabs = self.query_one("#desk-tabs", TabbedContent)
+            tabs.active = "tab-params" if tabs.active == "tab-desk" else "tab-desk"
+            if tabs.active == "tab-desk":
                 self.call_after_refresh(self._scroll_desk_into_view)
         except Exception:
             pass
-        self.notify(
-            f"Strategy Desk {'open' if self.strategy_desk_open else 'closed'}",
-            severity="information",
-        )
+        self.notify("Strategy Desk tab opened", severity="information")
 
     def _scroll_desk_into_view(self) -> None:
-        "Keep the freshly opened Strategy Desk visible in the scrollable board."
+        "Keep the Strategy Desk tab visible in the scrollable board."
         try:
-            row = self.query_one("#strategy-desk-row")
-            self.query_one("#board").scroll_to_widget(row, animate=False)
+            self.query_one("#board").scroll_to_widget(
+                self.query_one("#strategies"), animate=False)
         except Exception:
             pass
 

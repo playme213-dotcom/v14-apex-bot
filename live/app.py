@@ -1478,6 +1478,11 @@ class Board(App):
             f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]DIST {dist_str}[/]",
             f"[#738794]REVERSAL {reversal*100:.0f}%[/]  [#738794]TOUCHES {touches}[/]",
             f"[#738794]CONFIRM {confirm:.2f}[/]  [#738794]SIZE x{size_mult:.2f}[/]",
+            # Learned vs current-data comparison: current data is source of truth.
+            f"[#738794]LIVE vs LEARNED[/] "
+            f"{'[#54d18c]CONFIRMS[/]' if pr.get('current_confirms_learned') else '[#ef6b6b]DIFFERS[/]'} "
+            f"live {str(pr.get('live_zone_bias') or 'NEUTRAL')[:4]} / "
+            f"learned {str(pr.get('learned_zone_bias') or 'NEUTRAL')[:4]}",
         ]
         self._query_text("book-depth-btc", Text.from_markup("\n".join(lines)))
 

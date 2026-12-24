@@ -1,3 +1,16 @@
+## v14.10.206 — daily profit guard (<=1% daily PNL rest rule)
+
+- Added `DAILY_PNL_STOP_PCT` param (default 1.0) of current equity.
+- Any closed win <= 1% of equity flags `daily_pnl_rest`: remaining main +
+  SUB trades close after the current bar, rest for remaining UTC hours,
+  resume next day (UTC-day reset).
+- New entries (incl. `PRICE_REACTION`) are blocked via `short_entry_gate_status`
+  while resting; the `PRICE_REACTION` independent signal is not otherwise
+  suppressed.
+- Logs `daily_pnl_rest` reason to the decision trace and dashboard; exposes
+  `daily_pnl_rest` in `dashboard_snapshot()` totals.
+- Local only; live mode on Vultr untouched.
+
 ## v14.10.205 — daily PNL% + fee-adjusted net UPNL%
 
 - DAILY realized PnL now displays its percentage against current account
