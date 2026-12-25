@@ -136,6 +136,7 @@ RELEASE_COPY_PATHS = (
 PRESERVED_RELEASE_FILES = (
     "strategy_pool/selection.json",
     "live/strategy_pool/selection.json",
+    "live/strategy_pool/governor_config.json",
 )
 
 LIVE_RUNTIME_NAMES = {

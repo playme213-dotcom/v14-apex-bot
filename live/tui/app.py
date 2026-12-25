@@ -110,6 +110,17 @@ def _slot_notional_text(slot: dict[str, Any], occupied: bool = True) -> str:
     return _money(value, digits=0) if value > 0 else "—"
 
 
+def _slot_vote_text(slot: dict[str, Any], occupied: bool = True) -> str:
+    """Show the entry vote budget and the highest applied ratchet budget."""
+    if not occupied:
+        return "—"
+    entry = _number(slot.get("vote_budget_at_entry"), -1.0)
+    if entry < 0:
+        return "—"
+    peak = max(entry, _number(slot.get("vote_budget_peak"), entry))
+    return f"{entry:.2f}→{peak:.2f}"
+
+
 def _sub_slot_leverage_text(slot: dict[str, Any],
                             occupied: bool = True) -> str:
     """Show active SUB leverage and the GREEN scale cap when they differ."""
@@ -346,6 +357,28 @@ def _rotating_phase_view(sub_market: dict[str, Any], *,
     return views[index], index, len(views)
 
 
+def _sub_direction_summary(sub_market: dict[str, Any],
+                           view: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Return the configured SUB direction mode and the displayed side."""
+    payload = sub_market if isinstance(sub_market, dict) else {}
+    mode = str(payload.get("direction_mode") or "short").strip().lower()
+    if mode not in ("short", "long", "both"):
+        mode = "short"
+    mode_label = {"short": "SHORT ONLY", "long": "LONG ONLY",
+                  "both": "BOTH"}[mode]
+    if mode != "both":
+        return mode_label, mode.upper()
+    side = ""
+    if isinstance(view, dict):
+        side = str(view.get("side") or "").strip().lower()
+    if side not in ("short", "long"):
+        side = str(payload.get("picked_side") or "").strip().lower()
+    side_label = side.upper() if side in ("short", "long") else "AUTO"
+    if isinstance(view, dict) and view.get("active") and side_label != "AUTO":
+        side_label += " OPEN"
+    return mode_label, side_label
+
+
 def _chart_markup(rows: list[list[Any]]) -> str:
     """Render up to one day of 1H candles with range-scaled height.
 
@@ -498,7 +531,7 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 27)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("PAIR", 22, "left"),
+    ("SLOT", 8, "left"), ("VOTE", 10, "right"), ("PAIR", 22, "left"),
     ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
     ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
@@ -509,8 +542,8 @@ SLOT_COLUMNS = (
     ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIG", "NOTIONAL",
-                     "SIZE", "ENTRY", "PNL", "R")
+COMPACT_SLOT_KEYS = ("SLOT", "VOTE", "PAIR", "STATE", "STRATEGY", "SIG",
+                     "NOTIONAL", "LEV", "PNL")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -534,10 +567,10 @@ COMPACT_STRATEGY_COLUMNS = (
     ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 12, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("PAIR", 14, "left"), ("STATE", 5, "center"),
+    ("SLOT", 7, "left"), ("VOTE", 10, "right"), ("PAIR", 14, "left"),
+    ("STATE", 5, "center"),
     ("STRATEGY", 8, "left"), ("SIG", 6, "center"),
-    ("NOTIONAL", 8, "right"), ("TP2", 8, "right"),
-    ("LEV", 5, "right"), ("BE", 4, "center"), ("PNL", 11, "right"),
+    ("NOTIONAL", 8, "right"), ("LEV", 5, "right"), ("PNL", 11, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -1380,6 +1413,23 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                             id="entry-spacing-atr", placeholder="2.0")
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
+            sub_direction_value = str(
+                self.sub_market_config.get(
+                    "direction_mode", self.sub_market_config.get(
+                        "sub_market_direction_mode", "short")) or "short").lower()
+            if sub_direction_value == "long_only":
+                sub_direction_value = "long"
+            elif sub_direction_value == "short_only":
+                sub_direction_value = "short"
+            elif sub_direction_value == "both_sides":
+                sub_direction_value = "both"
+            if sub_direction_value not in ("short", "long", "both"):
+                sub_direction_value = "short"
+            yield Static("SUB TRADE DIRECTION · SHORT ONLY / LONG ONLY / BOTH")
+            yield Select(
+                [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
+                value=sub_direction_value, allow_blank=False,
+                id="sub-direction-mode-select")
             with Horizontal(classes="gov-row"):
                 yield Static("AUTO-SNIPE")
                 yield Select([("OFF", "0"), ("ON", "1")],
@@ -1551,6 +1601,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
         try:
             sub_config["enabled"] = str(
                 self.query_one("#sub-snipe-enable", Select).value) == "1"
+            sub_config["direction_mode"] = str(
+                self.query_one("#sub-direction-mode-select", Select).value)
+            if sub_config["direction_mode"] not in ("short", "long", "both"):
+                sub_config["direction_mode"] = "short"
             sub_config["exit_probe"] = str(
                 self.query_one("#sub-exit-probe", Select).value) == "1"
             sub_config["entry_timing"] = str(
@@ -2322,19 +2376,22 @@ class Board(App):
             snipe = "ON" if sm.get("auto_snipe") else "OFF"
             snipe_col = "#5aa9ff" if sm.get("auto_snipe") else "#738794"
             mode = str(sm.get("mode") or "auto")
+            sub_direction, _sub_side = _sub_direction_summary(sm)
             lines.append(
                 f"[#738794]MAIN ACTIVE[/] [{price_col}]{active}[/]   "
                 f"[#738794]SUB ACTIVE[/] {active_sub}   "
+                f"[#738794]SUB DIR[/] {sub_direction}   "
                 f"[#738794]MAIN BOOK[/] {main}   "
                 f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [#738794]{_markup(mode)}[/]"
             )
             top = list((sm.get("scan") or {}).items())[:3]
             if top:
                 top_str = "  ".join(
+                    f"{str(info.get('side') or '').upper()[:1]} "
                     f"{sym}:{info.get('score', 0):.0f}"
                     f"{'!' if info.get('exhausted') else ''}"
                     for sym, info in top if isinstance(info, dict))
-                lines.append(f"[#738794]TOP BEARISH[/] {top_str}")
+                lines.append(f"[#738794]TOP RANKED[/] {top_str}")
             sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
             roll_id = str(sm.get("active_roll_id") or "—")
             sub_market = str(sm.get("active_sub_market") or sm.get("picked_market") or "waiting")
@@ -2499,12 +2556,8 @@ class Board(App):
                     + int(broker.get("sub_long_open") or 0))
         net_upnl = float(broker.get("upnl")
                          if broker.get("upnl") is not None else upnl)
-        net_upnl_pct = float(broker.get("upnl_pct") or 0.0)
-        if "upnl_pct" not in broker:
-            entry_notional = float(broker.get("entry_notional")
-                                   or totals.get("notional") or 0.0)
-            net_upnl_pct = (net_upnl / entry_notional * 100.0
-                            if entry_notional > 0 else 0.0)
+        net_upnl_pct = (net_upnl / equity * 100.0 if equity > 0 else
+                        float(broker.get("upnl_pct") or 0.0))
         daily_pct = float(totals.get("daily_pct") or 0.0)
         if "daily_pct" not in totals:
             daily_pct = daily / equity * 100.0 if equity > 0 else 0.0
@@ -2888,6 +2941,7 @@ class Board(App):
                 "SLOT": f"MAIN-{int(slot.get('slot_no') or 0):02d}",
                 "PAIR": _plain(data.get("market")) or "—",
                 "CLASS": class_name, "BUDGET": budget_text,
+                "VOTE": _slot_vote_text(slot, occupied),
                 "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "NOTIONAL": _slot_notional_text(slot, occupied),
@@ -2933,8 +2987,10 @@ class Board(App):
             values = {
                 "SLOT": _sub_slot_label(slot_no),
                 "PAIR": _plain(slot.get("market")) or "—",
-                "CLASS": "SHORT" if occupied else "—",
-                "BUDGET": "shared", "STATE": state,
+                "CLASS": (str(slot.get("side") or "").upper()
+                          if occupied else "—") or "—",
+                "BUDGET": "shared",
+                "VOTE": _slot_vote_text(slot, occupied), "STATE": state,
                 "STRATEGY": (_plain(slot.get("strategy")) or "SNIPER") if occupied else "—",
                 "SIG": ((_plain(slot.get("entry_type")) or
                          ("AUTO" if auto_snipe else "MANUAL")) if occupied else "—"),
@@ -3015,6 +3071,13 @@ class Board(App):
             if price > 0 and zone > 0:
                 dist_pct = (price - zone) / zone * 100.0
                 lines.append(f"[#738794]DIST[/] {dist_pct:+.2f}% from zone")
+                try:
+                    prox_val = float(pr.get("proximity_pct"))
+                except (TypeError, ValueError):
+                    prox_val = -100.0
+                if prox_val > -100.0:
+                    lines.append(
+                        f"[#738794]PROX[/] [{bias_col}]{prox_val:.0f}%[/] readiness")
             text = Text.from_markup("\n".join(lines))
         try:
             self.query_one("#watch-text", Static).update(text)
@@ -3070,6 +3133,24 @@ class Board(App):
         live_score = float(pr.get("live_score", 0.0) or 0.0)
         delta_balance = float(pr.get("delta_balance", 0.0) or 0.0)
         live_zones = int(pr.get("live_zone_count", 0) or 0)
+        try:
+            prox_pct = float(pr.get("proximity_pct"))
+        except (TypeError, ValueError):
+            prox_pct = -100.0
+        source_tag = str(pr.get("source") or "").upper()
+        if (prox_pct <= -100.0 and price > 0 and zone > 0
+                and source_tag != "NONE"):
+            lo = float(pr.get("zone_lo") or 0.0)
+            hi = float(pr.get("zone_hi") or 0.0)
+            if lo > 0 and hi > 0:
+                edge = price if lo <= price <= hi else (lo if price < lo else hi)
+            else:
+                edge = zone
+            band_dist_pct = abs(price - edge) / price * 100.0
+            prox_pct = max(0.0, min(
+                99.0, (1.0 - band_dist_pct / 2.5) * 99.0))
+        prox_text = ("—" if prox_pct <= -100.0
+                     else f"{prox_pct:.0f}%")
 
         bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
         zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
@@ -3088,7 +3169,8 @@ class Board(App):
             f"[bold #8fd7ff]PRICE[/] {price:.4f}  {zone_state}  "
             f"[#738794]SRC[/] {source} ({live_zones} live)",
             f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
-            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]{dist_str}[/]",
+            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]{dist_str}[/]  "
+            f"[#738794]PROX[/] {prox_text}",
             f"[#738794]REVERSAL {reversal*100:.0f}% TOUCH {touches}[/]",
             f"[#738794]CONF {confirm:.2f}  REV_CONF {rev_conf:.2f}  SIZE x{size_mult:.2f}[/]",
             f"[#738794]VOL {avg_vol:.1f}x  DELTA {delta_balance:+.2f}  "
@@ -3266,6 +3348,7 @@ class Board(App):
             exhausted = bool(sm.get("picked_exhausted"))
             exh_reasons = ", ".join(
                 str(item) for item in (sm.get("picked_exhaust_reasons") or []))
+        sub_direction, sub_side = _sub_direction_summary(sm, view)
         sub_color = {"BEAR": STATUS_BLUE, "WEAK BEAR": STATUS_WHITE,
                      "BULL": STATUS_RED}.get(sub_phase, STATUS_WHITE)
         sub_action, sub_action_col = _phase_light_status(
@@ -3324,7 +3407,8 @@ class Board(App):
 
             sub_text = (f"{view_prefix}[bold {STATUS_WHITE}]WAITING[/]\n"
                         f"{empty_line}"
-                        "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]\n"
+                        f"[#738794]AUTO-SNIPE DIRECTION[/] {sub_direction} · "
+                        f"[#738794]SIDE[/] {sub_side}\n"
                         f"{sub_light_line}\n{sub_kdj}{sub_atr_line_wait}")
         else:
             rsi = float(info.get("rsi", 0.0) or 0.0)
@@ -3392,7 +3476,8 @@ class Board(App):
                 f"[#738794]SLOT CAP[/] {float(sm.get('slot_margin_pct', 0)):.0f}%\n"
                 f"[#738794]MODE[/] {snipe}  "
                 f"[#738794]MIN[/] {float(sm.get('min_score', 0.0) or 0):.0f}  "
-                f"[#738794]LOCK[/] SHORT ONLY  "
+                f"[#738794]DIR[/] {sub_direction}  "
+                f"[#738794]SIDE[/] {sub_side}  "
                 f"[#738794]SIG[/] {signal}"
             )
             train_line = _sub_training_line(sm)

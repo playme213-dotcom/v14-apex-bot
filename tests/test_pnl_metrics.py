@@ -78,10 +78,10 @@ def test_dashboard_snapshot_exposes_daily_and_net_upnl_percentages(monkeypatch):
     assert broker["fees"] == pytest.approx(expected_fees)
     assert broker["upnl"] == pytest.approx(-expected_fees)
     assert broker["upnl_pct"] == pytest.approx(
-        -expected_fees / 200.0 * 100.0)
+        -expected_fees / 1000.0 * 100.0)
     assert snapshot["totals"]["daily_pct"] == pytest.approx(2.5)
     assert snapshot["totals"]["net_upnl_pct"] == pytest.approx(
-        -expected_fees / 200.0 * 100.0)
+        -expected_fees / 1000.0 * 100.0)
 
 
 def test_textual_capital_panel_shows_both_percentages():
@@ -121,4 +121,11 @@ def test_textual_capital_panel_shows_both_percentages():
 
     rendered = captured["capital"].plain
     assert "TODAY" in rendered and "+2.50%" in rendered
-    assert "NET UPNL" in rendered and "-3.25%" in rendered
+    assert "NET UPNL" in rendered and "-0.65%" in rendered
+
+
+def test_remote_monitor_upnl_pct_uses_equity_fallback():
+    from live.follower_onboarding import MONITOR_HTML
+
+    assert "num(netUpnl)/num(d.equity)*100" in MONITOR_HTML
+    assert "num(netUpnl)/netEntry*100" not in MONITOR_HTML

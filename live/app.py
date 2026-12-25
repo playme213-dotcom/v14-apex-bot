@@ -1134,12 +1134,8 @@ class Board(App):
         upnl = float(totals.get("upnl") or 0.0)
         net_upnl = float(broker.get("upnl")
                          if broker.get("upnl") is not None else upnl)
-        net_upnl_pct = float(broker.get("upnl_pct") or 0.0)
-        if "upnl_pct" not in broker:
-            entry_notional = float(broker.get("entry_notional")
-                                   or totals.get("notional") or 0.0)
-            net_upnl_pct = (net_upnl / entry_notional * 100.0
-                            if entry_notional > 0 else 0.0)
+        net_upnl_pct = (net_upnl / equity * 100.0 if equity > 0 else
+                        float(broker.get("upnl_pct") or 0.0))
         daily_pct = float(totals.get("daily_pct") or 0.0)
         if "daily_pct" not in totals:
             daily_pct = daily / equity * 100.0 if equity > 0 else 0.0

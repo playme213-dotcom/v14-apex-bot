@@ -51,8 +51,17 @@ Gate.io order (5x isolated leverage set first)
 - Final leverage tier = `max(1, min(max_leverage, evidence_level, filter_level))`.
 
 ### Vote Sizing
-- The directional vote (`long_weight`, `short_weight`) scales leverage between `min_lev` and `max_lev` based on the winning side's share of the directional vote.
-- 50% share → min leverage; 100% share → max leverage.
+- The directional vote (`long_weight`, `short_weight`) sets the **budget fraction**
+  of each slot's unvoted notional allocation, clamped to **10%–100%**.
+- Vote sets the **initial** budget at entry (MAIN and SUB). While a trade is open
+  it is an **increase-only ratchet**: a higher vote may grow the position, a lower
+  vote never shrinks it. Applied only while the trade's strategy proximity is
+  **not above 100%** (strategy still in range); beyond that budget growth is
+  frozen without reducing the position.
+- Vote resizing changes position quantity only — Governor leverage is untouched.
+- Price Reaction and SL Cluster Opportunity publish live **idle proximity**
+  (0–99) even when no trigger is armed, so the Strategy Desk `PROX` column and
+  the vote range gate work continuously on both MAIN and SUB.
 
 ---
 

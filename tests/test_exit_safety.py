@@ -192,3 +192,15 @@ def test_scale_in_rejected_order_keeps_probe_size():
     asyncio.run(eng.scale_in_slot(1, 100.0, 105.0))
     assert slot.scale_stage == 1
     assert slot.size == pytest.approx(2.0)
+
+
+def test_scale_in_preserves_entry_vote_budget_and_ratchets_peak():
+    eng, slot = _scale_engine(direction="long")
+    slot.vote_budget_at_entry = 0.25
+    slot.vote_budget_peak = 0.25
+    eng.vote_budget_scale = lambda direction: 0.75
+
+    asyncio.run(eng.scale_in_slot(1, 100.0, 105.0))
+
+    assert slot.vote_budget_at_entry == pytest.approx(0.25)
+    assert slot.vote_budget_peak == pytest.approx(0.75)

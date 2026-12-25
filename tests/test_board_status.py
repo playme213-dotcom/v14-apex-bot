@@ -3,11 +3,14 @@
 from types import SimpleNamespace
 
 from live.slot_engine import PluginSlotEngine
-from live.tui.app import (Board, _main_macro_panel_phase, _phase_kdj_line,
+from live.tui.app import (Board, COMPACT_SLOT_COLUMNS, SLOT_COLUMNS,
+                          _main_macro_panel_phase, _phase_kdj_line,
                           _rotating_phase_view,
                           _phase_light_line, _phase_light_status,
                           _signal_summary_line, _strategy_detail_lines,
                           _slot_entry_notional, _slot_notional_text,
+                          _slot_vote_text,
+                          _sub_direction_summary,
                           _sub_slot_leverage_text,
                           _strategy_state_compact, _strategy_status)
 
@@ -56,6 +59,17 @@ def test_wait_funnel_status_renders_wait_not_block():
 
     assert status.startswith("WAIT FUNNEL SHORT BOUNCE")
     assert "BLOCK" not in status
+
+
+def test_sub_direction_summary_reflects_both_mode_and_displayed_side():
+    sm = {"direction_mode": "both", "picked_side": "long"}
+
+    assert _sub_direction_summary(sm) == ("BOTH", "LONG")
+    assert _sub_direction_summary(sm, {
+        "side": "short", "active": True,
+    }) == ("BOTH", "SHORT OPEN")
+    assert _sub_direction_summary({"direction_mode": "short"}, None) == (
+        "SHORT ONLY", "SHORT")
 
 
 def test_only_traffic_or_operational_reasons_render_block():
@@ -164,6 +178,30 @@ def test_slot_notional_uses_snapshot_or_size_times_entry():
     assert _slot_entry_notional({"size": 2.0, "entry": 100.0}, False) == 0.0
     assert _slot_notional_text({"notional": 2000.0}, True) == "$2,000"
     assert _slot_notional_text({"notional": 0.0}, False) == "—"
+
+
+def test_slot_vote_text_shows_entry_and_peak_ratchet():
+    assert _slot_vote_text({
+        "vote_budget_at_entry": 0.79, "vote_budget_peak": 0.79,
+    }) == "0.79→0.79"
+    assert _slot_vote_text({
+        "vote_budget_at_entry": 0.25, "vote_budget_peak": 0.75,
+    }) == "0.25→0.75"
+    assert _slot_vote_text({}, False) == "—"
+
+
+def test_compact_slot_columns_fit_80_column_pane_with_vote():
+    keys = [key for key, _, _ in COMPACT_SLOT_COLUMNS]
+
+    assert sum(width for _, width, _ in COMPACT_SLOT_COLUMNS) <= 75
+    assert "VOTE" in keys
+    assert keys[:2] == ["SLOT", "VOTE"]
+
+
+def test_full_slot_table_keeps_vote_visible_beside_slot():
+    keys = [key for key, _, _ in SLOT_COLUMNS]
+
+    assert keys[:2] == ["SLOT", "VOTE"]
 
 
 def test_sub_slot_leverage_shows_probe_and_scale_cap():

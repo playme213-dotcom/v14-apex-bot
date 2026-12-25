@@ -1,3 +1,83 @@
+## v14.10.216 — VOTE visible in CONSOLIDATED view too
+
+- Moved `VOTE` directly after `SLOT` in the full CONSOLIDATED slot table as
+  well as the compact view, so active `entry→peak` vote budgets are visible in
+  the default narrow Vultr Board without horizontal scrolling.
+
+## v14.10.215 — keep VOTE visible on narrow Boards
+
+- Moved the compact ledger's `VOTE` column directly after `SLOT`, so the
+  `entry→peak` vote budget remains visible in the live 80×24 Board instead of
+  sitting behind horizontally scrolled columns.
+
+## v14.10.214 — Board vote budget visibility
+
+- MAIN and SUB ledger rows now include a compact `VOTE` column showing each
+  active trade's entry budget and highest ratcheted budget (`0.79→0.79`).
+- Vote continues to control only the 10%–100% slot budget allocation; Governor
+  leverage and gate behavior are unchanged.
+- SUB ledger rows now show the stored trade side (`LONG` or `SHORT`) instead of
+  always displaying `SHORT`.
+
+## v14.10.213 — independent SUB LONG/SHORT phases in BOTH mode
+
+- SUB `direction_mode=both` now keeps separate long and short score, trend,
+  RSI, and confirmed-phase rows for every scanned market. Ranking uses the
+  operator's configured mode instead of silently falling back to SHORT-only.
+- SUB phase views and auto-pick can therefore select a LONG phase where it is
+  stronger while the other pools remain SHORT, without mixing trend fields
+  between sides.
+- The SUB panel now displays the real `DIR` and `SIDE` (`SHORT ONLY`,
+  `LONG ONLY`, or `BOTH` / `SHORT|LONG|AUTO`) instead of the stale hard-coded
+  `LOCK SHORT ONLY` label.
+
+## v14.10.212 — vote budget ratchet + reaction proximity (MAIN + SUB)
+
+- Vote sets each MAIN/SUB trade's initial budget and may only increase it while
+  the trade is open (10%–100% of the slot allocation). An active position is
+  never reduced by a lower vote.
+- Budget growth is frozen when the trade's strategy proximity is above 100%
+  (strategy has left its reaction range). Applied identically to MAIN and SUB.
+- Price Reaction and SL Cluster Opportunity now report live idle proximity
+  (0–99) even without a trigger, so the Strategy Desk PROX column and the
+  vote-range gate work continuously.
+- Price Reaction panels display the proximity reading; SUB vote resizing
+  evaluates the opening strategy's live proximity before adding size.
+
+## v14.10.211 — SUB direction mode and side-aware training/sizing
+
+- Added `direction_mode` for dedicated SUB-market sleeves (Short only / Long
+  only / Both), persisted in `sub_market_config.json` and editable from PARAMS.
+- Made SUB scan, strategy routing, traffic-light scope, entries, stops, targets,
+  exits, scaling, and Governor learning side-aware.
+- Added mirrored LONG paper training with side-completion tracking so BOTH mode
+  cannot trade an untrained side; existing trained sides remain available while
+  the missing side trains. Sides that produce zero paper trades stay untrained,
+  and a run with no trades fails instead of unlocking the direction gate.
+- SUB entries reject minimum-order rounding above the vote-sized target, and
+  live vote resizing now re-arms protection or flattens on stop failure and
+  closes cleanly when target quantity reaches zero.
+- Added direction, LONG entry, vote-floor sizing, resize safety, and dual-side
+  training tests; full suite 384 passed, 3 skipped.
+
+## v14.10.210 — UPNL percentage uses current account equity
+
+- NET UPNL percentage now divides fee-adjusted UPNL by total current account
+  equity instead of entry notional.
+- Applied consistently to the engine snapshot, terminal dashboard, Textual
+  capital panel, ANSI capital panel, and follower remote monitor.
+- Updated `tests/test_pnl_metrics.py` to lock the equity-based denominator.
+
+## v14.10.209 — fixed 5% SL; disable live time-based early exits
+
+- Live MAIN and SUB entries now use an exact 5% stop-loss distance instead of
+  the legacy 10x-ATR MAIN stop that could widen beyond 5%.
+- LIVE time stops and SUB `MAX_HOLD` exits are disabled, so open trades wait for
+  SL, TP, BE, or trailing protection instead of being cut at 240 minutes.
+- Startup/tick repair tightens pre-existing wider stops to 5% and re-arms the
+  broker stop; already-protected BE/trailing stops are never loosened.
+- Added `tests/test_fixed_sl_no_time_exits.py`.
+
 ## v14.10.208 — MAIN direction mode parameter (Short only / Long only / Both)
 
 - Added `direction_mode` to `governor_config.json` and the PARAMS modal:

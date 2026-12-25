@@ -106,6 +106,8 @@ PRESERVE_PATHS=(
     "bot_statistics.json"
     ".env"
     "live/trade_data.csv"
+    "live/strategy_pool/selection.json"
+    "live/strategy_pool/governor_config.json"
     "live/strategy_pool/governor_state.json"
     "live/strategy_pool/sub_market_config.json"
     "live/learning_data/live_reactions.jsonl"
@@ -296,6 +298,7 @@ clean_deploy_live() {
     ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$backup' && cd '$APP_DIR' && \
         cp -a .env bot_statistics.json '$backup'/ 2>/dev/null || true; \
         cp -a live/strategy_pool/selection.json '$backup'/selection.json 2>/dev/null || true; \
+        cp -a live/strategy_pool/governor_config.json '$backup'/governor_config.json 2>/dev/null || true; \
         cp -a live/strategy_pool/governor_state.json '$backup'/governor_state.json 2>/dev/null || true; \
         cp -a live/strategy_pool/sub_market_config.json '$backup'/sub_market_config.json 2>/dev/null || true; \
         cp -a live/trade_data.csv '$backup'/trade_data.csv 2>/dev/null || true; \
@@ -318,6 +321,7 @@ clean_deploy_live() {
     echo "   4b/6 restoring runtime learning data..."
     ssh -i "$KEY_PATH" "$SERVER" "if [ -f '$backup'/trade_data.csv ]; then cp -a '$backup'/trade_data.csv '$APP_DIR'/live/trade_data.csv; fi; \
         if [ -d '$backup'/learning_data ]; then rm -rf '$APP_DIR'/live/learning_data; cp -a '$backup'/learning_data '$APP_DIR'/live/learning_data; fi; \
+        if [ -f '$backup'/governor_config.json ]; then cp -a '$backup'/governor_config.json '$APP_DIR'/live/strategy_pool/governor_config.json; fi; \
         if [ -f '$backup'/governor_state.json ]; then cp -a '$backup'/governor_state.json '$APP_DIR'/live/strategy_pool/governor_state.json; fi; \
         if [ -f '$backup'/sub_market_config.json ]; then cp -a '$backup'/sub_market_config.json '$APP_DIR'/live/strategy_pool/sub_market_config.json; fi; \
         echo '      runtime data restored'"
@@ -475,6 +479,7 @@ case "$ACTION" in
             mkdir -p /root/v14-bot/logs
             KEEP_ROOT_SEL=""
             KEEP_BUNDLE_SEL=""
+            KEEP_GOV_CFG=""
             if [ -f /root/v14-bot/strategy_pool/selection.json ]; then
                 KEEP_ROOT_SEL=\$(mktemp)
                 cp -a /root/v14-bot/strategy_pool/selection.json "\$KEEP_ROOT_SEL"
@@ -483,10 +488,15 @@ case "$ACTION" in
                 KEEP_BUNDLE_SEL=\$(mktemp)
                 cp -a /root/v14-bot/live/strategy_pool/selection.json "\$KEEP_BUNDLE_SEL"
             fi
+            if [ -f /root/v14-bot/live/strategy_pool/governor_config.json ]; then
+                KEEP_GOV_CFG=\$(mktemp)
+                cp -a /root/v14-bot/live/strategy_pool/governor_config.json "\$KEEP_GOV_CFG"
+            fi
             for item in VERSION start_bot.py slot_engine.py bot.py for_improvement live strategies strategy_pool pool sim rust scripts requirements-rust.txt; do
                 if [ -e "/root/v14-apex-bot/\$item" ]; then
                     tar -C /root/v14-apex-bot --exclude='strategy_pool/selection.json' \
                         --exclude='live/strategy_pool/selection.json' \
+                        --exclude='live/strategy_pool/governor_config.json' \
                         -cf - "\$item" | tar -C /root/v14-bot -xf -
                 fi
             done
@@ -499,6 +509,11 @@ case "$ACTION" in
                 mkdir -p /root/v14-bot/live/strategy_pool
                 cp -a "\$KEEP_BUNDLE_SEL" /root/v14-bot/live/strategy_pool/selection.json
                 rm -f "\$KEEP_BUNDLE_SEL"
+            fi
+            if [ -n "\$KEEP_GOV_CFG" ]; then
+                mkdir -p /root/v14-bot/live/strategy_pool
+                cp -a "\$KEEP_GOV_CFG" /root/v14-bot/live/strategy_pool/governor_config.json
+                rm -f "\$KEEP_GOV_CFG"
             fi
             chmod +x /root/v14-bot/start_bot.py /root/v14-bot/slot_engine.py /root/v14-bot/bot.py /root/v14-bot/live/start.py /root/v14-bot/live/start_bot.py 2>/dev/null || true
             cd /root/v14-bot

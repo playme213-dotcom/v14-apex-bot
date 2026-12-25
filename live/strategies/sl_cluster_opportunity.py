@@ -227,6 +227,32 @@ def _select_cluster(clusters: list[Cluster], price: float, side: str):
     return best
 
 
+def _cluster_distance(cluster: Cluster, price: float) -> float:
+    return min(
+        abs(price - cluster.lo),
+        abs(price - cluster.hi),
+        abs(price - cluster.center),
+    )
+
+
+def _idle_cluster_proximity(clusters: list[Cluster],
+                            price: float) -> tuple[float, Cluster | None]:
+    """Nearest stop-cluster distance as a 0-99 readiness score.
+
+    Returned even when no entry trigger is armed so the board's PROX column
+    shows how close price is to the nearest stop cluster. Returns -100.0 when
+    no cluster exists (engine "no reading" sentinel).
+    """
+    if not clusters or price <= 0:
+        return -100.0, None
+    best = min(clusters, key=lambda c: _cluster_distance(c, price))
+    dist_pct = _cluster_distance(best, price) / max(price, 1e-9) * 100.0
+    span_pct = max(NEAR_PCT * 100.0 * 4.0, 1e-6)
+    closeness = max(0.0, 1.0 - dist_pct / span_pct)
+    score = closeness * (70.0 + best.strength * 29.0)
+    return clip_proximity(score), best
+
+
 class SLClusterOpportunity:
     META = META
 
@@ -250,15 +276,21 @@ class SLClusterOpportunity:
         clusters = _build_clusters(frame)
         if not clusters:
             return Signal(False, -100.0, "short", "", 0.0, entry_type="")
-        side = str((ctx or {}).get("side", "short") or "short").strip().lower()
-        cluster = _select_cluster(clusters, price, side)
+        idle_prox, _nearest = _idle_cluster_proximity(clusters, price)
+        requested_side = str((ctx or {}).get("side", "") or "").strip().lower()
+        sides = ([requested_side] if requested_side in ("long", "short")
+                 else ["short", "long"])
+        cluster = None
+        for candidate_side in sides:
+            picked = _select_cluster(clusters, price, candidate_side)
+            if picked is not None and (
+                    cluster is None or picked.strength > cluster.strength):
+                cluster = picked
         if cluster is None:
-            return Signal(False, -100.0, side, "", 0.0, entry_type="")
-        dist = min(
-            abs(price - cluster.lo),
-            abs(price - cluster.hi),
-            abs(price - cluster.center),
-        )
+            side = (requested_side if requested_side in ("long", "short")
+                    else "short")
+            return Signal(False, idle_prox, side, "", 0.0, entry_type="")
+        dist = _cluster_distance(cluster, price)
         proximity = clip_proximity(
             50.0 + cluster.strength * 40.0
             - (dist / max(price, 1e-9)) * 1000.0
@@ -285,14 +317,12 @@ class SLClusterOpportunity:
         close = df_1m["close"].to_numpy(float)
         for i in range(n):
             price = float(close[i])
+            idle_prox, _nearest = _idle_cluster_proximity(clusters, price)
+            proximity[i] = idle_prox
             cluster = _select_cluster(clusters, price, "short")
             if cluster is None:
                 continue
-            dist = min(
-                abs(price - cluster.lo),
-                abs(price - cluster.hi),
-                abs(price - cluster.center),
-            )
+            dist = _cluster_distance(cluster, price)
             if dist > price * NEAR_PCT:
                 continue
             trigger[i] = True

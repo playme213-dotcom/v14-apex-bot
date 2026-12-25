@@ -251,7 +251,8 @@ def _indicator_vectors(df: pd.DataFrame) -> dict:
 
 
 def _entry_timing_mask(ind: dict, cfg: Mapping[str, Any],
-                       entry_types: np.ndarray | None) -> np.ndarray:
+                       entry_types: np.ndarray | None,
+                       side: str = "short") -> np.ndarray:
     """Vectorised approximation of ``_sub_market_entry_timing``.
 
     The live gate wants a confirmed roll back down: bearish 1m close below
@@ -270,36 +271,55 @@ def _entry_timing_mask(ind: dict, cfg: Mapping[str, Any],
     prev_h = np.r_[np.nan, h[:-1]]
     prev_l = np.r_[np.nan, l[:-1]]
     prev_c = np.r_[np.nan, c[:-1]]
-    bearish = c < o
-    below = c < ema9
-    lower = (h <= prev_h) & (c < prev_c)
-    broke_low = c < prev_l
-    rolled = lower | broke_low
     atr = ind["atr_pct"] * c
     valid_atr = np.isfinite(atr) & (atr > 0)
-    recent_high = pd.Series(h).rolling(20, min_periods=5).max().to_numpy(float)
     safe_atr = np.where(valid_atr, atr, 1.0)
-    chase_atr = np.where(valid_atr,
-                         np.maximum(0.0, recent_high - c) / safe_atr, 0.0)
     max_chase = max(0.5, float(cfg.get("max_chase_atr", 1.8) or 1.8))
+    is_long = str(side or "short").strip().lower() == "long"
+    if is_long:
+        direction = c > o
+        side_of_ema = c > ema9
+        rolled = ((h >= prev_h) & (c > prev_c)) | (c > prev_h)
+        recent_extreme = pd.Series(l).rolling(
+            20, min_periods=5).min().to_numpy(float)
+        chase_atr = np.where(
+            valid_atr,
+            np.maximum(0.0, c - recent_extreme) / safe_atr, 0.0)
+        broke_level = c > prev_h
+    else:
+        direction = c < o
+        side_of_ema = c < ema9
+        rolled = ((h <= prev_h) & (c < prev_c)) | (c < prev_l)
+        recent_extreme = pd.Series(h).rolling(
+            20, min_periods=5).max().to_numpy(float)
+        chase_atr = np.where(
+            valid_atr,
+            np.maximum(0.0, recent_extreme - c) / safe_atr, 0.0)
+        broke_level = c < prev_l
     not_chasing = (~valid_atr) | (chase_atr <= max_chase)
-    mask = bearish & below & rolled & not_chasing
+    mask = direction & side_of_ema & rolled & not_chasing
     if (str(cfg.get("bounce_reject", True)).strip().lower()
             not in ("0", "false", "no", "off", "") and entry_types is not None):
         bar_range = np.maximum(h - l, 1e-12)
-        upper = h - np.maximum(o, c)
-        rejection = upper >= bar_range * 0.25
-        lower_half = c <= l + bar_range * 0.60
-        bounce_ok = (rejection | broke_low) & lower_half
+        if is_long:
+            lower = np.minimum(o, c) - l
+            rejection = lower >= bar_range * 0.25
+            closing_half = c >= l + bar_range * 0.40
+        else:
+            upper = h - np.maximum(o, c)
+            rejection = upper >= bar_range * 0.25
+            closing_half = c <= l + bar_range * 0.60
+        bounce_ok = (rejection | broke_level) & closing_half
         mask = np.where(entry_types == 1, mask & bounce_ok, mask)
     return mask
 
 
-def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
-                            plugins: Mapping[str, Mapping[str, Any]],
-                            cache: Mapping[str, Any] | None = None,
-                            max_hold_min: int = 1440) -> list[dict]:
-    """Walk one month of candles and return closed SHORT paper trades.
+def simulate_training(df: pd.DataFrame, cfg: Mapping[str, Any],
+                      plugins: Mapping[str, Mapping[str, Any]],
+                      cache: Mapping[str, Any] | None = None,
+                      max_hold_min: int = 1440,
+                      side: str = "short") -> list[dict]:
+    """Walk one month of candles and return closed paper trades for ``side``.
 
     Only one sleeve may be open per market, matching the live SUB book.  The
     next setup is ignored until the prior trade exits plus the configured
@@ -307,6 +327,11 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
     """
     if not isinstance(df, pd.DataFrame) or len(df) < 60 or not plugins:
         return []
+    side = str(side or "short").strip().lower()
+    if side not in ("long", "short"):
+        side = "short"
+    is_long = side == "long"
+    wanted_side_code = 1 if is_long else -1
     work = df.reset_index(drop=True)
     if cache is None:
         from sim.feature_cache import build_feature_cache
@@ -342,6 +367,10 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
         sides = np.asarray(raw_sides) if raw_sides is not None else None
         if sides is not None and sides.size != n:
             sides = None
+        # Legacy vector caches without explicit side vectors contain SHORT
+        # setups only. Never relabel those triggers as LONG evidence.
+        if sides is None and is_long:
+            continue
         raw_types = etypes_map.get(key) if isinstance(etypes_map, Mapping) else None
         codes = np.asarray(raw_types) if raw_types is not None else None
         if codes is not None and codes.size != n:
@@ -350,11 +379,11 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
         prox = np.asarray(raw_prox, dtype=float) if raw_prox is not None else None
         if prox is not None and prox.size != n:
             prox = None
-        timing = _entry_timing_mask(ind, cfg, codes)
+        timing = _entry_timing_mask(ind, cfg, codes, side=side)
         timeframe = str(meta.get("timeframe", "1h") or "1h")
         for idx in np.flatnonzero(trig[:-1]):
             i = int(idx)
-            if sides is not None and int(sides[i]) != -1:
+            if sides is not None and int(sides[i]) != wanted_side_code:
                 continue
             if not bool(timing[i]):
                 continue
@@ -394,19 +423,26 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
             sl_pct = max(sl_pct, atr * atr_mult * 100.0)
         sl_pct = min(max_sl, sl_pct)
         tp_pct = sl_pct * rr
-        sl_price = entry * (1.0 + sl_pct / 100.0)
-        tp_price = entry * (1.0 - tp_pct / 100.0)
-        risk = sl_price - entry
+        if is_long:
+            sl_price = entry * (1.0 - sl_pct / 100.0)
+            tp_price = entry * (1.0 + tp_pct / 100.0)
+            risk = entry - sl_price
+        else:
+            sl_price = entry * (1.0 + sl_pct / 100.0)
+            tp_price = entry * (1.0 - tp_pct / 100.0)
+            risk = sl_price - entry
         if risk <= 0:
             continue
         exit_idx = None
         reward_r = -1.0
         exit_kind = "SL"
         for j in range(i + 1, min(n, i + 1 + hold_bars)):
-            if float(high[j]) >= sl_price:
+            if (float(low[j]) <= sl_price if is_long
+                    else float(high[j]) >= sl_price):
                 exit_idx, reward_r, exit_kind = j, -1.0, "SL"
                 break
-            if float(low[j]) <= tp_price:
+            if (float(high[j]) >= tp_price if is_long
+                    else float(low[j]) <= tp_price):
                 exit_idx = j
                 reward_r = tp_pct / max(sl_pct, 1e-9)
                 exit_kind = "TP"
@@ -414,7 +450,7 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
         if exit_idx is None:
             exit_idx = min(n - 1, i + hold_bars)
             px = float(close[exit_idx])
-            reward_r = (entry - px) / risk
+            reward_r = ((px - entry) if is_long else (entry - px)) / risk
             exit_kind = "TIME"
         if not math.isfinite(reward_r):
             continue
@@ -425,7 +461,7 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
             "strategy": row[3],
             "timeframe": row[5],
             "entry_type": row[4],
-            "side": "short",
+            "side": side,
             "entry_ts": int(ts[i + 1]),
             "exit_ts": int(ts[exit_idx]),
             "price": round(entry, 10),
@@ -439,6 +475,26 @@ def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
         })
         busy_until = exit_idx + 1 + cooldown_bars
     return records
+
+
+def simulate_short_training(df: pd.DataFrame, cfg: Mapping[str, Any],
+                            plugins: Mapping[str, Mapping[str, Any]],
+                            cache: Mapping[str, Any] | None = None,
+                            max_hold_min: int = 1440) -> list[dict]:
+    """Compatibility wrapper for SHORT-only SUB paper training."""
+    return simulate_training(
+        df, cfg, plugins, cache=cache, max_hold_min=max_hold_min,
+        side="short")
+
+
+def simulate_long_training(df: pd.DataFrame, cfg: Mapping[str, Any],
+                           plugins: Mapping[str, Mapping[str, Any]],
+                           cache: Mapping[str, Any] | None = None,
+                           max_hold_min: int = 1440) -> list[dict]:
+    """Run the mirrored LONG paper trainer for SUB markets."""
+    return simulate_training(
+        df, cfg, plugins, cache=cache, max_hold_min=max_hold_min,
+        side="long")
 
 
 def build_prior_cells(records: Iterable[Mapping[str, Any]],
@@ -527,8 +583,30 @@ class TrainingStore:
     def status(self, market: str) -> str:
         return str(self.market(market).get("status") or "untrained")
 
-    def is_trained(self, market: str) -> bool:
-        return self.status(market) == "trained"
+    def trained_sides(self, market: str) -> tuple[str, ...]:
+        row = self.market(market)
+        raw = row.get("trained_sides")
+        if isinstance(raw, (list, tuple)):
+            sides = tuple(str(side).strip().lower() for side in raw
+                          if str(side).strip().lower() in ("long", "short"))
+            if sides:
+                return tuple(dict.fromkeys(sides))
+        # Training rows created before dual-side support were SHORT-only.
+        if self.status(market) == "trained":
+            return ("short",)
+        return tuple()
+
+    def is_trained(self, market: str, side: str | None = None) -> bool:
+        if side is None:
+            return self.status(market) == "trained"
+        wanted = str(side or "").strip().lower()
+        return wanted in self.trained_sides(market)
+
+    def is_trained_for(self, market: str, sides: Iterable[str]) -> bool:
+        wanted = {str(side).strip().lower() for side in sides}
+        if not wanted:
+            return True
+        return wanted.issubset(set(self.trained_sides(market)))
 
     def mark_training(self, market: str, days: int, loop: int) -> None:
         markets = self.payload.setdefault("markets", {})
@@ -543,6 +621,13 @@ class TrainingStore:
         markets = self.payload.setdefault("markets", {})
         row = markets.setdefault(str(market).upper(), {})
         row.update(dict(summary))
+        raw_sides = summary.get("trained_sides")
+        if isinstance(raw_sides, (list, tuple)):
+            sides = [str(side).strip().lower() for side in raw_sides
+                     if str(side).strip().lower() in ("long", "short")]
+        else:
+            sides = ["short"]
+        row["trained_sides"] = list(dict.fromkeys(sides))
         row.update({"status": "trained", "loop": int(loop),
                     "trained_at": time.time(), "reason": ""})
         self.save()

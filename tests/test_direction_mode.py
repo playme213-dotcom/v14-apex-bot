@@ -1,6 +1,8 @@
 """Direction-mode parameter: Short only / Long only / Both."""
 
 import json
+import asyncio
+from types import SimpleNamespace
 
 from live import governor
 from live.slot_engine import PluginSlotEngine
@@ -30,9 +32,11 @@ class _Engine:
 
     _direction_mode = PluginSlotEngine._direction_mode
     _side_allowed = PluginSlotEngine._side_allowed
+    _resolve_side = PluginSlotEngine._resolve_side
 
     def __init__(self, mode: str) -> None:
         self._governor_config = {"direction_mode": mode}
+        self._strat_entry_meta = {}
 
 
 def _engine_with_mode(mode: str):
@@ -54,6 +58,65 @@ def test_side_allowed_matrix():
     assert both._side_allowed("long") is True
     # Unknown side never allowed.
     assert both._side_allowed("sideways") is False
+    assert both._resolve_side("UNKNOWN", "sideways") == "sideways"
+    assert both._side_allowed(both._resolve_side("UNKNOWN", "sideways")) is False
+
+
+def test_phase_caps_expose_long_and_both_modes():
+    class PhaseEngine:
+        _direction_mode = PluginSlotEngine._direction_mode
+
+        def __init__(self, mode: str, phase: str) -> None:
+            self._governor_config = {"direction_mode": mode}
+            self.phase = phase
+
+        def _raw_phase_caps(self):
+            return {"phase": self.phase, "bias": "BULLISH" if self.phase == "BULL" else "BEARISH",
+                    "short_max": 0.0, "long_max": 0.0}
+
+        def _phase_sequence(self, *args, **kwargs):
+            return {"light": "RED", "entry_allowed": False, "scale_allowed": False}
+
+        def _main_traffic_kdj(self):
+            return {"continuation": False, "exhaustion": False}
+
+        def _main_traffic_atr_spike(self):
+            return False
+
+        def directional_regime(self):
+            return {"state": "long" if self.phase == "BULL" else "short"}
+
+    bull = PhaseEngine("both", "BULL")
+    caps = PluginSlotEngine.phase_caps(bull)
+    assert caps["short_allowed"] is True
+    assert caps["long_allowed"] is True
+    assert caps["long_permission_allowed"] is True
+    assert caps["long_max"] == 2.0
+    assert caps["short_max"] == 0.0
+
+    long_only_bear = PluginSlotEngine.phase_caps(PhaseEngine("long", "BEAR"))
+    assert long_only_bear["permission_allowed"] is False
+    assert long_only_bear["long_permission_allowed"] is False
+    assert long_only_bear["long_max"] == 0.0
+
+
+def test_scale_in_respects_direction_mode():
+    class ScaleEngine:
+        def __init__(self):
+            self.slots = {1: SimpleNamespace(direction="short", max_lev=5,
+                                             active_strat_key="TEST", occupied=True)}
+
+        def phase_caps(self):
+            return {"light": "GREEN", "scale_allowed": True}
+
+        def _direction_mode(self):
+            return "long"
+
+        def _side_allowed(self, side):
+            return side == "long"
+
+    # This must return before calling the base engine's scale-in path.
+    asyncio.run(PluginSlotEngine.scale_in_slot(ScaleEngine(), 1, 100.0, 100.0))
 
 
 def test_engine_paths_respect_direction_mode():
