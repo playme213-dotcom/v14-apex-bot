@@ -49,6 +49,13 @@ except Exception:  # pragma: no cover - optional module
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
 SHADOW_STRATEGY_DIR = PKG_DIR / "shadow_strategies"
+try:
+    from dotenv import load_dotenv
+    load_dotenv(ROOT / ".env", override=False)
+    if PKG_DIR != ROOT:
+        load_dotenv(PKG_DIR / ".env", override=False)
+except Exception:
+    pass
 # Sub-market debug log: honours LOG_DIR so local testing works outside Vultr.
 SUB_DEBUG_LOG = Path(os.getenv("LOG_DIR", str(ROOT / "logs"))) / "sub_debug.log"
 BASE_ENGINE = find_base_engine()

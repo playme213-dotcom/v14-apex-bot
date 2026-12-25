@@ -6076,10 +6076,16 @@ class V14MultiSlotPortfolioEngine:
                 "last_seen": now,
                 "raw_status": order.get("status"),
             })
-        # IDs that disappear from the open book are retained for audit. Query
-        # their native endpoint when possible so filled/cancelled is explicit.
+        # Reconcile IDs that disappear from the open book so filled/cancelled
+        # rows do not remain in the tracker as stale active orders.
         for order_id, row in list(self.conditional_order_ledger.items()):
             if order_id in seen or row.get("status") not in ("open", "active"):
+                # Drop finished/stale entries so the ledger doesn't grow forever.
+                if row.get("status") in (
+                    "finished", "triggered", "canceled", "cancelled",
+                    "expired", "failed", "missing",
+                ):
+                    del self.conditional_order_ledger[order_id]
                 continue
             try:
                 detail = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
@@ -6089,9 +6095,14 @@ class V14MultiSlotPortfolioEngine:
                 status = "missing"
             row["status"] = status
             row["last_checked"] = now
+            # Remove confirmed-finished orders from the ledger.
+            if status in (
+                "finished", "triggered", "canceled", "cancelled",
+                "expired", "failed",
+            ):
+                del self.conditional_order_ledger[order_id]
         self.conditional_order_count = len(orders)
-        # Keep the ledger durable so a restart can explain where an order id
-        # went, even after Gate removes it from the open book.
+        # Persist the reconciled open-book snapshot for the tracker.
         self.save_statistics()
         return list(self.conditional_order_ledger.values())
 
