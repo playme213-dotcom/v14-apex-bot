@@ -6612,6 +6612,9 @@ class V14MultiSlotPortfolioEngine:
         # exchange updates the slot's aggregated entry price/size. When all
         # rungs of a ladder slot are filled, arm the protective stop.
         self._reconcile_ladder_fills(tick_price)
+        # Full market reconciliation: cancel untracked orders and close
+        # untracked positions every 30 seconds.
+        await self._reconcile_all_market_orders()
         # Close opposing side when one side is overwhelming (strongly in profit).
         # Prevents being caught on both sides when one direction is dominating.
         self._close_opposing_side_when_overwhelming(tick_price)
@@ -10235,8 +10238,9 @@ class V14MultiSlotPortfolioEngine:
             "total_rungs": len(self.ladder_rungs.get(r_slot_no, [])),
         }
 
-    def _cancel_ladder_rungs(self, slot_no: int) -> int:
-        """Cancel all unfilled ladder rungs for a slot. Returns count cancelled."""
+    async def _cancel_ladder_rungs(self, slot_no: int) -> int:
+        """Cancel all unfilled ladder rungs for a slot on both local state
+        and the exchange. Returns count cancelled."""
         cancelled = 0
         for rung in list(self.ladder_rungs.get(slot_no, [])):
             if rung.get("filled", False):
@@ -10244,6 +10248,20 @@ class V14MultiSlotPortfolioEngine:
             oid = rung.get("order_id")
             if oid and oid in self.ladder_order_map:
                 del self.ladder_order_map[oid]
+            # Actually cancel the order on the exchange so residue limit
+            # orders don't sit open forever after the slot closes.
+            if oid:
+                try:
+                    if not self.dry_run:
+                        await self.exchange.cancel_order(oid, self.market)
+                    dash_logger.info(
+                        f"🪜 [LADDER CANCEL] SLOT-{slot_no:02d}: cancelled "
+                        f"rung {rung.get('idx')} at ${rung.get('price'):.4f} "
+                        f"(order {oid}).")
+                except Exception as e:
+                    dash_logger.info(
+                        f"🛑 [LADDER CANCEL] SLOT-{slot_no:02d}: failed to "
+                        f"cancel rung {rung.get('idx')} (order {oid}): {e}")
             cancelled += 1
         self.ladder_rungs[slot_no] = [r for r in self.ladder_rungs.get(slot_no, [])
                                       if r.get("filled", False)]
@@ -10312,6 +10330,115 @@ class V14MultiSlotPortfolioEngine:
                             dash_logger.info(
                                 f"🛑 [LADDER SLOT-{slot_no}] Stop arm failed after "
                                 f"fill ({result['filled_rungs']}/{result['total_rungs']}): {exc}")
+
+    async def _reconcile_all_market_orders(self) -> None:
+        """Periodically reconcile ALL open orders on the exchange against all
+        tracked order IDs (ladder rungs + slot stops + master/long stops).
+
+        Any order on the exchange that is not tracked by the bot is cancelled
+        so residue limit orders never accumulate. Also reconciles positions:
+        any position on Gate.io with no tracked slot is closed.
+        """
+        if self.dry_run:
+            return
+        now = time.time()
+        if not getattr(self, "_last_full_market_reconcile", 0.0) or                 (now - self._last_full_market_reconcile) < 30.0:
+            return
+        self._last_full_market_reconcile = now
+
+        # Build the complete set of tracked order IDs.
+        tracked: set[str] = set()
+        for oid in self.ladder_order_map:
+            if oid:
+                tracked.add(str(oid))
+        for s in self.slots.values():
+            oid = getattr(s, "stop_order_id", None)
+            if oid:
+                tracked.add(str(oid))
+        if getattr(self, "master_stop_order_id", None):
+            tracked.add(str(self.master_stop_order_id))
+        if getattr(self, "long_stop_order_id", None):
+            tracked.add(str(self.long_stop_order_id))
+        tracked.discard("")
+        tracked.discard("None")
+
+        cancelled = 0
+
+        # --- Regular open orders (ladder rungs, etc.) ---
+        try:
+            open_orders = await self.exchange.fetch_open_orders(self.market)
+            for o in open_orders or []:
+                oid = str(o.get("id") or "")
+                if not oid or oid in tracked:
+                    continue
+                try:
+                    await self.exchange.cancel_order(oid, self.market)
+                    cancelled += 1
+                    dash_logger.info(
+                        f"🧹 [MARKET ORDER CANCEL] Untracked regular order "
+                        f"{oid} side={o.get('side')} price={o.get('price')} "
+                        f"amount={o.get('amount')}.")
+                except Exception as e:
+                    dash_logger.info(
+                        f"🛑 [MARKET ORDER CANCEL] Failed to cancel {oid}: {e}")
+        except Exception as e:
+            logger.warning(f"Full market order reconcile (regular): {e}")
+
+        # --- Price / conditional orders (stops) ---
+        try:
+            price_orders = await self.list_price_orders()
+            for o in price_orders or []:
+                oid = str(o.get("id") or "")
+                if not oid or oid in tracked:
+                    continue
+                try:
+                    await self.cancel_price_order(oid)
+                    cancelled += 1
+                    dash_logger.info(
+                        f"🧹 [MARKET ORDER CANCEL] Untracked price order "
+                        f"{oid} trigger={ (o.get('trigger') or {}).get('price') } "
+                        f"amount={ (o.get('initial') or {}).get('amount') }.")
+                except Exception as e:
+                    dash_logger.info(
+                        f"🛑 [MARKET ORDER CANCEL] Failed to cancel price order {oid}: {e}")
+        except Exception as e:
+            logger.warning(f"Full market order reconcile (price): {e}")
+
+        if cancelled:
+            dash_logger.info(f"🧹 [FULL MARKET RECONCILE] Cancelled {cancelled} untracked order(s).")
+
+        # --- Position reconciliation: close any exchange position with no slot ---
+        try:
+            positions = await self.exchange.fetch_positions([self.market])
+            tracked_slot_sides = {
+                s.slot_no: str(getattr(s, "direction", "short")).lower()
+                for s in self.slots.values()
+                if s.occupied and s.size > 0.1 and not self.is_long_slot(s)
+            }
+            for p in positions or []:
+                contracts = float(p.get("contracts") or 0)
+                if contracts <= 0.1:
+                    continue
+                side = str(p.get("side", "short")).lower()
+                # Check if any tracked slot owns this position
+                owned = any(
+                    s == side for s in tracked_slot_sides.values()
+                )
+                if not owned:
+                    dash_logger.info(
+                        f"🧹 [POSITION CANCEL] Untracked {side} position "
+                        f"{contracts} contracts at {p.get('entryPrice')} - closing.")
+                    try:
+                        close_side = "buy" if side == "short" else "sell"
+                        await self.exchange.create_order(
+                            self.market, "market", close_side, contracts,
+                            params={"reduceOnly": True})
+                    except Exception as e:
+                        dash_logger.info(
+                            f"🛑 [POSITION CANCEL] Failed to close untracked "
+                            f"{side} position: {e}")
+        except Exception as e:
+            logger.warning(f"Full market position reconcile: {e}")
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         """Handles incoming IPC control commands from cmd_close.py / tmux shortcuts."""
