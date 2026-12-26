@@ -6708,6 +6708,10 @@ class V14MultiSlotPortfolioEngine:
         # exchange updates the slot's aggregated entry price/size. When all
         # rungs of a ladder slot are filled, arm the protective stop.
         self._reconcile_ladder_fills(tick_price)
+        # Fire MARKET orders for any pending ladder rungs that price has
+        # reached. No limit orders sit on the exchange; each rung is a chunk
+        # whose size/margin was vote-adjusted at signal time.
+        await self._monitor_market_ladder(tick_price)
         # Full market reconciliation: cancel untracked orders and close
         # untracked positions every 30 seconds.
         await self._reconcile_all_market_orders()
@@ -10168,6 +10172,45 @@ class V14MultiSlotPortfolioEngine:
         order_side = "buy" if side == "long" else "sell"
 
         placed_rungs: list[dict] = []
+        # MARKET-ENTRY MODE: no limit orders sit on the exchange. Each rung is
+        # recorded as a pending chunk whose size/margin was vote-adjusted at
+        # signal time. The price monitor (_monitor_market_ladder) fires a
+        # MARKET order for a chunk only when price reaches that rung's level.
+        if order_type == "market":
+            for idx, r_price in enumerate(rung_prices):
+                if self._ladder_has_price(slot.slot_no, r_price):
+                    continue
+                rung_notional = round(per_rung_margin * effective_lev, 2)
+                rung_qty = max(0.1, round(rung_notional / (r_price + 1e-9), 1))
+                if rung_qty <= 0:
+                    break
+                rung = {
+                    "idx": idx,
+                    "price": r_price,
+                    "size": rung_qty,
+                    "notional": rung_notional,
+                    "margin": per_rung_margin,
+                    "order_id": None,
+                    "mode": "market",
+                    "filled": False,
+                    "filled_at": 0.0,
+                    "filled_price": 0.0,
+                    "placed_at": time.time(),
+                }
+                self.ladder_rungs.setdefault(slot.slot_no, []).append(rung)
+                placed_rungs.append(rung)
+            if not placed_rungs:
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Market ladder: no rungs armed for "
+                    f"slot {slot.slot_no}.")
+                return None
+            dash_logger.info(
+                f"🪜 [{strat_key}] Market ladder armed SLOT-{slot.slot_no:02d}: "
+                f"{len(placed_rungs)}/{count} rungs, prices "
+                f"[{', '.join(f'${r["price"]:.4f}' for r in placed_rungs)}], "
+                f"margin ${sum(r['margin'] for r in placed_rungs):.2f}")
+            return {"rungs": placed_rungs, "mode": "market"}
+
         for idx, r_price in enumerate(rung_prices):
             # Same-price guard across all slots for this side.
             if self._ladder_has_price(slot.slot_no, r_price):
@@ -10425,6 +10468,108 @@ class V14MultiSlotPortfolioEngine:
                             dash_logger.info(
                                 f"🛑 [LADDER SLOT-{slot_no}] Stop arm failed after "
                                 f"fill ({result['filled_rungs']}/{result['total_rungs']}): {exc}")
+
+    async def _monitor_market_ladder(self, tick_price: float) -> None:
+        """Fire MARKET orders for pending ladder rungs as price reaches each level.
+
+        No limit orders sit on the exchange. Each rung is a chunk whose size /
+        margin was vote-adjusted at signal time. As price crosses a rung level,
+        the bot places a market order for that chunk, aggregates the entry
+        price/size, and re-arms the protective stop so it tracks the moving
+        average entry.
+        """
+        if not self.ladder_rungs:
+            return
+        for slot_no in list(self.ladder_rungs.keys()):
+            rungs = self.ladder_rungs.get(slot_no, [])
+            if not rungs:
+                continue
+            slot = self.slots.get(slot_no)
+            if slot is None or not slot.occupied:
+                continue
+            pending = [r for r in rungs if not r.get("filled") and not r.get("order_id")]
+            if not pending:
+                continue
+            # Only the next unfilled rung is eligible, in band order.
+            rung = pending[0]
+            r_price = float(rung.get("price", 0.0))
+            side = str(getattr(slot, "direction", "short")).lower()
+            hit = (side == "short" and tick_price >= r_price) or                   (side == "long" and tick_price <= r_price)
+            if not hit:
+                continue
+            await self._execute_market_ladder_rung(slot, rung, tick_price)
+
+    async def _execute_market_ladder_rung(self, slot: Any, rung: dict,
+                                          tick_price: float) -> None:
+        """Place a single MARKET ladder chunk and aggregate it into slot state."""
+        slot_no = int(slot.slot_no)
+        rung_qty = float(rung.get("size", 0.0))
+        if rung_qty <= 0:
+            return
+        order_side = ("buy"
+                      if str(getattr(slot, "direction", "short")).lower() == "long"
+                      else "sell")
+        order_id = None
+        fill_price = tick_price
+        try:
+            if not self.dry_run:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
+                order = await self.exchange.create_order(
+                    self.market, "market", order_side, rung_qty,
+                    params={"reduceOnly": False,
+                            "_copier_trade_id": f"slot:{slot_no}:market-ladder"})
+                order_id = str((order or {}).get("id") or "")
+                avg = order.get("average") or order.get("price")                     or order.get("fill_price") or order.get("cost")
+                if avg:
+                    fill_price = float(avg)
+            else:
+                order_id = f"paper-market-ladder-{slot_no}-{int(time.time()*1000)}"
+        except Exception as exc:
+            dash_logger.info(
+                f"🛑 [MARKET LADDER SLOT-{slot_no}] rung order failed: {exc}")
+            return
+
+        rung["filled"] = True
+        rung["filled_at"] = time.time()
+        rung["filled_price"] = fill_price
+        rung["filled_size"] = rung_qty
+        if order_id:
+            rung["order_id"] = order_id
+
+        filled_rungs = [r for r in self.ladder_rungs.get(slot_no, [])
+                        if r.get("filled")]
+        total_size = sum(float(r.get("filled_size", r.get("size", 0.0)))
+                         for r in filled_rungs)
+        if total_size > 0:
+            weighted_entry = sum(
+                float(r.get("filled_price", r.get("price", 0.0)))
+                * float(r.get("filled_size", r.get("size", 0.0)))
+                for r in filled_rungs) / total_size
+        else:
+            weighted_entry = fill_price
+        slot.entry_price = round(weighted_entry, 8)
+        slot.size = round(total_size, 8)
+        total_margin = sum(float(r.get("margin", 0.0)) for r in filled_rungs)
+        slot.entry_lev = round(
+            (total_size * fill_price) / max(total_margin, 1e-9), 4)
+        slot.entry_time = time.time()
+
+        all_filled = all(r.get("filled")
+                         for r in self.ladder_rungs.get(slot_no, []))
+        dash_logger.info(
+            f"🪜 [MARKET LADDER SLOT-{slot_no}] rung {rung.get('idx')+1} "
+            f"filled @${fill_price:.2f} size {rung_qty} -> entry "
+            f"${slot.entry_price:.2f} size {slot.size} "
+            f"({'ALL FILLED' if all_filled else ''})")
+        try:
+            await self.arm_slot_exchange_stop(slot)
+        except Exception as exc:
+            dash_logger.info(
+                f"🛑 [MARKET LADDER SLOT-{slot_no}] stop arm failed: {exc}")
+        self.save_statistics()
 
     async def _reconcile_all_market_orders(self) -> None:
         """Periodically reconcile ALL open orders on the exchange against all
