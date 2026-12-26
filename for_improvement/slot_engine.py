@@ -10853,12 +10853,13 @@ class V14MultiSlotPortfolioEngine:
         fallback_qty: float = 0.0) -> Optional[dict]:
         """Arm market-order ladder chunks across the configured entry range.
 
-        The vote-scaled order budget is preferred. When a pair's minimum lot
-        reduces the ladder below the user's preferred count, the vote sizing is
-        automatically disabled for this entry and the same leverage is applied
-        to the unvoted slot budget. Pair/range constraints still decide the
-        final executable chunk count. Shorts use the configured below/above
-        range directly; longs mirror it so the adverse-side range is preserved.
+        Multiple-chunk execution takes priority over vote sizing. When the
+        unvoted slot budget can execute at least as many chunks as the voted
+        budget, the ladder bypasses vote sizing for this entry and applies the
+        same Governor leverage to the full unvoted slot budget. Pair minimums,
+        price range, step size, risk and margin ceilings still decide the final
+        executable count. Shorts use the configured below/above range directly;
+        longs mirror it so the adverse-side range is preserved.
         """
         if not LADDER_ENTRY_ENABLED:
             return None
@@ -10954,21 +10955,30 @@ class V14MultiSlotPortfolioEngine:
         selected = _size_candidate(total_qty, vote_budget)
         fallback_used = False
         vote_budget_effective = float(vote_budget)
-        if (fallback_qty > total_qty + 1e-9
-                and float(vote_budget) < 1.0 - 1e-9):
+        if fallback_qty > 0 and float(vote_budget) < 1.0 - 1e-9:
             fallback = _size_candidate(float(fallback_qty), 1.0)
             voted_count = selected["active_count"] if selected else 0
-            if fallback and fallback["active_count"] > voted_count:
+            voted_rank = (
+                selected["active_count"] if selected else 0,
+                selected["total_qty"] if selected else 0.0,
+            )
+            fallback_rank = (
+                fallback["active_count"] if fallback else 0,
+                fallback["total_qty"] if fallback else 0.0,
+            )
+            # More chunks always wins; on an equal count, use the larger
+            # unvoted allocation so vote budget is not needlessly applied.
+            if fallback and (selected is None or fallback_rank >= voted_rank):
                 selected = fallback
                 total_qty = fallback["total_qty"]
                 target_notional = round(total_qty * current_price, 2)
                 fallback_used = True
                 vote_budget_effective = 1.0
                 dash_logger.info(
-                    f"🪜 [{strat_key}] Vote budget auto-off fallback for "
-                    f"{self.market} lot floor: x{vote_budget:.2f} gave "
+                    f"🪜 [{strat_key}] Multi-chunk priority bypassed vote "
+                    f"budget for {self.market}: x{vote_budget:.2f} gave "
                     f"{voted_count} chunk(s); full ${target_notional:,.2f} "
-                    f"notional at {effective_lev:g}x gives "
+                    f"unvoted notional at {effective_lev:g}x gives "
                     f"{fallback['active_count']}/{preferred_count}.")
 
         if selected is None:

@@ -248,6 +248,53 @@ def test_vote_budget_fallback_keeps_preferred_count_when_leverage_funds_it(
     assert sum(r["size"] for r in result["rungs"]) == pytest.approx(5.8)
 
 
+def test_unvoted_budget_wins_equal_chunk_count_with_larger_allocation(
+        monkeypatch):
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 10)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
+
+    engine = _engine()
+    result = asyncio.run(engine._place_ladder_entry(
+        _slot(), "TEST", "short", 60.5, 3.0,
+        60.5, 1.0, 69.56, 242.0, 0.25,
+        2.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        lookback_low=58.0, lookback_high=62.0,
+        fallback_qty=2.5))
+
+    assert result["fallback_used"] is True
+    assert result["vote_budget_effective"] == pytest.approx(1.0)
+    assert result["effective_count"] == 10
+    assert len(result["rungs"]) == 10
+    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(2.5)
+
+
+def test_vote_budget_stays_when_unvoted_budget_cannot_add_chunks(
+        monkeypatch):
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 10)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
+
+    engine = _engine()
+    result = asyncio.run(engine._place_ladder_entry(
+        _slot(), "TEST", "short", 60.5, 3.0,
+        544.5, 9.0, 69.56, 242.0, 0.25,
+        2.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        lookback_low=58.0, lookback_high=62.0,
+        fallback_qty=2.5))
+
+    assert result["fallback_used"] is False
+    assert result["vote_budget_effective"] == pytest.approx(0.25)
+    assert result["effective_count"] == 10
+    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(9.0)
+
+
 def test_cancel_clears_filled_and_pending_rungs_for_closed_slot():
     engine = _engine()
     engine.ladder_rungs[1] = [

@@ -1,3 +1,14 @@
+## v14.10.222 — prioritize multi-chunk ladder execution over vote sizing
+
+- Ladder entry sizing now compares the vote-sized allocation with the unvoted
+  slot allocation at the same Governor leverage and selects the candidate that
+  executes the most chunks.
+- More executable chunks always win; when both candidates execute the same
+  count, the larger unvoted allocation is used and the effective vote budget
+  is recorded as 100% for that ladder.
+- Pair minimums, price range, step size, risk limits, margin ceilings, and
+  notional caps remain unchanged and still bound the final ladder.
+
 ## v14.10.221 — directional entry gaps and opposite-signal slow TP
 
 - PARAMS now exposes separate same-direction and opposite-direction entry gaps,
