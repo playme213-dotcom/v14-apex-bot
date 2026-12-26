@@ -9820,7 +9820,7 @@ class V14MultiSlotPortfolioEngine:
                 slot, strat_key, direction, current_price, safe_sl_dist,
                 allocated_margin, vote_budget, effective_lev, stage_num,
                 sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r,
-                lookback_low=lookback_low, lookback_high=lookback_high)
+                lookback_low=anchor_low, lookback_high=lookback_high)
             if ladder_result is None:
                 return  # ladder blocked or failed
             # Ladder placed: slot is occupied but entry_price/size update as rungs fill.
