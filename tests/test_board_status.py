@@ -220,6 +220,11 @@ def test_slot_chunks_uses_configured_max_denominator():
         "ladder_max_chunks": 30,
     }) == "4/30"
     assert _slot_chunks_text({
+        "ladder_chunk_index": 4,
+        "ladder_total_chunks": 5,
+        "ladder_max_chunks": 12,
+    }) == "4/12"
+    assert _slot_chunks_text({
         "ladder_chunk_index": 6,
         "ladder_total_chunks": 7,
     }) == "6/7"

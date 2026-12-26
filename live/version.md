@@ -1,3 +1,14 @@
+## v14.10.226 — budget-aware fractional ladder max chunks
+
+- The SLOT LEDGER `MAX CHUNKS` denominator now shows how many chunks the
+  current slot notional budget can fund at the selected pair's minimum order
+  size, capped by the configured chunk preference and price-step capacity.
+- The ceiling uses the exact fractional effective leverage, including values
+  such as `1.24x`, and increases as vote leverage ratchets toward `5x`.
+- Ladder sizing and vote-driven expansion now respect the same budget ceiling,
+  while already-filled chunks consume their actual notional when calculating
+  remaining capacity.
+
 ## v14.10.225 — configured ladder max in slot ledger
 
 - The Board SLOT LEDGER now displays ladder progress against the configured

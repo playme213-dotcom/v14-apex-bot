@@ -242,6 +242,32 @@ def test_vote_growth_adds_long_chunks_below_price():
     assert sum(rung["size"] for rung in rungs) == pytest.approx(5.0)
 
 
+def test_ladder_max_chunks_tracks_fractional_vote_leverage():
+    engine = _MainVoteEngine(vote_share=0.53, proximity=80.0)
+    slot = _prepare_ladder_slot(engine, filled=False)
+    engine.ladder_rungs[1] = []
+
+    asyncio.run(engine._resize_main_slots_for_vote(100.0))
+
+    rungs = engine.ladder_rungs[1]
+    assert slot.ladder_max_chunks == 12
+    assert slot.ladder_total_chunks == 12
+    assert len(rungs) == 12
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(1.2)
+
+    engine._last_vote_resize_sweep = 0.0
+    slot.last_vote_resize_at = 0.0
+    engine._vote_share = 0.545
+    asyncio.run(engine._resize_main_slots_for_vote(100.0))
+
+    rungs = engine.ladder_rungs[1]
+    assert slot.vote_leverage_peak == pytest.approx(1.36)
+    assert slot.ladder_max_chunks == 13
+    assert slot.ladder_total_chunks == 13
+    assert len(rungs) == 13
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(1.3)
+
+
 def test_vote_resize_strategy_range_threshold():
     engine = _MainVoteEngine(vote_share=0.5, proximity=100.0)
     assert engine._vote_resize_strategy_in_range("STRAT") is True

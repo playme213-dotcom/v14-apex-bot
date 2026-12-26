@@ -128,13 +128,55 @@ def test_preferred_chunks_are_kept_when_pair_and_budget_accept_them(monkeypatch)
     assert result["requested_count"] == 30
     assert result["effective_count"] == 30
     assert len(result["rungs"]) == 30
-    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(50.0)
+    assert result["max_chunks"] == 30
+    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(49.5)
     prices = [r["price"] for r in result["rungs"]]
     assert len(set(prices)) == 30
     assert prices[0] == pytest.approx(58.0)
     assert prices[-1] == pytest.approx(62.0)
     assert result["allocated_margin"] == pytest.approx(1000.0)
-    assert result["effective_leverage"] == pytest.approx(3.0, abs=0.02)
+    assert result["effective_leverage"] == pytest.approx(3.0, abs=0.05)
+
+
+def test_ladder_max_chunks_uses_fractional_leverage_and_pair_floor():
+    engine = _engine(_Exchange(_market_spec(
+        price_tick=0.01, amount_step=0.1, amount_min=0.1, cost_min=20.0)))
+
+    assert engine._ladder_max_chunks_for_budget(
+        100.0, 1.24, 50.0, 49.0, 52.0, preferred_count=30) == 6
+    assert engine._ladder_max_chunks_for_budget(
+        100.0, 1.25, 50.0, 49.0, 52.0, preferred_count=30) == 6
+    assert engine._ladder_max_chunks_for_budget(
+        100.0, 5.0, 50.0, 49.0, 52.0, preferred_count=30) == 25
+    assert engine._ladder_max_chunks_for_budget(
+        100.0, 1.24, 50.0, 49.0, 52.0, preferred_count=30,
+        filled_rungs=[{
+            "filled": True, "size": 1.0, "filled_size": 1.0,
+            "price": 50.0, "filled_price": 50.0,
+        }],
+    ) == 4
+
+
+def test_ladder_placement_persists_fractional_budget_max_chunks(monkeypatch):
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 30)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
+
+    engine = _engine()
+    slot = _slot()
+    result = asyncio.run(engine._place_ladder_entry(
+        slot, "TEST", "short", 50.0, 3.0,
+        124.0, 2.4, 100.0, 1.24,
+        1, 51.5, 47.0, 45.0, 1.0, 2.0, 0.8,
+        lookback_low=49.0, lookback_high=52.0))
+
+    assert result["max_chunks"] == 24
+    assert slot.ladder_max_chunks == 24
+    assert slot.ladder_total_chunks == 24
+    assert sum(rung["size"] for rung in result["rungs"]) == pytest.approx(2.4)
 
 
 def test_ladder_band_is_anchored_one_below_and_four_above_entry(monkeypatch):

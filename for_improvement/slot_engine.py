@@ -1183,6 +1183,7 @@ class PhysicalSlot:
     direction: str = "short"        # hedge mode: this lease's side (long/short)
     # Ladder entry ledger: budget split into fixed chunks across a price band.
     ladder_total_chunks: int = 0    # total rungs (e.g. 30)
+    ladder_max_chunks: int = 0      # affordable rungs at pair floor + budget
     ladder_chunk_index: int = 0     # next chunk to fire (1-based, e.g. 1 of 30)
     ladder_lower_band: float = 0.0  # lower band price of the ladder range
     ladder_upper_band: float = 0.0  # upper band price of the ladder range
@@ -1249,6 +1250,7 @@ class PhysicalSlot:
         self.tp2_order_id = None
         self.mae = 0.0
         self.ladder_total_chunks = 0
+        self.ladder_max_chunks = 0
         self.ladder_chunk_index = 0
         self.ladder_lower_band = 0.0
         self.ladder_upper_band = 0.0
@@ -4986,6 +4988,8 @@ class V14MultiSlotPortfolioEngine:
                     "conviction_score": s.conviction_score,
                     "ladder_total_chunks": int(getattr(
                         s, "ladder_total_chunks", 0) or 0),
+                    "ladder_max_chunks": int(getattr(
+                        s, "ladder_max_chunks", 0) or 0),
                     "ladder_chunk_index": int(getattr(
                         s, "ladder_chunk_index", 0) or 0),
                     "ladder_lower_band": float(getattr(
@@ -5374,6 +5378,8 @@ class V14MultiSlotPortfolioEngine:
                                     s_info.get("vote_budget_peak", 0.0) or 0.0)
                                 slot.ladder_total_chunks = int(
                                     s_info.get("ladder_total_chunks", 0) or 0)
+                                slot.ladder_max_chunks = int(
+                                    s_info.get("ladder_max_chunks", 0) or 0)
                                 slot.ladder_chunk_index = int(
                                     s_info.get("ladder_chunk_index", 0) or 0)
                                 slot.ladder_lower_band = float(
@@ -5401,6 +5407,8 @@ class V14MultiSlotPortfolioEngine:
                                     # chunk, so show 1/1 instead of a blank cell.
                                     slot.ladder_total_chunks = 1
                                     slot.ladder_chunk_index = 1
+                                if slot.ladder_max_chunks <= 0:
+                                    slot.ladder_max_chunks = slot.ladder_total_chunks
                                 if (slot.size > 0 and slot.entry_price > 0
                                         and (slot.ladder_lower_band <= 0
                                              or slot.ladder_upper_band <= 0)):
@@ -6840,12 +6848,22 @@ class V14MultiSlotPortfolioEngine:
         if anchor <= 0:
             return False, 0.0
 
-        constraints = self._ladder_market_constraints(price)
+        constraints = self._ladder_market_constraints(anchor)
         qty_step = float(constraints["qty_step"])
         price_tick = float(constraints["price_tick"])
         contract_size = float(constraints["contract_size"])
         min_rung_lots = int(constraints["min_rung_lots"])
         if qty_step <= 0 or min_rung_lots <= 0:
+            return False, 0.0
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        if allocated_margin <= 0:
+            allocated_margin = max(
+                float(getattr(self, "account_equity", 0.0) or 0.0)
+                * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                0.0,
+            )
+        if allocated_margin <= 0:
             return False, 0.0
 
         lower = float(getattr(slot, "ladder_lower_band", 0.0) or 0.0)
@@ -6888,13 +6906,48 @@ class V14MultiSlotPortfolioEngine:
             float(r.get("size", 0.0) or 0.0) for r in pending_rungs)
         old_planned_qty = round(filled_qty + old_pending_qty, 10)
         old_count = len(raw_rungs)
-        if target_qty <= old_planned_qty + 1e-9:
-            return False, old_planned_qty
 
         preferred_count = max(1, int(LADDER_ENTRY_COUNT))
         grid, lower, upper = self._ladder_rung_prices(
             anchor, direction, preferred_count, 0.0, 0.0, lower, upper,
             LADDER_ENTRY_MIN_STEP_PCT, price_tick=price_tick)
+        band_width = abs(float(upper) - float(lower))
+        min_step_price = max(
+            anchor * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
+            price_tick, 1e-9)
+        full_max_by_price = max(
+            1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+
+        unit_notional = max(anchor * contract_size * qty_step, 1e-9)
+        target_lots = max(
+            0, int(math.floor(float(target_qty) / qty_step + 1e-9)))
+        filled_lots = max(
+            0, int(math.floor(filled_qty / qty_step + 1e-9)))
+        filled_notional = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            * float(r.get("filled_price", 0.0) or r.get("price", 0.0) or 0.0)
+            * contract_size
+            for r in filled_rungs)
+        budget_notional = (
+            allocated_margin * max(1.0, float(current_leverage)))
+        remaining_budget_lots = max(0, int(math.floor(
+            max(0.0, budget_notional - filled_notional)
+            / unit_notional + 1e-9)))
+        pending_target_lots = max(0, target_lots - filled_lots)
+        pending_lots = min(pending_target_lots, remaining_budget_lots)
+        max_by_budget_total = (
+            len(filled_rungs) + pending_lots // min_rung_lots)
+        old_max_chunks = int(getattr(slot, "ladder_max_chunks", 0) or 0)
+        new_max_chunks = max(
+            old_max_chunks,
+            len(filled_rungs),
+            min(preferred_count, max_by_budget_total, full_max_by_price),
+        )
+        max_changed = old_max_chunks != new_max_chunks
+        slot.ladder_max_chunks = new_max_chunks
+        if new_max_chunks <= 0:
+            return max_changed, old_planned_qty
+
         min_gap = max(
             float(price) * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
             price_tick, 1e-9)
@@ -6914,21 +6967,20 @@ class V14MultiSlotPortfolioEngine:
         else:
             eligible_prices.sort(reverse=True)
 
-        pending_budget = max(0.0, float(target_qty) - filled_qty)
-        pending_lots = int(math.floor(pending_budget / qty_step + 1e-9))
-        max_pending_count = max(0, preferred_count - len(filled_rungs))
+        max_pending_count = max(
+            0, new_max_chunks - len(filled_rungs))
         max_pending_by_budget = pending_lots // min_rung_lots
         max_pending_by_price = len(pending_rungs) + len(eligible_prices)
         desired_pending_count = min(
             max_pending_count, max_pending_by_budget, max_pending_by_price)
         if (desired_pending_count < len(pending_rungs)
                 or desired_pending_count <= 0):
-            return False, old_planned_qty
+            return max_changed, old_planned_qty
 
         add_count = desired_pending_count - len(pending_rungs)
         new_prices = eligible_prices[:add_count]
         if len(new_prices) < add_count:
-            return False, old_planned_qty
+            return max_changed, old_planned_qty
 
         pending_all = list(pending_rungs)
         for new_price in new_prices:
@@ -6953,7 +7005,7 @@ class V14MultiSlotPortfolioEngine:
             reverse=is_long)
         base_lots, extra_lots = divmod(pending_lots, len(pending_all))
         if base_lots < min_rung_lots:
-            return False, old_planned_qty
+            return max_changed, old_planned_qty
         for idx, rung in enumerate(pending_all):
             lots = base_lots + (1 if idx < extra_lots else 0)
             rung_qty = round(lots * qty_step, 10)
@@ -6980,30 +7032,25 @@ class V14MultiSlotPortfolioEngine:
         slot.ladder_upper_band = float(upper)
         slot.ladder_anchor_price = float(anchor)
         slot.ladder_total_chunks = len(all_rungs)
+        slot.ladder_max_chunks = max(
+            new_max_chunks, int(slot.ladder_total_chunks))
         slot.ladder_chunk_index = (
             min(len(all_rungs), len(filled_rungs) + 1)
             if pending_all else len(all_rungs))
         slot.last_vote_resize_at = now
-        allocated_margin = float(
-            getattr(slot, "allocated_margin", 0.0) or 0.0)
-        if allocated_margin <= 0:
-            allocated_margin = max(
-                float(getattr(self, "account_equity", 0.0) or 0.0)
-                * float(getattr(slot, "budget_pct", 0.0) or 0.0),
-                1e-9,
-            )
         planned_leverage = float(target_qty) * anchor / allocated_margin
         slot.vote_leverage_peak = max(
             float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
             min(float(current_leverage), planned_leverage),
         )
+        planned_qty = filled_qty + pending_lots * qty_step
         dash_logger.info(
             "🗳️ [VOTE RESIZE] SLOT-%02d %s ladder lev %.2fx "
             "(peak %.2fx): %d -> %d chunks, planned %.1f -> %.1f SOL",
             slot.slot_no, str(getattr(slot, "direction", "short")).upper(),
             float(current_leverage), float(slot.vote_leverage_peak),
-            old_count, len(all_rungs), old_planned_qty, float(target_qty))
-        return True, float(target_qty)
+            old_count, len(all_rungs), old_planned_qty, float(planned_qty))
+        return True, float(planned_qty)
 
     async def _resize_main_slots_for_vote(self, price: float) -> None:
         """Ratchet open MAIN leverage up with directional vote strength.
@@ -7125,10 +7172,9 @@ class V14MultiSlotPortfolioEngine:
 
             target_qty = self._main_vote_resize_target_qty(
                 slot, price, reference_qty=reference_qty)
-            if target_qty <= reference_qty + 1e-9:
-                continue
             if is_ladder:
-                if not self.dry_run:
+                if (target_qty > reference_qty + 1e-9
+                        and not self.dry_run):
                     buffer_mult = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
                     available_margin = max(
                         0.0, float(self.free_margin) - MIN_FREE_MARGIN_USD)
@@ -7138,16 +7184,12 @@ class V14MultiSlotPortfolioEngine:
                     target_qty = min(
                         target_qty,
                         round(reference_qty + max(0.0, max_add_qty), 1))
-                    if target_qty <= reference_qty + 1e-9:
-                        logger.info(
-                            "[VOTE RESIZE] SLOT-%02d ladder increase held: "
-                            "free margin $%.2f below required buffer.",
-                            slot_no, float(self.free_margin))
-                        continue
                 resized, _new_plan = self._resize_main_ladder_for_vote(
                     slot, target_qty, price, current_leverage, now)
                 if resized:
                     changed = True
+                continue
+            if target_qty <= reference_qty + 1e-9:
                 continue
 
             delta_qty = round(target_qty - current_qty, 1)
@@ -11031,6 +11073,69 @@ class V14MultiSlotPortfolioEngine:
             "min_rung_lots": min_rung_lots,
         }
 
+    def _ladder_max_chunks_for_budget(
+            self, allocated_margin: float, effective_leverage: float,
+            reference_price: float, lower_price: float = 0.0,
+            upper_price: float = 0.0,
+            preferred_count: Optional[int] = None,
+            filled_rungs: Optional[list[dict]] = None) -> int:
+        """Return the most pair-floor rungs the current notional can fund.
+
+        The denominator is deliberately independent of how many rungs happen
+        to be armed right now. It uses the exact fractional effective leverage
+        applied to the slot's fixed margin and the picked pair's minimum order
+        size, then caps the result by the user's preferred chunk count and the
+        number of distinct prices that fit inside the configured band.
+        """
+        try:
+            margin = float(allocated_margin or 0.0)
+            leverage = float(effective_leverage or 0.0)
+            price = float(reference_price or 0.0)
+        except (TypeError, ValueError):
+            return 0
+        if margin <= 0 or leverage <= 0 or price <= 0:
+            return 0
+        preferred = max(1, int(preferred_count or LADDER_ENTRY_COUNT))
+        constraints = self._ladder_market_constraints(price)
+        qty_step = float(constraints["qty_step"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = max(1, int(constraints["min_rung_lots"]))
+        unit_notional = max(price * contract_size * qty_step, 1e-9)
+        budget_notional = margin * leverage
+
+        filled_count = 0
+        filled_notional = 0.0
+        for rung in (filled_rungs or []):
+            if not isinstance(rung, dict) or not rung.get("filled", False):
+                continue
+            filled_count += 1
+            fill_size = float(
+                rung.get("filled_size", 0.0)
+                or rung.get("size", 0.0) or 0.0)
+            fill_price = float(
+                rung.get("filled_price", 0.0)
+                or rung.get("price", 0.0) or 0.0)
+            filled_notional += fill_size * fill_price * contract_size
+        remaining_lots = max(0, int(math.floor(
+            max(0.0, budget_notional - filled_notional)
+            / unit_notional + 1e-9)))
+        max_by_budget = filled_count + remaining_lots // min_rung_lots
+
+        max_by_price = preferred
+        lower = float(lower_price or 0.0)
+        upper = float(upper_price or 0.0)
+        if lower > 0 and upper > 0:
+            min_step_price = max(
+                price * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
+                float(constraints["price_tick"] or 0.0),
+                1e-9,
+            )
+            band_width = abs(upper - lower)
+            max_by_price = max(
+                1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+
+        return max(0, min(preferred, max_by_budget, max_by_price))
+
     def _ladder_rung_prices(self, current_price: float, direction: str,
                             count: int, lower_band_pct: float, upper_band_pct: float,
                             lookback_low: float, lookback_high: float,
@@ -11217,8 +11322,18 @@ class V14MultiSlotPortfolioEngine:
             candidate_qty = float(quantity)
             if candidate_qty + 1e-9 < min_qty:
                 return None
-            candidate_lots = max(
+            raw_candidate_lots = max(
                 1, int(math.floor(candidate_qty / qty_step + 1e-9)))
+            candidate_lots = raw_candidate_lots
+            if allocated_margin > 0 and effective_lev > 0:
+                unit_notional = max(
+                    current_price * contract_size * qty_step, 1e-9)
+                budget_lots = max(0, int(math.floor(
+                    allocated_margin * float(effective_lev)
+                    / unit_notional + 1e-9)))
+                candidate_lots = min(candidate_lots, budget_lots)
+            if candidate_lots < 1:
+                return None
             candidate_max_by_budget = candidate_lots // max(1, min_rung_lots)
             if candidate_max_by_budget < 1:
                 return None
@@ -11280,6 +11395,8 @@ class V14MultiSlotPortfolioEngine:
         total_lots = int(selected["total_lots"])
         max_by_budget = int(selected["max_by_budget"])
         active_count = int(selected["active_count"])
+        feasible_max_chunks = max(
+            1, min(preferred_count, max_by_budget, max_by_price))
         lot_slices = list(selected["lot_slices"])
 
         if active_count <= 0:
@@ -11323,6 +11440,8 @@ class V14MultiSlotPortfolioEngine:
         slot.ladder_upper_band = float(upper_price)
         slot.ladder_anchor_price = float(current_price)
         slot.ladder_total_chunks = int(len(rung_prices))
+        slot.ladder_max_chunks = max(
+            int(len(rung_prices)), feasible_max_chunks)
         slot.ladder_chunk_index = 1
 
         placed_rungs: list[dict] = []
@@ -11376,6 +11495,7 @@ class V14MultiSlotPortfolioEngine:
             "mode": "market",
             "requested_count": preferred_count,
             "effective_count": active_count,
+            "max_chunks": int(slot.ladder_max_chunks),
             "min_qty": min_qty,
             "qty_step": qty_step,
             "price_tick": price_tick,
@@ -12585,6 +12705,45 @@ class V14MultiSlotPortfolioEngine:
         for slot_no in sorted(self.slots):
             slot = self.slots[slot_no]
             long_slot = self.is_long_slot(slot)
+            ladder_total = int(
+                getattr(slot, "ladder_total_chunks", 0) or 0)
+            ladder_index = int(
+                getattr(slot, "ladder_chunk_index", 0) or 0)
+            ladder_lower = number(
+                getattr(slot, "ladder_lower_band", 0.0), 0.0)
+            ladder_upper = number(
+                getattr(slot, "ladder_upper_band", 0.0), 0.0)
+            ladder_max = int(
+                getattr(slot, "ladder_max_chunks", 0) or 0)
+            if ladder_total > 0 or ladder_index > 0:
+                allocated = number(
+                    getattr(slot, "allocated_margin", 0.0), 0.0)
+                leverage = max(
+                    number(getattr(slot, "vote_leverage_peak", 0.0), 0.0),
+                    number(getattr(slot, "vote_leverage_at_entry", 0.0), 0.0),
+                    number(getattr(slot, "entry_lev", 0.0), 0.0),
+                    1.0,
+                )
+                anchor = (
+                    number(getattr(slot, "ladder_anchor_price", 0.0), 0.0)
+                    or number(getattr(slot, "entry_price", 0.0), 0.0)
+                    or price
+                )
+                rungs = (
+                    (getattr(self, "ladder_rungs", {}) or {}).get(slot_no, [])
+                    if slot_no in (getattr(self, "ladder_rungs", {}) or {})
+                    else []
+                )
+                computed_max = self._ladder_max_chunks_for_budget(
+                    allocated, leverage, anchor,
+                    ladder_lower, ladder_upper,
+                    preferred_count=LADDER_ENTRY_COUNT,
+                    filled_rungs=rungs,
+                )
+                ladder_max = max(ladder_max, computed_max)
+                if ladder_max <= 0:
+                    ladder_max = ladder_total
+                ladder_max = max(ladder_max, ladder_total)
             row = {
                 "slot_no": int(slot.slot_no), "tier": int(slot.tier),
                 "max_lev": number(slot.max_lev), "budget_pct": number(slot.budget_pct),
@@ -12619,18 +12778,12 @@ class V14MultiSlotPortfolioEngine:
                     getattr(slot, "vote_budget_at_entry", 0.0), 0.0),
                 "vote_budget_peak": number(
                     getattr(slot, "vote_budget_peak", 0.0), 0.0),
-                # Ladder ledger: chunk index of total, and price band range.
-                "ladder_total_chunks": int(getattr(slot, "ladder_total_chunks", 0) or 0),
-                "ladder_max_chunks": max(
-                    int(LADDER_ENTRY_COUNT),
-                    int(getattr(slot, "ladder_total_chunks", 0) or 0),
-                ) if (int(getattr(slot, "ladder_total_chunks", 0) or 0) > 0
-                      or int(getattr(slot, "ladder_chunk_index", 0) or 0) > 0) else 0,
-                "ladder_chunk_index": int(getattr(slot, "ladder_chunk_index", 0) or 0),
-                "ladder_lower_band": number(
-                    getattr(slot, "ladder_lower_band", 0.0), 0.0),
-                "ladder_upper_band": number(
-                    getattr(slot, "ladder_upper_band", 0.0), 0.0),
+                # Ladder ledger: progress against the affordable floor ceiling.
+                "ladder_total_chunks": ladder_total,
+                "ladder_max_chunks": ladder_max,
+                "ladder_chunk_index": ladder_index,
+                "ladder_lower_band": ladder_lower,
+                "ladder_upper_band": ladder_upper,
                 "transfer_mode": str(getattr(slot, "transfer_mode", "") or ""),
                 "transfer_source_slot_no": int(
                     getattr(slot, "transfer_source_slot_no", 0) or 0),

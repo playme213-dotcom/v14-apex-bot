@@ -130,14 +130,14 @@ def _slot_vote_text(slot: dict[str, Any], occupied: bool = True) -> str:
 
 
 def _slot_chunks_text(slot: dict[str, Any]) -> str:
-    """Show current ladder progress against the configured max chunk count."""
+    """Show ladder progress against the affordable pair-floor ceiling."""
     try:
         index = int(float(slot.get("ladder_chunk_index", 0) or 0))
         total = int(float(slot.get("ladder_total_chunks", 0) or 0))
-        configured = int(float(slot.get("ladder_max_chunks", 0) or 0))
+        affordable = int(float(slot.get("ladder_max_chunks", 0) or 0))
     except (TypeError, ValueError):
         return "—"
-    maximum = max(configured, total)
+    maximum = max(affordable, total)
     return f"{index}/{maximum}" if maximum > 0 else "—"
 
 
