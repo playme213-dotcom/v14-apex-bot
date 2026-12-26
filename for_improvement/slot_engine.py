@@ -10297,14 +10297,21 @@ class V14MultiSlotPortfolioEngine:
                     fill_price = float(rung.get("price", 0.0))
                     fill_size = float(rung.get("size", 0.0))
                     result = self._resolve_ladder_fill(slot_no, fill_price, fill_size, oid)
-                    if result and result["all_filled"]:
-                        # Arm the protective stop now that the full ladder is filled.
+                    if result:
+                        # Re-arm the protective stop on every fill so it tracks
+                        # the changing weighted average entry price. If all
+                        # rungs are now filled, clear any pending order map
+                        # entries for this slot.
+                        if result["all_filled"]:
+                            for oid2 in list(self.ladder_order_map):
+                                if self.ladder_order_map[oid2][0] == slot_no:
+                                    del self.ladder_order_map[oid2]
                         try:
                             await self.arm_slot_exchange_stop(slot)
                         except Exception as exc:
                             dash_logger.info(
                                 f"🛑 [LADDER SLOT-{slot_no}] Stop arm failed after "
-                                f"all rungs filled: {exc}")
+                                f"fill ({result['filled_rungs']}/{result['total_rungs']}): {exc}")
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         """Handles incoming IPC control commands from cmd_close.py / tmux shortcuts."""
