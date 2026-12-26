@@ -6746,7 +6746,7 @@ class V14MultiSlotPortfolioEngine:
         # Reconcile ladder limit-order fills: any rung that filled on the
         # exchange updates the slot's aggregated entry price/size. When all
         # rungs of a ladder slot are filled, arm the protective stop.
-        self._reconcile_ladder_fills(tick_price)
+        await self._reconcile_ladder_fills(tick_price)
         # Fire MARKET orders for any pending ladder rungs that price has
         # reached. No limit orders sit on the exchange; each rung is a chunk
         # whose size/margin was vote-adjusted at signal time.
@@ -10719,6 +10719,13 @@ class V14MultiSlotPortfolioEngine:
         size; when all rungs fill, arms the protective stop.
         """
         if not self.ladder_rungs:
+            return
+        has_pending_limit = any(
+            not rung.get("filled", False) and rung.get("order_id")
+            for rungs in self.ladder_rungs.values()
+            for rung in rungs
+        )
+        if not has_pending_limit:
             return
         # Build set of live exchange order IDs for this market.
         live_ids: set[str] = set()

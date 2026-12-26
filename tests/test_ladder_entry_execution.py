@@ -24,6 +24,7 @@ class _Exchange:
         }
         self.orders = []
         self.cancelled = []
+        self.fetched_open_orders = 0
 
     def market(self, symbol):
         return self.market_spec if symbol == "SOL/USDT:USDT" else {}
@@ -36,6 +37,10 @@ class _Exchange:
     async def cancel_order(self, order_id, symbol=None, params=None):
         self.cancelled.append(str(order_id))
         return {"id": order_id, "status": "canceled"}
+
+    async def fetch_open_orders(self, symbol):
+        self.fetched_open_orders += 1
+        return []
 
 
 def _market_spec(price_tick=0.01, amount_step=0.1, amount_min=0.1,
@@ -211,6 +216,18 @@ def test_cancel_clears_filled_and_pending_rungs_for_closed_slot():
     assert cancelled == 1
     assert 1 not in engine.ladder_rungs
     assert engine.ladder_order_map == {}
+
+
+def test_market_ladder_reconcile_skips_limit_order_fetch():
+    engine = _engine()
+    engine.ladder_rungs[1] = [
+        {"idx": 0, "price": 60.0, "filled": True, "order_id": "market-filled"},
+        {"idx": 1, "price": 60.5, "filled": False, "order_id": None},
+    ]
+
+    asyncio.run(engine._reconcile_ladder_fills(60.0))
+
+    assert engine.exchange.fetched_open_orders == 0
 
 
 def test_ladder_post_entry_sets_trade_state_and_marks_strategy_in_position():
