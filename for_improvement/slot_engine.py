@@ -7113,17 +7113,16 @@ class V14MultiSlotPortfolioEngine:
                         f"({s.active_strat_key}) — long side overwhelming at "
                         f"${tick_price:.2f} (fav R >= {overwhelming_fav_r}).")
 
-    def _on_slot_closed(self, slot: PhysicalSlot, reason: str) -> None:
+    async def _on_slot_closed(self, slot: PhysicalSlot, reason: str) -> None:
         """Overridable hook fired only after a close fill is confirmed."""
         # Cancel any unfilled ladder rungs for this slot so the book doesn't
         # keep residue orders after the position is closed.
         if getattr(slot, "slot_no", None) is not None:
-            cancelled = self._cancel_ladder_rungs(int(slot.slot_no))
+            cancelled = await self._cancel_ladder_rungs(int(slot.slot_no))
             if cancelled:
                 dash_logger.info(
                     f"🪜 [LADDER CANCEL] SLOT-{slot.slot_no:02d}: cancelled "
                     f"{cancelled} unfilled rung(s) on close ({reason}).")
-        return None
 
     async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL") -> bool:
         """Liquidates dedicated position of this physical slot and immediately frees it up."""
@@ -7269,7 +7268,7 @@ class V14MultiSlotPortfolioEngine:
 
         # Free the slot and release strategy. The same strategy must then wait
         # out STRATEGY_REENTRY_COOLDOWN_SECS before it can lease another slot.
-        self._on_slot_closed(slot, reason)
+        await self._on_slot_closed(slot, reason)
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
         strat.last_exit_reason = reason

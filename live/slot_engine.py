@@ -6894,12 +6894,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"WR={verdict.wr:.1f}% avgR={verdict.avg_r:+.2f} "
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x")
 
-    def _on_slot_closed(self, slot, reason: str) -> None:
+    async def _on_slot_closed(self, slot, reason: str) -> None:
         """Record Governor evidence only after the base close was confirmed."""
         # Cancel any unfilled ladder rungs for this slot.
         if getattr(slot, "slot_no", None) is not None:
             try:
-                cancelled = self._cancel_ladder_rungs(int(slot.slot_no))
+                cancelled = await self._cancel_ladder_rungs(int(slot.slot_no))
                 if cancelled:
                     ENGINE.dash_logger.info(
                         f"🪜 [LADDER CANCEL] SLOT-{slot.slot_no:02d}: cancelled "
