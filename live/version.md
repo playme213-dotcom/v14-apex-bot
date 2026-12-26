@@ -1,3 +1,10 @@
+## v14.10.228 — keep effective leverage visible at 80 columns
+
+- Folded the leverage ledger into one always-visible `LEV G/V/P/E` column:
+  Governor base / current vote target / risk-capped plan / filled effective.
+- The live SOL slot now renders values such as `2/4.03/1.05/0.26x` in the
+  first screen instead of hiding effective leverage at the far right.
+
 ## v14.10.227 — separate Governor, vote, plan, and filled leverage
 
 - The Board now labels the leverage column `GOV/VOTE/PLAN` and renders

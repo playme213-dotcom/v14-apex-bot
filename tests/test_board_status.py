@@ -181,7 +181,7 @@ def test_slot_notional_uses_snapshot_or_size_times_entry():
     assert _slot_notional_text({"notional": 0.0}, False) == "—"
 
 
-def test_slot_vote_text_separates_governor_vote_target_and_planned_leverage():
+def test_slot_vote_text_separates_governor_vote_plan_and_effective_leverage():
     assert _slot_vote_text({
         "governor_base_leverage": 2.0,
         "vote_leverage_at_entry": 2.0,
@@ -192,8 +192,9 @@ def test_slot_vote_text_separates_governor_vote_target_and_planned_leverage():
         "vote_target_leverage": 4.03,
         "vote_leverage_at_entry": 1.051,
         "vote_leverage_peak": 1.051,
+        "lev": 0.2589,
         "entry_lev": 0.2589,
-    }) == "2/4.03/1.051x"
+    }) == "2/4.03/1.05/0.26x"
     assert _slot_vote_text({"entry_lev": 1.5}) == "1.5x"
     assert _slot_vote_text({}, False) == "—"
 
@@ -202,19 +203,17 @@ def test_compact_slot_columns_fit_80_column_pane_with_vote():
     keys = [key for key, _, _ in COMPACT_SLOT_COLUMNS]
 
     assert sum(width for _, width, _ in COMPACT_SLOT_COLUMNS) <= 75
-    assert "GOV/VOTE/PLAN" in keys
+    assert "LEV G/V/P/E" in keys
     assert "CHUNKS" in keys
     assert "RANGE" in keys
-    assert "EFF" in keys
-    assert keys[:2] == ["SLOT", "GOV/VOTE/PLAN"]
+    assert keys[:2] == ["SLOT", "LEV G/V/P/E"]
 
 
 def test_full_slot_table_keeps_vote_visible_beside_slot():
     keys = [key for key, _, _ in SLOT_COLUMNS]
 
-    assert keys[:2] == ["SLOT", "GOV/VOTE/PLAN"]
+    assert keys[:2] == ["SLOT", "LEV G/V/P/E"]
     assert keys[2:4] == ["CHUNKS", "RANGE"]
-    assert "EFF LEV" in keys
 
 
 def test_slot_chunks_uses_configured_max_denominator():
