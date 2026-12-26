@@ -10154,8 +10154,6 @@ class V14MultiSlotPortfolioEngine:
         upper_band_pct = LADDER_ENTRY_UPPER_BAND_PCT
         min_step_pct = LADDER_ENTRY_MIN_STEP_PCT
         fixed_margin_pct = LADDER_ENTRY_FIXED_MARGIN_PCT
-        order_type = LADDER_ENTRY_ORDER_TYPE
-
         # Budget already reserved by pending (unfilled) rungs in this slot.
         pending_margin = self._pending_ladder_margin(slot.slot_no)
 
@@ -10184,6 +10182,7 @@ class V14MultiSlotPortfolioEngine:
 
         side = str(direction or "short").lower()
         order_side = "buy" if side == "long" else "sell"
+        order_type = LADDER_ENTRY_ORDER_TYPE
 
         placed_rungs: list[dict] = []
         # MARKET-ENTRY MODE: no limit orders sit on the exchange. Each rung is
@@ -10224,75 +10223,6 @@ class V14MultiSlotPortfolioEngine:
                 f"[{', '.join(f'${r["price"]:.4f}' for r in placed_rungs)}], "
                 f"margin ${sum(r['margin'] for r in placed_rungs):.2f}")
             return {"rungs": placed_rungs, "mode": "market"}
-
-        for idx, r_price in enumerate(rung_prices):
-            # Same-price guard across all slots for this side.
-            if self._ladder_has_price(slot.slot_no, r_price):
-                dash_logger.info(
-                    f"🛑 [{strat_key}] Ladder rung {idx+1} skipped: price "
-                    f"${r_price:.4f} already present in slot {slot.slot_no}.")
-                continue
-            # Recompute per-rung margin after pending rungs consume budget.
-            if fixed_margin_pct <= 0:
-                remaining_margin = max(0.0, allocated_margin - pending_margin
-                                       - sum(r.get("margin", 0.0) for r in placed_rungs))
-                per_rung_margin = round(remaining_margin / max(count - len(placed_rungs), 1), 4)
-                if per_rung_margin <= 0:
-                    break
-            rung_notional = round(per_rung_margin * effective_lev, 2)
-            rung_qty = max(0.1, round(rung_notional / (r_price + 1e-9), 1))
-            if rung_qty <= 0:
-                continue
-
-            # Place the limit order.
-            order_id = None
-            try:
-                if not self.dry_run:
-                    from live.copier_trading import prepare_copier_account
-                    await prepare_copier_account(
-                        self.exchange, self.market, 5, require_flat=False)
-                    self.trade_setup_ready = True
-                    order = await self.exchange.create_order(
-                        self.market, order_type, order_side, rung_qty,
-                        float(self.exchange.price_to_precision(self.market, r_price)),
-                        params={"reduceOnly": False,
-                                "_copier_trade_id": f"slot:{slot.slot_no}:ladder:{idx}"})
-                    order_id = str((order or {}).get("id") or "")
-                else:
-                    order_id = f"paper-ladder-{slot.slot_no}-{idx}-{int(time.time()*1000)}"
-            except Exception as exc:
-                dash_logger.info(
-                    f"🛑 [{strat_key}] Ladder rung {idx+1} order failed: {exc}")
-                continue
-
-            rung = {
-                "idx": idx,
-                "price": r_price,
-                "size": rung_qty,
-                "notional": rung_notional,
-                "margin": per_rung_margin,
-                "order_id": order_id,
-                "filled": False,
-                "filled_at": 0.0,
-                "filled_price": 0.0,
-                "placed_at": time.time(),
-            }
-            self.ladder_rungs.setdefault(slot.slot_no, []).append(rung)
-            self.ladder_order_map[order_id] = (slot.slot_no, r_price)
-            placed_rungs.append(rung)
-            pending_margin += per_rung_margin
-
-        if not placed_rungs:
-            dash_logger.info(
-                f"🛑 [{strat_key}] Ladder: no rungs placed for slot {slot.slot_no}.")
-            return None
-
-        dash_logger.info(
-            f"🪜 [{strat_key}] Ladder placed SLOT-{slot.slot_no:02d}: "
-            f"{len(placed_rungs)}/{count} rungs, "
-            f"prices [{', '.join(f'${r["price"]:.4f}' for r in placed_rungs)}], "
-            f"margin ${sum(r['margin'] for r in placed_rungs):.2f}")
-        return {"rungs": placed_rungs}
 
     def _run_ladder_post_entry(
         self, slot: Any, strat_key: str, direction: str, current_price: float,
