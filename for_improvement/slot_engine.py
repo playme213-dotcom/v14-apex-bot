@@ -1110,6 +1110,11 @@ class PhysicalSlot:
     mfe: float = 0.0                # max favorable excursion since entry (direction-normalized %)
     mae: float = 0.0                # max adverse excursion since entry (direction-normalized %)
     direction: str = "short"        # hedge mode: this lease's side (long/short)
+    # Ladder entry ledger: budget split into fixed chunks across a price band.
+    ladder_total_chunks: int = 0    # total rungs (e.g. 30)
+    ladder_chunk_index: int = 0     # next chunk to fire (1-based, e.g. 1 of 30)
+    ladder_lower_band: float = 0.0  # lower band price of the ladder range
+    ladder_upper_band: float = 0.0  # upper band price of the ladder range
 
     def __post_init__(self):
         self.tier_label = f"{self.conviction} ({self.max_lev:.0f}x)"
@@ -1158,6 +1163,10 @@ class PhysicalSlot:
         self.stop_order_id = None
         self.tp2_order_id = None
         self.mae = 0.0
+        self.ladder_total_chunks = 0
+        self.ladder_chunk_index = 0
+        self.ladder_lower_band = 0.0
+        self.ladder_upper_band = 0.0
         self.tp2_order_id = None
         self.stop_armed_price = 0.0
         self.stop_armed_size = 0.0
@@ -10108,7 +10117,7 @@ class V14MultiSlotPortfolioEngine:
             if p not in seen:
                 seen.add(p)
                 out.append(p)
-        return out
+        return out, lower_price, upper_price
 
     def _pending_ladder_margin(self, slot_no: int) -> float:
         """Sum of margin reserved by unfilled rungs for a slot."""
@@ -10162,11 +10171,16 @@ class V14MultiSlotPortfolioEngine:
                 f"${pending_margin:.2f} pending rung margin.")
             return None
 
-        rung_prices = self._ladder_rung_prices(
+        rung_prices, lower_price, upper_price = self._ladder_rung_prices(
             current_price, direction, count, lower_band_pct, upper_band_pct,
             lookback_low, lookback_high, min_step_pct)
         if len(rung_prices) < 1:
             return None
+        # Record the ladder band and chunk count on the slot for the ledger.
+        slot.ladder_lower_band = float(lower_price)
+        slot.ladder_upper_band = float(upper_price)
+        slot.ladder_total_chunks = int(count)
+        slot.ladder_chunk_index = 1
 
         side = str(direction or "short").lower()
         order_side = "buy" if side == "long" else "sell"
@@ -10357,6 +10371,11 @@ class V14MultiSlotPortfolioEngine:
         total_margin = sum(float(r.get("margin", 0.0)) for r in filled_rungs)
         r_slot.entry_lev = round((total_size * fill_price) / max(total_margin, 1e-9), 4)
         r_slot.entry_time = time.time()
+        # Advance the chunk index: next chunk to fire (1-based) = filled + 1.
+        filled_count = len(filled_rungs)
+        total_chunks = int(getattr(r_slot, "ladder_total_chunks", 0) or 0)
+        if total_chunks > 0:
+            r_slot.ladder_chunk_index = (filled_count + 1) if filled_count < total_chunks else total_chunks
 
         # If all rungs filled, arm the protective stop.
         all_filled = all(r.get("filled", False) for r in self.ladder_rungs.get(r_slot_no, []))
@@ -10556,6 +10575,10 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_lev = round(
             (total_size * fill_price) / max(total_margin, 1e-9), 4)
         slot.entry_time = time.time()
+        filled_count = len(filled_rungs)
+        total_chunks = int(getattr(slot, "ladder_total_chunks", 0) or 0)
+        if total_chunks > 0:
+            slot.ladder_chunk_index = (filled_count + 1) if filled_count < total_chunks else total_chunks
 
         all_filled = all(r.get("filled")
                          for r in self.ladder_rungs.get(slot_no, []))
@@ -11389,6 +11412,13 @@ class V14MultiSlotPortfolioEngine:
                     getattr(slot, "vote_budget_at_entry", 1.0), 1.0),
                 "vote_budget_peak": number(
                     getattr(slot, "vote_budget_peak", 0.0), 0.0),
+                # Ladder ledger: chunk index of total, and price band range.
+                "ladder_total_chunks": int(getattr(slot, "ladder_total_chunks", 0) or 0),
+                "ladder_chunk_index": int(getattr(slot, "ladder_chunk_index", 0) or 0),
+                "ladder_lower_band": number(
+                    getattr(slot, "ladder_lower_band", 0.0), 0.0),
+                "ladder_upper_band": number(
+                    getattr(slot, "ladder_upper_band", 0.0), 0.0),
             }
             if long_slot and self.long_bull_active and self.long_bull_slot_no == slot.slot_no:
                 row.update({
