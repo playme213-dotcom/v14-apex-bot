@@ -12696,6 +12696,20 @@ class V14MultiSlotPortfolioEngine:
             except Exception:
                 return default
 
+        def live_vote_target(direction: str, base: float, ceiling: float) -> float:
+            base_value = number(base, 0.0)
+            if base_value <= 0:
+                return 0.0
+            ceiling_value = max(base_value, number(ceiling, base_value))
+            boost = getattr(self, "vote_boosted_leverage", None)
+            if not callable(boost):
+                return base_value
+            return number(
+                safe(lambda: boost(direction, base_value, ceiling_value),
+                     base_value),
+                base_value,
+            )
+
         now = time.time()
         price = number(getattr(self, "current_price", 0.0))
         equity = number(getattr(self, "account_equity", 0.0))
@@ -12744,6 +12758,19 @@ class V14MultiSlotPortfolioEngine:
                 if ladder_max <= 0:
                     ladder_max = ladder_total
                 ladder_max = max(ladder_max, ladder_total)
+            slot_direction = (
+                "long" if long_slot
+                else str(getattr(slot, "direction", "short") or "short").lower()
+            )
+            slot_base_leverage = number(
+                getattr(slot, "governor_base_leverage", 0.0) or 0.0)
+            slot_ceiling_leverage = number(
+                getattr(slot, "entry_cap", 0.0) or slot.max_lev or 0.0)
+            slot_vote_target = (
+                live_vote_target(
+                    slot_direction, slot_base_leverage, slot_ceiling_leverage)
+                if slot.occupied else 0.0
+            )
             row = {
                 "slot_no": int(slot.slot_no), "tier": int(slot.tier),
                 "max_lev": number(slot.max_lev), "budget_pct": number(slot.budget_pct),
@@ -12767,6 +12794,7 @@ class V14MultiSlotPortfolioEngine:
                     getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0),
                 "vote_leverage_peak": number(
                     getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+                "vote_target_leverage": slot_vote_target,
                 "tp1_r": number(slot.tp1_r), "tp2_r": number(slot.tp2_r),
                 "be_r": number(slot.be_r), "time_stop_min": number(slot.time_stop_min),
                 "trailing_start_r": number(slot.trailing_start_r),
@@ -12795,6 +12823,12 @@ class V14MultiSlotPortfolioEngine:
                     getattr(slot, "transfer_closed_qty", 0.0), 0.0),
             }
             if long_slot and self.long_bull_active and self.long_bull_slot_no == slot.slot_no:
+                long_base = number(
+                    getattr(self, "long_bull_governor_base_leverage", 1.0),
+                    1.0,
+                )
+                long_cap = number(
+                    getattr(self, "long_bull_leverage", 0.0), long_base)
                 row.update({
                     "occupied": True, "strategy": "LONG_BULL",
                     "entry": number(self.long_bull_entry), "sl": number(self.long_bull_sl),
@@ -12813,6 +12847,8 @@ class V14MultiSlotPortfolioEngine:
                     "vote_leverage_peak": number(
                         getattr(self, "long_bull_vote_leverage_peak", 0.0),
                         0.0),
+                    "vote_target_leverage": live_vote_target(
+                        "long", long_base, long_cap),
                     "entry_time": number(self.long_bull_entry_time),
                     "vote_budget_at_entry": 0.0,
                     "vote_budget_peak": 0.0,

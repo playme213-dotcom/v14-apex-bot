@@ -1,3 +1,12 @@
+## v14.10.227 — separate Governor, vote, plan, and filled leverage
+
+- The Board now labels the leverage column `GOV/VOTE/PLAN` and renders
+  `base/current-vote-target/risk-capped-plan`, such as `2/4.03/1.051x`.
+- The actual filled exposure is shown separately as `EFF LEV`, so a partially
+  filled ladder is no longer misreported as the planned ladder leverage.
+- Dashboard snapshots now expose the current vote-boosted target while
+  preserving the Governor base and the risk-capped ladder plan.
+
 ## v14.10.226 — budget-aware fractional ladder max chunks
 
 - The SLOT LEDGER `MAX CHUNKS` denominator now shows how many chunks the

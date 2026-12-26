@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.226"
+VERSION = "v14.10.227"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,11 +57,11 @@ REQUIRED_MODULES = {
 # absent: updater.py is fetched separately by start.py and the other two are
 # generated/preserved at runtime.
 FILES: dict[str, str] = {'.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
- 'VERSION': 'd41849715180beb07d431145786b9a642f126c345cab85ba11d542a4edd70b48',
+ 'VERSION': '08f43f2716c3cef62a10de9457fc63f4766b0a531f291ec086801e27fe3be47e',
  'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
  'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
  'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
- 'for_improvement/slot_engine.py': 'c6221ff83cadd3d39cccf80ded443b40ef06793789a8e5cd85c3157980f32cf3',
+ 'for_improvement/slot_engine.py': 'a34e17d3b194cf0e5f5b666712add6a7540f2ed16010a66d8a618b01a8b3aaaf',
  'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
  'live/app.py': '2c451136b5688844d79fba894cada0704fb54b242c7473881a1f8fdfec40e171',
  'live/board.tcss': '3afac7cf0204eaaa03b08ea22aa35a872c2c41f187ddfef89877375ea763832a',
@@ -135,10 +135,10 @@ FILES: dict[str, str] = {'.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a7
  'live/timeframe_features.py': '9f10e43e545608ae4f1fdbe1d02b337bf598b75560ea286ca3be61fb21164ca3',
  'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
  'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
- 'live/tui/app.py': '79ff257721f81f89d0f27e821a087e5e8ba97f38467450ff1ad189921906d0c0',
+ 'live/tui/app.py': 'a547a4da5ab3654742017df90ce1ff52e6c8bc1c774739c6fe9b176720d9112e',
  'live/tui/board.tcss': 'dad4bc06df709972729357df597b38312db3005a4849a7c917da3d99ba335d2e',
  'live/tui/client.py': '4ffc3d30c16ce73a6a80dda59b85d24526efaaa725a7cf0abbd5e628c1aaf5e9',
- 'live/version.md': '3545fa9cc1d18647d14243fbb650591c49b63900529b87ef526fcecb4d77d349',
+ 'live/version.md': 'e8538a0f162c1ea83da4435837f89e3c16d90e08cd7177b031c4fd3f3e5977d3',
  'requirements-rust.txt': '194b086e85e754a70cce4e180a83fc94d979a9c2e76149e2dfcb4e77ecd9b774',
  'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
  'rust/v14_core/Cargo.lock': 'e7a79df89ad87acffa43a576d4bc2f7154d302ecd62a514af74a39607b4f79b6',

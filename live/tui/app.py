@@ -111,22 +111,29 @@ def _slot_notional_text(slot: dict[str, Any], occupied: bool = True) -> str:
 
 
 def _slot_vote_text(slot: dict[str, Any], occupied: bool = True) -> str:
-    """Show Governor base leverage and the highest applied vote leverage."""
+    """Show Governor base, current vote target, and risk-capped ladder plan."""
     if not occupied:
         return "—"
     base = _number(slot.get("governor_base_leverage"), 0.0)
+    target = _number(slot.get("vote_target_leverage"), 0.0)
     entry = _number(slot.get("vote_leverage_at_entry"), 0.0)
     applied = max(
         _number(slot.get("entry_lev"), 0.0),
         _number(slot.get("leverage"), 0.0),
         entry,
     )
-    peak = max(applied, _number(slot.get("vote_leverage_peak"), 0.0))
-    if peak <= 0:
+    planned = max(applied, _number(slot.get("vote_leverage_peak"), 0.0))
+    if base <= 0 and target <= 0 and planned <= 0:
         return "—"
-    if base > 0:
-        return f"{base:g}→{peak:g}x"
-    return f"{peak:g}x"
+
+    def fmt(value: float) -> str:
+        return f"{value:.3f}".rstrip("0").rstrip(".")
+
+    if base > 0 and target > 0 and planned > 0:
+        return f"{fmt(base)}/{fmt(target)}/{fmt(planned)}x"
+    if base > 0 and planned > 0:
+        return f"{fmt(base)}/{fmt(planned)}x"
+    return f"{fmt(planned or target or base)}x"
 
 
 def _slot_chunks_text(slot: dict[str, Any]) -> str:
@@ -551,7 +558,7 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 27)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("VOTE", 10, "right"), ("CHUNKS", 8, "right"),
+    ("SLOT", 8, "left"), ("GOV/VOTE/PLAN", 18, "right"), ("CHUNKS", 8, "right"),
     ("RANGE", 20, "right"), ("PAIR", 22, "left"),
     ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
     ("STATE", 8, "center"),
@@ -560,11 +567,11 @@ SLOT_COLUMNS = (
     ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
-    ("LEV", 7, "right"), ("BE", 4, "center"),
+    ("EFF LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "VOTE", "CHUNKS", "RANGE", "STATE",
-                     "STRATEGY", "PNL", "LEV")
+COMPACT_SLOT_KEYS = ("SLOT", "GOV/VOTE/PLAN", "CHUNKS", "RANGE", "STATE",
+                     "STRATEGY", "PNL", "EFF LEV")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -588,9 +595,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 12, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("VOTE", 10, "right"), ("CHUNKS", 7, "right"),
-    ("RANGE", 20, "right"), ("STATE", 5, "center"),
-    ("STRATEGY", 8, "left"), ("PNL", 11, "right"), ("LEV", 5, "right"),
+    ("SLOT", 7, "left"), ("GOV/VOTE/PLAN", 17, "right"),
+    ("CHUNKS", 7, "right"), ("RANGE", 15, "right"), ("STATE", 5, "center"),
+    ("STRATEGY", 8, "left"), ("PNL", 11, "right"), ("EFF", 5, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -3018,7 +3025,7 @@ class Board(App):
                 "SLOT": f"MAIN-{int(slot.get('slot_no') or 0):02d}",
                 "PAIR": _plain(data.get("market")) or "—",
                 "CLASS": class_name, "BUDGET": budget_text,
-                "VOTE": _slot_vote_text(slot, occupied),
+                "GOV/VOTE/PLAN": _slot_vote_text(slot, occupied),
                 # Ladder ledger: chunk position within total chunks, and price band range.
                 "CHUNKS": _slot_chunks_text(slot),
                 "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
@@ -3030,7 +3037,8 @@ class Board(App):
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "NOTIONAL": _slot_notional_text(slot, occupied),
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
-                "TP2": tp2, "AGE": age, "LEV": stage, "BE": be,
+                "TP2": tp2, "AGE": age, "EFF LEV": stage, "EFF": stage,
+                "BE": be,
                 "T1": "YES" if slot.get("tp1_hit") else "no",
             }
             self._write_slot_row(tables, values,
@@ -3074,14 +3082,15 @@ class Board(App):
                 "CLASS": (str(slot.get("side") or "").upper()
                           if occupied else "—") or "—",
                 "BUDGET": "shared",
-                "VOTE": _slot_vote_text(slot, occupied), "STATE": state,
+                "GOV/VOTE/PLAN": _slot_vote_text(slot, occupied), "STATE": state,
                 "STRATEGY": (_plain(slot.get("strategy")) or "SNIPER") if occupied else "—",
                 "SIG": ((_plain(slot.get("entry_type")) or
                          ("AUTO" if auto_snipe else "MANUAL")) if occupied else "—"),
                 "SIZE": f"{float(slot.get('size') or 0):.2f}",
                 "NOTIONAL": _slot_notional_text(slot, occupied),
                 "ENTRY": entry, "PNL": pnl_text, "R": "—", "SL": sl,
-                "TP1": tp1, "TP2": tp2, "AGE": age, "LEV": lev_text,
+                "TP1": tp1, "TP2": tp2, "AGE": age,
+                "EFF LEV": lev_text, "EFF": lev_text,
                 "BE": be, "T1": "no",
             }
             self._write_slot_row(tables, values, slot_no, occupied,
