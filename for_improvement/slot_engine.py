@@ -39,6 +39,7 @@ import json
 import time
 import shutil
 import asyncio
+import inspect
 import logging
 import math
 import re
@@ -85,6 +86,35 @@ def _read_engine_version() -> str:
     except Exception:
         pass
     return "v14.9.0"
+
+
+def order_rejected(order: Any) -> bool:
+    """Return True when an exchange order response indicates rejection."""
+    if not isinstance(order, Mapping):
+        return True
+    status = str(order.get("status") or "").strip().lower()
+    finish_as = str(
+        order.get("finish_as") or order.get("finishAs") or ""
+    ).strip().lower()
+    if status in {"rejected", "canceled", "cancelled", "expired", "failed"}:
+        return True
+    if finish_as in {
+        "rejected", "canceled", "cancelled", "failed",
+        "reduce_only", "position_closed",
+    }:
+        return True
+    if status in {"closed", "finished", "filled"}:
+        return False
+    error = order.get("error") or order.get("err_msg") or order.get("message")
+    if error:
+        return True
+    code = order.get("code")
+    if code is not None:
+        try:
+            return int(code) != 0
+        except (TypeError, ValueError):
+            return True
+    return False
 
 
 ENGINE_VERSION = _read_engine_version()
@@ -7146,6 +7176,7 @@ class V14MultiSlotPortfolioEngine:
             return True
         if not slot.occupied or not slot.active_strat_key:
             await self.cancel_slot_exchange_stop(slot)
+            await self._cancel_ladder_rungs(int(slot.slot_no))
             slot.reset()
             return True
 
@@ -7154,6 +7185,7 @@ class V14MultiSlotPortfolioEngine:
         close_order_qty = exec_qty
         if exec_qty <= 0:
             await self.cancel_slot_exchange_stop(slot)
+            await self._cancel_ladder_rungs(int(slot.slot_no))
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
             strat.last_exit_reason = reason
@@ -7165,6 +7197,7 @@ class V14MultiSlotPortfolioEngine:
         if _slot_direction not in ("long", "short"):
             logger.error(f"[SAFETY] Refusing close for SLOT-{slot.slot_no:02d}: invalid direction {_slot_direction!r}")
             await self.cancel_slot_exchange_stop(slot)
+            await self._cancel_ladder_rungs(int(slot.slot_no))
             slot.reset()
             self.save_statistics()
             return True
@@ -7281,7 +7314,9 @@ class V14MultiSlotPortfolioEngine:
 
         # Free the slot and release strategy. The same strategy must then wait
         # out STRATEGY_REENTRY_COOLDOWN_SECS before it can lease another slot.
-        await self._on_slot_closed(slot, reason)
+        closed_hook = self._on_slot_closed(slot, reason)
+        if inspect.isawaitable(closed_hook):
+            await closed_hook
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
         strat.last_exit_reason = reason
@@ -9326,6 +9361,15 @@ class V14MultiSlotPortfolioEngine:
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
         now = time.time()
+        try:
+            self._daily_pnl_rest_reset_if_new_day()
+        except Exception:
+            pass
+        if getattr(self, "daily_pnl_rest", False):
+            dash_logger.info(
+                f"🌙 [{strat_key}] Entry held: daily PnL rest is active "
+                f"(resumes next UTC day).")
+            return
         traffic_owned = bool(getattr(self, "traffic_gate_owned", False))
 
         data_age = now - float(getattr(self, "last_market_data_time", 0.0) or 0.0)
@@ -9929,17 +9973,21 @@ class V14MultiSlotPortfolioEngine:
             tp1_r_eff = effective_tp1_r(slot.tp1_r, stage_num)
             ladder_result = await self._place_ladder_entry(
                 slot, strat_key, direction, current_price, safe_sl_dist,
-                allocated_margin, vote_budget, effective_lev, stage_num,
+                target_notional, target_qty, allocated_margin,
+                vote_base_notional, vote_budget, effective_lev, stage_num,
                 sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r,
                 lookback_low=anchor_low, lookback_high=lookback_high)
             if ladder_result is None:
                 return  # ladder blocked or failed
-            # Ladder placed: slot is occupied but entry_price/size update as rungs fill.
+            # Ladder armed: slot is occupied but entry/size update as rungs fill.
             slot.order_id = f"ladder-{slot.slot_no}-{int(now * 1000)}"
             # Skip the single-order path below; ladder rungs are managed separately.
-            self._run_ladder_post_entry(slot, strat_key, direction, current_price,
-                                        safe_sl_dist, stage_num, tp1_r_eff,
-                                        slot.tp2_r, slot.be_r, now, effective_lev)
+            self._run_ladder_post_entry(
+                slot, strat_key, direction, current_price,
+                safe_sl_dist, sl_price, tp_price_l, tp2_price_l,
+                stage_num, tp1_r_eff, slot.tp2_r, slot.be_r, now,
+                effective_lev, vote_base_notional=vote_base_notional,
+                vote_budget=vote_budget)
             return
 
         order_id = f"paper-{slot.slot_no}-{int(now * 1000)}"
@@ -9962,7 +10010,11 @@ class V14MultiSlotPortfolioEngine:
                     self.market, "market", order_side, target_qty,
                     params={"reduceOnly": False,
                             "_copier_trade_id": f"slot:{slot.slot_no}"})
-                order_id = order.get("id")
+                if order_rejected(order):
+                    raise RuntimeError("exchange rejected market entry order")
+                order_id = str((order or {}).get("id") or "")
+                if not order_id:
+                    raise RuntimeError("exchange returned no order id")
             except Exception as e:
                 err_text = str(e).replace("\n", " ")[:160]
                 self._record_entry_rejection(slot, strat, err_text)
@@ -10059,26 +10111,82 @@ class V14MultiSlotPortfolioEngine:
     # ------------------------------------------------------------------
     # LADDER ENTRY HELPERS
     # ------------------------------------------------------------------
+    @staticmethod
+    def _precision_to_step(value: Any, default: float = 0.0) -> float:
+        """Normalize a CCXT precision field to a positive quantity/price step."""
+        try:
+            raw = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(raw) or raw <= 0:
+            return default
+        if raw <= 1.0:
+            return raw
+        return 10.0 ** (-int(raw))
+
+    def _ladder_market_constraints(self, reference_price: float) -> dict:
+        """Read the picked pair's minimum order and price constraints."""
+        min_qty = max(float(MIN_ENTRY_QTY), 0.1)
+        qty_step = min_qty
+        price_tick = 0.0
+        min_notional = max(0.0, float(MIN_ENTRY_NOTIONAL or 0.0))
+        contract_size = 1.0
+        try:
+            exchange = getattr(self, "exchange", None)
+            spec = exchange.market(self.market) if exchange is not None else {}
+            spec = spec or {}
+            limits = spec.get("limits") or {}
+            amount_limits = limits.get("amount") or {}
+            cost_limits = limits.get("cost") or {}
+            limit_min = float(amount_limits.get("min") or 0.0)
+            if math.isfinite(limit_min) and limit_min > 0:
+                min_qty = max(min_qty, limit_min)
+            contract_size = float(spec.get("contractSize") or 1.0)
+            if not math.isfinite(contract_size) or contract_size <= 0:
+                contract_size = 1.0
+            precision = spec.get("precision") or {}
+            amount_step = self._precision_to_step(precision.get("amount"), 0.0)
+            price_tick = self._precision_to_step(precision.get("price"), 0.0)
+            qty_step = max(min_qty, amount_step or 0.0)
+            cost_min = float(cost_limits.get("min") or 0.0)
+            if math.isfinite(cost_min) and cost_min > 0:
+                min_notional = max(min_notional, cost_min)
+        except Exception:
+            pass
+        min_rung_lots = 1
+        unit_notional = max(
+            float(reference_price or 0.0) * contract_size * qty_step, 1e-9)
+        if min_notional > 0:
+            min_rung_lots = max(
+                1, int(math.ceil(min_notional / unit_notional - 1e-9)))
+        return {
+            "min_qty": min_qty,
+            "qty_step": qty_step,
+            "price_tick": price_tick,
+            "contract_size": contract_size,
+            "min_notional": min_notional,
+            "min_rung_lots": min_rung_lots,
+        }
+
     def _ladder_rung_prices(self, current_price: float, direction: str,
                             count: int, lower_band_pct: float, upper_band_pct: float,
                             lookback_low: float, lookback_high: float,
-                            min_step_pct: float) -> list[float]:
-        """Return ``count`` distinct prices evenly split between lower and upper band.
+                            min_step_pct: float,
+                            price_tick: float = 0.0) -> tuple[list[float], float, float]:
+        """Return distinct rung prices plus the lower/upper band prices.
 
-        When lower_band_pct / upper_band_pct are 0, bands are derived from price
-        reaction: lower_band = lookback_low, upper_band = lookback_high.
-        Otherwise bands are computed as % offsets from current_price.
-
-        Short: ascending rungs from lower band to upper band (sell higher).
-        Long:  descending rungs from upper band to lower band (buy lower).
-        Enforces a minimum step between adjacent rungs so no two share a price.
+        When lower_band_pct / upper_band_pct are 0, bands are derived from the
+        observed price reaction (lookback swing low/high). Short ladders ascend
+        from lower to upper band; long ladders descend from upper to lower.
         """
-        if count <= 1:
-            return [round(current_price, 8)]
         side = str(direction or "short").lower()
         min_step = min_step_pct / 100.0
 
-        # Price-reaction bands: use lookback swing low/high when pct defaults are 0.
+        def snap(value: float) -> float:
+            if price_tick and price_tick > 0:
+                return round(round(value / price_tick) * price_tick, 10)
+            return round(value, 8)
+
         if lower_band_pct > 0:
             lower_price = current_price * (1.0 - lower_band_pct / 100.0)
         else:
@@ -10088,20 +10196,22 @@ class V14MultiSlotPortfolioEngine:
         else:
             upper_price = float(lookback_high or current_price)
 
-        # Ensure bands straddle current price: lower <= current <= upper.
         if lower_price > current_price:
             lower_price = current_price
         if upper_price < current_price:
             upper_price = current_price
+
+        if count <= 1:
+            single = lower_price if side != "long" else upper_price
+            return [snap(single)], lower_price, upper_price
+
         prices: list[float] = []
         for i in range(count):
             frac = i / max(count - 1, 1)
             raw = lower_price + (upper_price - lower_price) * frac
-            prices.append(round(raw, 8))
-        # For longs, invert so rungs descend from upper band to lower band.
+            prices.append(snap(raw))
         if side == "long":
             prices = list(reversed(prices))
-        # Enforce minimum step: nudge any rung too close to its predecessor.
         for i in range(1, len(prices)):
             prev = prices[i - 1]
             if abs(prices[i] - prev) < max(current_price * min_step, 1e-9):
@@ -10110,13 +10220,12 @@ class V14MultiSlotPortfolioEngine:
                     prices[i] = round(prev - nudge, 8)
                 else:
                     prices[i] = round(prev + nudge, 8)
-        # Deduplicate while preserving order.
         seen: set[float] = set()
         out: list[float] = []
-        for p in prices:
-            if p not in seen:
-                seen.add(p)
-                out.append(p)
+        for price in prices:
+            if price not in seen:
+                seen.add(price)
+                out.append(price)
         return out, lower_price, upper_price
 
     def _pending_ladder_margin(self, slot_no: int) -> float:
@@ -10136,107 +10245,213 @@ class V14MultiSlotPortfolioEngine:
 
     async def _place_ladder_entry(
         self, slot: Any, strat_key: str, direction: str, current_price: float,
-        safe_sl_dist: float, allocated_margin: float, vote_budget: float,
+        safe_sl_dist: float, target_notional: float, target_qty: float,
+        allocated_margin: float, vote_base_notional: float, vote_budget: float,
         effective_lev: float, stage_num: int,
         sl_price: float, tp_price: float, tp2_price: float, tp1_r: float,
         tp2_r: float, be_r: float,
         lookback_low: float = 0.0, lookback_high: float = 0.0) -> Optional[dict]:
-        """Place ``LADDER_ENTRY_COUNT`` limit rungs for a slot.
+        """Arm market-order ladder chunks across the price-reaction range.
 
-        Returns a small info dict when at least one rung is placed, else None.
-        Each rung reserves a fixed margin slice; pending rungs reduce the
-        budget available to later rungs. Rung prices are distinct (ladder).
+        The final post-vote order budget is authoritative. Gate requires a
+        minimum amount of 0.1 SOL, so when the vote/risk budget cannot fund all
+        requested rungs, the executable chunk count is reduced rather than
+        silently oversizing the trade.
         """
         if not LADDER_ENTRY_ENABLED:
             return None
-        count = LADDER_ENTRY_COUNT
+
+        # A fresh entry owns the slot's entire ladder. Discard any residue from
+        # a prior close before sizing so stale pending margin cannot block entry.
+        stale = await self._cancel_ladder_rungs(int(slot.slot_no))
+        if stale:
+            dash_logger.info(
+                f"🧹 [{strat_key}] Cleared {stale} stale ladder rung(s) from "
+                f"SLOT-{slot.slot_no:02d} before re-arming.")
+
+        preferred_count = max(1, int(LADDER_ENTRY_COUNT))
         lower_band_pct = LADDER_ENTRY_LOWER_BAND_PCT
         upper_band_pct = LADDER_ENTRY_UPPER_BAND_PCT
         min_step_pct = LADDER_ENTRY_MIN_STEP_PCT
         fixed_margin_pct = LADDER_ENTRY_FIXED_MARGIN_PCT
-        # Budget already reserved by pending (unfilled) rungs in this slot.
-        pending_margin = self._pending_ladder_margin(slot.slot_no)
-
-        # Per-rung margin: fixed % of equity, else split remaining slot budget.
-        if fixed_margin_pct > 0:
-            per_rung_margin = round(self.account_equity * fixed_margin_pct / 100.0, 4)
-        else:
-            remaining_margin = max(0.0, allocated_margin - pending_margin)
-            per_rung_margin = round(remaining_margin / count, 4)
-        if per_rung_margin <= 0:
+        base_leverage = max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0)
+        constraints = self._ladder_market_constraints(current_price)
+        min_qty = float(constraints["min_qty"])
+        qty_step = float(constraints["qty_step"])
+        price_tick = float(constraints["price_tick"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = int(constraints["min_rung_lots"])
+        total_qty = float(target_qty)
+        if total_qty + 1e-9 < min_qty:
             dash_logger.info(
-                f"🛑 [{strat_key}] Ladder blocked: no margin left after "
-                f"${pending_margin:.2f} pending rung margin.")
+                f"🛑 [{strat_key}] Ladder blocked by pair minimum: order "
+                f"{total_qty:g} contracts < exchange minimum {min_qty:g}.")
             return None
+        total_lots = max(1, int(math.floor(total_qty / qty_step + 1e-9)))
+        max_by_budget = total_lots // max(1, min_rung_lots)
+        if max_by_budget < 1:
+            dash_logger.info(
+                f"🛑 [{strat_key}] Ladder blocked by minimum notional: "
+                f"${constraints['min_notional']:.2f} per rung exceeds the "
+                f"${target_notional:.2f} vote-adjusted order budget.")
+            return None
+
+        # Resolve the price-reaction band first, then validate whether the
+        # user-preferred chunk count fits inside it at the pair's price step.
+        _, lower_price, upper_price = self._ladder_rung_prices(
+            current_price, direction, preferred_count, lower_band_pct,
+            upper_band_pct, lookback_low, lookback_high, min_step_pct,
+            price_tick=price_tick)
+        band_width = max(0.0, float(upper_price) - float(lower_price))
+        min_step_price = max(
+            current_price * (min_step_pct / 100.0), price_tick, 1e-9)
+        max_by_price = (
+            max(1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+            if band_width > 0 else 1
+        )
+
+        if fixed_margin_pct > 0:
+            fixed_margin_usd = (
+                float(self.account_equity) * fixed_margin_pct / 100.0
+                * max(0.0, float(vote_budget))
+            )
+            fixed_notional = fixed_margin_usd * base_leverage
+            fixed_raw_qty = fixed_notional / (current_price + 1e-9)
+            requested_rung_lots = max(
+                min_rung_lots, int(round(fixed_raw_qty / qty_step)))
+            active_count = min(
+                preferred_count, max_by_price,
+                max(1, total_lots // requested_rung_lots))
+            remaining = total_lots
+            lot_slices = []
+            for _ in range(active_count):
+                take = min(requested_rung_lots, remaining)
+                if take < min_rung_lots:
+                    break
+                lot_slices.append(take)
+                remaining -= take
+            active_count = len(lot_slices)
+        else:
+            active_count = min(preferred_count, max_by_budget, max_by_price)
+            base_lots, extra = divmod(total_lots, active_count)
+            lot_slices = [
+                base_lots + (1 if idx < extra else 0)
+                for idx in range(active_count)
+            ]
+
+        if active_count <= 0:
+            dash_logger.info(
+                f"🛑 [{strat_key}] Ladder blocked: no acceptable chunk count "
+                f"for {self.market} at ${current_price:.4f}.")
+            return None
+        if active_count < preferred_count:
+            limits_hit = []
+            if preferred_count > max_by_budget:
+                limits_hit.append("budget/minimum order")
+            if preferred_count > max_by_price:
+                limits_hit.append("price-step/range")
+            dash_logger.info(
+                f"🪜 [{strat_key}] Minimum checker adjusted preferred "
+                f"{preferred_count} -> {active_count} chunks for {self.market} "
+                f"({', '.join(limits_hit) or 'capacity'}; range "
+                f"${lower_price:.4f}-${upper_price:.4f}, min step "
+                f"${min_step_price:.4f}).")
 
         rung_prices, lower_price, upper_price = self._ladder_rung_prices(
-            current_price, direction, count, lower_band_pct, upper_band_pct,
-            lookback_low, lookback_high, min_step_pct)
-        if len(rung_prices) < 1:
+            current_price, direction, active_count, lower_band_pct,
+            upper_band_pct, lookback_low, lookback_high, min_step_pct,
+            price_tick=price_tick)
+        if len(rung_prices) < active_count:
+            active_count = len(rung_prices)
+            if active_count <= 0:
+                return None
+            if fixed_margin_pct <= 0:
+                base_lots, extra = divmod(total_lots, active_count)
+                lot_slices = [
+                    base_lots + (1 if idx < extra else 0)
+                    for idx in range(active_count)
+                ]
+            else:
+                lot_slices = lot_slices[:active_count]
+        if not rung_prices:
             return None
-        # Record the ladder band and chunk count on the slot for the ledger.
+
         slot.ladder_lower_band = float(lower_price)
         slot.ladder_upper_band = float(upper_price)
-        slot.ladder_total_chunks = int(count)
+        slot.ladder_total_chunks = int(len(rung_prices))
         slot.ladder_chunk_index = 1
 
-        side = str(direction or "short").lower()
-        order_side = "buy" if side == "long" else "sell"
-        order_type = LADDER_ENTRY_ORDER_TYPE
-
         placed_rungs: list[dict] = []
-        # MARKET-ENTRY MODE: no limit orders sit on the exchange. Each rung is
-        # recorded as a pending chunk whose size/margin was vote-adjusted at
-        # signal time. The price monitor (_monitor_market_ladder) fires a
-        # MARKET order for a chunk only when price reaches that rung's level.
-        if order_type == "market":
-            for idx, r_price in enumerate(rung_prices):
-                if self._ladder_has_price(slot.slot_no, r_price):
-                    continue
-                rung_notional = round(per_rung_margin * effective_lev, 2)
-                rung_qty = max(0.1, round(rung_notional / (r_price + 1e-9), 1))
-                if rung_qty <= 0:
-                    break
-                rung = {
-                    "idx": idx,
-                    "price": r_price,
-                    "size": rung_qty,
-                    "notional": rung_notional,
-                    "margin": per_rung_margin,
-                    "order_id": None,
-                    "mode": "market",
-                    "filled": False,
-                    "filled_at": 0.0,
-                    "filled_price": 0.0,
-                    "placed_at": time.time(),
-                }
-                self.ladder_rungs.setdefault(slot.slot_no, []).append(rung)
-                placed_rungs.append(rung)
-            if not placed_rungs:
-                dash_logger.info(
-                    f"🛑 [{strat_key}] Market ladder: no rungs armed for "
-                    f"slot {slot.slot_no}.")
-                return None
+        for idx, (r_price, rung_lots) in enumerate(zip(rung_prices, lot_slices)):
+            if self._ladder_has_price(slot.slot_no, r_price):
+                continue
+            rung_qty = round(rung_lots * qty_step, 10)
+            rung_notional = round(rung_qty * r_price * contract_size, 2)
+            rung_margin = round(rung_notional / base_leverage, 4)
+            rung = {
+                "idx": idx,
+                "price": r_price,
+                "size": rung_qty,
+                "notional": rung_notional,
+                "margin": rung_margin,
+                "order_id": None,
+                "mode": "market",
+                "filled": False,
+                "filled_at": 0.0,
+                "filled_price": 0.0,
+                "filled_size": 0.0,
+                "placed_at": time.time(),
+                "contract_size": contract_size,
+            }
+            self.ladder_rungs.setdefault(slot.slot_no, []).append(rung)
+            placed_rungs.append(rung)
+
+        if not placed_rungs:
             dash_logger.info(
-                f"🪜 [{strat_key}] Market ladder armed SLOT-{slot.slot_no:02d}: "
-                f"{len(placed_rungs)}/{count} rungs, prices "
-                f"[{', '.join(f'${r["price"]:.4f}' for r in placed_rungs)}], "
-                f"margin ${sum(r['margin'] for r in placed_rungs):.2f}")
-            return {"rungs": placed_rungs, "mode": "market"}
+                f"🛑 [{strat_key}] Market ladder: no rungs armed for "
+                f"slot {slot.slot_no}.")
+            return None
+
+        dash_logger.info(
+            f"🪜 [{strat_key}] Market ladder armed SLOT-{slot.slot_no:02d}: "
+            f"{len(placed_rungs)}/{preferred_count} preferred rungs, range "
+            f"${lower_price:.4f}-${upper_price:.4f}, total size "
+            f"{sum(r['size'] for r in placed_rungs):g} contracts, "
+            f"margin ${sum(r['margin'] for r in placed_rungs):.2f}, "
+            f"prices [{', '.join(f'${r['price']:.4f}' for r in placed_rungs)}]")
+        return {
+            "rungs": placed_rungs,
+            "mode": "market",
+            "requested_count": preferred_count,
+            "effective_count": active_count,
+            "min_qty": min_qty,
+            "qty_step": qty_step,
+            "price_tick": price_tick,
+            "min_step_price": min_step_price,
+            "target_notional": float(target_notional),
+            "allocated_margin": float(allocated_margin),
+            "vote_base_notional": float(vote_base_notional),
+            "vote_budget": float(vote_budget),
+        }
 
     def _run_ladder_post_entry(
         self, slot: Any, strat_key: str, direction: str, current_price: float,
-        safe_sl_dist: float, stage_num: int, tp1_r: float, tp2_r: float,
-        be_r: float, now: float, effective_lev: float = 0.0) -> None:
-        """Initialize slot state for a ladder entry.
+        safe_sl_dist: float, sl_price: float, tp_price: float,
+        tp2_price: float, stage_num: int, tp1_r: float, tp2_r: float,
+        be_r: float, now: float, effective_lev: float = 0.0,
+        vote_base_notional: float = 0.0, vote_budget: float = 0.0) -> None:
+        """Initialize slot state for an armed ladder entry.
 
-        The slot is occupied immediately (margin reserved); entry_price/size
-        are updated as individual rungs fill via _resolve_ladder_fill.
+        The slot is occupied immediately (budget reserved); entry_price/size
+        are updated as individual market rungs fill.
         """
         slot.occupied = True
         slot.direction = "long" if direction == "long" else "short"
         self._entry_counts[strat_key] = self._entry_counts.get(strat_key, 0) + 1
         slot.active_strat_key = strat_key
+        strat = self.strategy_pool.get(strat_key)
+        if strat is not None:
+            strat.current_slot_no = slot.slot_no
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist
         slot.tp1_r = tp1_r
@@ -10255,10 +10470,10 @@ class V14MultiSlotPortfolioEngine:
         slot.scale_stage = stage_num
         slot.entry_lev = 0.0
         slot.entry_cap = float(getattr(slot, "max_lev", 0.0) or 0.0)
-        slot.vote_base_notional = 0.0
+        slot.vote_base_notional = float(vote_base_notional or 0.0)
         slot.vote_governor_leverage = float(effective_lev)
-        slot.vote_budget_at_entry = 0.0
-        slot.vote_budget_peak = 0.0
+        slot.vote_budget_at_entry = float(vote_budget or 0.0)
+        slot.vote_budget_peak = float(vote_budget or 0.0)
         slot.last_vote_resize_at = 0.0
         self.save_statistics()
 
@@ -10350,8 +10565,10 @@ class V14MultiSlotPortfolioEngine:
                         f"🛑 [LADDER CANCEL] SLOT-{slot_no:02d}: failed to "
                         f"cancel rung {rung.get('idx')} (order {oid}): {e}")
             cancelled += 1
-        self.ladder_rungs[slot_no] = [r for r in self.ladder_rungs.get(slot_no, [])
-                                      if r.get("filled", False)]
+        self.ladder_rungs.pop(slot_no, None)
+        for oid, info in list(self.ladder_order_map.items()):
+            if info and int(info[0]) == int(slot_no):
+                self.ladder_order_map.pop(oid, None)
         return cancelled
 
     async def _reconcile_ladder_fills(self, tick_price: float) -> None:
@@ -10441,6 +10658,8 @@ class V14MultiSlotPortfolioEngine:
                 continue
             # Only the next unfilled rung is eligible, in band order.
             rung = pending[0]
+            if time.time() - float(rung.get("last_attempt_at", 0.0) or 0.0) < 5.0:
+                continue
             r_price = float(rung.get("price", 0.0))
             side = str(getattr(slot, "direction", "short")).lower()
             hit = (side == "short" and tick_price >= r_price) or                   (side == "long" and tick_price <= r_price)
@@ -10450,16 +10669,18 @@ class V14MultiSlotPortfolioEngine:
 
     async def _execute_market_ladder_rung(self, slot: Any, rung: dict,
                                           tick_price: float) -> None:
-        """Place a single MARKET ladder chunk and aggregate it into slot state."""
+        """Place one MARKET ladder chunk and aggregate it into slot state."""
         slot_no = int(slot.slot_no)
         rung_qty = float(rung.get("size", 0.0))
-        if rung_qty <= 0:
+        if rung_qty <= 0 or not slot.occupied:
             return
+        rung["last_attempt_at"] = time.time()
         order_side = ("buy"
                       if str(getattr(slot, "direction", "short")).lower() == "long"
                       else "sell")
-        order_id = None
-        fill_price = tick_price
+        order_id = ""
+        fill_price = float(tick_price)
+        filled_qty = rung_qty
         try:
             if not self.dry_run:
                 from live.copier_trading import prepare_copier_account
@@ -10470,8 +10691,30 @@ class V14MultiSlotPortfolioEngine:
                     self.market, "market", order_side, rung_qty,
                     params={"reduceOnly": False,
                             "_copier_trade_id": f"slot:{slot_no}:market-ladder"})
+                if order_rejected(order):
+                    raise RuntimeError(
+                        f"exchange rejected order status="
+                        f"{str((order or {}).get('status') or '')!r}")
                 order_id = str((order or {}).get("id") or "")
-                avg = order.get("average") or order.get("price")                     or order.get("fill_price") or order.get("cost")
+                if not order_id:
+                    raise RuntimeError("exchange returned no order id")
+                got = (order or {}).get("filled")
+                if got is not None:
+                    got_qty = float(got)
+                    if math.isfinite(got_qty) and got_qty > 0:
+                        filled_qty = got_qty
+                avg = ((order or {}).get("average")
+                       or (order or {}).get("price")
+                       or (order or {}).get("fill_price"))
+                if not avg:
+                    try:
+                        fetched = await self.exchange.fetch_order(
+                            order_id, self.market)
+                        avg = ((fetched or {}).get("average")
+                               or (fetched or {}).get("price")
+                               or (fetched or {}).get("fill_price"))
+                    except Exception:
+                        avg = None
                 if avg:
                     fill_price = float(avg)
             else:
@@ -10481,10 +10724,15 @@ class V14MultiSlotPortfolioEngine:
                 f"🛑 [MARKET LADDER SLOT-{slot_no}] rung order failed: {exc}")
             return
 
+        fill_price = float(fill_price)
+        filled_qty = float(filled_qty)
         rung["filled"] = True
         rung["filled_at"] = time.time()
         rung["filled_price"] = fill_price
-        rung["filled_size"] = rung_qty
+        rung["filled_size"] = filled_qty
+        rung["margin"] = round(
+            filled_qty * fill_price / max(float(self.base_leverage or 5.0), 1.0),
+            4)
         if order_id:
             rung["order_id"] = order_id
 
@@ -10502,21 +10750,28 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = round(weighted_entry, 8)
         slot.size = round(total_size, 8)
         total_margin = sum(float(r.get("margin", 0.0)) for r in filled_rungs)
+        filled_notional = sum(
+            float(r.get("filled_size", r.get("size", 0.0)))
+            * float(r.get("filled_price", r.get("price", 0.0)))
+            * float(r.get("contract_size", 1.0) or 1.0)
+            for r in filled_rungs)
         slot.entry_lev = round(
-            (total_size * fill_price) / max(total_margin, 1e-9), 4)
+            filled_notional / max(total_margin, 1e-9), 4)
         slot.entry_time = time.time()
         filled_count = len(filled_rungs)
         total_chunks = int(getattr(slot, "ladder_total_chunks", 0) or 0)
         if total_chunks > 0:
-            slot.ladder_chunk_index = (filled_count + 1) if filled_count < total_chunks else total_chunks
+            slot.ladder_chunk_index = (
+                (filled_count + 1) if filled_count < total_chunks else total_chunks)
 
         all_filled = all(r.get("filled")
                          for r in self.ladder_rungs.get(slot_no, []))
         dash_logger.info(
             f"🪜 [MARKET LADDER SLOT-{slot_no}] rung {rung.get('idx')+1} "
-            f"filled @${fill_price:.2f} size {rung_qty} -> entry "
-            f"${slot.entry_price:.2f} size {slot.size} "
+            f"filled @${fill_price:.2f} size {filled_qty:.1f} -> entry "
+            f"${slot.entry_price:.2f} size {slot.size:.1f} "
             f"({'ALL FILLED' if all_filled else ''})")
+        self.record_notional_peak(fill_price)
         try:
             await self.arm_slot_exchange_stop(slot)
         except Exception as exc:

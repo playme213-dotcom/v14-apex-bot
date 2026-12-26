@@ -8710,6 +8710,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         Only a positive realized PnL (a win) whose percentage of current equity
         is at or below the guard threshold triggers rest. Losses never trigger.
         """
+        if not bool(getattr(self, "daily_pnl_stop_enabled", True)):
+            return
         if self.daily_pnl_rest:
             return
         if pnl_usd is None or float(pnl_usd) <= 0:
