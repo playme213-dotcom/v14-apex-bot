@@ -25,6 +25,12 @@ class _MainVoteEngine:
         main_engine.V14MultiSlotPortfolioEngine._main_vote_resize_target_qty)
     _vote_resize_strategy_in_range = (
         main_engine.V14MultiSlotPortfolioEngine._vote_resize_strategy_in_range)
+    _resize_main_ladder_for_vote = (
+        main_engine.V14MultiSlotPortfolioEngine._resize_main_ladder_for_vote)
+    _ladder_market_constraints = (
+        main_engine.V14MultiSlotPortfolioEngine._ladder_market_constraints)
+    _ladder_rung_prices = (
+        main_engine.V14MultiSlotPortfolioEngine._ladder_rung_prices)
     _resize_main_slots_for_vote = (
         main_engine.V14MultiSlotPortfolioEngine._resize_main_slots_for_vote)
 
@@ -39,6 +45,7 @@ class _MainVoteEngine:
         self.base_leverage = 5.0
         self.max_slot_notional_pct = 0.0
         self.max_portfolio_notional_pct = 0.0
+        self.ladder_rungs = {}
         self._budget = budget
         self.strategy_pool = {
             "STRAT": SimpleNamespace(proximity_pct=proximity)}
@@ -126,6 +133,82 @@ def test_legacy_main_slot_can_ratchet_up():
     asyncio.run(engine._resize_main_slots_for_vote(100.0))
     assert slot.size == pytest.approx(2.0)
     assert slot.vote_budget_peak == pytest.approx(1.0)
+
+
+def _prepare_ladder_slot(engine, *, filled=True):
+    slot = engine.slots[1]
+    slot.size = 0.1 if filled else 0.0
+    slot.entry_price = 100.0 if filled else 0.0
+    slot.vote_base_notional = 100.0
+    slot.vote_budget_at_entry = 0.1
+    slot.vote_budget_peak = 0.1
+    slot.ladder_total_chunks = 1
+    slot.ladder_chunk_index = 1
+    slot.ladder_lower_band = 95.0
+    slot.ladder_upper_band = 104.0
+    slot.ladder_anchor_price = 100.0
+    return slot
+
+
+def test_vote_growth_adds_pending_chunks_to_filled_ladder():
+    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    slot = _prepare_ladder_slot(engine, filled=True)
+
+    asyncio.run(engine._resize_main_slots_for_vote(100.0))
+
+    rungs = engine.ladder_rungs[1]
+    pending = [rung for rung in rungs if not rung["filled"]]
+    assert slot.size == pytest.approx(0.1)
+    assert slot.ladder_total_chunks == 5
+    assert len(pending) == 4
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(0.5)
+    assert sum(rung["size"] for rung in pending) == pytest.approx(0.4)
+    assert len({rung["price"] for rung in rungs}) == len(rungs)
+    assert all(rung["price"] > 100.0 for rung in pending)
+    assert slot.vote_budget_peak == pytest.approx(0.5)
+
+
+def test_vote_growth_expands_unfilled_ladder_chunks():
+    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    slot = _prepare_ladder_slot(engine, filled=False)
+    engine.ladder_rungs[1] = [{
+        "idx": 0,
+        "price": 101.0,
+        "size": 0.1,
+        "filled": False,
+        "filled_size": 0.0,
+        "filled_price": 0.0,
+        "order_id": None,
+    }]
+
+    asyncio.run(engine._resize_main_slots_for_vote(100.0))
+
+    rungs = engine.ladder_rungs[1]
+    assert slot.size == 0.0
+    assert slot.ladder_total_chunks == 5
+    assert len(rungs) == 5
+    assert all(not rung["filled"] for rung in rungs)
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(0.5)
+    assert len({rung["price"] for rung in rungs}) == 5
+    assert slot.vote_budget_peak == pytest.approx(0.5)
+
+
+def test_vote_growth_adds_long_chunks_below_price():
+    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    slot = _prepare_ladder_slot(engine, filled=True)
+    slot.direction = "long"
+    slot.sl_price = 80.0
+    slot.ladder_lower_band = 96.0
+    slot.ladder_upper_band = 105.0
+
+    asyncio.run(engine._resize_main_slots_for_vote(100.0))
+
+    rungs = engine.ladder_rungs[1]
+    pending = [rung for rung in rungs if not rung["filled"]]
+    assert len(pending) == 4
+    assert len({rung["price"] for rung in rungs}) == 5
+    assert all(rung["price"] < 100.0 for rung in pending)
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(0.5)
 
 
 def test_vote_resize_strategy_range_threshold():

@@ -1,3 +1,16 @@
+## v14.10.223 — vote growth expands active ladder chunks
+
+- MAIN vote ratchets now compare against the full planned ladder, including
+  unfilled rungs, instead of only the already-filled position size.
+- When the vote rises, the ladder is expanded into additional distinct pending
+  chunks and the unfilled allocation is redistributed across them. Shorts add
+  rungs above the current price; longs add rungs below it.
+- Vote growth no longer bypasses ladder execution with one oversized market
+  order. Filled chunks stay unchanged, chunk prices remain unique, and all
+  risk, margin, notional, pair-step, and preferred-count limits still apply.
+- Ladder vote growth now also works before the first rung fills, with the
+  original signal anchor persisted for restart-safe budget calculations.
+
 ## v14.10.222 — prioritize multi-chunk ladder execution over vote sizing
 
 - Ladder entry sizing now compares the vote-sized allocation with the unvoted

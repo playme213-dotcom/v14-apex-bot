@@ -1186,6 +1186,7 @@ class PhysicalSlot:
     ladder_chunk_index: int = 0     # next chunk to fire (1-based, e.g. 1 of 30)
     ladder_lower_band: float = 0.0  # lower band price of the ladder range
     ladder_upper_band: float = 0.0  # upper band price of the ladder range
+    ladder_anchor_price: float = 0.0  # original signal price for vote-sized planning
     # Opposite-signal staged transfer ledger. A target slot records the old
     # profitable slot it is taking over; the source records its target and the
     # quantity/PnL already transferred in partial reduce-only closes.
@@ -1247,6 +1248,7 @@ class PhysicalSlot:
         self.ladder_chunk_index = 0
         self.ladder_lower_band = 0.0
         self.ladder_upper_band = 0.0
+        self.ladder_anchor_price = 0.0
         self.transfer_source_slot_no = 0
         self.transfer_target_slot_no = 0
         self.transfer_pending_qty = 0.0
@@ -4975,6 +4977,8 @@ class V14MultiSlotPortfolioEngine:
                         s, "ladder_lower_band", 0.0) or 0.0),
                     "ladder_upper_band": float(getattr(
                         s, "ladder_upper_band", 0.0) or 0.0),
+                    "ladder_anchor_price": float(getattr(
+                        s, "ladder_anchor_price", 0.0) or 0.0),
                     "transfer_source_slot_no": int(getattr(
                         s, "transfer_source_slot_no", 0) or 0),
                     "transfer_target_slot_no": int(getattr(
@@ -5311,6 +5315,8 @@ class V14MultiSlotPortfolioEngine:
                                     s_info.get("ladder_lower_band", 0.0) or 0.0)
                                 slot.ladder_upper_band = float(
                                     s_info.get("ladder_upper_band", 0.0) or 0.0)
+                                slot.ladder_anchor_price = float(
+                                    s_info.get("ladder_anchor_price", 0.0) or 0.0)
                                 slot.transfer_source_slot_no = int(
                                     s_info.get("transfer_source_slot_no", 0) or 0)
                                 slot.transfer_target_slot_no = int(
@@ -5343,6 +5349,9 @@ class V14MultiSlotPortfolioEngine:
                                             getattr(slot, "direction", "short"),
                                             LADDER_ENTRY_LOWER_BAND_PCT,
                                             LADDER_ENTRY_UPPER_BAND_PCT))
+                                if (slot.ladder_anchor_price <= 0
+                                        and slot.entry_price > 0):
+                                    slot.ladder_anchor_price = slot.entry_price
                                 strat.current_slot_no = s_no
                                 restored_size += slot.size
                                 restored_by_side[slot.direction] += max(0.0, slot.size)
@@ -6651,14 +6660,21 @@ class V14MultiSlotPortfolioEngine:
             logger.error(f"Failed to arm exchange Master Stop Loss: {e}")
 
     def _main_vote_resize_target_qty(self, slot: PhysicalSlot,
-                                     price: float) -> float:
+                                     price: float,
+                                     reference_qty: Optional[float] = None) -> float:
         """Return the vote-sized MAIN quantity without changing leverage."""
         current = max(0.0, float(getattr(slot, "size", 0.0) or 0.0))
-        anchor = float(getattr(slot, "entry_price", 0.0) or 0.0) or float(price or 0.0)
-        if current <= 0 or anchor <= 0:
+        if reference_qty is not None:
+            current = max(0.0, float(reference_qty or 0.0))
+        anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
+                  or float(getattr(slot, "entry_price", 0.0) or 0.0)
+                  or float(price or 0.0))
+        if anchor <= 0:
             return current
         base = float(getattr(slot, "vote_base_notional", 0.0) or 0.0)
         if base <= 0:
+            if current <= 0:
+                return current
             base = current * anchor
         direction = str(getattr(slot, "direction", "short") or "short").lower()
         vote_budget = self.vote_budget_scale(direction)
@@ -6713,6 +6729,178 @@ class V14MultiSlotPortfolioEngine:
             return True
         return prox <= 100.0
 
+    def _resize_main_ladder_for_vote(
+            self, slot: PhysicalSlot, target_qty: float, price: float,
+            current_budget: float, now: float) -> tuple[bool, float]:
+        """Expand an active market ladder so vote growth buys more chunks."""
+        slot_no = int(slot.slot_no)
+        direction = str(getattr(slot, "direction", "short") or "short").lower()
+        is_long = direction == "long"
+        anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
+                  or float(getattr(slot, "entry_price", 0.0) or 0.0)
+                  or float(price or 0.0))
+        if anchor <= 0:
+            return False, 0.0
+
+        constraints = self._ladder_market_constraints(price)
+        qty_step = float(constraints["qty_step"])
+        price_tick = float(constraints["price_tick"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = int(constraints["min_rung_lots"])
+        if qty_step <= 0 or min_rung_lots <= 0:
+            return False, 0.0
+
+        lower = float(getattr(slot, "ladder_lower_band", 0.0) or 0.0)
+        upper = float(getattr(slot, "ladder_upper_band", 0.0) or 0.0)
+        if lower <= 0 or upper <= 0:
+            lower, upper = entry_ladder_band_prices(
+                anchor, direction, LADDER_ENTRY_LOWER_BAND_PCT,
+                LADDER_ENTRY_UPPER_BAND_PCT)
+
+        raw_rungs = [dict(rung) for rung in
+                     self.ladder_rungs.get(slot_no, []) if isinstance(rung, dict)]
+        if not raw_rungs and float(getattr(slot, "size", 0.0) or 0.0) > 0:
+            fill_price = float(getattr(slot, "entry_price", 0.0) or 0.0) or anchor
+            fill_size = float(getattr(slot, "size", 0.0) or 0.0)
+            raw_rungs = [{
+                "idx": 0,
+                "price": fill_price,
+                "size": fill_size,
+                "notional": round(fill_size * fill_price * contract_size, 2),
+                "margin": round(
+                    fill_size * fill_price
+                    / max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0),
+                    4),
+                "order_id": None,
+                "mode": "market",
+                "filled": True,
+                "filled_at": float(getattr(slot, "entry_time", 0.0) or 0.0),
+                "filled_price": fill_price,
+                "filled_size": fill_size,
+                "placed_at": float(getattr(slot, "entry_time", 0.0) or 0.0),
+                "contract_size": contract_size,
+            }]
+
+        filled_rungs = [r for r in raw_rungs if r.get("filled", False)]
+        pending_rungs = [r for r in raw_rungs if not r.get("filled", False)]
+        filled_qty = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            for r in filled_rungs)
+        old_pending_qty = sum(
+            float(r.get("size", 0.0) or 0.0) for r in pending_rungs)
+        old_planned_qty = round(filled_qty + old_pending_qty, 10)
+        old_count = len(raw_rungs)
+        if target_qty <= old_planned_qty + 1e-9:
+            return False, old_planned_qty
+
+        preferred_count = max(1, int(LADDER_ENTRY_COUNT))
+        grid, lower, upper = self._ladder_rung_prices(
+            anchor, direction, preferred_count, 0.0, 0.0, lower, upper,
+            LADDER_ENTRY_MIN_STEP_PCT, price_tick=price_tick)
+        min_gap = max(
+            float(price) * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
+            price_tick, 1e-9)
+        taken_prices = [float(r.get("price", 0.0) or 0.0) for r in raw_rungs]
+        eligible_prices: list[float] = []
+        for grid_price in grid:
+            if any(abs(grid_price - seen) < 1e-9 for seen in taken_prices):
+                continue
+            if is_long:
+                if grid_price > float(price) - min_gap + 1e-9:
+                    continue
+            elif grid_price < float(price) + min_gap - 1e-9:
+                continue
+            eligible_prices.append(float(grid_price))
+        if not is_long:
+            eligible_prices.sort()
+        else:
+            eligible_prices.sort(reverse=True)
+
+        pending_budget = max(0.0, float(target_qty) - filled_qty)
+        pending_lots = int(math.floor(pending_budget / qty_step + 1e-9))
+        max_pending_count = max(0, preferred_count - len(filled_rungs))
+        max_pending_by_budget = pending_lots // min_rung_lots
+        max_pending_by_price = len(pending_rungs) + len(eligible_prices)
+        desired_pending_count = min(
+            max_pending_count, max_pending_by_budget, max_pending_by_price)
+        if (desired_pending_count < len(pending_rungs)
+                or desired_pending_count <= 0):
+            return False, old_planned_qty
+
+        add_count = desired_pending_count - len(pending_rungs)
+        new_prices = eligible_prices[:add_count]
+        if len(new_prices) < add_count:
+            return False, old_planned_qty
+
+        pending_all = list(pending_rungs)
+        for new_price in new_prices:
+            pending_all.append({
+                "idx": 0,
+                "price": round(float(new_price), 8),
+                "size": 0.0,
+                "notional": 0.0,
+                "margin": 0.0,
+                "order_id": None,
+                "mode": "market",
+                "filled": False,
+                "filled_at": 0.0,
+                "filled_price": 0.0,
+                "filled_size": 0.0,
+                "placed_at": now,
+                "contract_size": contract_size,
+            })
+
+        pending_all.sort(
+            key=lambda r: float(r.get("price", 0.0) or 0.0),
+            reverse=is_long)
+        base_lots, extra_lots = divmod(pending_lots, len(pending_all))
+        if base_lots < min_rung_lots:
+            return False, old_planned_qty
+        for idx, rung in enumerate(pending_all):
+            lots = base_lots + (1 if idx < extra_lots else 0)
+            rung_qty = round(lots * qty_step, 10)
+            rung_price = float(rung.get("price", 0.0) or 0.0)
+            rung_notional = round(
+                rung_qty * rung_price * contract_size, 2)
+            rung["size"] = rung_qty
+            rung["notional"] = rung_notional
+            rung["margin"] = round(
+                rung_notional
+                / max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0),
+                4)
+            rung["contract_size"] = contract_size
+
+        all_rungs = filled_rungs + pending_all
+        all_rungs.sort(
+            key=lambda r: float(r.get("price", 0.0) or 0.0),
+            reverse=is_long)
+        for idx, rung in enumerate(all_rungs):
+            rung["idx"] = idx
+
+        self.ladder_rungs[slot_no] = all_rungs
+        slot.ladder_lower_band = float(lower)
+        slot.ladder_upper_band = float(upper)
+        slot.ladder_anchor_price = float(anchor)
+        slot.ladder_total_chunks = len(all_rungs)
+        slot.ladder_chunk_index = (
+            min(len(all_rungs), len(filled_rungs) + 1)
+            if pending_all else len(all_rungs))
+        slot.last_vote_resize_at = now
+        base_notional = float(
+            getattr(slot, "vote_base_notional", 0.0) or 0.0)
+        if base_notional > 0:
+            applied_budget = float(target_qty) * anchor / base_notional
+            slot.vote_budget_peak = max(
+                float(getattr(slot, "vote_budget_peak", 0.0) or 0.0),
+                min(float(current_budget), applied_budget))
+        dash_logger.info(
+            "🗳️ [VOTE RESIZE] SLOT-%02d %s ladder budget x%.2f "
+            "(peak x%.2f): %d -> %d chunks, planned %.1f -> %.1f SOL",
+            slot.slot_no, str(getattr(slot, "direction", "short")).upper(),
+            float(current_budget), float(slot.vote_budget_peak),
+            old_count, len(all_rungs), old_planned_qty, float(target_qty))
+        return True, float(target_qty)
+
     async def _resize_main_slots_for_vote(self, price: float) -> None:
         """Ratchet open MAIN lease budgets up with the 10%-100% vote.
 
@@ -6736,12 +6924,18 @@ class V14MultiSlotPortfolioEngine:
         changed = False
 
         for slot in list(self.slots.values()):
+            slot_no = int(slot.slot_no)
+            ladder_map = getattr(self, "ladder_rungs", {}) or {}
+            is_ladder = (
+                int(getattr(slot, "ladder_total_chunks", 0) or 0) > 0
+                or bool(ladder_map.get(slot_no)))
             if (not slot.occupied or not slot.active_strat_key
                     or self.is_long_slot(slot)
                     or slot.active_strat_key == "LONG_BULL"
                     or bool(getattr(slot, "tp1_hit", False))
                     or str(getattr(slot, "transfer_mode", "") or "")
-                    or float(getattr(slot, "entry_price", 0.0) or 0.0) <= 0):
+                    or (not is_ladder
+                        and float(getattr(slot, "entry_price", 0.0) or 0.0) <= 0)):
                 continue
             # Do not resize while an exchange stop is already breached.
             is_long = str(getattr(slot, "direction", "short")).lower() == "long"
@@ -6753,16 +6947,38 @@ class V14MultiSlotPortfolioEngine:
                 continue
 
             current_qty = round(float(slot.size or 0.0), 1)
-            anchor = float(slot.entry_price or 0.0)
-            if current_qty <= 0 or anchor <= 0:
+            rungs = ladder_map.get(slot_no, []) if is_ladder else []
+            planned_qty = current_qty
+            if rungs:
+                planned_qty = round(sum(
+                    float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+                    if r.get("filled", False)
+                    else float(r.get("size", 0.0) or 0.0)
+                    for r in rungs), 8)
+            elif is_ladder and getattr(slot, "vote_base_notional", 0.0):
+                planned_qty = 0.0
+            anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
+                      or float(slot.entry_price or 0.0))
+            if is_ladder and anchor <= 0:
+                anchor = float(price or 0.0)
+                slot.ladder_anchor_price = anchor
+                changed = True
+            elif (is_ladder and float(getattr(
+                    slot, "ladder_anchor_price", 0.0) or 0.0) <= 0):
+                slot.ladder_anchor_price = anchor
+                changed = True
+            if (not is_ladder and current_qty <= 0) or anchor <= 0:
                 continue
             current_budget = float(self.vote_budget_scale(slot.direction) or 0.0)
             current_budget = min(1.0, max(0.10, current_budget))
+            reference_qty = planned_qty if is_ladder else current_qty
             if float(getattr(slot, "vote_base_notional", 0.0) or 0.0) <= 0:
                 # Legacy safe migration: treat today's size as the current
                 # vote budget so a later higher vote can still ratchet up.
+                if reference_qty <= 0:
+                    continue
                 slot.vote_base_notional = round(
-                    current_qty * anchor / max(current_budget, 1e-9), 2)
+                    reference_qty * anchor / max(current_budget, 1e-9), 2)
                 slot.vote_budget_at_entry = current_budget
                 slot.vote_budget_peak = current_budget
                 slot.last_vote_resize_at = 0.0
@@ -6772,7 +6988,7 @@ class V14MultiSlotPortfolioEngine:
                 getattr(slot, "vote_base_notional", 0.0) or 0.0)
             peak = float(getattr(slot, "vote_budget_peak", 0.0) or 0.0)
             if peak <= 0:
-                applied = ((current_qty * anchor) / base_notional
+                applied = ((reference_qty * anchor) / base_notional
                            if base_notional > 0 else 0.0)
                 entry_budget = float(
                     getattr(slot, "vote_budget_at_entry", 0.0) or 0.0)
@@ -6785,7 +7001,33 @@ class V14MultiSlotPortfolioEngine:
                     changed = True
                 continue
 
-            target_qty = self._main_vote_resize_target_qty(slot, price)
+            target_qty = self._main_vote_resize_target_qty(
+                slot, price, reference_qty=reference_qty)
+            if target_qty <= reference_qty + 1e-9:
+                continue
+            if is_ladder:
+                if not self.dry_run:
+                    buffer_mult = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
+                    available_margin = max(
+                        0.0, float(self.free_margin) - MIN_FREE_MARGIN_USD)
+                    max_add_qty = math.floor(
+                        available_margin / buffer_mult * self.base_leverage
+                        / (price + 1e-9) * 10.0) / 10.0
+                    target_qty = min(
+                        target_qty,
+                        round(reference_qty + max(0.0, max_add_qty), 1))
+                    if target_qty <= reference_qty + 1e-9:
+                        logger.info(
+                            "[VOTE RESIZE] SLOT-%02d ladder increase held: "
+                            "free margin $%.2f below required buffer.",
+                            slot_no, float(self.free_margin))
+                        continue
+                resized, _new_plan = self._resize_main_ladder_for_vote(
+                    slot, target_qty, price, current_budget, now)
+                if resized:
+                    changed = True
+                continue
+
             delta_qty = round(target_qty - current_qty, 1)
             if delta_qty < 0.1:
                 continue
@@ -11037,6 +11279,7 @@ class V14MultiSlotPortfolioEngine:
 
         slot.ladder_lower_band = float(lower_price)
         slot.ladder_upper_band = float(upper_price)
+        slot.ladder_anchor_price = float(current_price)
         slot.ladder_total_chunks = int(len(rung_prices))
         slot.ladder_chunk_index = 1
 
@@ -11121,6 +11364,8 @@ class V14MultiSlotPortfolioEngine:
         slot.be_r = be_r
         slot.tp1_price = tp_price
         slot.tp2_price = tp2_price
+        if float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0) <= 0:
+            slot.ladder_anchor_price = float(current_price or 0.0)
         slot.size = 0.0
         slot.entry_price = 0.0
         slot.entry_time = now
