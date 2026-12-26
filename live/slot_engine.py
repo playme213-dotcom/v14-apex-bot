@@ -5303,19 +5303,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return False
             slot["tp_order_id"] = None
             self._save_sub_market_slots()
-        try:
-            close_side = "sell" if side == "long" else "buy"
-            tp_order = await self.exchange.create_order(
-                market, "limit", close_side, size,
-                float(self.exchange.price_to_precision(market, tp_price)),
-                {"reduceOnly": True})
-            slot["tp_order_id"] = str((tp_order or {}).get("id") or "")
-            self._save_sub_market_slots()
-            return bool(slot["tp_order_id"])
-        except Exception as exc:
-            logger.warning("Sub-market TP arm failed for slot %s: %s", slot_no, exc)
             return False
-
     async def _sub_market_spread_ok(self, market: str,
                                     cfg: dict) -> tuple[bool, float, str]:
         """Return (ok, spread_pct, reason) for a live SUB entry.
@@ -5763,16 +5751,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._save_sub_market_slots()
             return {"status": "error",
                     "message": "Protective stop failed; position retained for re-arming."}
-        if bool(cfg.get("sub_market_exchange_tp", True)) and tp_price > 0:
-            try:
-                tp_order = await self.exchange.create_order(
-                    market, "limit", "sell" if is_long else "buy", filled,
-                    float(self.exchange.price_to_precision(market, tp_price)),
-                    {"reduceOnly": True})
-                slot["tp_order_id"] = str((tp_order or {}).get("id") or "")
-            except Exception as exc:
-                logger.warning(
-                    "Sub-market TP order failed for slot %s: %s", slot_no, exc)
+        # TP managed by engine exit loop via market orders; no limit order
+        # rests on the exchange for sub-market sleeves. Only conditional SL
+        # remains on the market.
+        slot["tp_order_id"] = None
         self._save_sub_market_slots()
         dash_logger.info(
             f"🎯 [{self._sub_slot_name(slot_no)}] {side.upper()} {market} @ "

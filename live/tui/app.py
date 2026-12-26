@@ -531,8 +531,8 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 27)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("VOTE", 10, "right"), ("PAIR", 22, "left"),
-    ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
+    ("SLOT", 8, "left"), ("VOTE", 10, "right"), ("CHUNKS", 8, "right"), ("PAIR", 22, "left"),
+    ("CLASS", 9, "left"), ("BUDGET", 9, "right"), ("RANGE", 20, "right"),
     ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
     ("NOTIONAL", 10, "right"),
@@ -2874,7 +2874,7 @@ class Board(App):
         for table in tables:
             slots_columns = (SLOT_COLUMNS if table.id == "slot-table"
                              else COMPACT_SLOT_COLUMNS)
-            table.add_row(*(_cell(values[key], width, align)
+            table.add_row(*(_cell(values.get(key, "—"), width, align)
                             for key, width, align in slots_columns),
                           key=str(slot_no))
             try:
@@ -2942,6 +2942,16 @@ class Board(App):
                 "PAIR": _plain(data.get("market")) or "—",
                 "CLASS": class_name, "BUDGET": budget_text,
                 "VOTE": _slot_vote_text(slot, occupied),
+                # Ladder ledger: chunk position within total chunks, and price band range.
+                "CHUNKS": (f"{int(slot.get('ladder_chunk_index', 0) or 0)}/"
+                           f"{int(slot.get('ladder_total_chunks', 0) or 0)}"
+                           if int(slot.get('ladder_total_chunks', 0) or 0) > 0
+                           else "—"),
+                "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
+                          f"{_money(slot.get('ladder_upper_band'))}"
+                          if float(slot.get('ladder_lower_band', 0) or 0) > 0
+                          and float(slot.get('ladder_upper_band', 0) or 0) > 0
+                          else "—"),
                 "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "NOTIONAL": _slot_notional_text(slot, occupied),
