@@ -4760,6 +4760,18 @@ class V14MultiSlotPortfolioEngine:
                     strat.last_exit_reason = str(strat_stats[key].get("last_exit_reason", ""))
                     if "enabled" in strat_stats[key]:
                         strat.enabled = bool(strat_stats[key]["enabled"])
+                    # Restore any operator/governor-set strategy settings that
+                    # were persisted (vote weights, leverage caps, etc.).
+                    settings = strat_stats[key].get("settings") or {}
+                    for k in (
+                        "vote_weight", "leverage_cap", "max_position_pct",
+                        "min_confidence", "risk_per_trade",
+                    ):
+                        if k in settings:
+                            try:
+                                setattr(strat, k, settings[k])
+                            except Exception:
+                                pass
             restored_slots_count = len(self._saved_active_slots)
             dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL ({restored_slots_count} active slots tracked, Today PnL: ${self.daily_realized_pnl:+.2f})")
         except Exception as e:
@@ -4784,6 +4796,17 @@ class V14MultiSlotPortfolioEngine:
                     "last_exit_reason": strat.last_exit_reason,
                     "enabled": strat.enabled,
                     "reduced": strat.reduced,
+                    # Forward-compatible memory for any operator/governor-set
+                    # strategy settings (e.g. vote weights, leverage caps) so
+                    # they survive a restart instead of reverting to defaults.
+                    "settings": {
+                        k: getattr(strat, k)
+                        for k in (
+                            "vote_weight", "leverage_cap", "max_position_pct",
+                            "min_confidence", "risk_per_trade",
+                        )
+                        if hasattr(strat, k) and getattr(strat, k) is not None
+                    },
                 }
             # Remember the launch scope these on/off states belong to, so a
             # changed selection is not overridden by stale live toggles.
@@ -5003,24 +5026,36 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.warning(f"Could not bind control socket {self.sock_path}: {e}")
 
-        await self.cleanup_all_exchange_triggers()
+        # Keep any stop orders the saved slots still own so a restart does not
+        # wipe protective triggers that must be re-verified and re-armed.
+        _keep_stop_ids = set()
+        for _s_info in getattr(self, "_saved_active_slots", {}).values():
+            _oid = _s_info.get("stop_order_id")
+            if _oid:
+                _keep_stop_ids.add(str(_oid))
+        if self.master_stop_order_id:
+            _keep_stop_ids.add(str(self.master_stop_order_id))
+        if self.long_stop_order_id:
+            _keep_stop_ids.add(str(self.long_stop_order_id))
+        await self.cleanup_all_exchange_triggers(keep_ids=_keep_stop_ids)
         await self.sync_existing_positions_on_startup()
 
-    async def cleanup_all_exchange_triggers(self, keep_order_id: str = None):
-        """Purges orphan open conditional stop-loss orders on Gate.io."""
+    async def cleanup_all_exchange_triggers(self, keep_ids=()):
+        """Purges orphan open conditional stop-loss orders on Gate.io.
+
+        Any order id in ``keep_ids`` is preserved so stops the bot still owns
+        (e.g. restored slot stops across a restart) are not wiped before they
+        can be re-verified and re-armed.
+        """
         if self.dry_run:
             return
         try:
-            # Gate price-triggered orders live outside ccxt's regular open
-            # order list. Clear that book explicitly so stale stops from an
-            # older process cannot survive a restart and stack with the
-            # current master stop.
-            keep = {str(keep_order_id)} if keep_order_id else set()
+            keep = {str(x) for x in keep_ids if x}
             await self.cancel_all_price_orders(keep_ids=keep)
             open_triggers = await self.exchange.fetch_open_orders(self.market)
             for o in open_triggers:
-                o_id = o.get("id")
-                if keep_order_id and str(o_id) == str(keep_order_id):
+                o_id = str(o.get("id") or "")
+                if not o_id or o_id in keep:
                     continue
                 try:
                     await self.exchange.cancel_order(o_id, self.market)
@@ -5842,6 +5877,23 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"   Slots: {len(self.slots)} Sovereign Physical Slots | Pool: {enabled_count}/{len(self.strategy_pool)} enabled | Max Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
         dash_logger.info("==========================================================================")
 
+    async def _exchange_stop_exists(self, order_id: str) -> bool:
+        """Return True if a Gate.io price-triggered order is still open on the exchange.
+
+        Used to detect a stale ``stop_order_id`` that survived in memory but
+        was filled or cancelled on Gate.io (e.g. across a restart). A stale id
+        must not be trusted, or a slot would run without a protective stop.
+        """
+        if not order_id or self.dry_run:
+            return False
+        try:
+            o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                "settle": self.settle, "order_id": str(order_id)})
+            status = str(o.get("status") or "").lower()
+            return status in ("open", "active", "triggered")
+        except Exception:
+            return False
+
     async def arm_slot_exchange_stop(self, slot: PhysicalSlot):
         """Places or updates an individual protective stop order on Gate.io for this slot.
 
@@ -5881,8 +5933,18 @@ class V14MultiSlotPortfolioEngine:
             logger.warning(f"Could not sweep stale triggers before SLOT-{slot.slot_no:02d} stop: {e}")
 
         # Skip if nothing changed (same stop price and qty already armed)
+        # AND the order is still alive on the exchange. A stale saved id
+        # (cancelled externally, or lost across a restart) must be re-armed
+        # or the slot would run unprotected.
         if slot.stop_order_id and abs(slot.stop_armed_price - target_sl) < 0.02 and abs(slot.stop_armed_size - target_qty) < 0.05:
-            return
+            if await self._exchange_stop_exists(slot.stop_order_id):
+                return
+            dash_logger.info(
+                f"🔄 [SLOT-{slot.slot_no:02d}] Saved stop {slot.stop_order_id} "
+                f"no longer on exchange; re-arming at ${target_sl:.2f}.")
+            slot.stop_order_id = None
+            slot.stop_armed_price = 0.0
+            slot.stop_armed_size = 0.0
 
         # Cancel this specific slot's existing conditional order first
         # (avoids stacking multiple orders for the same slot)
@@ -5940,7 +6002,13 @@ class V14MultiSlotPortfolioEngine:
         if (self.long_stop_order_id
                 and abs(self.long_stop_armed_price - target_sl) < 0.02
                 and abs(self.long_stop_armed_size - target_qty) < 0.05):
-            return
+            if await self._exchange_stop_exists(self.long_stop_order_id):
+                return
+            dash_logger.info(
+                "🔄 [LONG_BULL] Saved stop no longer on exchange; re-arming.")
+            self.long_stop_order_id = None
+            self.long_stop_armed_price = 0.0
+            self.long_stop_armed_size = 0.0
         await self.cancel_long_exchange_stop()
         try:
             order = await self.exchange.create_order(
@@ -6152,6 +6220,34 @@ class V14MultiSlotPortfolioEngine:
         self.conditional_order_count = len(price_orders) + regular
         return self.conditional_order_count
 
+    async def _rearm_or_cancel_untracked_price_order(self, order_id: str) -> None:
+        """Classify a live conditional order the bot is not currently tracking.
+
+        If the order is recorded in ``conditional_order_ledger`` as owned by an
+        occupied slot, re-arm that slot's protective stop instead of cancelling
+        (the id survived a restart but was dropped from memory). Otherwise the
+        order is a true orphan and is cancelled.
+        """
+        row = self.conditional_order_ledger.get(str(order_id), {}) or {}
+        owner = str(row.get("owner", "") or "")
+        slot_no = None
+        if owner.startswith("SLOT-"):
+            try:
+                slot_no = int(owner.split("-", 1)[1])
+            except ValueError:
+                slot_no = None
+        if slot_no is not None:
+            slot = self.slots.get(slot_no)
+            if slot is not None and slot.occupied and slot.size > 0:
+                dash_logger.info(
+                    f"🔁 [ORDER MATCH] Price order {order_id} is owned by "
+                    f"[SLOT-{slot_no:02d} | {slot.active_strat_key}]; re-arming "
+                    f"slot stop instead of cancelling.")
+                await self.arm_slot_exchange_stop(slot)
+                return
+        # True orphan: no active slot claims it.
+        await self.cancel_price_order(order_id)
+
     async def reconcile_active_order_status(self):
         """Polls Gate.io to verify if conditional Master or Slot SL fired on exchange, and reconciles positions."""
         if self.dry_run:
@@ -6227,9 +6323,9 @@ class V14MultiSlotPortfolioEngine:
                 if extras or len(open_price_orders) > len(tracked_ids):
                     dash_logger.info(
                         f"🧹 [ORDER HYGIENE] {len(open_price_orders)} price orders open "
-                        f"(tracked {len(tracked_ids)}); cancelling {len(extras)} stale.")
+                        f"(tracked {len(tracked_ids)}); reconciling {len(extras)} untracked.")
                     for o_id in extras:
-                        await self.cancel_price_order(o_id)
+                        await self._rearm_or_cancel_untracked_price_order(o_id)
                     if not HEDGE_MODE:
                         await self.rearm_exchange_master_stop_loss()
                 if not self.conditional_order_last_error and not MASTER_STOP_ONLY:
@@ -10392,15 +10488,14 @@ class V14MultiSlotPortfolioEngine:
                 if not oid or oid in tracked:
                     continue
                 try:
-                    await self.cancel_price_order(oid)
+                    await self._rearm_or_cancel_untracked_price_order(oid)
                     cancelled += 1
                     dash_logger.info(
                         f"🧹 [MARKET ORDER CANCEL] Untracked price order "
-                        f"{oid} trigger={ (o.get('trigger') or {}).get('price') } "
-                        f"amount={ (o.get('initial') or {}).get('amount') }.")
+                        f"{oid} reconciled (re-armed if owned by a slot, else cancelled).")
                 except Exception as e:
                     dash_logger.info(
-                        f"🛑 [MARKET ORDER CANCEL] Failed to cancel price order {oid}: {e}")
+                        f"🛑 [MARKET ORDER CANCEL] Failed to reconcile price order {oid}: {e}")
         except Exception as e:
             logger.warning(f"Full market order reconcile (price): {e}")
 
