@@ -1,3 +1,36 @@
+## v14.10.231 — track SUB stops across all contracts
+
+- Gate requires a contract id on every price-orders query. Conditional order
+  listing now fans out across MAIN and every active/tracked SUB market,
+  deduplicates the results, and records each order's market in the tracker.
+- This lets the conditional ledger and safety sweep see SUB stops on pairs such
+  as ZEC and BTC, so valid stops remain tracked instead of being repeatedly
+  re-armed every reconciliation cycle.
+
+## v14.10.230 — verify and repair SUB broker stops
+
+- The 15-second conditional-order safety sweep now verifies every open live
+  SUB sleeve against the exchange price-order book, not only the local saved
+  stop ID.
+- Missing or stale SUB stop IDs are automatically re-armed and classified as
+  `SUB-*` in the conditional tracker, preventing an existing sleeve from
+  remaining unprotected across a restart or manual order change.
+
+## v14.10.229 — MAIN and SUB laddered market-order entries
+
+- SUB sleeves now share the MAIN ladder controls: the first eligible rung is
+  entered immediately, and remaining chunks are bot-managed market orders at
+  unique prices across the configured lower-to-upper band.
+- Ladder sizing respects each SUB pair's minimum order floor, price tick, and
+  minimum notional; the preferred chunk count is reduced automatically when the
+  approved notional cannot fund that many rungs.
+- Vote leverage growth expands and resizes pending SUB chunks without changing
+  already-filled rungs, while each fill recalculates aggregate VWAP, size, TP,
+  and a single conditional stop.
+- The SLOT LEDGER now shows `CHUNKS` and `RANGE` for SUB sleeves, and shared
+  stop reconciliation preserves SUB conditional orders across restarts and
+  periodic hygiene sweeps.
+
 ## v14.10.228 — keep effective leverage visible at 80 columns
 
 - Folded the leverage ledger into one always-visible `LEV G/V/P/E` column:

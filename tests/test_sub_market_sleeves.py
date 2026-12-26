@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import pandas as pd
@@ -452,11 +453,275 @@ def test_sub_market_live_entry_runs_full_account_preflight(
 
     assert result["status"] == "ok"
     assert calls == [(engine.exchange, "BTC/USDT:USDT", 5, False)]
-    assert engine.sub_market_slots[11]["order_id"] == "order-1"
-    assert engine.sub_market_slots[11]["market_leverage"] == 5
-    assert engine.sub_market_slots[11]["entry_lev"] == 1
-    assert engine.sub_market_slots[11]["entry_cap"] == 3
+    slot = engine.sub_market_slots[11]
+    assert slot["order_id"] == "order-1"
+    assert slot["market_leverage"] == 5
+    assert slot["entry_cap"] == 3
+    assert slot["ladder_total_chunks"] == 30
+    assert slot["ladder_max_chunks"] == 30
+    assert slot["ladder_chunk_index"] == 2
+    assert slot["ladder_lower_band"] == pytest.approx(99.0)
+    assert slot["ladder_upper_band"] == pytest.approx(104.0)
+    assert sum(1 for rung in slot["ladder_rungs"] if rung["filled"]) == 1
+    assert sum(1 for rung in slot["ladder_rungs"] if not rung["filled"]) == 29
+    first_rung = slot["ladder_rungs"][0]
+    assert engine.exchange.orders[0][3] == pytest.approx(first_rung["size"])
+    assert slot["entry_lev"] == pytest.approx(
+        first_rung["filled_size"] * 100.0 / slot["entry_margin"])
     assert engine.trade_setup_leverage == 5
+
+
+class LadderFillExchange(LiveSleeveExchange):
+    def __init__(self):
+        super().__init__()
+        self.entry_fill_price = 100.0
+
+    async def create_order(self, market, kind, side, amount, price=None,
+                           params=None):
+        params = params or {}
+        if kind == "market" and params.get("reduceOnly") is False:
+            order_id = f"order-{len(self.orders) + 1}"
+            self.orders.append((market, kind, side, amount, price, params,
+                                order_id))
+            return {"id": order_id, "average": self.entry_fill_price,
+                    "filled": amount}
+        return await super().create_order(
+            market, kind, side, amount, price, params)
+
+
+def test_sub_market_live_ladder_fills_next_chunk_and_replaces_stop(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+
+    async def fake_prepare(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.trade_setup_ready = True
+    engine.exchange = LadderFillExchange()
+    cfg = _cfg()
+
+    opened = asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        cfg))
+    assert opened["status"] == "ok"
+    slot = engine.sub_market_slots[11]
+    old_stop_id = slot["stop_order_id"]
+    old_size = slot["size"]
+
+    engine.exchange.entry_fill_price = 99.2
+    filled = asyncio.run(engine._monitor_sub_market_ladders(
+        cfg, ranked={"BTC/USDT:USDT": {"price": 99.2}}))
+
+    assert filled == 1
+    assert slot["ladder_chunk_index"] == 3
+    assert slot["size"] > old_size
+    assert sum(1 for rung in slot["ladder_rungs"] if rung["filled"]) == 2
+    assert old_stop_id in [row[0] for row in engine.exchange.cancelled]
+    latest_stop = next(
+        row for row in reversed(engine.exchange.orders)
+        if (row[5] or {}).get("stopLossPrice") is not None)
+    assert latest_stop[5]["stopLossPrice"] == pytest.approx(slot["sl_price"])
+    assert latest_stop[3] == pytest.approx(slot["size"])
+
+
+def test_sub_ladder_minimum_checker_reduces_chunks_to_pair_floor(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    engine.exchange = LiveSleeveExchange()
+    engine.exchange.markets["BTC/USDT:USDT"]["limits"]["amount"]["min"] = 0.5
+    cfg = _cfg(ladder_entry_count=30, ladder_lower_band_pct=1.0,
+               ladder_upper_band_pct=4.0)
+
+    plan = engine._build_sub_ladder_plan(
+        "BTC/USDT:USDT", "short", 100.0, total_qty=2.0,
+        allocated_margin=200.0, cfg=cfg)
+
+    assert plan["ok"] is True
+    assert plan["requested_count"] == 30
+    assert plan["effective_count"] == 4
+    assert plan["max_chunks"] == 4
+    assert [rung["size"] for rung in plan["rungs"]] == [0.5] * 4
+    assert len({rung["price"] for rung in plan["rungs"]}) == 4
+
+
+def test_sub_ladder_vote_growth_increases_pending_chunk_sizes(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+
+    async def fake_prepare(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(copier_trading, "prepare_copier_account", fake_prepare)
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.trade_setup_ready = True
+    engine.exchange = LadderFillExchange()
+    cfg = _cfg()
+    asyncio.run(engine._open_sub_market_slot(
+        "BTC/USDT:USDT",
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
+        cfg))
+    slot = engine.sub_market_slots[11]
+    first_filled_size = slot["ladder_rungs"][0]["filled_size"]
+    old_pending = sum(r["size"] for r in slot["ladder_rungs"]
+                      if not r["filled"])
+
+    changed = engine._resize_sub_ladder_for_vote(
+        11, slot, target_qty=4.0, price=100.0,
+        current_leverage=2.0, cfg=cfg, now=time.time())
+
+    assert changed is True
+    assert slot["ladder_rungs"][0]["filled_size"] == first_filled_size
+    new_pending = sum(r["size"] for r in slot["ladder_rungs"]
+                      if not r["filled"])
+    assert new_pending > old_pending
+    assert slot["vote_leverage_peak"] >= 2.0
+
+
+def test_sub_stop_is_tracked_and_classified_for_conditional_tracker(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "BTC/USDT:USDT", "size": 1.0,
+        "stop_order_id": "sub-stop-11",
+    })
+
+    assert "sub-stop-11" in engine._tracked_conditional_order_ids()
+    assert engine._conditional_order_owner("sub-stop-11") == "SUB-11"
+
+
+def test_full_market_reconcile_preserves_sub_conditional_stop(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.ladder_order_map = {}
+    engine.slots = {}
+    engine.master_stop_order_id = None
+    engine.long_stop_order_id = None
+    engine._last_full_market_reconcile = 0.0
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "BTC/USDT:USDT", "size": 1.0,
+        "stop_order_id": "sub-stop-11",
+    })
+
+    async def open_orders(_market):
+        return []
+
+    async def positions(_markets):
+        return []
+
+    async def price_orders():
+        return [{"id": "sub-stop-11"}]
+
+    cancelled = []
+
+    async def cancel_order(*args, **kwargs):
+        cancelled.append((args, kwargs))
+
+    engine.exchange = SimpleNamespace(
+        fetch_open_orders=open_orders,
+        fetch_positions=positions,
+        cancel_order=cancel_order,
+    )
+    monkeypatch.setattr(engine, "list_price_orders", price_orders)
+
+    asyncio.run(engine._reconcile_all_market_orders())
+
+    assert cancelled == []
+
+
+def test_safety_reconcile_rearms_stale_sub_conditional_stop(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.master_stop_order_id = None
+    engine.long_stop_order_id = None
+    engine.long_bull_active = False
+    engine.long_bull_size = 0.0
+    engine.slots = {}
+    engine.last_reconcile_time = 0.0
+    engine.trade_setup_ready = True
+    engine.conditional_order_last_error = ""
+    engine.conditional_order_ledger = {}
+    engine.safety_halt = False
+    engine.safety_halt_reason = ""
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "BTC/USDT:USDT", "size": 1.0,
+        "stop_order_id": "stale-sub-stop",
+    })
+
+    async def price_orders():
+        return []
+
+    async def sync_ledger():
+        return []
+
+    rearmed = []
+
+    async def arm_stop(slot_no):
+        rearmed.append(slot_no)
+        engine.sub_market_slots[slot_no]["stop_order_id"] = "fresh-sub-stop"
+        return True
+
+    monkeypatch.setattr(engine, "list_price_orders", price_orders)
+    monkeypatch.setattr(engine, "sync_conditional_order_ledger", sync_ledger)
+    monkeypatch.setattr(engine, "_arm_sub_market_stop", arm_stop)
+
+    asyncio.run(engine.reconcile_active_order_status())
+
+    assert rearmed == [11]
+    assert engine.sub_market_slots[11]["stop_order_id"] == "fresh-sub-stop"
+    assert engine.safety_halt is False
+
+
+def test_price_order_listing_fans_out_across_main_and_sub_contracts(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = SleeveOpenEngine()
+    engine.dry_run = False
+    engine.market = MAIN
+    engine.settle = "USDT"
+    engine.conditional_order_last_error = ""
+    engine.sub_market_slots[11].update({
+        "status": "open", "market": "BTC/USDT:USDT",
+        "stop_order_id": "btc-stop",
+    })
+    engine.sub_market_slots[13].update({
+        "status": "open", "market": "ZEC/USDT:USDT",
+        "stop_order_id": "zec-stop",
+    })
+
+    calls = []
+
+    async def price_orders(params):
+        calls.append(params["contract"])
+        return [{"id": f"stop-{params['contract']}",
+                 "contract": params["contract"]}]
+
+    engine.exchange = SimpleNamespace(
+        market=lambda market: {"id": market.replace(
+            "/", "_").replace(":USDT", "")},
+        privateFuturesGetSettlePriceOrders=price_orders,
+    )
+
+    rows = asyncio.run(engine.list_price_orders())
+
+    assert calls == ["SOL_USDT", "BTC_USDT", "ZEC_USDT"]
+    assert {row["contract"] for row in rows} == {
+        "SOL_USDT", "BTC_USDT", "ZEC_USDT"}
+    assert engine.conditional_order_last_error == ""
 
 
 def test_sub_market_volatility_guard_widens_stop_without_extreme_atr_veto(

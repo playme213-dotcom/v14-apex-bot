@@ -1453,7 +1453,7 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                         "entry_opposite_direction_gap_pct", 1.5)),
                     id="entry-opposite-gap-pct", placeholder="1.5")
             yield Static(
-                "LADDER ENTRY · CHUNKS · RANGE FROM FIRST ENTRY "
+                "MAIN + SUB LADDER ENTRY · CHUNKS · RANGE FROM FIRST ENTRY "
                 "(SHORT BELOW/ABOVE; LONG MIRRORS)")
             with Horizontal(classes="gov-row"):
                 yield Static("CHUNKS")
@@ -3084,6 +3084,12 @@ class Board(App):
                           if occupied else "—") or "—",
                 "BUDGET": "shared",
                 "LEV G/V/P/E": _slot_vote_text(slot, occupied), "STATE": state,
+                "CHUNKS": _slot_chunks_text(slot),
+                "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
+                          f"{_money(slot.get('ladder_upper_band'))}"
+                          if float(slot.get('ladder_lower_band', 0) or 0) > 0
+                          and float(slot.get('ladder_upper_band', 0) or 0) > 0
+                          else "—"),
                 "STRATEGY": (_plain(slot.get("strategy")) or "SNIPER") if occupied else "—",
                 "SIG": ((_plain(slot.get("entry_type")) or
                          ("AUTO" if auto_snipe else "MANUAL")) if occupied else "—"),
@@ -3126,7 +3132,7 @@ class Board(App):
             f"[#738794]tol[/] ±{tol:.1f}",
             f"[#738794]DIRECTION[/] [{direction_col}]{direction_label}[/]  "
             f"[#738794]MAIN min 1x · ORANGE 1-2x · GREEN 1-5x[/]",
-            f"[#738794]LADDER[/] {ladder_chunks} chunks · short "
+            f"[#738794]MAIN+SUB LADDER[/] {ladder_chunks} chunks · short "
             f"-{ladder_below:g}% / +{ladder_above:g}% · long mirrored",
             f"[#738794]ENTRY GAPS[/] same {same_gap:g}% · opposite "
             f"{opposite_gap:g}% · profitable opposite transfers slowly",

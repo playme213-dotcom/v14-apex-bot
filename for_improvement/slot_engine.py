@@ -5197,15 +5197,11 @@ class V14MultiSlotPortfolioEngine:
 
         # Keep any stop orders the saved slots still own so a restart does not
         # wipe protective triggers that must be re-verified and re-armed.
-        _keep_stop_ids = set()
+        _keep_stop_ids = set(self._tracked_conditional_order_ids())
         for _s_info in getattr(self, "_saved_active_slots", {}).values():
             _oid = _s_info.get("stop_order_id")
             if _oid:
                 _keep_stop_ids.add(str(_oid))
-        if self.master_stop_order_id:
-            _keep_stop_ids.add(str(self.master_stop_order_id))
-        if self.long_stop_order_id:
-            _keep_stop_ids.add(str(self.long_stop_order_id))
         await self.cleanup_all_exchange_triggers(keep_ids=_keep_stop_ids)
         await self.sync_existing_positions_on_startup()
 
@@ -6202,12 +6198,7 @@ class V14MultiSlotPortfolioEngine:
         # restart, while the exchange still retains the old trigger. Keep all
         # currently owned ids and remove every other trigger first.
         try:
-            keep_ids = {
-                str(self.master_stop_order_id) if self.master_stop_order_id else "",
-                str(self.long_stop_order_id) if self.long_stop_order_id else "",
-            }
-            keep_ids.update(str(s.stop_order_id) for s in self.slots.values()
-                            if getattr(s, "stop_order_id", None))
+            keep_ids = self._tracked_conditional_order_ids()
             await self.cancel_all_price_orders(keep_ids=keep_ids)
         except Exception as e:
             logger.warning(f"Could not sweep stale triggers before SLOT-{slot.slot_no:02d} stop: {e}")
@@ -6270,12 +6261,7 @@ class V14MultiSlotPortfolioEngine:
         target_sl = round(float(self.long_bull_sl), 2)
         target_qty = round(float(self.long_bull_size), 1)
         try:
-            keep_ids = {
-                str(self.master_stop_order_id) if self.master_stop_order_id else "",
-                str(self.long_stop_order_id) if self.long_stop_order_id else "",
-            }
-            keep_ids.update(str(s.stop_order_id) for s in self.slots.values()
-                            if getattr(s, "stop_order_id", None))
+            keep_ids = self._tracked_conditional_order_ids()
             await self.cancel_all_price_orders(keep_ids=keep_ids)
         except Exception as e:
             logger.warning(f"Could not sweep stale triggers before long stop: {e}")
@@ -6352,46 +6338,128 @@ class V14MultiSlotPortfolioEngine:
             logger.warning(f"Could not fetch open orders for count: {e}")
             return 0
 
-    async def list_price_orders(self) -> list:
-        """List Gate.io price-triggered (conditional) orders for this contract.
+    def _conditional_stop_markets(self) -> list[str]:
+        """Return every contract that can currently own a broker stop."""
+        markets: list[str] = []
+        for market in [getattr(self, "market", "")] + [
+                str(slot.get("market", "") or "")
+                for slot in (getattr(self, "sub_market_slots", {}) or {}).values()
+                if isinstance(slot, dict)] + [
+                str(row.get("market", "") or "")
+                for row in (getattr(self, "conditional_order_ledger", {}) or {}).values()
+                if isinstance(row, dict)]:
+            clean = str(market or "").strip()
+            if clean and clean not in markets:
+                markets.append(clean)
+        return markets
+
+    @staticmethod
+    def _gate_contract_id(exchange, market: str) -> str:
+        clean = str(market or "").strip()
+        if not clean:
+            return ""
+        try:
+            spec = exchange.market(clean) if callable(
+                getattr(exchange, "market", None)) else (
+                    (getattr(exchange, "markets", {}) or {}).get(clean) or {})
+            contract = str((spec or {}).get("id") or "")
+            if contract:
+                return contract
+        except Exception:
+            pass
+        return clean.replace("/", "_").replace(":USDT", "")
+
+    async def list_price_orders(
+            self, markets: Iterable[str] | None = None) -> list:
+        """List Gate.io price-triggered orders across MAIN and SUB contracts.
 
         Stop-loss orders created with ``stopLossPrice`` land in Gate.io's
         ``price_orders`` book, NOT the regular open-orders book. ccxt's
         ``fetch_open_orders``/``cancel_order`` do not see or cancel them, which
         is why they were stacking. This uses the native price-orders endpoint.
+        Gate requires one contract per query, so the bot fans out across every
+        contract that can currently own a conditional stop.
         """
         if self.dry_run:
             return []
         self.conditional_order_last_error = ""
-        try:
-            # Gate's native price-order endpoint expects the contract id
-            # (e.g. ``SOL_USDT``), while CCXT uses ``SOL/USDT:USDT``.
-            try:
-                contract = str(self.exchange.market(self.market).get("id") or "")
-            except Exception:
-                contract = ""
+        query_markets = list(markets) if markets is not None else (
+            self._conditional_stop_markets())
+        if not query_markets:
+            query_markets = [str(getattr(self, "market", "") or "")]
+        orders: list = []
+        seen: set[str] = set()
+        errors: list[str] = []
+        for market in dict.fromkeys(str(m or "").strip() for m in query_markets):
+            if not market:
+                continue
+            contract = self._gate_contract_id(self.exchange, market)
             if not contract:
-                contract = self.market.replace("/", "_").replace(":USDT", "")
-            resp = await self.exchange.privateFuturesGetSettlePriceOrders({
-                "settle": self.settle,
-                "contract": contract,
-                "status": "open",
-            })
-            return list(resp or [])
-        except Exception as e:
-            self.conditional_order_last_error = str(e)
-            logger.warning(f"Could not list Gate price orders: {e}")
-            return []
+                errors.append(f"{market}: missing Gate contract id")
+                continue
+            try:
+                resp = await self.exchange.privateFuturesGetSettlePriceOrders({
+                    "settle": self.settle,
+                    "contract": contract,
+                    "status": "open",
+                })
+            except Exception as e:
+                errors.append(f"{market}: {e}")
+                continue
+            for raw_order in resp or []:
+                if not isinstance(raw_order, dict):
+                    continue
+                order = dict(raw_order)
+                order.setdefault("_v14_market", market)
+                oid = str(order.get("id") or order.get("id_string") or "")
+                if oid and oid in seen:
+                    continue
+                if oid:
+                    seen.add(oid)
+                orders.append(order)
+        if errors:
+            self.conditional_order_last_error = "; ".join(errors)
+            logger.warning(
+                "Could not list Gate price orders across all stops: %s",
+                self.conditional_order_last_error)
+        return orders
+
+    def _tracked_conditional_order_ids(self) -> set[str]:
+        """Return every broker stop id currently owned by MAIN or SUB."""
+        tracked: set[str] = set()
+        if getattr(self, "master_stop_order_id", None):
+            tracked.add(str(self.master_stop_order_id))
+        if getattr(self, "long_stop_order_id", None):
+            tracked.add(str(self.long_stop_order_id))
+        for slot in (getattr(self, "slots", {}) or {}).values():
+            order_id = getattr(slot, "stop_order_id", None)
+            if order_id:
+                tracked.add(str(order_id))
+        for slot in (getattr(self, "sub_market_slots", {}) or {}).values():
+            if not isinstance(slot, dict):
+                continue
+            order_id = slot.get("stop_order_id")
+            if order_id:
+                tracked.add(str(order_id))
+        tracked.discard("")
+        tracked.discard("None")
+        return tracked
 
     def _conditional_order_owner(self, order_id: str) -> str:
         order_id = str(order_id)
-        if self.master_stop_order_id and str(self.master_stop_order_id) == order_id:
+        master_stop_id = getattr(self, "master_stop_order_id", None)
+        long_stop_id = getattr(self, "long_stop_order_id", None)
+        if master_stop_id and str(master_stop_id) == order_id:
             return "MASTER"
-        if self.long_stop_order_id and str(self.long_stop_order_id) == order_id:
+        if long_stop_id and str(long_stop_id) == order_id:
             return "LONG_BULL"
-        for slot in self.slots.values():
+        for slot in (getattr(self, "slots", {}) or {}).values():
             if getattr(slot, "stop_order_id", None) and str(slot.stop_order_id) == order_id:
                 return f"SLOT-{slot.slot_no:02d}"
+        for slot_no, slot in (getattr(self, "sub_market_slots", {}) or {}).items():
+            if (isinstance(slot, dict) and slot.get("stop_order_id")
+                    and str(slot.get("stop_order_id")) == order_id):
+                return f"SUB-{int(slot_no)}"
         return "UNTRACKED"
 
     async def sync_conditional_order_ledger(self) -> list[dict]:
@@ -6420,6 +6488,7 @@ class V14MultiSlotPortfolioEngine:
                 "trigger_price": float(trigger.get("price") or 0.0),
                 "amount": float(initial.get("amount") or initial.get("size") or 0.0),
                 "reduce_only": bool(initial.get("is_reduce_only", False)),
+                "market": str(order.get("_v14_market") or row.get("market") or ""),
                 "created_at": float(order.get("create_time") or row.get("created_at") or 0.0),
                 "last_seen": now,
                 "raw_status": order.get("status"),
@@ -6525,6 +6594,24 @@ class V14MultiSlotPortfolioEngine:
                     f"slot stop instead of cancelling.")
                 await self.arm_slot_exchange_stop(slot)
                 return
+        if owner.startswith("SUB-"):
+            try:
+                sub_slot_no = int(owner.split("-", 1)[1])
+            except ValueError:
+                sub_slot_no = None
+            if sub_slot_no is not None:
+                slot = (getattr(self, "sub_market_slots", {}) or {}).get(sub_slot_no)
+                arm_sub_stop = getattr(self, "_arm_sub_market_stop", None)
+                if (isinstance(slot, dict) and slot.get("status") == "open"
+                        and float(slot.get("size", 0.0) or 0.0) > 0
+                        and not bool(slot.get("paper", False))
+                        and callable(arm_sub_stop)):
+                    dash_logger.info(
+                        f"🔁 [ORDER MATCH] Price order {order_id} is owned by "
+                        f"[SUB-{sub_slot_no}]; re-arming SUB stop instead of "
+                        "cancelling.")
+                    await arm_sub_stop(sub_slot_no)
+                    return
         # True orphan: no active slot claims it.
         await self.cancel_price_order(order_id)
 
@@ -6586,15 +6673,7 @@ class V14MultiSlotPortfolioEngine:
                     self._set_safety_halt(
                         f"unable to verify Gate conditional orders: {self.conditional_order_last_error}")
                     open_price_orders = []
-                tracked_ids = {
-                    str(self.master_stop_order_id) if self.master_stop_order_id else "",
-                    str(self.long_stop_order_id) if self.long_stop_order_id else "",
-                }
-                tracked_ids.update(
-                    str(s.stop_order_id) for s in self.slots.values()
-                    if getattr(s, "stop_order_id", None)
-                )
-                tracked_ids.discard("")
+                tracked_ids = self._tracked_conditional_order_ids()
                 extras = [str(o.get("id")) for o in open_price_orders
                           if str(o.get("id")) not in tracked_ids]
                 # Fail closed: every live conditional order must belong to a
@@ -6627,6 +6706,34 @@ class V14MultiSlotPortfolioEngine:
                         conditional_protection_ok = False
                         self._set_safety_halt("missing broker stop for LONG hedge")
                         await self.arm_long_exchange_stop()
+                arm_sub_stop = getattr(self, "_arm_sub_market_stop", None)
+                if callable(arm_sub_stop) and not self.conditional_order_last_error:
+                    open_ids = {str(o.get("id")) for o in open_price_orders}
+                    sub_unprotected = []
+                    for sub_no, sub_slot in (getattr(
+                            self, "sub_market_slots", {}) or {}).items():
+                        if not isinstance(sub_slot, dict):
+                            continue
+                        if (sub_slot.get("status") != "open"
+                                or bool(sub_slot.get("paper", False))
+                                or float(sub_slot.get("size", 0.0) or 0.0) <= 0):
+                            continue
+                        stop_id = str(sub_slot.get("stop_order_id") or "")
+                        if not stop_id or stop_id not in open_ids:
+                            sub_unprotected.append((int(sub_no), sub_slot))
+                    failed_sub = []
+                    for sub_no, _sub_slot in sub_unprotected:
+                        if await arm_sub_stop(sub_no):
+                            dash_logger.info(
+                                f"🛡️ [SUB STOP REPAIR] SUB-{sub_no} broker "
+                                "stop re-armed.")
+                        else:
+                            failed_sub.append(sub_no)
+                    if failed_sub:
+                        conditional_protection_ok = False
+                        self._set_safety_halt(
+                            "missing broker stop for " + ", ".join(
+                                f"SUB-{slot_no}" for slot_no in failed_sub))
             except Exception as e:
                 conditional_protection_ok = False
                 self._set_safety_halt(f"conditional-order safety check failed: {e}")
@@ -11928,18 +12035,10 @@ class V14MultiSlotPortfolioEngine:
         self._last_full_market_reconcile = now
 
         # Build the complete set of tracked order IDs.
-        tracked: set[str] = set()
+        tracked = set(self._tracked_conditional_order_ids())
         for oid in self.ladder_order_map:
             if oid:
                 tracked.add(str(oid))
-        for s in self.slots.values():
-            oid = getattr(s, "stop_order_id", None)
-            if oid:
-                tracked.add(str(oid))
-        if getattr(self, "master_stop_order_id", None):
-            tracked.add(str(self.master_stop_order_id))
-        if getattr(self, "long_stop_order_id", None):
-            tracked.add(str(self.long_stop_order_id))
         tracked.discard("")
         tracked.discard("None")
 
@@ -12935,10 +13034,7 @@ class V14MultiSlotPortfolioEngine:
             "long_upnl": number(broker_long), "short_upnl": number(broker_short),
             "slots": [int(row.get("slot_no") or 0) for row in open_slots],
             "conditional_orders": int(getattr(self, "conditional_order_count", 0)),
-            "tracked_stops": sum(
-                1 for s in self.slots.values() if getattr(s, "stop_order_id", None)
-            ) + (1 if getattr(self, "master_stop_order_id", None) else 0)
-            + (1 if getattr(self, "long_stop_order_id", None) else 0),
+            "tracked_stops": len(self._tracked_conditional_order_ids()),
             "conditional_order_details": sorted(
                 conditional_order_rows, key=lambda row: row["id"])[-100:],
         }
@@ -12947,11 +13043,18 @@ class V14MultiSlotPortfolioEngine:
         expected_protection = sum(
             1 for s in occupied if s.occupied and s.size > 0 and not self.is_long_slot(s)
         )
+        expected_protection += sum(
+            1 for slot in (getattr(self, "sub_market_slots", {}) or {}).values()
+            if isinstance(slot, dict) and slot.get("status") == "open"
+            and float(slot.get("size", 0.0) or 0.0) > 0
+            and not bool(slot.get("paper", False))
+        )
         if self.long_bull_active and self.long_bull_size >= 0.1:
             expected_protection += 1
         owned_active = sum(
             1 for row in active_conditional_rows
-            if str(row.get("owner", "")).startswith(("SLOT-", "LONG_BULL", "MASTER"))
+            if str(row.get("owner", "")).startswith(
+                ("SLOT-", "SUB-", "LONG_BULL", "MASTER"))
         )
         broker.update({
             "protection_expected": expected_protection,
