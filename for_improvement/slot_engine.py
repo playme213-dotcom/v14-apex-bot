@@ -919,26 +919,21 @@ ENTRY_GATE_SHORT_REQUIRE_STRICT = os.getenv(
 # liquidity): a NEUTRAL vote does not grant a full entry.
 ENTRY_GATE_REQUIRE_VOTE_WIN = os.getenv(
     "ENTRY_GATE_REQUIRE_VOTE_WIN", "false").lower() in ("1", "true", "yes", "on")
-# Vote-to-budget: the winning side's share of the total vote scales its
-# notional between these bounds. 50% share = 1.0x, 100% share = max boost.
-VOTE_BUDGET_SCALE_ENABLED = os.getenv("VOTE_BUDGET_SCALE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-# Vote controls only the fraction of a slot's allocation. It may never create
-# leverage above the slot allocation and never shrinks it below 10%.
-VOTE_BUDGET_MIN = min(1.0, max(0.10, float(os.getenv("VOTE_BUDGET_MIN", "0.10"))))
-VOTE_BUDGET_MAX = min(1.0, max(VOTE_BUDGET_MIN, float(os.getenv("VOTE_BUDGET_MAX", "1.00"))))
-VOTE_BUDGET_WINNER_MIN = min(
-    VOTE_BUDGET_MAX,
-    max(VOTE_BUDGET_MIN, float(os.getenv("VOTE_BUDGET_WINNER_MIN", "0.10"))))
-# Open positions are resized when the vote changes. The governor leverage is
-# kept fixed; only the voted budget fraction moves.
+# Vote-to-leverage: the Governor sets the entry base leverage and the winning
+# side's share of the directional vote may raise it toward the approved cap.
+# Vote never scales the slot's structural margin allocation.
+VOTE_LEVERAGE_SCALE_ENABLED = os.getenv(
+    "VOTE_LEVERAGE_SCALE_ENABLED",
+    os.getenv("VOTE_BUDGET_SCALE_ENABLED", "true"),
+).lower() in ("1", "true", "yes", "on")
+# Open positions are resized when the vote changes. Vote may increase the
+# effective leverage applied to the slot allocation, never shrink it.
 VOTE_POSITION_RESIZE_ENABLED = os.getenv(
     "VOTE_POSITION_RESIZE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 VOTE_POSITION_RESIZE_INTERVAL_SECS = max(
     5.0, float(os.getenv("VOTE_POSITION_RESIZE_INTERVAL_SECS", "60")))
 VOTE_POSITION_RESIZE_MIN_DELTA_PCT = max(
     1.0, float(os.getenv("VOTE_POSITION_RESIZE_MIN_DELTA_PCT", "8")))
-# Extra notional the vote may add on top of a tier slot's allocation.
-VOTE_TIER_BOOST_MAX = max(0.0, float(os.getenv("VOTE_TIER_BOOST_MAX", "0.35")))
 # Hollow-book flow booster: a run of empty whole-number levels is a path for
 # aggressive flow. When the book profile shows hollow levels on a side and the
 # taker/flow momentum points the same way, that side's vote is amplified.
@@ -1167,10 +1162,15 @@ class PhysicalSlot:
     scale_stage: int = 0       # 1: 1x Probe, 2: Full Leverage
     entry_lev: float = 0.0     # leverage actually applied by the Governor/gate
     entry_cap: float = 0.0     # configured slot leverage cap at fill time
-    vote_base_notional: float = 0.0  # unvoted notional allocation at entry
-    vote_governor_leverage: float = 0.0  # governor leverage fixed for the lease
-    vote_budget_at_entry: float = 1.0    # vote budget fraction at entry (0.1..1.0)
-    vote_budget_peak: float = 0.0         # highest vote fraction applied (ratchet)
+    allocated_margin: float = 0.0          # structural slot margin for this lease
+    governor_base_leverage: float = 0.0    # Governor-owned base leverage
+    vote_leverage_at_entry: float = 0.0    # leverage applied when lease opened
+    vote_leverage_peak: float = 0.0        # highest applied leverage (ratchet)
+    # Legacy vote-budget fields remain readable for old saved state only.
+    vote_base_notional: float = 0.0
+    vote_governor_leverage: float = 0.0
+    vote_budget_at_entry: float = 0.0
+    vote_budget_peak: float = 0.0
     last_vote_resize_at: float = 0.0
     order_id: Optional[str] = None
     stop_order_id: Optional[str] = None
@@ -1234,9 +1234,13 @@ class PhysicalSlot:
         self.scale_stage = 0
         self.entry_lev = 0.0
         self.entry_cap = 0.0
+        self.allocated_margin = 0.0
+        self.governor_base_leverage = 0.0
+        self.vote_leverage_at_entry = 0.0
+        self.vote_leverage_peak = 0.0
         self.vote_base_notional = 0.0
         self.vote_governor_leverage = 0.0
-        self.vote_budget_at_entry = 1.0
+        self.vote_budget_at_entry = 0.0
         self.vote_budget_peak = 0.0
         self.last_vote_resize_at = 0.0
         self.mae = 0.0
@@ -1633,7 +1637,10 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_mfe = 0.0
         self.long_bull_size = 0.0
         self.long_bull_leverage = 0.0
-        self.long_bull_vote_budget_at_entry = 1.0
+        self.long_bull_governor_base_leverage = 0.0
+        self.long_bull_vote_leverage_at_entry = 0.0
+        self.long_bull_vote_leverage_peak = 0.0
+        self.long_bull_vote_budget_at_entry = 0.0
         self.long_bull_vote_budget_peak = 0.0
         self.long_bull_sl = 0.0
         self.long_bull_initial_sl = 0.0
@@ -3763,8 +3770,8 @@ class V14MultiSlotPortfolioEngine:
     def vote_scale(self, direction: str) -> float:
         """Legacy hook retained for compatibility.
 
-        Vote no longer controls leverage or applies a second size multiplier.
-        Budget allocation is owned exclusively by :meth:`vote_budget_scale`.
+        Vote leverage is applied explicitly through
+        :meth:`vote_boosted_leverage`; it never multiplies notional budget.
         """
         return 1.0
 
@@ -4959,6 +4966,14 @@ class V14MultiSlotPortfolioEngine:
                     "scale_stage": s.scale_stage,
                     "entry_lev": s.entry_lev,
                     "entry_cap": s.entry_cap,
+                    "allocated_margin": float(getattr(
+                        s, "allocated_margin", 0.0) or 0.0),
+                    "governor_base_leverage": float(getattr(
+                        s, "governor_base_leverage", 0.0) or 0.0),
+                    "vote_leverage_at_entry": float(getattr(
+                        s, "vote_leverage_at_entry", 0.0) or 0.0),
+                    "vote_leverage_peak": float(getattr(
+                        s, "vote_leverage_peak", 0.0) or 0.0),
                     "vote_base_notional": s.vote_base_notional,
                     "vote_governor_leverage": s.vote_governor_leverage,
                     "vote_budget_at_entry": s.vote_budget_at_entry,
@@ -5019,6 +5034,13 @@ class V14MultiSlotPortfolioEngine:
                     "entry": self.long_bull_entry,
                     "peak": self.long_bull_peak,
                     "size": self.long_bull_size,
+                    "leverage": getattr(self, "long_bull_leverage", 0.0),
+                    "governor_base_leverage": getattr(
+                        self, "long_bull_governor_base_leverage", 0.0),
+                    "vote_leverage_at_entry": getattr(
+                        self, "long_bull_vote_leverage_at_entry", 0.0),
+                    "vote_leverage_peak": getattr(
+                        self, "long_bull_vote_leverage_peak", 0.0),
                     "vote_budget_at_entry": self.long_bull_vote_budget_at_entry,
                     "vote_budget_peak": self.long_bull_vote_budget_peak,
                     "sl": self.long_bull_sl,
@@ -5027,7 +5049,7 @@ class V14MultiSlotPortfolioEngine:
                     "tp": self.long_bull_tp,
                     "tp1_hit": self.long_bull_tp1_hit,
                     "tp1_realized": self.long_bull_tp1_realized,
-                "recovery": bool(getattr(self, "long_bull_recovery", False)),
+                    "recovery": bool(getattr(self, "long_bull_recovery", False)),
                     "entry_time": self.long_bull_entry_time,
                     "slot_no": self.long_bull_slot_no,
                     "be_active": self.long_bull_be_active,
@@ -5294,17 +5316,60 @@ class V14MultiSlotPortfolioEngine:
                                     s_info.get("entry_cap", 0.0) or 0.0)
                                 if slot.entry_cap <= 0:
                                     slot.entry_cap = float(slot.max_lev)
+                                entry_notional = max(
+                                    0.0, slot.entry_price * slot.size)
+                                slot.allocated_margin = float(
+                                    s_info.get("allocated_margin", 0.0) or 0.0)
+                                if slot.allocated_margin <= 0:
+                                    saved_margin = float(
+                                        s_info.get("entry_margin", 0.0) or 0.0)
+                                    if saved_margin > 0:
+                                        slot.allocated_margin = saved_margin
+                                    elif (entry_notional > 0
+                                          and slot.entry_lev > 0):
+                                        slot.allocated_margin = (
+                                            entry_notional / slot.entry_lev)
+                                    elif float(slot.budget_pct or 0.0) > 0:
+                                        slot.allocated_margin = max(
+                                            float(getattr(
+                                                self, "account_equity", 0.0)
+                                                or 0.0)
+                                            * float(slot.budget_pct), 0.0)
+                                slot.allocated_margin = round(
+                                    max(0.0, slot.allocated_margin), 4)
                                 slot.vote_base_notional = float(
                                     s_info.get("vote_base_notional", 0.0) or 0.0)
                                 slot.vote_governor_leverage = float(
                                     s_info.get("vote_governor_leverage", 0.0) or 0.0)
-                                if slot.vote_governor_leverage <= 0:
-                                    slot.vote_governor_leverage = min(
-                                        slot.entry_cap,
-                                        max(1.0, slot.entry_lev)
-                                        if slot.entry_lev > 0 else slot.entry_cap)
+                                slot.governor_base_leverage = float(
+                                    s_info.get("governor_base_leverage", 0.0)
+                                    or 0.0)
+                                if slot.governor_base_leverage <= 0:
+                                    slot.governor_base_leverage = (
+                                        slot.vote_governor_leverage or min(
+                                            slot.entry_cap,
+                                            max(1.0, slot.entry_lev)
+                                            if slot.entry_lev > 0
+                                            else slot.entry_cap))
+                                slot.governor_base_leverage = min(
+                                    slot.entry_cap,
+                                    max(1.0, slot.governor_base_leverage))
+                                slot.vote_governor_leverage = float(
+                                    slot.governor_base_leverage)
+                                slot.vote_leverage_at_entry = float(
+                                    s_info.get("vote_leverage_at_entry", 0.0)
+                                    or 0.0)
+                                if slot.vote_leverage_at_entry <= 0:
+                                    slot.vote_leverage_at_entry = max(
+                                        slot.governor_base_leverage,
+                                        slot.entry_lev)
+                                slot.vote_leverage_peak = max(
+                                    slot.vote_leverage_at_entry,
+                                    float(s_info.get(
+                                        "vote_leverage_peak", 0.0) or 0.0),
+                                    slot.entry_lev)
                                 slot.vote_budget_at_entry = float(
-                                    s_info.get("vote_budget_at_entry", 1.0) or 1.0)
+                                    s_info.get("vote_budget_at_entry", 0.0) or 0.0)
                                 slot.vote_budget_peak = float(
                                     s_info.get("vote_budget_peak", 0.0) or 0.0)
                                 slot.ladder_total_chunks = int(
@@ -5439,11 +5504,28 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_entry = float(saved.get("entry", entry_price))
         self.long_bull_peak = float(saved.get("peak", self.long_bull_entry))
         self.long_bull_size = float(contracts)
-        self.long_bull_vote_budget_at_entry = float(
-            saved.get("vote_budget_at_entry", 1.0) or 1.0)
-        self.long_bull_vote_budget_peak = max(
-            self.long_bull_vote_budget_at_entry,
-            float(saved.get("vote_budget_peak", 0.0) or 0.0))
+        self.long_bull_leverage = float(
+            saved.get("leverage", 0.0)
+            or saved.get("vote_leverage_at_entry", 0.0)
+            or saved.get("vote_leverage_peak", 0.0)
+            or 1.0)
+        self.long_bull_governor_base_leverage = float(
+            saved.get("governor_base_leverage", 0.0) or 0.0)
+        self.long_bull_vote_leverage_at_entry = float(
+            saved.get("vote_leverage_at_entry", 0.0) or 0.0)
+        self.long_bull_vote_leverage_peak = float(
+            saved.get("vote_leverage_peak", 0.0) or 0.0)
+        if self.long_bull_governor_base_leverage <= 0:
+            self.long_bull_governor_base_leverage = 1.0
+        if self.long_bull_vote_leverage_at_entry <= 0:
+            self.long_bull_vote_leverage_at_entry = self.long_bull_leverage
+        self.long_bull_vote_leverage_peak = max(
+            self.long_bull_vote_leverage_at_entry,
+            self.long_bull_vote_leverage_peak,
+            self.long_bull_leverage,
+        )
+        self.long_bull_vote_budget_at_entry = 0.0
+        self.long_bull_vote_budget_peak = 0.0
         self.long_bull_sl = float(saved.get("sl", self.long_bull_entry - risk))
         self.long_bull_initial_sl = self.long_bull_entry - risk
         self.long_bull_tp1 = float(saved.get("tp1", 0.0))
@@ -6662,7 +6744,7 @@ class V14MultiSlotPortfolioEngine:
     def _main_vote_resize_target_qty(self, slot: PhysicalSlot,
                                      price: float,
                                      reference_qty: Optional[float] = None) -> float:
-        """Return the vote-sized MAIN quantity without changing leverage."""
+        """Return the MAIN quantity for the vote-boosted effective leverage."""
         current = max(0.0, float(getattr(slot, "size", 0.0) or 0.0))
         if reference_qty is not None:
             current = max(0.0, float(reference_qty or 0.0))
@@ -6671,14 +6753,30 @@ class V14MultiSlotPortfolioEngine:
                   or float(price or 0.0))
         if anchor <= 0:
             return current
-        base = float(getattr(slot, "vote_base_notional", 0.0) or 0.0)
-        if base <= 0:
-            if current <= 0:
-                return current
-            base = current * anchor
         direction = str(getattr(slot, "direction", "short") or "short").lower()
-        vote_budget = self.vote_budget_scale(direction)
-        raw_qty = (base * vote_budget) / (anchor + 1e-9)
+        ceiling = max(1.0, float(
+            getattr(slot, "entry_cap", 0.0)
+            or getattr(slot, "max_lev", 1.0) or 1.0))
+        base_lev = float(
+            getattr(slot, "governor_base_leverage", 0.0)
+            or getattr(slot, "vote_governor_leverage", 0.0) or 0.0)
+        if base_lev <= 0:
+            base_lev = min(
+                ceiling,
+                max(1.0, float(getattr(slot, "entry_lev", 0.0) or 1.0)),
+            )
+        vote_lev = self.vote_boosted_leverage(direction, base_lev, ceiling)
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        if allocated_margin <= 0:
+            allocated_margin = max(
+                float(getattr(self, "account_equity", 0.0) or 0.0)
+                * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                0.0,
+            )
+        if allocated_margin <= 0:
+            return current
+        raw_qty = (allocated_margin * vote_lev) / (anchor + 1e-9)
         target_qty = round(max(0.1, raw_qty), 1)
 
         # Safety ceilings never enlarge a position; they may only trim a
@@ -6731,8 +6829,8 @@ class V14MultiSlotPortfolioEngine:
 
     def _resize_main_ladder_for_vote(
             self, slot: PhysicalSlot, target_qty: float, price: float,
-            current_budget: float, now: float) -> tuple[bool, float]:
-        """Expand an active market ladder so vote growth buys more chunks."""
+            current_leverage: float, now: float) -> tuple[bool, float]:
+        """Expand an active market ladder with vote-boosted leverage."""
         slot_no = int(slot.slot_no)
         direction = str(getattr(slot, "direction", "short") or "short").lower()
         is_long = direction == "long"
@@ -6886,29 +6984,35 @@ class V14MultiSlotPortfolioEngine:
             min(len(all_rungs), len(filled_rungs) + 1)
             if pending_all else len(all_rungs))
         slot.last_vote_resize_at = now
-        base_notional = float(
-            getattr(slot, "vote_base_notional", 0.0) or 0.0)
-        if base_notional > 0:
-            applied_budget = float(target_qty) * anchor / base_notional
-            slot.vote_budget_peak = max(
-                float(getattr(slot, "vote_budget_peak", 0.0) or 0.0),
-                min(float(current_budget), applied_budget))
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        if allocated_margin <= 0:
+            allocated_margin = max(
+                float(getattr(self, "account_equity", 0.0) or 0.0)
+                * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                1e-9,
+            )
+        planned_leverage = float(target_qty) * anchor / allocated_margin
+        slot.vote_leverage_peak = max(
+            float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            min(float(current_leverage), planned_leverage),
+        )
         dash_logger.info(
-            "🗳️ [VOTE RESIZE] SLOT-%02d %s ladder budget x%.2f "
-            "(peak x%.2f): %d -> %d chunks, planned %.1f -> %.1f SOL",
+            "🗳️ [VOTE RESIZE] SLOT-%02d %s ladder lev %.2fx "
+            "(peak %.2fx): %d -> %d chunks, planned %.1f -> %.1f SOL",
             slot.slot_no, str(getattr(slot, "direction", "short")).upper(),
-            float(current_budget), float(slot.vote_budget_peak),
+            float(current_leverage), float(slot.vote_leverage_peak),
             old_count, len(all_rungs), old_planned_qty, float(target_qty))
         return True, float(target_qty)
 
     async def _resize_main_slots_for_vote(self, price: float) -> None:
-        """Ratchet open MAIN lease budgets up with the 10%-100% vote.
+        """Ratchet open MAIN leverage up with directional vote strength.
 
-        Vote sets the initial budget at entry. While a trade is open the vote
-        may only increase it, never decrease it, and only while the lease's
-        strategy proximity is not above 100% (still in range). Governor
-        leverage is intentionally untouched: this method changes only
-        position quantity, capped by the unvoted slot allocation.
+        The Governor sets the base leverage at entry. While a trade is open,
+        the vote may raise effective leverage toward the approved ceiling but
+        never lower it, and only while the strategy proximity remains in range.
+        Quantity changes only as a consequence of leverage applied to the same
+        structural slot margin allocation.
         """
         if (not VOTE_POSITION_RESIZE_ENABLED
                 or getattr(self, "copier_shadow_test_mode", False)
@@ -6955,7 +7059,7 @@ class V14MultiSlotPortfolioEngine:
                     if r.get("filled", False)
                     else float(r.get("size", 0.0) or 0.0)
                     for r in rungs), 8)
-            elif is_ladder and getattr(slot, "vote_base_notional", 0.0):
+            elif is_ladder and int(getattr(slot, "ladder_total_chunks", 0) or 0) > 0:
                 planned_qty = 0.0
             anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
                       or float(slot.entry_price or 0.0))
@@ -6969,35 +7073,53 @@ class V14MultiSlotPortfolioEngine:
                 changed = True
             if (not is_ladder and current_qty <= 0) or anchor <= 0:
                 continue
-            current_budget = float(self.vote_budget_scale(slot.direction) or 0.0)
-            current_budget = min(1.0, max(0.10, current_budget))
             reference_qty = planned_qty if is_ladder else current_qty
-            if float(getattr(slot, "vote_base_notional", 0.0) or 0.0) <= 0:
-                # Legacy safe migration: treat today's size as the current
-                # vote budget so a later higher vote can still ratchet up.
-                if reference_qty <= 0:
-                    continue
-                slot.vote_base_notional = round(
-                    reference_qty * anchor / max(current_budget, 1e-9), 2)
-                slot.vote_budget_at_entry = current_budget
-                slot.vote_budget_peak = current_budget
-                slot.last_vote_resize_at = 0.0
+            allocated_margin = float(
+                getattr(slot, "allocated_margin", 0.0) or 0.0)
+            if allocated_margin <= 0:
+                allocated_margin = max(
+                    float(getattr(self, "account_equity", 0.0) or 0.0)
+                    * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                    0.0,
+                )
+                if allocated_margin > 0:
+                    slot.allocated_margin = round(allocated_margin, 4)
+                    changed = True
+            if allocated_margin <= 0:
+                continue
+            applied_lev = (
+                reference_qty * anchor / allocated_margin
+                if reference_qty > 0 else 0.0)
+            ceiling = max(1.0, float(
+                getattr(slot, "entry_cap", 0.0)
+                or getattr(slot, "max_lev", 1.0) or 1.0))
+            base_lev = float(
+                getattr(slot, "governor_base_leverage", 0.0)
+                or getattr(slot, "vote_governor_leverage", 0.0) or 0.0)
+            if base_lev <= 0:
+                base_lev = min(
+                    ceiling,
+                    max(1.0, applied_lev
+                        or float(getattr(slot, "entry_lev", 0.0) or 1.0)),
+                )
+                slot.governor_base_leverage = round(base_lev, 4)
                 changed = True
-
-            base_notional = float(
-                getattr(slot, "vote_base_notional", 0.0) or 0.0)
-            peak = float(getattr(slot, "vote_budget_peak", 0.0) or 0.0)
-            if peak <= 0:
-                applied = ((reference_qty * anchor) / base_notional
-                           if base_notional > 0 else 0.0)
-                entry_budget = float(
-                    getattr(slot, "vote_budget_at_entry", 0.0) or 0.0)
-                peak = applied if applied > 0 else entry_budget
-            peak = min(1.0, max(0.10, peak))
+            entry_lev = float(
+                getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0)
+            if entry_lev <= 0:
+                entry_lev = max(base_lev, applied_lev)
+                slot.vote_leverage_at_entry = round(entry_lev, 4)
+                changed = True
+            peak = max(
+                entry_lev,
+                float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            )
+            current_leverage = self.vote_boosted_leverage(
+                slot.direction, base_lev, ceiling)
             # Increase-only ratchet: a lower vote never shrinks the lease.
-            if current_budget <= peak + 1e-6:
-                if float(getattr(slot, "vote_budget_peak", 0.0) or 0.0) != peak:
-                    slot.vote_budget_peak = peak
+            if current_leverage <= peak + 1e-6:
+                if float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0) != peak:
+                    slot.vote_leverage_peak = round(peak, 4)
                     changed = True
                 continue
 
@@ -7023,7 +7145,7 @@ class V14MultiSlotPortfolioEngine:
                             slot_no, float(self.free_margin))
                         continue
                 resized, _new_plan = self._resize_main_ladder_for_vote(
-                    slot, target_qty, price, current_budget, now)
+                    slot, target_qty, price, current_leverage, now)
                 if resized:
                     changed = True
                 continue
@@ -7096,16 +7218,16 @@ class V14MultiSlotPortfolioEngine:
             slot.size = new_qty
             slot.entry_price = new_entry
             allocation_margin = max(
-                float(self.account_equity) * float(slot.budget_pct or 0.0),
+                float(getattr(slot, "allocated_margin", 0.0) or 0.0)
+                or float(self.account_equity) * float(slot.budget_pct or 0.0),
                 1e-9)
+            slot.allocated_margin = round(allocation_margin, 4)
             slot.entry_lev = round(
                 (new_qty * new_entry) / allocation_margin, 4)
-            applied_budget = (
-                (new_qty * new_entry) / base_notional
-                if base_notional > 0 else current_budget)
-            slot.vote_budget_peak = max(
-                float(getattr(slot, "vote_budget_peak", 0.0) or 0.0),
-                min(current_budget, applied_budget))
+            slot.vote_leverage_peak = max(
+                float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+                min(current_leverage, slot.entry_lev),
+            )
             slot.last_vote_resize_at = now
             self.record_notional_peak(price)
             if live_path:
@@ -7113,10 +7235,10 @@ class V14MultiSlotPortfolioEngine:
                 await self.rearm_exchange_master_stop_loss()
             changed = True
             dash_logger.info(
-                "🗳️ [VOTE RESIZE] SLOT-%02d %s budget x%.2f (peak x%.2f): "
+                "🗳️ [VOTE RESIZE] SLOT-%02d %s lev %.2fx (peak %.2fx): "
                 "%.1f -> %.1f SOL @ $%.2f", slot.slot_no,
-                str(slot.direction).upper(), current_budget,
-                slot.vote_budget_peak, old_qty, new_qty, fill_price)
+                str(slot.direction).upper(), current_leverage,
+                slot.vote_leverage_peak, old_qty, new_qty, fill_price)
 
         if changed:
             self.save_statistics()
@@ -7134,7 +7256,7 @@ class V14MultiSlotPortfolioEngine:
         await self._reconcile_ladder_fills(tick_price)
         # Fire MARKET orders for any pending ladder rungs that price has
         # reached. No limit orders sit on the exchange; each rung is a chunk
-        # whose size/margin was vote-adjusted at signal time.
+        # sized from the slot margin and vote-boosted leverage.
         await self._monitor_market_ladder(tick_price)
         # Match destination rung fills to partial reduce-only closes on the
         # old profitable opposite slot. Failed closes remain queued here.
@@ -9080,14 +9202,9 @@ class V14MultiSlotPortfolioEngine:
         long_allocation_notional = max(self.account_equity
                                        * max(LONG_BULL_BUDGET_PCT, 0.0)
                                        * long_lev, 0.0)
-        # Vote controls only the fraction (10%-100%) of the unvoted slot
-        # allocation. Governor leverage and book filters do not size the budget.
-        vote_budget = self.vote_budget_scale("long")
-        long_notional = round(long_allocation_notional * vote_budget, 2)
-        if abs(vote_budget - 1.0) > 1e-9:
-            dash_logger.info(
-                f"🗳️ [VOTE BUDGET] Long x{vote_budget:.2f}: "
-                f"${long_allocation_notional:,.2f} -> ${long_notional:,.2f}.")
+        # Gate leverage already incorporates the directional vote; never apply
+        # a second budget fraction on top of the structural long allocation.
+        long_notional = round(long_allocation_notional, 2)
         planned_tp1 = self._long_bull_tp1_price(price)
         tp_room = self.depth_tp_room("long", price, planned_tp1,
                                      notional=long_notional)
@@ -9118,8 +9235,11 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_peak = float(price)
         self.long_bull_size = qty
         self.long_bull_leverage = float(long_leverage)
-        self.long_bull_vote_budget_at_entry = float(vote_budget)
-        self.long_bull_vote_budget_peak = float(vote_budget)
+        self.long_bull_governor_base_leverage = 1.0
+        self.long_bull_vote_leverage_at_entry = float(long_leverage)
+        self.long_bull_vote_leverage_peak = float(long_leverage)
+        self.long_bull_vote_budget_at_entry = 0.0
+        self.long_bull_vote_budget_peak = 0.0
         self.long_bull_sl = round(price - sl_dist, 2)
         self.long_bull_initial_sl = self.long_bull_sl
         self.long_bull_tp1 = self._long_bull_tp1_price(price)
@@ -9194,6 +9314,12 @@ class V14MultiSlotPortfolioEngine:
             asyncio.create_task(self._submit_long_entry(add_qty))
         self.long_bull_size = round(float(self.long_bull_size) + add_qty, 1)
         self.long_bull_leverage = 2.0
+        if self.long_bull_vote_leverage_at_entry <= 0:
+            self.long_bull_vote_leverage_at_entry = 1.0
+        self.long_bull_vote_leverage_peak = max(
+            float(getattr(self, "long_bull_vote_leverage_peak", 0.0) or 0.0),
+            2.0,
+        )
         self.long_bull_recovery = False
         self._rearm_long_stop_async()
         dash_logger.info(
@@ -9391,36 +9517,37 @@ class V14MultiSlotPortfolioEngine:
             return "long"
         return ""
 
-    def vote_budget_scale(self, direction: str) -> float:
-        """Return the vote-controlled fraction of the slot's budget.
+    def vote_boosted_leverage(self, direction: str, base_lev: float,
+                              ceiling_lev: float) -> float:
+        """Raise Governor base leverage with directional vote strength.
 
-        The winning side's share of the directional vote maps linearly from an
-        even split (50%) to unanimous (100%) onto the configured winner range.
-        The losing or neutral side receives the 10% floor. Regardless of any
-        environment override, the result is clamped to ``0.10..1.00`` so the
-        vote can never turn into leverage or exceed the slot allocation.
+        The Governor result is the floor. When the raw vote matches the trade
+        side, its share from 50% to 100% maps linearly from ``base_lev`` to
+        ``ceiling_lev``. Neutral or opposed votes leave leverage at the
+        Governor base, and no call can exceed the approved ceiling.
         """
-        if not VOTE_BUDGET_SCALE_ENABLED:
-            return 1.0
+        base = max(1.0, float(base_lev or 1.0))
+        ceiling = max(base, float(ceiling_lev or base))
+        if not VOTE_LEVERAGE_SCALE_ENABLED or ceiling <= base + 1e-9:
+            return round(base, 4)
         direction = str(direction or "").strip().lower()
         if direction not in ("long", "short"):
-            return VOTE_BUDGET_MIN
+            return round(base, 4)
         try:
             regime = self.directional_regime()
         except Exception:
-            return 1.0
+            return round(base, 4)
+        state = str(regime.get("raw_state") or regime.get("state") or "neutral")
+        if state != direction:
+            return round(base, 4)
         long_w = float(regime.get("long_weight") or 0.0)
         short_w = float(regime.get("short_weight") or 0.0)
         directional = long_w + short_w
-        if regime.get("state") != direction:
-            return VOTE_BUDGET_MIN
         if directional <= 0:
-            return VOTE_BUDGET_WINNER_MIN
+            return round(base, 4)
         share = (long_w if direction == "long" else short_w) / directional
         frac = min(1.0, max(0.0, (share - 0.5) / 0.5))
-        value = (VOTE_BUDGET_WINNER_MIN
-                 + frac * (VOTE_BUDGET_MAX - VOTE_BUDGET_WINNER_MIN))
-        return round(min(VOTE_BUDGET_MAX, max(VOTE_BUDGET_MIN, value)), 4)
+        return round(min(ceiling, base + frac * (ceiling - base)), 4)
 
     def liquidity_flow_side(self) -> str:
         """Combined liquidity read used by the entry gate.
@@ -9454,8 +9581,8 @@ class V14MultiSlotPortfolioEngine:
         The granted side's share of the directional vote (long + short,
         neutral excluded) maps 50% -> ``min_lev`` and 100% -> ``max_lev``.
         A side the vote opposes is clamped to ``min_lev``; it is never
-        inverted. This is how votes "increase size/budget" without becoming
-        a second blocker.
+        inverted. This is how votes increase leverage without becoming a
+        second blocker.
         """
         if max_lev <= min_lev:
             return max(1.0, max_lev)
@@ -9809,7 +9936,10 @@ class V14MultiSlotPortfolioEngine:
             asyncio.create_task(self._submit_long_exit(qty))
         self.long_bull_active = False
         self.long_bull_size = 0.0
-        self.long_bull_vote_budget_at_entry = 1.0
+        self.long_bull_governor_base_leverage = 0.0
+        self.long_bull_vote_leverage_at_entry = 0.0
+        self.long_bull_vote_leverage_peak = 0.0
+        self.long_bull_vote_budget_at_entry = 0.0
         self.long_bull_vote_budget_peak = 0.0
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
@@ -9881,17 +10011,30 @@ class V14MultiSlotPortfolioEngine:
 
         now = time.time()
 
-        # Dedicated Slot Margin Budget (fixed per slot by tier)
-        allocated_margin = round(self.account_equity * slot.budget_pct, 2)
+        # Dedicated Slot Margin Budget (fixed for the life of the lease).
+        allocated_margin = round(float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0
+            or self.account_equity * float(slot.budget_pct or 0.0)), 2)
 
         usable_margin = (allocated_margin if self.dry_run
                          else self.affordable_margin(allocated_margin))
         scale_cap = float(getattr(slot, "entry_cap", 0.0) or 0.0)
         if scale_cap <= 0:
             scale_cap = float(slot.max_lev)
-        vote_budget = self.vote_budget_scale(_direction)
-        vote_base_notional = round(usable_margin * scale_cap, 2)
-        full_target_notional = round(vote_base_notional * vote_budget, 2)
+        governor_base = float(
+            getattr(slot, "governor_base_leverage", 0.0)
+            or getattr(slot, "vote_governor_leverage", 0.0) or 0.0)
+        if governor_base <= 0:
+            stored_entry_lev = float(
+                getattr(slot, "entry_lev", 0.0) or 0.0)
+            governor_base = min(
+                scale_cap,
+                max(1.0, stored_entry_lev if stored_entry_lev > 0
+                    else scale_cap),
+            )
+        effective_lev = self.vote_boosted_leverage(
+            _direction, governor_base, scale_cap)
+        full_target_notional = round(usable_margin * effective_lev, 2)
         full_target_qty = max(0.1, round(full_target_notional / (current_price + 1e-9), 1))
 
         # Notional caps apply to the full post-scale position, not just the add.
@@ -9955,15 +10098,18 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = round(((slot.entry_price * slot.size) + (current_price * additional_qty)) / full_target_qty, 2)
         slot.size = full_target_qty
         slot.scale_stage = 2
-        slot.entry_lev = (full_target_qty * current_price
-                          / max(usable_margin, 1e-9))
-        slot.vote_base_notional = vote_base_notional
-        slot.vote_governor_leverage = scale_cap
-        if float(getattr(slot, "vote_budget_at_entry", 0.0) or 0.0) <= 0:
-            slot.vote_budget_at_entry = vote_budget
-        slot.vote_budget_peak = max(
-            float(getattr(slot, "vote_budget_peak", 0.0) or 0.0),
-            float(vote_budget))
+        slot.allocated_margin = round(allocated_margin, 4)
+        slot.entry_lev = round(
+            (full_target_qty * slot.entry_price) / max(allocated_margin, 1e-9), 4)
+        slot.governor_base_leverage = round(governor_base, 4)
+        if float(getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0) <= 0:
+            slot.vote_leverage_at_entry = round(
+                float(slot.entry_lev), 4)
+        slot.vote_leverage_peak = max(
+            float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            min(effective_lev, float(slot.entry_lev)),
+        )
+        slot.vote_governor_leverage = governor_base
         slot.last_vote_resize_at = time.time()
         slot.tp1_price = round(slot.entry_price + _sign * (slot.tp1_r * slot.sl_dist), 2)
         slot.tp2_price = round(slot.entry_price + _sign * (slot.tp2_r * slot.sl_dist), 2)
@@ -10334,19 +10480,27 @@ class V14MultiSlotPortfolioEngine:
         # Conviction routing still selects the slot, but the gate decides how
         # much leverage that slot may actually use.
         governor_owns_lev = bool(getattr(self, "_governor_owns_lev", False))
+        governor_base_lev = 0.0
+        governor_ceiling_lev = 0.0
         if governor_owns_lev:
-            # The Governor records the approved ceiling through slot.max_lev.
-            # MAIN entries carry a desired entry leverage (2x minimum; ORANGE
-            # uses 2x with KDJ continuation, else 1x). A confirmed BEAR phase
-            # may later scale the entry toward that ceiling.
+            # The Governor sets the base leverage. The approved phase/slot
+            # ceiling is stored on slot.max_lev so the vote may raise leverage
+            # within that ceiling without changing structural margin budget.
             desired_entry_lev = float(
                 getattr(self, "_governor_entry_lev", 0.0) or 0.0)
             if desired_entry_lev <= 0:
                 desired_entry_lev = 1.0
-            effective_lev = min(desired_entry_lev, slot.max_lev)
+            governor_base_lev = min(desired_entry_lev, slot.max_lev)
+            governor_ceiling_lev = min(
+                slot.max_lev,
+                max(governor_base_lev, float(getattr(
+                    self, "_governor_leverage_ceiling", slot.max_lev) or 0.0)),
+            )
+            effective_lev = self.vote_boosted_leverage(
+                direction, governor_base_lev, governor_ceiling_lev)
             stage_num = 1
-            stage_name = (f"Stage 1 (Governor {effective_lev:.1f}x; "
-                          f"max {slot.max_lev:.0f}x)")
+            stage_name = (f"Stage 1 (Governor {governor_base_lev:.1f}x -> "
+                          f"vote {effective_lev:.1f}x; max {slot.max_lev:.0f}x)")
         elif gate_probe:
             consensus_leverage = 0.0
             effective_lev = min(ENTRY_GATE_PROBE_LEV, slot.max_lev)
@@ -10386,6 +10540,12 @@ class V14MultiSlotPortfolioEngine:
         # The gate ceiling is final: never let a legacy branch exceed it.
         if gate_leverage > 0:
             effective_lev = min(effective_lev, gate_leverage)
+            if governor_owns_lev:
+                governor_base_lev = min(governor_base_lev, gate_leverage)
+                governor_ceiling_lev = min(governor_ceiling_lev, gate_leverage)
+        if not governor_owns_lev:
+            governor_base_lev = float(effective_lev)
+            governor_ceiling_lev = float(slot.max_lev)
 
         # Per-level volume quality gate. A 1x probe only needs a healthy
         # liquidity floor; full leverage must show progressively stronger
@@ -10483,16 +10643,7 @@ class V14MultiSlotPortfolioEngine:
                             self.current_portfolio_notional(current_price))
             target_notional = min(self.consensus_notional_budget(consensus_leverage),
                                   available)
-        # Vote is the sole discretionary budget multiplier: 10%-100% of the
-        # unvoted slot allocation. Governor leverage and gate decisions are
-        # already reflected above; vote cannot alter either one.
-        vote_budget = self.vote_budget_scale(direction)
-        vote_base_notional = round(max(0.0, target_notional), 2)
-        target_notional = round(vote_base_notional * vote_budget, 2)
-        if abs(vote_budget - 1.0) > 1e-9:
-            dash_logger.info(
-                f"🗳️ [VOTE BUDGET: {strat_key}] x{vote_budget:.2f}: "
-                f"${vote_base_notional:,.2f} -> ${target_notional:,.2f}.")
+        target_notional = round(max(0.0, target_notional), 2)
         target_qty = max(0.1, round(target_notional / (current_price + 1e-9), 1))
 
         if target_qty <= 0:
@@ -10621,93 +10772,6 @@ class V14MultiSlotPortfolioEngine:
                 required_margin = round(target_notional / self.base_leverage, 2)
                 margin_required = round(target_notional / effective_margin_lev, 2)
 
-        # Ladder budget fallback: if vote sizing cannot cover the preferred
-        # chunk count because the chosen pair has a large minimum lot, recover
-        # the unvoted slot notional at the SAME Governor leverage. Every risk,
-        # tier, exposure and free-margin ceiling still applies.
-        ladder_fallback_qty = 0.0
-        if (LADDER_ENTRY_ENABLED and LADDER_ENTRY_COUNT > 1
-                and vote_budget < 1.0 - 1e-9 and vote_base_notional > 0):
-            fallback_candidate = max(
-                0.1, round(vote_base_notional / (current_price + 1e-9), 1))
-            trade_risk_cap = max(
-                0.1,
-                round((self.account_equity * MAX_TRADE_RISK_PCT)
-                      / (safe_sl_dist + 1e-9), 1),
-            )
-            fallback_candidate = min(fallback_candidate, trade_risk_cap)
-            remaining_combined = max(
-                0.0,
-                self.account_equity * MAX_COMBINED_RISK_PCT
-                - current_combined_risk,
-            )
-            if remaining_combined + 1e-9 < (0.1 * safe_sl_dist):
-                fallback_candidate = 0.0
-            else:
-                fallback_candidate = min(
-                    fallback_candidate,
-                    round(remaining_combined / (safe_sl_dist + 1e-9), 1),
-                )
-            if TIER_RISK_CAP_PCT > 0 and fallback_candidate > 0:
-                remaining_tier = max(
-                    0.0,
-                    self.account_equity * TIER_RISK_CAP_PCT
-                    - self.tier_stop_risk(self.tier_rank(slot)),
-                )
-                if remaining_tier + 1e-9 < (0.1 * safe_sl_dist):
-                    fallback_candidate = 0.0
-                else:
-                    fallback_candidate = min(
-                        fallback_candidate,
-                        round(remaining_tier / (safe_sl_dist + 1e-9), 1),
-                    )
-            if (fallback_candidate > 0 and TIER_BUDGET_ENABLED
-                    and consensus_leverage <= 0 and tier_pool > 0
-                    and not getattr(self, "_per_slot_budget", False)):
-                same_used_after = sum(
-                    self.slot_entry_notional(s) for s in self.slots.values()
-                    if s.occupied and self.tier_rank(s) == alloc_tier
-                )
-                available = max(
-                    0.0,
-                    self.tier_notional_capacity(alloc_tier) - same_used_after,
-                )
-                fallback_candidate = min(
-                    fallback_candidate,
-                    math.floor(
-                        available / (current_price + 1e-9) * 10.0) / 10.0,
-                )
-            if fallback_candidate > 0 and self.max_slot_notional_pct > 0:
-                fallback_candidate = min(
-                    fallback_candidate,
-                    math.floor(
-                        self.slot_notional_limit()
-                        / (current_price + 1e-9) * 10.0) / 10.0,
-                )
-            if fallback_candidate > 0 and self.max_portfolio_notional_pct > 0:
-                available_notional = max(
-                    0.0,
-                    self.portfolio_notional_limit()
-                    - self.current_portfolio_notional(current_price),
-                )
-                fallback_candidate = min(
-                    fallback_candidate,
-                    math.floor(
-                        available_notional
-                        / (current_price + 1e-9) * 10.0) / 10.0,
-                )
-            if fallback_candidate > 0 and not self.dry_run:
-                fallback_buffer = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
-                affordable = math.floor(
-                    max(0.0, margin_budget) / fallback_buffer
-                    * self.base_leverage / (current_price + 1e-9) * 10.0
-                ) / 10.0
-                fallback_candidate = min(fallback_candidate, affordable)
-            fallback_candidate = math.floor(
-                max(0.0, fallback_candidate) * 10.0 + 1e-9) / 10.0
-            if fallback_candidate >= max(MIN_ENTRY_QTY, 0.1):
-                ladder_fallback_qty = round(fallback_candidate, 1)
-
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
         dash_logger.info(f"🚨 [ENTRY TRIGGERED: {stage_name}] >>> [SLOT-{slot.slot_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat_key}] ({strat.name}) <<<")
@@ -10746,10 +10810,11 @@ class V14MultiSlotPortfolioEngine:
             ladder_result = await self._place_ladder_entry(
                 slot, strat_key, direction, current_price, safe_sl_dist,
                 target_notional, target_qty, allocated_margin,
-                vote_base_notional, vote_budget, effective_lev, stage_num,
+                effective_lev, stage_num,
                 sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r,
                 lookback_low=anchor_low, lookback_high=lookback_high,
-                fallback_qty=ladder_fallback_qty)
+                governor_base_lev=governor_base_lev,
+                governor_ceiling_lev=governor_ceiling_lev)
             if ladder_result is None:
                 return  # ladder blocked or failed
             if transfer_source is not None and (
@@ -10768,13 +10833,15 @@ class V14MultiSlotPortfolioEngine:
             # Ladder armed: slot is occupied but entry/size update as rungs fill.
             slot.order_id = f"ladder-{slot.slot_no}-{int(now * 1000)}"
             # Skip the single-order path below; ladder rungs are managed separately.
+            applied_ladder_lev = float(
+                ladder_result.get("effective_leverage", 0.0) or 0.0)
             self._run_ladder_post_entry(
                 slot, strat_key, direction, current_price,
                 safe_sl_dist, sl_price, tp_price_l, tp2_price_l,
                 stage_num, tp1_r_eff, slot.tp2_r, slot.be_r, now,
-                effective_lev, vote_base_notional=vote_base_notional,
-                vote_budget=ladder_result.get(
-                    "vote_budget_effective", vote_budget))
+                applied_ladder_lev, allocated_margin=allocated_margin,
+                governor_base_lev=governor_base_lev,
+                governor_ceiling_lev=governor_ceiling_lev)
             if transfer_source is not None:
                 slot.transfer_source_slot_no = int(transfer_source.slot_no)
                 slot.transfer_mode = "target"
@@ -10856,11 +10923,16 @@ class V14MultiSlotPortfolioEngine:
         # Store the leverage represented by the final, post-cap order size.
         # Risk, margin, and notional caps can reduce the requested sizing tier.
         slot.entry_lev = target_notional / max(allocated_margin, 1e-9)
-        slot.entry_cap = float(getattr(slot, "max_lev", 0.0) or 0.0)
-        slot.vote_base_notional = float(vote_base_notional)
-        slot.vote_governor_leverage = float(effective_lev)
-        slot.vote_budget_at_entry = float(vote_budget)
-        slot.vote_budget_peak = float(vote_budget)
+        slot.entry_cap = float(
+            governor_ceiling_lev or getattr(slot, "max_lev", 0.0) or 0.0)
+        slot.allocated_margin = round(float(allocated_margin), 4)
+        slot.governor_base_leverage = round(float(governor_base_lev), 4)
+        slot.vote_leverage_at_entry = round(float(slot.entry_lev), 4)
+        slot.vote_leverage_peak = round(float(slot.entry_lev), 4)
+        slot.vote_governor_leverage = round(float(governor_base_lev), 4)
+        slot.vote_base_notional = 0.0
+        slot.vote_budget_at_entry = 0.0
+        slot.vote_budget_peak = 0.0
         slot.last_vote_resize_at = 0.0
         slot.order_id = order_id
         # Entry-timing context (everything online at entry): VWAP distance,
@@ -11087,20 +11159,18 @@ class V14MultiSlotPortfolioEngine:
     async def _place_ladder_entry(
         self, slot: Any, strat_key: str, direction: str, current_price: float,
         safe_sl_dist: float, target_notional: float, target_qty: float,
-        allocated_margin: float, vote_base_notional: float, vote_budget: float,
-        effective_lev: float, stage_num: int,
+        allocated_margin: float, effective_lev: float, stage_num: int,
         sl_price: float, tp_price: float, tp2_price: float, tp1_r: float,
         tp2_r: float, be_r: float,
         lookback_low: float = 0.0, lookback_high: float = 0.0,
-        fallback_qty: float = 0.0) -> Optional[dict]:
+        governor_base_lev: float = 0.0,
+        governor_ceiling_lev: float = 0.0) -> Optional[dict]:
         """Arm market-order ladder chunks across the configured entry range.
 
-        Multiple-chunk execution takes priority over vote sizing. When the
-        unvoted slot budget can execute at least as many chunks as the voted
-        budget, the ladder bypasses vote sizing for this entry and applies the
-        same Governor leverage to the full unvoted slot budget. Pair minimums,
-        price range, step size, risk and margin ceilings still decide the final
-        executable count. Shorts use the configured below/above range directly;
+        The slot's structural margin allocation and vote-boosted effective
+        leverage determine the planned quantity. Pair minimums, price range,
+        step size, risk and margin ceilings still decide the final executable
+        chunk count. Shorts use the configured below/above range directly;
         longs mirror it so the adverse-side range is preserved.
         """
         if not LADDER_ENTRY_ENABLED:
@@ -11143,7 +11213,7 @@ class V14MultiSlotPortfolioEngine:
             if band_width > 0 else 1
         )
 
-        def _size_candidate(quantity: float, vote_scale: float) -> Optional[dict]:
+        def _size_candidate(quantity: float) -> Optional[dict]:
             candidate_qty = float(quantity)
             if candidate_qty + 1e-9 < min_qty:
                 return None
@@ -11155,7 +11225,6 @@ class V14MultiSlotPortfolioEngine:
             if fixed_margin_pct > 0:
                 fixed_margin_usd = (
                     float(self.account_equity) * fixed_margin_pct / 100.0
-                    * max(0.0, float(vote_scale))
                 )
                 fixed_notional = fixed_margin_usd * base_leverage
                 fixed_raw_qty = fixed_notional / (current_price + 1e-9)
@@ -11194,34 +11263,7 @@ class V14MultiSlotPortfolioEngine:
             }
 
         total_qty = float(target_qty)
-        selected = _size_candidate(total_qty, vote_budget)
-        fallback_used = False
-        vote_budget_effective = float(vote_budget)
-        if fallback_qty > 0 and float(vote_budget) < 1.0 - 1e-9:
-            fallback = _size_candidate(float(fallback_qty), 1.0)
-            voted_count = selected["active_count"] if selected else 0
-            voted_rank = (
-                selected["active_count"] if selected else 0,
-                selected["total_qty"] if selected else 0.0,
-            )
-            fallback_rank = (
-                fallback["active_count"] if fallback else 0,
-                fallback["total_qty"] if fallback else 0.0,
-            )
-            # More chunks always wins; on an equal count, use the larger
-            # unvoted allocation so vote budget is not needlessly applied.
-            if fallback and (selected is None or fallback_rank >= voted_rank):
-                selected = fallback
-                total_qty = fallback["total_qty"]
-                target_notional = round(total_qty * current_price, 2)
-                fallback_used = True
-                vote_budget_effective = 1.0
-                dash_logger.info(
-                    f"🪜 [{strat_key}] Multi-chunk priority bypassed vote "
-                    f"budget for {self.market}: x{vote_budget:.2f} gave "
-                    f"{voted_count} chunk(s); full ${target_notional:,.2f} "
-                    f"unvoted notional at {effective_lev:g}x gives "
-                    f"{fallback['active_count']}/{preferred_count}.")
+        selected = _size_candidate(total_qty)
 
         if selected is None:
             if total_qty + 1e-9 < min_qty:
@@ -11232,7 +11274,7 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info(
                     f"🛑 [{strat_key}] Ladder blocked by minimum notional: "
                     f"${constraints['min_notional']:.2f} per rung exceeds the "
-                    f"${target_notional:.2f} vote-adjusted order budget.")
+                    f"${target_notional:.2f} planned order notional.")
             return None
 
         total_lots = int(selected["total_lots"])
@@ -11314,6 +11356,14 @@ class V14MultiSlotPortfolioEngine:
                 f"slot {slot.slot_no}.")
             return None
 
+        placed_notional = round(
+            sum(float(r.get("notional", 0.0) or 0.0) for r in placed_rungs),
+            2,
+        )
+        applied_leverage = (
+            placed_notional / allocated_margin
+            if allocated_margin > 0 else float(effective_lev or 0.0))
+
         dash_logger.info(
             f"🪜 [{strat_key}] Market ladder armed SLOT-{slot.slot_no:02d}: "
             f"{len(placed_rungs)}/{preferred_count} preferred rungs, range "
@@ -11330,13 +11380,15 @@ class V14MultiSlotPortfolioEngine:
             "qty_step": qty_step,
             "price_tick": price_tick,
             "min_step_price": min_step_price,
-            "target_notional": float(target_notional),
+            "target_notional": placed_notional,
             "allocated_margin": float(allocated_margin),
-            "vote_base_notional": float(vote_base_notional),
-            "vote_budget": float(vote_budget),
-            "vote_budget_effective": float(vote_budget_effective),
-            "fallback_used": bool(fallback_used),
-            "fallback_qty": float(fallback_qty),
+            "governor_base_leverage": float(governor_base_lev),
+            "governor_ceiling_leverage": float(
+                governor_ceiling_lev
+                or getattr(slot, "entry_cap", 0.0)
+                or getattr(slot, "max_lev", 0.0)
+                or effective_lev),
+            "effective_leverage": float(applied_leverage),
         }
 
     def _run_ladder_post_entry(
@@ -11344,7 +11396,8 @@ class V14MultiSlotPortfolioEngine:
         safe_sl_dist: float, sl_price: float, tp_price: float,
         tp2_price: float, stage_num: int, tp1_r: float, tp2_r: float,
         be_r: float, now: float, effective_lev: float = 0.0,
-        vote_base_notional: float = 0.0, vote_budget: float = 0.0) -> None:
+        allocated_margin: float = 0.0, governor_base_lev: float = 0.0,
+        governor_ceiling_lev: float = 0.0) -> None:
         """Initialize slot state for an armed ladder entry.
 
         The slot is occupied immediately (budget reserved); entry_price/size
@@ -11376,11 +11429,20 @@ class V14MultiSlotPortfolioEngine:
         slot.be_active = False
         slot.scale_stage = stage_num
         slot.entry_lev = 0.0
-        slot.entry_cap = float(getattr(slot, "max_lev", 0.0) or 0.0)
-        slot.vote_base_notional = float(vote_base_notional or 0.0)
-        slot.vote_governor_leverage = float(effective_lev)
-        slot.vote_budget_at_entry = float(vote_budget or 0.0)
-        slot.vote_budget_peak = float(vote_budget or 0.0)
+        ceiling = float(
+            governor_ceiling_lev
+            or getattr(slot, "entry_cap", 0.0)
+            or getattr(slot, "max_lev", 0.0) or 0.0)
+        base = float(governor_base_lev or min(ceiling, effective_lev) or 0.0)
+        slot.entry_cap = ceiling
+        slot.allocated_margin = round(max(0.0, float(allocated_margin or 0.0)), 4)
+        slot.governor_base_leverage = round(max(0.0, base), 4)
+        slot.vote_leverage_at_entry = round(max(0.0, float(effective_lev)), 4)
+        slot.vote_leverage_peak = round(max(0.0, float(effective_lev)), 4)
+        slot.vote_governor_leverage = round(max(0.0, base), 4)
+        slot.vote_base_notional = 0.0
+        slot.vote_budget_at_entry = 0.0
+        slot.vote_budget_peak = 0.0
         slot.last_vote_resize_at = 0.0
         self.save_statistics()
 
@@ -11421,7 +11483,24 @@ class V14MultiSlotPortfolioEngine:
         r_slot.entry_price = round(weighted_entry, 8)
         r_slot.size = round(total_size, 8)
         total_margin = sum(float(r.get("margin", 0.0)) for r in filled_rungs)
-        r_slot.entry_lev = round((total_size * fill_price) / max(total_margin, 1e-9), 4)
+        filled_notional = sum(
+            float(r.get("filled_size", r.get("size", 0.0)))
+            * float(r.get("filled_price", r.get("price", 0.0)))
+            * float(r.get("contract_size", 1.0) or 1.0)
+            for r in filled_rungs)
+        allocated_margin = float(
+            getattr(r_slot, "allocated_margin", 0.0) or 0.0)
+        leverage_basis = allocated_margin if allocated_margin > 0 else max(
+            total_margin, 1e-9)
+        r_slot.entry_lev = round(filled_notional / leverage_basis, 4)
+        cap = float(getattr(r_slot, "entry_cap", 0.0) or 0.0)
+        applied_lev = r_slot.entry_lev
+        if cap > 0:
+            applied_lev = min(cap, applied_lev)
+        r_slot.vote_leverage_peak = max(
+            float(getattr(r_slot, "vote_leverage_peak", 0.0) or 0.0),
+            applied_lev,
+        )
         r_slot.entry_time = time.time()
         # Advance the chunk index: next chunk to fire (1-based) = filled + 1.
         filled_count = len(filled_rungs)
@@ -11673,8 +11752,19 @@ class V14MultiSlotPortfolioEngine:
             * float(r.get("filled_price", r.get("price", 0.0)))
             * float(r.get("contract_size", 1.0) or 1.0)
             for r in filled_rungs)
-        slot.entry_lev = round(
-            filled_notional / max(total_margin, 1e-9), 4)
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        leverage_basis = allocated_margin if allocated_margin > 0 else max(
+            total_margin, 1e-9)
+        slot.entry_lev = round(filled_notional / leverage_basis, 4)
+        cap = float(getattr(slot, "entry_cap", 0.0) or 0.0)
+        applied_lev = slot.entry_lev
+        if cap > 0:
+            applied_lev = min(cap, applied_lev)
+        slot.vote_leverage_peak = max(
+            float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            applied_lev,
+        )
         slot.entry_time = time.time()
         filled_count = len(filled_rungs)
         total_chunks = int(getattr(slot, "ladder_total_chunks", 0) or 0)
@@ -12509,6 +12599,15 @@ class V14MultiSlotPortfolioEngine:
                 "entry_time": number(slot.entry_time), "tp1_hit": bool(slot.tp1_hit),
                 "be_active": bool(slot.be_active), "stage": int(slot.scale_stage),
                 "lev": number(getattr(slot, "entry_lev", 0.0) or 0.0),
+                "entry_cap": number(getattr(slot, "entry_cap", 0.0) or 0.0),
+                "allocated_margin": number(
+                    getattr(slot, "allocated_margin", 0.0) or 0.0),
+                "governor_base_leverage": number(
+                    getattr(slot, "governor_base_leverage", 0.0) or 0.0),
+                "vote_leverage_at_entry": number(
+                    getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0),
+                "vote_leverage_peak": number(
+                    getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
                 "tp1_r": number(slot.tp1_r), "tp2_r": number(slot.tp2_r),
                 "be_r": number(slot.be_r), "time_stop_min": number(slot.time_stop_min),
                 "trailing_start_r": number(slot.trailing_start_r),
@@ -12517,11 +12616,16 @@ class V14MultiSlotPortfolioEngine:
                 "stop_armed_size": number(slot.stop_armed_size),
                 "conviction_score": number(slot.conviction_score),
                 "vote_budget_at_entry": number(
-                    getattr(slot, "vote_budget_at_entry", 1.0), 1.0),
+                    getattr(slot, "vote_budget_at_entry", 0.0), 0.0),
                 "vote_budget_peak": number(
                     getattr(slot, "vote_budget_peak", 0.0), 0.0),
                 # Ladder ledger: chunk index of total, and price band range.
                 "ladder_total_chunks": int(getattr(slot, "ladder_total_chunks", 0) or 0),
+                "ladder_max_chunks": max(
+                    int(LADDER_ENTRY_COUNT),
+                    int(getattr(slot, "ladder_total_chunks", 0) or 0),
+                ) if (int(getattr(slot, "ladder_total_chunks", 0) or 0) > 0
+                      or int(getattr(slot, "ladder_chunk_index", 0) or 0) > 0) else 0,
                 "ladder_chunk_index": int(getattr(slot, "ladder_chunk_index", 0) or 0),
                 "ladder_lower_band": number(
                     getattr(slot, "ladder_lower_band", 0.0), 0.0),
@@ -12544,12 +12648,21 @@ class V14MultiSlotPortfolioEngine:
                     "tp1": number(self.long_bull_tp1), "tp": number(self.long_bull_tp),
                     "size": number(self.long_bull_size),
                     "notional": number(self.long_bull_size * self.long_bull_entry),
+                    "lev": number(getattr(self, "long_bull_leverage", 0.0)),
+                    "entry_cap": number(
+                        getattr(self, "long_bull_leverage", 0.0)),
+                    "governor_base_leverage": number(
+                        getattr(self, "long_bull_governor_base_leverage", 1.0),
+                        1.0),
+                    "vote_leverage_at_entry": number(
+                        getattr(self, "long_bull_vote_leverage_at_entry", 0.0),
+                        0.0),
+                    "vote_leverage_peak": number(
+                        getattr(self, "long_bull_vote_leverage_peak", 0.0),
+                        0.0),
                     "entry_time": number(self.long_bull_entry_time),
-                    "vote_budget_at_entry": number(
-                        self.long_bull_vote_budget_at_entry, 1.0),
-                    "vote_budget_peak": number(
-                        self.long_bull_vote_budget_peak,
-                        self.long_bull_vote_budget_at_entry),
+                    "vote_budget_at_entry": 0.0,
+                    "vote_budget_peak": 0.0,
                     "tp1_hit": bool(self.long_bull_tp1_hit),
                     "be_active": bool(self.long_bull_be_active),
                     "trail_active": bool(self.long_bull_trail_active),
@@ -12767,8 +12880,14 @@ class V14MultiSlotPortfolioEngine:
                              {"allowed": False, "mode": "block", "reason": "n/a"}),
                 "short": safe(lambda: self.entry_direction_gate("short", self.current_price or 0.0),
                               {"allowed": False, "mode": "block", "reason": "n/a"}),
-                "vote_budget_long": safe(lambda: round(self.vote_budget_scale("long"), 3), 1.0),
-                "vote_budget_short": safe(lambda: round(self.vote_budget_scale("short"), 3), 1.0),
+                "vote_leverage_long": safe(
+                    lambda: round(float(self.entry_direction_gate(
+                        "long", self.current_price or 0.0).get("leverage", 0.0)
+                        or 0.0), 3), 0.0),
+                "vote_leverage_short": safe(
+                    lambda: round(float(self.entry_direction_gate(
+                        "short", self.current_price or 0.0).get("leverage", 0.0)
+                        or 0.0), 3), 0.0),
             },
             "macro_reasons": macro_reasons, "safeguard_reasons": safeguard,
             "invalidation_reasons": invalidation,

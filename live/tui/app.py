@@ -111,14 +111,34 @@ def _slot_notional_text(slot: dict[str, Any], occupied: bool = True) -> str:
 
 
 def _slot_vote_text(slot: dict[str, Any], occupied: bool = True) -> str:
-    """Show the entry vote budget and the highest applied ratchet budget."""
+    """Show Governor base leverage and the highest applied vote leverage."""
     if not occupied:
         return "—"
-    entry = _number(slot.get("vote_budget_at_entry"), -1.0)
-    if entry < 0:
+    base = _number(slot.get("governor_base_leverage"), 0.0)
+    entry = _number(slot.get("vote_leverage_at_entry"), 0.0)
+    applied = max(
+        _number(slot.get("entry_lev"), 0.0),
+        _number(slot.get("leverage"), 0.0),
+        entry,
+    )
+    peak = max(applied, _number(slot.get("vote_leverage_peak"), 0.0))
+    if peak <= 0:
         return "—"
-    peak = max(entry, _number(slot.get("vote_budget_peak"), entry))
-    return f"{entry:.2f}→{peak:.2f}"
+    if base > 0:
+        return f"{base:g}→{peak:g}x"
+    return f"{peak:g}x"
+
+
+def _slot_chunks_text(slot: dict[str, Any]) -> str:
+    """Show current ladder progress against the configured max chunk count."""
+    try:
+        index = int(float(slot.get("ladder_chunk_index", 0) or 0))
+        total = int(float(slot.get("ladder_total_chunks", 0) or 0))
+        configured = int(float(slot.get("ladder_max_chunks", 0) or 0))
+    except (TypeError, ValueError):
+        return "—"
+    maximum = max(configured, total)
+    return f"{index}/{maximum}" if maximum > 0 else "—"
 
 
 def _sub_slot_leverage_text(slot: dict[str, Any],
@@ -3000,10 +3020,7 @@ class Board(App):
                 "CLASS": class_name, "BUDGET": budget_text,
                 "VOTE": _slot_vote_text(slot, occupied),
                 # Ladder ledger: chunk position within total chunks, and price band range.
-                "CHUNKS": (f"{int(slot.get('ladder_chunk_index', 0) or 0)}/"
-                           f"{int(slot.get('ladder_total_chunks', 0) or 0)}"
-                           if int(slot.get('ladder_total_chunks', 0) or 0) > 0
-                           else "—"),
+                "CHUNKS": _slot_chunks_text(slot),
                 "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
                           f"{_money(slot.get('ladder_upper_band'))}"
                           if float(slot.get('ladder_lower_band', 0) or 0) > 0
@@ -3634,7 +3651,7 @@ class Board(App):
                 f"[#8fd7ff]{', '.join(aligned)}[/]")
 
     def _vote_gate_line(self, data: dict[str, Any]) -> str:
-        """Show the VWAP-edge + liquidity execute gate and its vote sizing."""
+        """Show the VWAP-edge + liquidity execute gate and vote leverage."""
         gate = data.get("entry_gate") or {}
         if not gate.get("enabled", False):
             return "[#738794]VOTE GATE[/] disabled"
@@ -3642,19 +3659,19 @@ class Board(App):
         short_g = gate.get("short") or {}
         side = str(gate.get("vwap_side") or "?")
         hollow = str(gate.get("hollow_side") or "")
-        lb = float(gate.get("vote_budget_long") or 1.0)
-        sb = float(gate.get("vote_budget_short") or 1.0)
-        def part(name: str, g: dict[str, Any], budget: float) -> str:
+        ll = float(gate.get("vote_leverage_long") or 0.0)
+        sl = float(gate.get("vote_leverage_short") or 0.0)
+        def part(name: str, g: dict[str, Any], vote_lev: float) -> str:
             if g.get("allowed"):
                 mode = str(g.get("mode") or "normal")
-                lev = float(g.get("leverage") or 0.0)
+                lev = float(g.get("leverage") or vote_lev or 0.0)
                 tag = "probe" if mode == "probe" else "GO"
-                return (f"[{STATUS_BLUE}]{name} {tag} {lev:.0f}x[/] "
-                        f"[#738794]x{budget:.2f} budget[/]")
+                return f"[{STATUS_BLUE}]{name} {tag} {lev:.1f}x[/]"
             return f"[{STATUS_RED}]{name} BLOCK[/]"
         hollow_txt = f" hollow:{hollow}" if hollow else ""
         return (f"[#738794]VOTE GATE[/] price:{side}{hollow_txt}  "
-                f"{part('LONG', long_g, lb)}  {part('SHORT', short_g, sb)}")
+                f"{part('LONG', long_g, ll)}  "
+                f"{part('SHORT', short_g, sl)}")
 
     def _long_priority_line(self, data: dict[str, Any]) -> str:
         """Show which filters currently boost long conviction/size."""

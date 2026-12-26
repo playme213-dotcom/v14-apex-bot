@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-VERSION = "v14.10.216"
+VERSION = "v14.10.225"
 REMOTE_BASE = "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/"
 REMOTE_REPO = "playme213-dotcom/v14-apex-bot"
 LOG_DIR = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))
@@ -57,14 +57,14 @@ REQUIRED_MODULES = {
 # absent: updater.py is fetched separately by start.py and the other two are
 # generated/preserved at runtime.
 FILES: dict[str, str] = {'.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a70511f097b1c6b5db5a67329a',
- 'VERSION': '7ff03bc92da71fc2365b24f81f8cb8d42a32ee5142d9ea5047bf1c4bbaaacaca',
+ 'VERSION': 'c697f9953f0d99253d10293da09f902d2475081dff48ccef0b20830a34abd6a9',
  'bot.py': 'b2b5aefb298b1a878ed8b78cc4f50ab140128a022689061802ae2a30f4a5a022',
  'cmd_close.py': '35f976fd9ed41bc7332288720000ba01a9f22dc91fe6568304eb36274b6a69a2',
  'cmd_strategies.py': 'fbe6c9c5f6dff3126810f5c0699d2bf37f226ff7234ccf62cc2734ffb78d2ad0',
- 'for_improvement/slot_engine.py': '3b08b762e8a28594504d33e31f7739483a4ebac4494a1ad6943e7c60590acfee',
+ 'for_improvement/slot_engine.py': '77b4bd40b95a509353d92c2ad5ee03d0de5a3fcebebf70d62b03f7eaedb29092',
  'live/__init__.py': '7fc9d6b7d102a560401d825d3d34f42fe905322f5136ea823e7b2cf58c561cee',
- 'live/app.py': '01dcfa7eb248e41a20bd62d265030a78199c91d395b006bcd7579a6bb0bd7ef6',
- 'live/board.tcss': '8d401eeb1adf7729fe961742d0ced51b2d153b4088fbdb9f4bd095f4e575684c',
+ 'live/app.py': '435d096ac4e3729940cdc8683ba890b3b18fc51e039d3675a6326d21e8ceda7a',
+ 'live/board.tcss': '3afac7cf0204eaaa03b08ea22aa35a872c2c41f187ddfef89877375ea763832a',
  'live/bottom_detector.py': 'e0cc67ff635977fc6794563ad9ae6b68fe1ebe1b7e47615136aa374bb23e4ead',
  'live/copier_exit.py': '32c1dfe225477665a99c1a1a2f9b7c7b2961f73990636e3de038f5f22df4cd52',
  'live/copier_trading.py': '97176ee3a248c15fec2e95567a75cb154e507c0182baba5be5be61fffad556dc',
@@ -72,7 +72,7 @@ FILES: dict[str, str] = {'.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a7
  'live/follower_onboarding.py': '0b9d08b1150912f0d62ee2737b3882dd4454f684bdbee67a6da4de3b0ac0f378',
  'live/follower_vault.py': '7f18b2460297998b9cfb5366a1e98bd8a1922826dca9dbcfce393922cdc1bd4f',
  'live/google_drive_backup.py': 'd7cd0fecccf5fd91c3f36854b19a2ffc79436260d4a1d4bf4700945eb4de1dce',
- 'live/governor.py': '0b41ab8f67957fe9120ea0f3e29c640e4fb9d202869926eb5dba9cc7850adbcb',
+ 'live/governor.py': 'fa62df745d37a94c7756a77feeba934e4e44c94acfb0ba6329d5c6c261825ad6',
  'live/learning.py': '7c355a95a49d25e2fb0a389effb76639cceb9e460d9cc1b2365589ce75114da5',
  'live/live_sr_detector.py': 'd06d28eff062fb16a2000d8a9ea17617c33a06e868749d67521d1ef4dd207955',
  'live/paths.py': '3a978b25dd6b66038704183f5f06e28323bc6bc1a6ce8958eee0a3f489f7dfa6',
@@ -99,7 +99,7 @@ FILES: dict[str, str] = {'.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a7
  'live/shadow_strategies/sr_swing_4h.py': '590fe6317d48a83e972b0453b2e724e864ca2a7b808a3d5ac161ae0f30727eff',
  'live/shadow_strategies/sr_vwap_1h.py': '85bfae0cfa39796f03e3a513adb315a7d4fe4df33523579152e6eaf96958e1d1',
  'live/shadow_strategies/sr_vwap_4h.py': '969ec8c66c401cf0b5f8f77cbc3f8aa373f1dc94164c3d84e68ce3006f33b144',
- 'live/slot_engine.py': '8a8dde3396855a22e491eb4545232cf260b7910722472163abcfc136444f72de',
+ 'live/slot_engine.py': '6ccbaf6ce3d8c476be1ecd47d882c5cf027027798e8dde693e59596d61608703',
  'live/sr_levels.py': '0003335076fede02773e00bb814d117a37ff73efcea2ff3486be090b3b9d80f5',
  'live/start.py': '9a327d9dd22c95e6a7a84bb552d02048ff6c0023c9db29def8a3e981abc6935c',
  'live/start_bot.py': 'b68bf52fde23d77dbc7c0c944115608dde1497484a99f9d72552c8e25b46b945',
@@ -135,10 +135,10 @@ FILES: dict[str, str] = {'.tmux.conf': 'e70123cde3e0a6de19dff415fe994696ca6691a7
  'live/timeframe_features.py': '9f10e43e545608ae4f1fdbe1d02b337bf598b75560ea286ca3be61fb21164ca3',
  'live/tron_payments.py': 'fa401d2afe91e17e5c0cc02dfaeaef71c7374c91ad24e36e3c822e3cd406b8ce',
  'live/tui/__init__.py': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
- 'live/tui/app.py': 'd526cd702444f1a671094959e2dd3cb9ebc677644c125d8c64f4614bb5e5c5c7',
- 'live/tui/board.tcss': 'ed21d2a7902851f215a4623b7503418ef63bcc8469214723ba35ae3ded98fbf7',
+ 'live/tui/app.py': 'addecd6d2de2b4024a8ba888d7e6040aef322a7f7cfe86c6e0f8379cc65c7644',
+ 'live/tui/board.tcss': 'dad4bc06df709972729357df597b38312db3005a4849a7c917da3d99ba335d2e',
  'live/tui/client.py': '4ffc3d30c16ce73a6a80dda59b85d24526efaaa725a7cf0abbd5e628c1aaf5e9',
- 'live/version.md': 'aedd4a200e2de10b86d7412875852821334a538c7d8f3056ab03a14af4073d03',
+ 'live/version.md': '8d84c334955438f4f9ab60b4ef14e9d644bf051a2f339a37a9264641c63cef9d',
  'requirements-rust.txt': '194b086e85e754a70cce4e180a83fc94d979a9c2e76149e2dfcb4e77ecd9b774',
  'requirements-tui.txt': 'c5c742491543e26250221ef40f4474edd5367641f61a22d61f25341e4d5a08f7',
  'rust/v14_core/Cargo.lock': 'e7a79df89ad87acffa43a576d4bc2f7154d302ecd62a514af74a39607b4f79b6',

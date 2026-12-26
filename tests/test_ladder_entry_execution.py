@@ -83,12 +83,12 @@ def _slot():
 def _armed_ladder(engine, price=60.5, lower=58.0, upper=62.0):
     return asyncio.run(engine._place_ladder_entry(
         _slot(), "TEST", "short", price, 3.0,
-        3000.0, 50.0, 3333.0, 3000.0, 1.0,
-        1.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        3000.0, 50.0, 1000.0, 3.0,
+        1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
         lookback_low=lower, lookback_high=upper))
 
 
-def test_preferred_chunks_are_reduced_when_vote_budget_cannot_fund_them(monkeypatch):
+def test_preferred_chunks_are_reduced_when_effective_leverage_funds_one(monkeypatch):
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 30)
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
@@ -100,8 +100,8 @@ def test_preferred_chunks_are_reduced_when_vote_budget_cannot_fund_them(monkeypa
     slot = _slot()
     result = asyncio.run(engine._place_ladder_entry(
         slot, "TEST", "short", 60.5, 3.0,
-        6.05, 0.1, 69.57, 69.57, 0.1,
-        1.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        6.96, 0.1, 69.57, 0.1,
+        1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
         lookback_low=58.0, lookback_high=62.0))
 
     assert result["requested_count"] == 30
@@ -133,6 +133,8 @@ def test_preferred_chunks_are_kept_when_pair_and_budget_accept_them(monkeypatch)
     assert len(set(prices)) == 30
     assert prices[0] == pytest.approx(58.0)
     assert prices[-1] == pytest.approx(62.0)
+    assert result["allocated_margin"] == pytest.approx(1000.0)
+    assert result["effective_leverage"] == pytest.approx(3.0, abs=0.02)
 
 
 def test_ladder_band_is_anchored_one_below_and_four_above_entry(monkeypatch):
@@ -147,8 +149,8 @@ def test_ladder_band_is_anchored_one_below_and_four_above_entry(monkeypatch):
     slot = _slot()
     result = asyncio.run(engine._place_ladder_entry(
         slot, "TEST", "short", 100.0, 3.0,
-        3000.0, 30.0, 3333.0, 3000.0, 1.0,
-        1.0, 1, 105.0, 95.0, 90.0, 1.0, 2.0, 0.8))
+        3000.0, 30.0, 1000.0, 3.0,
+        1, 105.0, 95.0, 90.0, 1.0, 2.0, 0.8))
 
     assert result["effective_count"] == 30
     assert slot.ladder_lower_band == pytest.approx(99.0)
@@ -169,8 +171,8 @@ def test_long_ladder_mirrors_below_and_above_range(monkeypatch):
     slot = _slot()
     result = asyncio.run(engine._place_ladder_entry(
         slot, "TEST", "long", 100.0, 3.0,
-        3000.0, 30.0, 3333.0, 3000.0, 1.0,
-        1.0, 1, 95.0, 105.0, 110.0, 1.0, 2.0, 0.8))
+        3000.0, 30.0, 1000.0, 3.0,
+        1, 95.0, 105.0, 110.0, 1.0, 2.0, 0.8))
 
     assert result["effective_count"] == 30
     assert slot.ladder_lower_band == pytest.approx(96.0)
@@ -196,60 +198,7 @@ def test_preferred_chunks_are_reduced_by_pair_price_step_and_range(monkeypatch):
     assert result["min_step_price"] == pytest.approx(0.302)
 
 
-def test_vote_budget_auto_off_fallback_recovers_pair_lot_capacity(monkeypatch):
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 30)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
-
-    engine = _engine()
-    slot = _slot()
-    result = asyncio.run(engine._place_ladder_entry(
-        slot, "TEST", "short", 60.5, 3.0,
-        13.91, 0.2, 69.56, 139.12, 0.1,
-        2.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
-        lookback_low=58.0, lookback_high=62.0,
-        fallback_qty=2.3))
-
-    assert result["fallback_used"] is True
-    assert result["vote_budget"] == pytest.approx(0.1)
-    assert result["vote_budget_effective"] == pytest.approx(1.0)
-    assert result["requested_count"] == 30
-    assert result["effective_count"] == 23
-    assert len(result["rungs"]) == 23
-    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(2.3)
-    assert result["target_notional"] == pytest.approx(139.15)
-    assert slot.ladder_total_chunks == 23
-
-
-def test_vote_budget_fallback_keeps_preferred_count_when_leverage_funds_it(
-        monkeypatch):
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 30)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
-
-    engine = _engine()
-    result = asyncio.run(engine._place_ladder_entry(
-        _slot(), "TEST", "short", 60.5, 3.0,
-        34.79, 0.6, 69.56, 347.80, 0.1,
-        5.0, 2, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
-        lookback_low=58.0, lookback_high=62.0,
-        fallback_qty=5.8))
-
-    assert result["fallback_used"] is True
-    assert result["vote_budget_effective"] == pytest.approx(1.0)
-    assert result["effective_count"] == 30
-    assert len(result["rungs"]) == 30
-    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(5.8)
-
-
-def test_unvoted_budget_wins_equal_chunk_count_with_larger_allocation(
-        monkeypatch):
+def test_ladder_keeps_structural_margin_fixed_across_leverage(monkeypatch):
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 10)
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
@@ -257,42 +206,19 @@ def test_unvoted_budget_wins_equal_chunk_count_with_larger_allocation(
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
     monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
 
-    engine = _engine()
-    result = asyncio.run(engine._place_ladder_entry(
+    result = asyncio.run(_engine()._place_ladder_entry(
         _slot(), "TEST", "short", 60.5, 3.0,
-        60.5, 1.0, 69.56, 242.0, 0.25,
-        2.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
-        lookback_low=58.0, lookback_high=62.0,
-        fallback_qty=2.5))
+        544.5, 9.0, 108.9, 5.0,
+        1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        lookback_low=58.0, lookback_high=62.0))
 
-    assert result["fallback_used"] is True
-    assert result["vote_budget_effective"] == pytest.approx(1.0)
+    assert result["requested_count"] == 10
     assert result["effective_count"] == 10
-    assert len(result["rungs"]) == 10
-    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(2.5)
-
-
-def test_vote_budget_stays_when_unvoted_budget_cannot_add_chunks(
-        monkeypatch):
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 10)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
-    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
-
-    engine = _engine()
-    result = asyncio.run(engine._place_ladder_entry(
-        _slot(), "TEST", "short", 60.5, 3.0,
-        544.5, 9.0, 69.56, 242.0, 0.25,
-        2.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
-        lookback_low=58.0, lookback_high=62.0,
-        fallback_qty=2.5))
-
-    assert result["fallback_used"] is False
-    assert result["vote_budget_effective"] == pytest.approx(0.25)
-    assert result["effective_count"] == 10
+    assert result["allocated_margin"] == pytest.approx(108.9)
+    assert result["effective_leverage"] == pytest.approx(5.0, abs=0.05)
     assert sum(r["size"] for r in result["rungs"]) == pytest.approx(9.0)
+    prices = [r["price"] for r in result["rungs"]]
+    assert len(prices) == len(set(prices)) == 10
 
 
 def test_cancel_clears_filled_and_pending_rungs_for_closed_slot():
@@ -369,15 +295,21 @@ def test_ladder_post_entry_sets_trade_state_and_marks_strategy_in_position():
     engine._run_ladder_post_entry(
         slot, "TEST", "short", 60.5, 3.0,
         63.5, 57.5, 54.5, 1, 1.0, 2.0, 0.8,
-        1234.0, 1.0, vote_base_notional=69.57, vote_budget=0.1)
+        1234.0, 2.5, allocated_margin=100.0,
+        governor_base_lev=1.0, governor_ceiling_lev=5.0)
 
     assert slot.occupied is True
     assert slot.active_strat_key == "TEST"
     assert slot.sl_price == pytest.approx(63.5)
     assert slot.tp1_price == pytest.approx(57.5)
     assert slot.tp2_price == pytest.approx(54.5)
-    assert slot.vote_base_notional == pytest.approx(69.57)
-    assert slot.vote_budget_at_entry == pytest.approx(0.1)
+    assert slot.allocated_margin == pytest.approx(100.0)
+    assert slot.governor_base_leverage == pytest.approx(1.0)
+    assert slot.entry_cap == pytest.approx(5.0)
+    assert slot.vote_leverage_at_entry == pytest.approx(2.5)
+    assert slot.vote_leverage_peak == pytest.approx(2.5)
+    assert slot.vote_base_notional == 0.0
+    assert slot.vote_budget_at_entry == 0.0
     assert engine.strategy_pool["TEST"].current_slot_no == 1
 
 

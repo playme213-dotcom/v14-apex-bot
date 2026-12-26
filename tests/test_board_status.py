@@ -8,7 +8,8 @@ from live.tui.app import (Board, COMPACT_SLOT_COLUMNS, SLOT_COLUMNS,
                           _rotating_phase_view,
                           _phase_light_line, _phase_light_status,
                           _signal_summary_line, _strategy_detail_lines,
-                          _slot_entry_notional, _slot_notional_text,
+                          _slot_chunks_text, _slot_entry_notional,
+                          _slot_notional_text,
                           _slot_vote_text,
                           _sub_direction_summary,
                           _sub_slot_leverage_text,
@@ -180,13 +181,18 @@ def test_slot_notional_uses_snapshot_or_size_times_entry():
     assert _slot_notional_text({"notional": 0.0}, False) == "—"
 
 
-def test_slot_vote_text_shows_entry_and_peak_ratchet():
+def test_slot_vote_text_shows_governor_base_and_peak_leverage():
     assert _slot_vote_text({
-        "vote_budget_at_entry": 0.79, "vote_budget_peak": 0.79,
-    }) == "0.79→0.79"
+        "governor_base_leverage": 2.0,
+        "vote_leverage_at_entry": 2.0,
+        "vote_leverage_peak": 2.0,
+    }) == "2→2x"
     assert _slot_vote_text({
-        "vote_budget_at_entry": 0.25, "vote_budget_peak": 0.75,
-    }) == "0.25→0.75"
+        "governor_base_leverage": 2.0,
+        "vote_leverage_at_entry": 2.0,
+        "vote_leverage_peak": 4.0,
+    }) == "2→4x"
+    assert _slot_vote_text({"entry_lev": 1.5}) == "1.5x"
     assert _slot_vote_text({}, False) == "—"
 
 
@@ -205,6 +211,19 @@ def test_full_slot_table_keeps_vote_visible_beside_slot():
 
     assert keys[:2] == ["SLOT", "VOTE"]
     assert keys[2:4] == ["CHUNKS", "RANGE"]
+
+
+def test_slot_chunks_uses_configured_max_denominator():
+    assert _slot_chunks_text({
+        "ladder_chunk_index": 4,
+        "ladder_total_chunks": 5,
+        "ladder_max_chunks": 30,
+    }) == "4/30"
+    assert _slot_chunks_text({
+        "ladder_chunk_index": 6,
+        "ladder_total_chunks": 7,
+    }) == "6/7"
+    assert _slot_chunks_text({}) == "—"
 
 
 def test_sub_slot_leverage_shows_probe_and_scale_cap():

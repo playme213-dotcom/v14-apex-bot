@@ -194,13 +194,51 @@ def test_scale_in_rejected_order_keeps_probe_size():
     assert slot.size == pytest.approx(2.0)
 
 
-def test_scale_in_preserves_entry_vote_budget_and_ratchets_peak():
+def test_scale_in_preserves_margin_and_ratchets_vote_leverage():
     eng, slot = _scale_engine(direction="long")
-    slot.vote_budget_at_entry = 0.25
-    slot.vote_budget_peak = 0.25
-    eng.vote_budget_scale = lambda direction: 0.75
+    slot.size = 1.0
+    slot.allocated_margin = 100.0
+    slot.entry_cap = 5.0
+    slot.governor_base_leverage = 1.0
+    slot.vote_leverage_at_entry = 1.0
+    slot.vote_leverage_peak = 1.0
+    slot.entry_lev = 1.0
+    eng.directional_regime = lambda: {
+        "state": "long", "raw_state": "long",
+        "long_weight": 0.75, "short_weight": 0.25,
+    }
 
     asyncio.run(eng.scale_in_slot(1, 100.0, 105.0))
 
-    assert slot.vote_budget_at_entry == pytest.approx(0.25)
-    assert slot.vote_budget_peak == pytest.approx(0.75)
+    assert slot.allocated_margin == pytest.approx(100.0)
+    assert slot.governor_base_leverage == pytest.approx(1.0)
+    assert slot.vote_leverage_at_entry == pytest.approx(1.0)
+    assert slot.vote_leverage_peak == pytest.approx(3.0)
+    assert slot.entry_lev == pytest.approx(3.0)
+    assert slot.size == pytest.approx(3.0)
+    assert slot.vote_budget_at_entry == 0.0
+    assert slot.vote_budget_peak == 0.0
+
+
+def test_scale_in_keeps_structural_margin_when_free_margin_is_tighter():
+    eng, slot = _scale_engine(direction="long")
+    slot.size = 1.0
+    slot.allocated_margin = 100.0
+    slot.entry_cap = 5.0
+    slot.governor_base_leverage = 1.0
+    slot.vote_leverage_at_entry = 1.0
+    slot.vote_leverage_peak = 1.0
+    slot.entry_lev = 1.0
+    eng.free_margin = 70.0
+    eng.directional_regime = lambda: {
+        "state": "long", "raw_state": "long",
+        "long_weight": 1.0, "short_weight": 0.0,
+    }
+
+    asyncio.run(eng.scale_in_slot(1, 100.0, 105.0))
+
+    expected_size = (70.0 - base.MIN_FREE_MARGIN_USD) * 5.0 / 100.0
+    assert slot.allocated_margin == pytest.approx(100.0)
+    assert slot.size == pytest.approx(expected_size)
+    assert slot.entry_lev == pytest.approx(expected_size)
+    assert slot.vote_leverage_peak == pytest.approx(expected_size)

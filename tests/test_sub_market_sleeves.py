@@ -83,6 +83,17 @@ def _cfg(**overrides):
     return cfg
 
 
+def _set_vote(engine, side="short", share=1.0):
+    share = min(1.0, max(0.5, float(share)))
+    long_weight = share if side == "long" else 1.0 - share
+    engine.directional_regime = lambda: {
+        "state": side,
+        "raw_state": side,
+        "long_weight": long_weight,
+        "short_weight": 1.0 - long_weight,
+    }
+
+
 def test_sub_market_pnl_uses_contract_size(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = FakeSleeveEngine({}, _cfg())
@@ -410,7 +421,10 @@ def test_sub_market_open_applies_governor_leverage_without_size_mult(
     slot = engine.sub_market_slots[11]
     assert slot["leverage"] == 1.0
     assert slot["entry_lev"] == 1.0
-    assert slot["entry_cap"] == 2
+    assert slot["entry_cap"] == 3
+    assert slot["governor_base_leverage"] == 2.0
+    assert slot["vote_leverage_at_entry"] == 1.0
+    assert slot["vote_leverage_peak"] == 1.0
     assert slot["governor_level"] == 2
     assert slot["notional"] == 200.0
     assert slot["entry_margin"] == 200.0
@@ -958,29 +972,34 @@ def test_sub_market_long_open_uses_buy_order_and_long_levels(
     assert len(close_orders) == 2
 
 
-def test_vote_budget_can_reduce_sub_slot_to_point_one_x(
+def test_sub_open_uses_margin_times_vote_boosted_leverage(
         tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 0.10)
+    _set_vote(engine, "short", 1.0)
 
     result = asyncio.run(engine._open_sub_market_slot(
         "ETH/USDT:USDT",
-        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0},
-        _cfg()))
+        {"price": 100.0, "score": 80.0, "phase": "WEAK BEAR", "rsi": 65.0,
+         "governor_leverage": 2, "governor_level": 2},
+        _cfg(risk_pct=20.0)))
 
     assert result["status"] == "ok"
     slot = engine.sub_market_slots[11]
-    assert slot["vote_base_notional"] == 200.0
-    assert slot["vote_budget_at_entry"] == 0.1
-    assert slot["vote_budget_peak"] == 0.1
-    assert slot["notional"] == 20.0
+    assert slot["entry_cap"] == 3.0
+    assert slot["governor_base_leverage"] == 2.0
+    assert slot["vote_leverage_at_entry"] == 3.0
+    assert slot["vote_leverage_peak"] == 3.0
+    assert slot["notional"] == 600.0
     assert slot["entry_margin"] == 200.0
-    assert slot["entry_lev"] == 0.1
-    assert engine.sub_market_margin_used() == 20.0
+    assert slot["entry_lev"] == 3.0
+    assert slot["vote_base_notional"] == 0.0
+    assert slot["vote_budget_at_entry"] == 0.0
+    assert slot["vote_budget_peak"] == 0.0
+    assert engine.sub_market_margin_used() == 200.0
 
 
-def test_sub_live_open_rejects_order_above_vote_target(
+def test_sub_live_open_rejects_order_above_leverage_target(
         tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
 
@@ -991,8 +1010,7 @@ def test_sub_live_open_rejects_order_above_vote_target(
     engine = SleeveOpenEngine()
     engine.dry_run = False
     engine.exchange = LiveSleeveExchange()
-    engine.exchange.markets["BTC/USDT:USDT"]["limits"]["amount"]["min"] = 1.0
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 0.10)
+    engine.exchange.markets["BTC/USDT:USDT"]["limits"]["amount"]["min"] = 3.0
 
     result = asyncio.run(engine._open_sub_market_slot(
         "BTC/USDT:USDT",
@@ -1008,13 +1026,14 @@ def test_sub_live_open_rejects_order_above_vote_target(
 def test_sub_vote_resize_uses_current_mark_price(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = SleeveOpenEngine()
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 0.50)
-    slot = {"side": "long", "entry_price": 110.0, "size": 1.0,
-            "contract_size": 1.0, "vote_base_notional": 1000.0}
+    _set_vote(engine, "short", 1.0)
+    slot = {"side": "short", "entry_price": 110.0, "size": 2.0,
+            "contract_size": 1.0, "entry_margin": 200.0,
+            "entry_cap": 3.0, "governor_base_leverage": 2.0}
 
     target = engine._sub_vote_resize_target_qty(slot, 120.0, _cfg())
 
-    assert target == pytest.approx(500.0 / 120.0)
+    assert target == pytest.approx(600.0 / 120.0)
 
 
 def test_sub_vote_resize_flattens_on_stop_rearm_failure(
@@ -1043,15 +1062,15 @@ def test_sub_vote_resize_flattens_on_stop_rearm_failure(
     engine = FakeSleeveEngine({}, _cfg())
     engine.dry_run = False
     engine.exchange = ResizeExchange()
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 1.0)
+    _set_vote(engine, "long", 1.0)
     slot = engine.sub_market_slots[11]
     slot.update({
         "status": "open", "market": "ETH/USDT:USDT", "side": "long",
         "entry_price": 100.0, "size": 2.0, "contract_size": 1.0,
         "entry_margin": 200.0, "entry_cap": 5.0,
-        "vote_base_notional": 300.0, "notional": 200.0,
-        "vote_budget_at_entry": 0.5, "vote_budget_peak": 0.5,
-        "paper": False,
+        "governor_base_leverage": 1.0, "entry_lev": 1.0,
+        "vote_leverage_at_entry": 1.0, "vote_leverage_peak": 1.0,
+        "notional": 200.0, "paper": False,
     })
     monkeypatch.setattr(
         engine, "_sub_vote_resize_target_qty", lambda *_args: 3.0)
@@ -1066,48 +1085,54 @@ def test_sub_vote_resize_flattens_on_stop_rearm_failure(
 def test_sub_vote_resize_never_decreases(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = FakeSleeveEngine({}, _cfg())
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 0.25)
+    _set_vote(engine, "short", 0.55)
     slot = engine.sub_market_slots[11]
     slot.update({
         "status": "open", "market": "ETH/USDT:USDT", "side": "short",
-        "entry_price": 100.0, "size": 5.0, "contract_size": 1.0,
-        "notional": 500.0, "entry_margin": 200.0, "entry_cap": 5.0,
-        "vote_base_notional": 1000.0, "vote_budget_at_entry": 0.5,
-        "vote_budget_peak": 0.5, "paper": True, "sl_price": 110.0,
+        "entry_price": 100.0, "size": 8.0, "contract_size": 1.0,
+        "notional": 800.0, "entry_margin": 200.0, "entry_cap": 5.0,
+        "governor_base_leverage": 1.0, "entry_lev": 4.0,
+        "vote_leverage_at_entry": 4.0, "vote_leverage_peak": 4.0,
+        "paper": True, "sl_price": 110.0,
     })
 
     asyncio.run(engine._resize_sub_market_slots_for_vote(
         {slot["market"]: {"price": 100.0}}, _cfg()))
 
-    assert slot["size"] == 5.0
-    assert slot["vote_budget_peak"] == 0.5
+    assert slot["size"] == 8.0
+    assert slot["entry_margin"] == pytest.approx(200.0)
+    assert slot["entry_lev"] == pytest.approx(4.0)
+    assert slot["vote_leverage_peak"] == pytest.approx(4.0)
 
 
 def test_sub_vote_resize_increases_in_range(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = FakeSleeveEngine({}, _cfg())
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 1.0)
+    _set_vote(engine, "short", 1.0)
     slot = engine.sub_market_slots[11]
     slot.update({
         "status": "open", "market": "ETH/USDT:USDT", "side": "short",
         "entry_price": 100.0, "size": 5.0, "contract_size": 1.0,
         "notional": 500.0, "entry_margin": 200.0, "entry_cap": 5.0,
-        "vote_base_notional": 1000.0, "vote_budget_at_entry": 0.5,
-        "vote_budget_peak": 0.5, "paper": True, "sl_price": 110.0,
+        "governor_base_leverage": 1.0, "entry_lev": 2.5,
+        "vote_leverage_at_entry": 2.5, "vote_leverage_peak": 2.5,
+        "paper": True, "sl_price": 110.0,
     })
 
     asyncio.run(engine._resize_sub_market_slots_for_vote(
         {slot["market"]: {"price": 100.0}}, _cfg()))
 
     assert slot["size"] == pytest.approx(10.0)
-    assert slot["vote_budget_peak"] == 1.0
+    assert slot["entry_margin"] == pytest.approx(200.0)
+    assert slot["entry_lev"] == pytest.approx(5.0)
+    assert slot["vote_leverage_peak"] == pytest.approx(5.0)
 
 
 def test_sub_vote_resize_blocked_when_strategy_over_range(
         tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = FakeSleeveEngine({}, _cfg())
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 1.0)
+    _set_vote(engine, "short", 1.0)
 
     async def over_range(*_args, **_kwargs):
         return 120.0
@@ -1118,8 +1143,9 @@ def test_sub_vote_resize_blocked_when_strategy_over_range(
         "status": "open", "market": "ETH/USDT:USDT", "side": "short",
         "entry_price": 100.0, "size": 5.0, "contract_size": 1.0,
         "notional": 500.0, "entry_margin": 200.0, "entry_cap": 5.0,
-        "vote_base_notional": 1000.0, "vote_budget_at_entry": 0.5,
-        "vote_budget_peak": 0.5, "paper": True, "sl_price": 110.0,
+        "governor_base_leverage": 1.0, "entry_lev": 2.5,
+        "vote_leverage_at_entry": 2.5, "vote_leverage_peak": 2.5,
+        "paper": True, "sl_price": 110.0,
         "strategy": "TEST_STRATEGY",
     })
 
@@ -1127,36 +1153,39 @@ def test_sub_vote_resize_blocked_when_strategy_over_range(
         {slot["market"]: {"price": 100.0}}, _cfg()))
 
     assert slot["size"] == 5.0
-    assert slot["vote_budget_peak"] == 0.5
+    assert slot["entry_lev"] == pytest.approx(2.5)
+    assert slot["vote_leverage_peak"] == pytest.approx(2.5)
 
 
 def test_legacy_sub_slot_can_ratchet_up(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
     engine = FakeSleeveEngine({}, _cfg())
-    budget = {"value": 0.5}
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: budget["value"])
+    _set_vote(engine, "short", 0.5)
     slot = engine.sub_market_slots[11]
     slot.update({
         "status": "open", "market": "ETH/USDT:USDT", "side": "short",
-        "entry_price": 100.0, "size": 1.0, "contract_size": 1.0,
+        "entry_price": 100.0, "size": 2.0, "contract_size": 1.0,
+        "notional": 200.0,
         "entry_margin": 200.0, "entry_cap": 5.0,
-        "vote_base_notional": 0.0, "vote_budget_at_entry": 0.0,
-        "vote_budget_peak": 0.0, "paper": True, "sl_price": 110.0,
+        "paper": True, "sl_price": 110.0,
     })
 
     asyncio.run(engine._resize_sub_market_slots_for_vote(
         {slot["market"]: {"price": 100.0}}, _cfg()))
-    assert slot["size"] == 1.0
-    assert slot["vote_base_notional"] == pytest.approx(200.0)
-    assert slot["vote_budget_peak"] == pytest.approx(0.5)
+    assert slot["size"] == 2.0
+    assert slot["entry_margin"] == pytest.approx(200.0)
+    assert slot["governor_base_leverage"] == pytest.approx(1.0)
+    assert slot["vote_leverage_peak"] == pytest.approx(1.0)
 
     engine._last_sub_vote_resize_sweep = 0.0
     slot["last_vote_resize_at"] = 0.0
-    budget["value"] = 1.0
+    _set_vote(engine, "short", 1.0)
     asyncio.run(engine._resize_sub_market_slots_for_vote(
         {slot["market"]: {"price": 100.0}}, _cfg()))
-    assert slot["size"] == pytest.approx(2.0)
-    assert slot["vote_budget_peak"] == pytest.approx(1.0)
+    assert slot["size"] == pytest.approx(10.0)
+    assert slot["entry_margin"] == pytest.approx(200.0)
+    assert slot["entry_lev"] == pytest.approx(5.0)
+    assert slot["vote_leverage_peak"] == pytest.approx(5.0)
 
 
 def test_sub_vote_resize_partial_fill_keeps_ratchet_open(
@@ -1185,7 +1214,7 @@ def test_sub_vote_resize_partial_fill_keeps_ratchet_open(
     engine = FakeSleeveEngine({}, _cfg())
     engine.dry_run = False
     engine.exchange = PartialResizeExchange()
-    monkeypatch.setattr(engine, "vote_budget_scale", lambda _side: 1.0)
+    _set_vote(engine, "short", 1.0)
     monkeypatch.setattr(engine, "_arm_sub_market_stop", ok_arm)
     monkeypatch.setattr(engine, "_arm_sub_market_tp", ok_arm)
     slot = engine.sub_market_slots[11]
@@ -1193,16 +1222,19 @@ def test_sub_vote_resize_partial_fill_keeps_ratchet_open(
         "status": "open", "market": "ETH/USDT:USDT", "side": "short",
         "entry_price": 100.0, "size": 5.0, "contract_size": 1.0,
         "notional": 500.0, "entry_margin": 200.0, "entry_cap": 5.0,
-        "vote_base_notional": 1000.0, "vote_budget_at_entry": 0.5,
-        "vote_budget_peak": 0.5, "paper": False, "sl_price": 110.0,
+        "governor_base_leverage": 1.0, "entry_lev": 2.5,
+        "vote_leverage_at_entry": 2.5, "vote_leverage_peak": 2.5,
+        "paper": False, "sl_price": 110.0,
     })
 
     asyncio.run(engine._resize_sub_market_slots_for_vote(
         {slot["market"]: {"price": 100.0}}, _cfg()))
 
     assert slot["size"] == pytest.approx(6.0)
-    # Only the filled portion advances the peak, so a later sweep can top up.
-    assert slot["vote_budget_peak"] == pytest.approx(0.6)
+    # Only the filled portion advances effective leverage, so a later sweep tops up.
+    assert slot["entry_margin"] == pytest.approx(200.0)
+    assert slot["entry_lev"] == pytest.approx(3.0)
+    assert slot["vote_leverage_peak"] == pytest.approx(3.0)
 
 
 def test_sub_market_open_requires_orange_but_ignores_technical_vetoes(
@@ -1234,13 +1266,16 @@ def test_sub_market_scale_requires_green_after_orange(tmp_path, monkeypatch):
     engine._phase_sequences = {}
     engine._save_sub_market_slots = lambda: None
     engine.portfolio_notional_limit = lambda: 100000.0
+    _set_vote(engine, "short", 1.0)
     engine.sub_market_slots[11].update({
         "status": "open", "market": "ETH/USDT:USDT", "side": "short",
-        "entry_price": 100.0, "size": 2.0, "notional": 200.0,
+        "entry_price": 100.0, "size": 1.0, "notional": 100.0,
         "contract_size": 1.0, "entry_lev": 1.0, "entry_cap": 3.0,
         "leverage": 1.0, "scale_stage": 1, "entry_margin": 100.0,
-        "paper": True, "vote_budget_at_entry": 0.25,
-        "vote_budget_peak": 0.25,
+        "governor_base_leverage": 1.0,
+        "vote_leverage_at_entry": 1.0, "vote_leverage_peak": 1.0,
+        "paper": True, "vote_budget_at_entry": 0.0,
+        "vote_budget_peak": 0.0,
     })
     slot = engine.sub_market_slots[11]
     cfg = _cfg(leverage=3)
@@ -1249,7 +1284,7 @@ def test_sub_market_scale_requires_green_after_orange(tmp_path, monkeypatch):
         11, 100.0, {"phase": "BEAR", "rsi": 65.0}, cfg))
     assert held is False
     assert slot["scale_stage"] == 1
-    assert slot["size"] == 2.0
+    assert slot["size"] == 1.0
 
     reset = engine._phase_sequence(
         "SUB:ETH/USDT:USDT", "BULL", advance=True)
@@ -1262,9 +1297,13 @@ def test_sub_market_scale_requires_green_after_orange(tmp_path, monkeypatch):
     assert scaled is True
     assert slot["scale_stage"] == 2
     assert slot["size"] == pytest.approx(3.0)
+    assert slot["entry_margin"] == pytest.approx(100.0)
     assert slot["entry_lev"] == pytest.approx(3.0)
-    assert slot["vote_budget_at_entry"] == pytest.approx(0.25)
-    assert slot["vote_budget_peak"] == pytest.approx(1.0)
+    assert slot["governor_base_leverage"] == pytest.approx(1.0)
+    assert slot["vote_leverage_at_entry"] == pytest.approx(1.0)
+    assert slot["vote_leverage_peak"] == pytest.approx(3.0)
+    assert slot["vote_budget_at_entry"] == 0.0
+    assert slot["vote_budget_peak"] == 0.0
 
 
 def test_sub_market_live_scale_drives_exchange_leverage_to_cap(
@@ -1282,11 +1321,14 @@ def test_sub_market_live_scale_drives_exchange_leverage_to_cap(
     engine._phase_sequences = {}
     engine._save_sub_market_slots = lambda: None
     engine.portfolio_notional_limit = lambda: 100000.0
+    _set_vote(engine, "short", 1.0)
     engine.sub_market_slots[11].update({
         "status": "open", "market": "BTC/USDT:USDT", "side": "short",
-        "entry_price": 100.0, "size": 2.0, "notional": 200.0,
+        "entry_price": 100.0, "size": 1.0, "notional": 100.0,
         "contract_size": 1.0, "entry_lev": 1.0, "entry_cap": 3.0,
         "market_leverage": 1.0, "leverage": 1.0, "scale_stage": 1,
+        "governor_base_leverage": 1.0,
+        "vote_leverage_at_entry": 1.0, "vote_leverage_peak": 1.0,
         "entry_margin": 100.0, "paper": False, "sl_price": 105.0,
         "tp_price": 95.0, "stop_order_id": "stop-1", "tp_order_id": "tp-1",
     })
@@ -1321,11 +1363,14 @@ def test_sub_market_live_scale_always_sets_exchange_leverage_first(
     engine._phase_sequences = {}
     engine._save_sub_market_slots = lambda: None
     engine.portfolio_notional_limit = lambda: 100000.0
+    _set_vote(engine, "short", 1.0)
     engine.sub_market_slots[11].update({
         "status": "open", "market": "BTC/USDT:USDT", "side": "short",
-        "entry_price": 100.0, "size": 2.0, "notional": 200.0,
+        "entry_price": 100.0, "size": 1.0, "notional": 100.0,
         "contract_size": 1.0, "entry_lev": 1.0, "entry_cap": 3.0,
         "market_leverage": 3.0, "leverage": 1.0, "scale_stage": 1,
+        "governor_base_leverage": 1.0,
+        "vote_leverage_at_entry": 1.0, "vote_leverage_peak": 1.0,
         "entry_margin": 100.0, "paper": False, "sl_price": 105.0,
         "tp_price": 95.0, "stop_order_id": "stop-1", "tp_order_id": "tp-1",
     })

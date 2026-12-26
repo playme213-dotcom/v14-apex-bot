@@ -1,4 +1,4 @@
-"""Vote budget ratchet + strategy-range gate + idle reaction proximity."""
+"""Vote leverage ratchet + strategy-range gate + idle reaction proximity."""
 
 import asyncio
 from types import SimpleNamespace
@@ -33,8 +33,10 @@ class _MainVoteEngine:
         main_engine.V14MultiSlotPortfolioEngine._ladder_rung_prices)
     _resize_main_slots_for_vote = (
         main_engine.V14MultiSlotPortfolioEngine._resize_main_slots_for_vote)
+    vote_boosted_leverage = (
+        main_engine.V14MultiSlotPortfolioEngine.vote_boosted_leverage)
 
-    def __init__(self, budget: float, proximity: float) -> None:
+    def __init__(self, vote_share: float, proximity: float) -> None:
         self.dry_run = True
         self.copier_shadow_test_mode = False
         self.daily_pnl_rest = False
@@ -46,27 +48,39 @@ class _MainVoteEngine:
         self.max_slot_notional_pct = 0.0
         self.max_portfolio_notional_pct = 0.0
         self.ladder_rungs = {}
-        self._budget = budget
+        self._vote_share = vote_share
         self.strategy_pool = {
             "STRAT": SimpleNamespace(proximity_pct=proximity)}
-        slot = PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.5)
+        slot = PhysicalSlot(slot_no=1, tier=1, max_lev=5.0, budget_pct=0.1)
         slot.occupied = True
         slot.active_strat_key = "STRAT"
         slot.direction = "short"
         slot.entry_price = 100.0
         slot.sl_price = 120.0
         slot.size = 1.0
-        slot.vote_base_notional = 1000.0
-        slot.vote_budget_at_entry = 0.1
-        slot.vote_budget_peak = 0.1
+        slot.entry_lev = 1.0
+        slot.entry_cap = 5.0
+        slot.allocated_margin = 100.0
+        slot.governor_base_leverage = 1.0
+        slot.vote_leverage_at_entry = 1.0
+        slot.vote_leverage_peak = 1.0
         self.slots = {1: slot}
         self.saved = 0
 
     def is_long_slot(self, slot) -> bool:
         return False
 
-    def vote_budget_scale(self, direction: str) -> float:
-        return self._budget
+    def directional_regime(self) -> dict:
+        share = min(1.0, max(0.5, float(self._vote_share)))
+        side = str(self.slots[1].direction or "short").lower()
+        long_weight = share if side == "long" else 1.0 - share
+        short_weight = 1.0 - long_weight
+        return {
+            "state": side,
+            "raw_state": side,
+            "long_weight": long_weight,
+            "short_weight": short_weight,
+        }
 
     def record_notional_peak(self, price: float) -> None:
         return None
@@ -85,63 +99,79 @@ class _MainVoteEngine:
 
 
 def test_main_vote_resize_increase_only_ratchet():
-    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    engine = _MainVoteEngine(vote_share=1.0, proximity=80.0)
 
     asyncio.run(engine._resize_main_slots_for_vote(100.0))
 
     slot = engine.slots[1]
     assert slot.size == pytest.approx(5.0)
-    assert slot.vote_budget_peak == pytest.approx(0.5)
+    assert slot.allocated_margin == pytest.approx(100.0)
+    assert slot.entry_lev == pytest.approx(5.0)
+    assert slot.vote_leverage_peak == pytest.approx(5.0)
 
-    # Lower vote afterwards: the lease is never shrunk.
+    # A weaker vote afterwards never shrinks the structural position.
     engine._last_vote_resize_sweep = 0.0
     slot.last_vote_resize_at = 0.0
-    engine._budget = 0.2
+    engine._vote_share = 0.55
     asyncio.run(engine._resize_main_slots_for_vote(100.0))
 
     assert slot.size == pytest.approx(5.0)
-    assert slot.vote_budget_peak == pytest.approx(0.5)
+    assert slot.allocated_margin == pytest.approx(100.0)
+    assert slot.entry_lev == pytest.approx(5.0)
+    assert slot.vote_leverage_peak == pytest.approx(5.0)
 
 
 def test_main_vote_resize_blocked_when_strategy_over_range():
-    engine = _MainVoteEngine(budget=0.8, proximity=120.0)
+    engine = _MainVoteEngine(vote_share=1.0, proximity=120.0)
 
     asyncio.run(engine._resize_main_slots_for_vote(100.0))
 
     slot = engine.slots[1]
     assert slot.size == pytest.approx(1.0)
-    assert slot.vote_budget_peak == pytest.approx(0.1)
+    assert slot.vote_leverage_peak == pytest.approx(1.0)
 
 
 def test_legacy_main_slot_can_ratchet_up():
-    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    engine = _MainVoteEngine(vote_share=0.5, proximity=80.0)
     slot = engine.slots[1]
-    slot.vote_base_notional = 0.0
-    slot.vote_budget_at_entry = 0.0
-    slot.vote_budget_peak = 0.0
+    slot.size = 2.0
+    slot.budget_pct = 0.2
+    slot.allocated_margin = 0.0
+    slot.entry_lev = 0.0
+    slot.governor_base_leverage = 0.0
+    slot.vote_leverage_at_entry = 0.0
+    slot.vote_leverage_peak = 0.0
+    slot.entry_cap = 0.0
+    slot.max_lev = 5.0
 
-    # First sweep records today's exposure as the current 0.5 vote budget.
-    asyncio.run(engine._resize_main_slots_for_vote(100.0))
-    assert slot.size == pytest.approx(1.0)
-    assert slot.vote_base_notional == pytest.approx(200.0)
-    assert slot.vote_budget_peak == pytest.approx(0.5)
-
-    # A later higher vote can now grow the legacy lease.
-    engine._last_vote_resize_sweep = 0.0
-    slot.last_vote_resize_at = 0.0
-    engine._budget = 1.0
+    # First sweep derives the structural margin and 1x baseline.
     asyncio.run(engine._resize_main_slots_for_vote(100.0))
     assert slot.size == pytest.approx(2.0)
-    assert slot.vote_budget_peak == pytest.approx(1.0)
+    assert slot.allocated_margin == pytest.approx(200.0)
+    assert slot.governor_base_leverage == pytest.approx(1.0)
+    assert slot.vote_leverage_peak == pytest.approx(1.0)
+
+    # A later full vote raises leverage while keeping the same margin.
+    engine._last_vote_resize_sweep = 0.0
+    slot.last_vote_resize_at = 0.0
+    engine._vote_share = 1.0
+    asyncio.run(engine._resize_main_slots_for_vote(100.0))
+    assert slot.size == pytest.approx(10.0)
+    assert slot.allocated_margin == pytest.approx(200.0)
+    assert slot.entry_lev == pytest.approx(5.0)
+    assert slot.vote_leverage_peak == pytest.approx(5.0)
 
 
 def _prepare_ladder_slot(engine, *, filled=True):
     slot = engine.slots[1]
-    slot.size = 0.1 if filled else 0.0
+    slot.size = 1.0 if filled else 0.0
     slot.entry_price = 100.0 if filled else 0.0
-    slot.vote_base_notional = 100.0
-    slot.vote_budget_at_entry = 0.1
-    slot.vote_budget_peak = 0.1
+    slot.entry_lev = 1.0 if filled else 0.0
+    slot.entry_cap = 5.0
+    slot.allocated_margin = 100.0
+    slot.governor_base_leverage = 1.0
+    slot.vote_leverage_at_entry = 1.0 if filled else 0.0
+    slot.vote_leverage_peak = 1.0 if filled else 0.0
     slot.ladder_total_chunks = 1
     slot.ladder_chunk_index = 1
     slot.ladder_lower_band = 95.0
@@ -151,30 +181,31 @@ def _prepare_ladder_slot(engine, *, filled=True):
 
 
 def test_vote_growth_adds_pending_chunks_to_filled_ladder():
-    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    engine = _MainVoteEngine(vote_share=1.0, proximity=80.0)
     slot = _prepare_ladder_slot(engine, filled=True)
 
     asyncio.run(engine._resize_main_slots_for_vote(100.0))
 
     rungs = engine.ladder_rungs[1]
     pending = [rung for rung in rungs if not rung["filled"]]
-    assert slot.size == pytest.approx(0.1)
-    assert slot.ladder_total_chunks == 5
-    assert len(pending) == 4
-    assert sum(rung["size"] for rung in rungs) == pytest.approx(0.5)
-    assert sum(rung["size"] for rung in pending) == pytest.approx(0.4)
+    assert slot.size == pytest.approx(1.0)
+    assert slot.ladder_total_chunks == len(rungs) > 1
+    assert len(pending) == len(rungs) - 1
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(5.0)
+    assert sum(rung["size"] for rung in pending) == pytest.approx(4.0)
     assert len({rung["price"] for rung in rungs}) == len(rungs)
     assert all(rung["price"] > 100.0 for rung in pending)
-    assert slot.vote_budget_peak == pytest.approx(0.5)
+    assert slot.allocated_margin == pytest.approx(100.0)
+    assert slot.vote_leverage_peak == pytest.approx(5.0)
 
 
 def test_vote_growth_expands_unfilled_ladder_chunks():
-    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    engine = _MainVoteEngine(vote_share=1.0, proximity=80.0)
     slot = _prepare_ladder_slot(engine, filled=False)
     engine.ladder_rungs[1] = [{
         "idx": 0,
         "price": 101.0,
-        "size": 0.1,
+        "size": 1.0,
         "filled": False,
         "filled_size": 0.0,
         "filled_price": 0.0,
@@ -185,16 +216,15 @@ def test_vote_growth_expands_unfilled_ladder_chunks():
 
     rungs = engine.ladder_rungs[1]
     assert slot.size == 0.0
-    assert slot.ladder_total_chunks == 5
-    assert len(rungs) == 5
+    assert slot.ladder_total_chunks == len(rungs) > 1
     assert all(not rung["filled"] for rung in rungs)
-    assert sum(rung["size"] for rung in rungs) == pytest.approx(0.5)
-    assert len({rung["price"] for rung in rungs}) == 5
-    assert slot.vote_budget_peak == pytest.approx(0.5)
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(5.0)
+    assert len({rung["price"] for rung in rungs}) == len(rungs)
+    assert slot.vote_leverage_peak == pytest.approx(5.0)
 
 
 def test_vote_growth_adds_long_chunks_below_price():
-    engine = _MainVoteEngine(budget=0.5, proximity=80.0)
+    engine = _MainVoteEngine(vote_share=1.0, proximity=80.0)
     slot = _prepare_ladder_slot(engine, filled=True)
     slot.direction = "long"
     slot.sl_price = 80.0
@@ -205,14 +235,15 @@ def test_vote_growth_adds_long_chunks_below_price():
 
     rungs = engine.ladder_rungs[1]
     pending = [rung for rung in rungs if not rung["filled"]]
-    assert len(pending) == 4
-    assert len({rung["price"] for rung in rungs}) == 5
+    assert slot.ladder_total_chunks == len(rungs) > 1
+    assert len(pending) == len(rungs) - 1
+    assert len({rung["price"] for rung in rungs}) == len(rungs)
     assert all(rung["price"] < 100.0 for rung in pending)
-    assert sum(rung["size"] for rung in rungs) == pytest.approx(0.5)
+    assert sum(rung["size"] for rung in rungs) == pytest.approx(5.0)
 
 
 def test_vote_resize_strategy_range_threshold():
-    engine = _MainVoteEngine(budget=0.5, proximity=100.0)
+    engine = _MainVoteEngine(vote_share=0.5, proximity=100.0)
     assert engine._vote_resize_strategy_in_range("STRAT") is True
     engine.strategy_pool["STRAT"].proximity_pct = 100.1
     assert engine._vote_resize_strategy_in_range("STRAT") is False

@@ -1,3 +1,25 @@
+## v14.10.225 — configured ladder max in slot ledger
+
+- The Board SLOT LEDGER now displays ladder progress against the configured
+  maximum chunk count, so an adjusted rung plan appears as `4/30` or `6/30`
+  instead of `4/5` or `6/7`.
+- Legacy snapshots without ladder max metadata keep their stored total.
+- Bundles the v14.10.224 fixed-margin, vote-boosted leverage sizing release.
+
+## v14.10.224 — fixed-margin leverage scaling
+
+- Notional is now `fixed structural margin × vote-boosted effective leverage`
+  for MAIN entries, ladder rungs, scale-ins, and vote increases.
+- The Governor remains the leverage floor. An aligned directional vote raises
+  effective leverage from the Governor base toward the approved ceiling; a
+  weaker or opposed vote never shrinks an open trade.
+- SUB sleeves use the same fixed-margin leverage model for entries, scale-ins,
+  and vote ratchets.
+- Gate.io market setup remains 5x isolated hedge. Effective exposure is still
+  controlled by order notional rather than by changing exchange leverage.
+- The Board VOTE column now shows Governor base leverage and the peak applied
+  leverage, for example `2→4x`.
+
 ## v14.10.223 — vote growth expands active ladder chunks
 
 - MAIN vote ratchets now compare against the full planned ladder, including

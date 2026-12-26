@@ -434,7 +434,8 @@ def test_main_traffic_gate_controls_permission_and_funnel_is_timing(monkeypatch)
     result = asyncio.run(engine.allocate_and_enter(
         1, "X_TEST", 100.0, 110.0, direction="short"))
     assert result == {"status": "ok"}
-    assert calls[-1]["max_lev"] == 4.0
+    assert calls[-1]["max_lev"] == 1.0
+    assert calls[-1]["entry_lev"] == 1.0
     assert calls[-1]["governor_owns_lev"] is True
     assert calls[-1]["direction"] == "short"
     assert calls[-1]["bypass"] is False
@@ -561,7 +562,7 @@ def test_governor_verdict_applies_price_reaction_without_name_error():
     assert out.size_mult == 1.2
 
 
-def test_governor_assigned_slot_leverage_is_not_forced_to_one_x(monkeypatch):
+def test_orange_caps_governor_leverage_at_one_or_two_x(monkeypatch):
     calls = _patch_main_super(monkeypatch)
     engine, _slot = _engine()
     engine._raw_phase_caps = lambda: _phase_caps("WEAK BEAR")
@@ -571,8 +572,8 @@ def test_governor_assigned_slot_leverage_is_not_forced_to_one_x(monkeypatch):
     assert asyncio.run(engine.allocate_and_enter(
         1, "X_TEST", 100.0, 110.0, direction="short")) == {"status": "ok"}
     assert engine.phase_caps()["short_max"] == 1.0
-    assert calls[-1]["entry_lev"] == 4.0
-    assert calls[-1]["max_lev"] == 4.0
+    assert calls[-1]["entry_lev"] == 1.0
+    assert calls[-1]["max_lev"] == 1.0
 
     engine._phase_sequences.clear()
     engine._main_traffic_kdj = lambda: _kdj(continuation=True)

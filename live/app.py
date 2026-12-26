@@ -60,6 +60,18 @@ def _pct(value: Any, signed: bool = True, digits: int = 2) -> str:
     return f"{number:+.{digits}f}%" if signed else f"{number:.{digits}f}%"
 
 
+def _slot_chunks_text(slot: dict[str, Any]) -> str:
+    """Show current ladder progress against the configured max chunk count."""
+    try:
+        index = int(float(slot.get("ladder_chunk_index", 0) or 0))
+        total = int(float(slot.get("ladder_total_chunks", 0) or 0))
+        configured = int(float(slot.get("ladder_max_chunks", 0) or 0))
+    except (TypeError, ValueError):
+        return "—"
+    maximum = max(configured, total)
+    return f"{index}/{maximum}" if maximum > 0 else "—"
+
+
 def _plain(value: Any) -> str:
     return str(value).strip() if value is not None else ""
 
@@ -1407,10 +1419,7 @@ class Board(App):
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
-                "CHUNKS": (f"{int(slot.get('ladder_chunk_index', 0) or 0)}/"
-                           f"{int(slot.get('ladder_total_chunks', 0) or 0)}"
-                           if int(slot.get('ladder_total_chunks', 0) or 0) > 0
-                           else "—"),
+                "CHUNKS": _slot_chunks_text(slot),
                 "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
                           f"{_money(slot.get('ladder_upper_band'))}"
                           if float(slot.get('ladder_lower_band', 0) or 0) > 0
