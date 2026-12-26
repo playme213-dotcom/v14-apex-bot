@@ -7854,6 +7854,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # labels are advisory; traffic already owns entry permission.
             if not signal.trigger:
                 continue
+            sr_level = str(getattr(signal, "sr_level", "") or "")
+            side = str(getattr(signal, "side", "short") or "short").lower()
+            if side not in ("long", "short") or not self._side_allowed(side):
+                ENGINE.logger.debug(
+                    "MAIN direction_mode=%s ignored signal: %s side=%s",
+                    mode, key, side)
+                continue
             # Price reaction must align with trend: shorts only in a bearish
             # directional regime, longs only in a bullish regime. This keeps
             # zone-touch entries from trading against the aggregate trend.
@@ -7870,13 +7877,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "MAIN price_reaction blocked: long zone touch but "
                         "regime=%s (not bullish)", state)
                     continue
-            sr_level = str(getattr(signal, "sr_level", "") or "")
-            side = str(getattr(signal, "side", "short") or "short").lower()
-            if side not in ("long", "short") or not self._side_allowed(side):
-                ENGINE.logger.debug(
-                    "MAIN direction_mode=%s ignored signal: %s side=%s",
-                    mode, key, side)
-                continue
             side_funnel_ok = ((strict or relaxed) if side == "short"
                               else (long_strict or long_relaxed))
             if not side_funnel_ok and not is_price_reaction:
