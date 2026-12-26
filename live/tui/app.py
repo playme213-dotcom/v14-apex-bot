@@ -531,8 +531,9 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 27)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("VOTE", 10, "right"), ("CHUNKS", 8, "right"), ("PAIR", 22, "left"),
-    ("CLASS", 9, "left"), ("BUDGET", 9, "right"), ("RANGE", 20, "right"),
+    ("SLOT", 8, "left"), ("VOTE", 10, "right"), ("CHUNKS", 8, "right"),
+    ("RANGE", 20, "right"), ("PAIR", 22, "left"),
+    ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
     ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
     ("NOTIONAL", 10, "right"),
@@ -542,8 +543,8 @@ SLOT_COLUMNS = (
     ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "VOTE", "PAIR", "STATE", "STRATEGY", "SIG",
-                     "NOTIONAL", "LEV", "PNL")
+COMPACT_SLOT_KEYS = ("SLOT", "VOTE", "CHUNKS", "RANGE", "STATE",
+                     "STRATEGY", "PNL", "LEV")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -567,10 +568,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 12, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("VOTE", 10, "right"), ("PAIR", 14, "left"),
-    ("STATE", 5, "center"),
-    ("STRATEGY", 8, "left"), ("SIG", 6, "center"),
-    ("NOTIONAL", 8, "right"), ("LEV", 5, "right"), ("PNL", 11, "right"),
+    ("SLOT", 7, "left"), ("VOTE", 10, "right"), ("CHUNKS", 7, "right"),
+    ("RANGE", 20, "right"), ("STATE", 5, "center"),
+    ("STRATEGY", 8, "left"), ("PNL", 11, "right"), ("LEV", 5, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -1402,7 +1402,7 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
                 value=direction_value, allow_blank=False,
                 id="direction-mode-select")
-            yield Static("EXECUTION · SL/TP1 FLOOR · 4H-ATR GRID GAP")
+            yield Static("EXECUTION · SL/TP1 FLOOR · DIRECTIONAL ENTRY GAPS")
             with Horizontal(classes="gov-row"):
                 yield Static("SL/TP1 MIN %")
                 yield Input(value=str(self.config.get("entry_min_sl_pct", 5.0)),
@@ -1411,6 +1411,36 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Static("GRID × 4H ATR")
                 yield Input(value=str(self.config.get("entry_spacing_atr", 2.0)),
                             id="entry-spacing-atr", placeholder="2.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("SAME DIR GAP %")
+                yield Input(
+                    value=str(self.config.get(
+                        "entry_same_direction_gap_pct", 1.5)),
+                    id="entry-same-gap-pct", placeholder="1.5")
+            with Horizontal(classes="gov-row"):
+                yield Static("OPPOSITE GAP %")
+                yield Input(
+                    value=str(self.config.get(
+                        "entry_opposite_direction_gap_pct", 1.5)),
+                    id="entry-opposite-gap-pct", placeholder="1.5")
+            yield Static(
+                "LADDER ENTRY · CHUNKS · RANGE FROM FIRST ENTRY "
+                "(SHORT BELOW/ABOVE; LONG MIRRORS)")
+            with Horizontal(classes="gov-row"):
+                yield Static("CHUNKS")
+                yield Input(
+                    value=str(self.config.get("ladder_entry_count", 30)),
+                    id="ladder-entry-count", placeholder="30")
+            with Horizontal(classes="gov-row"):
+                yield Static("BELOW %")
+                yield Input(
+                    value=str(self.config.get("ladder_lower_band_pct", 1.0)),
+                    id="ladder-lower-pct", placeholder="1.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("ABOVE %")
+                yield Input(
+                    value=str(self.config.get("ladder_upper_band_pct", 4.0)),
+                    id="ladder-upper-pct", placeholder="4.0")
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
             sub_direction_value = str(
@@ -1586,10 +1616,31 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#entry-min-sl-pct", Input).value.strip() or 5.0)
             entry_spacing_atr = float(
                 self.query_one("#entry-spacing-atr", Input).value.strip() or 2.0)
+            entry_same_gap_pct = float(
+                self.query_one("#entry-same-gap-pct", Input).value.strip() or 1.5)
+            entry_opposite_gap_pct = float(
+                self.query_one("#entry-opposite-gap-pct", Input).value.strip()
+                or 1.5)
+            ladder_entry_count = int(float(
+                self.query_one("#ladder-entry-count", Input).value.strip() or 30))
+            ladder_lower_pct = float(
+                self.query_one("#ladder-lower-pct", Input).value.strip() or 1.0)
+            ladder_upper_pct = float(
+                self.query_one("#ladder-upper-pct", Input).value.strip() or 4.0)
             if not 0.1 <= entry_min_sl_pct <= 25.0:
                 raise ValueError("SL/TP1 minimum must be between 0.1 and 25%")
             if not 0.0 <= entry_spacing_atr <= 20.0:
                 raise ValueError("Grid gap must be between 0 and 20× 4H ATR")
+            if not 0.0 <= entry_same_gap_pct <= 50.0:
+                raise ValueError("Same-direction gap must be between 0 and 50%")
+            if not 0.0 <= entry_opposite_gap_pct <= 50.0:
+                raise ValueError("Opposite-direction gap must be between 0 and 50%")
+            if not 1 <= ladder_entry_count <= 100:
+                raise ValueError("Ladder chunks must be between 1 and 100")
+            if not 0.0 <= ladder_lower_pct <= 50.0:
+                raise ValueError("Ladder below-entry range must be between 0 and 50%")
+            if not 0.0 <= ladder_upper_pct <= 50.0:
+                raise ValueError("Ladder above-entry range must be between 0 and 50%")
             direction_mode = str(
                 self.query_one("#direction-mode-select", Select).value)
             if direction_mode not in ("short", "long", "both"):
@@ -1704,6 +1755,12 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                       "direction_mode": direction_mode,
                       "entry_min_sl_pct": round(entry_min_sl_pct, 2),
                       "entry_spacing_atr": round(entry_spacing_atr, 2),
+                      "entry_same_direction_gap_pct": round(entry_same_gap_pct, 2),
+                      "entry_opposite_direction_gap_pct": round(
+                          entry_opposite_gap_pct, 2),
+                      "ladder_entry_count": ladder_entry_count,
+                      "ladder_lower_band_pct": round(ladder_lower_pct, 2),
+                      "ladder_upper_band_pct": round(ladder_upper_pct, 2),
                       "levels": levels,
                       "market": str(self.query_one("#market-select", Select).value),
                       "sub_market": sub_config})
@@ -3029,6 +3086,12 @@ class Board(App):
                            "both": "Both"}.get(direction, direction)
         direction_col = {"short": "#ef6b6b", "long": "#54d18c",
                          "both": "#61c7ff"}.get(direction, "#e2b34b")
+        ladder_chunks = int(_number(gov.get("ladder_entry_count"), 30))
+        ladder_below = _number(gov.get("ladder_lower_band_pct"), 1.0)
+        ladder_above = _number(gov.get("ladder_upper_band_pct"), 4.0)
+        same_gap = _number(gov.get("entry_same_direction_gap_pct"), 1.5)
+        opposite_gap = _number(
+            gov.get("entry_opposite_direction_gap_pct"), 1.5)
         lines = [
             "[bold #8fd7ff]GOVERNOR PARAMETERS[/] (read-only)",
             f"[#738794]POOL[/] cells [{filled}/10]  "
@@ -3038,6 +3101,10 @@ class Board(App):
             f"[#738794]tol[/] ±{tol:.1f}",
             f"[#738794]DIRECTION[/] [{direction_col}]{direction_label}[/]  "
             f"[#738794]MAIN min 1x · ORANGE 1-2x · GREEN 1-5x[/]",
+            f"[#738794]LADDER[/] {ladder_chunks} chunks · short "
+            f"-{ladder_below:g}% / +{ladder_above:g}% · long mirrored",
+            f"[#738794]ENTRY GAPS[/] same {same_gap:g}% · opposite "
+            f"{opposite_gap:g}% · profitable opposite transfers slowly",
             "[#738794]Use PARAMS button to edit thresholds.[/]",
         ]
         try:

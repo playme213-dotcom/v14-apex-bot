@@ -5989,6 +5989,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             ENGINE.ENTRY_MIN_SL_PCT = min_sl_pct / 100.0
             ENGINE.ENTRY_MIN_SPACING_ATR = max(0.0, min(20.0, float(
                 config.get("entry_spacing_atr", 2.0))))
+            ENGINE.ENTRY_SAME_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(
+                config.get("entry_same_direction_gap_pct", 1.5))))
+            ENGINE.ENTRY_OPPOSITE_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(
+                config.get("entry_opposite_direction_gap_pct", 1.5))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            ENGINE.LADDER_ENTRY_COUNT = max(1, min(100, int(float(
+                config.get("ladder_entry_count", 30)))))
+            ENGINE.LADDER_ENTRY_LOWER_BAND_PCT = max(0.0, min(50.0, float(
+                config.get("ladder_lower_band_pct", 1.0))))
+            ENGINE.LADDER_ENTRY_UPPER_BAND_PCT = max(0.0, min(50.0, float(
+                config.get("ladder_upper_band_pct", 4.0))))
         except (TypeError, ValueError):
             pass
         return config
@@ -9606,6 +9619,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "cells": len(self.governor.buckets),
                 "tol": float(GOVERNOR_TOL),
                 "direction_mode": self._direction_mode(),
+                "entry_same_direction_gap_pct": float(getattr(
+                    ENGINE, "ENTRY_SAME_DIRECTION_GAP_PCT", 1.5) or 0.0),
+                "entry_opposite_direction_gap_pct": float(getattr(
+                    ENGINE, "ENTRY_OPPOSITE_DIRECTION_GAP_PCT", 1.5) or 0.0),
+                "ladder_entry_count": int(getattr(
+                    ENGINE, "LADDER_ENTRY_COUNT", 30) or 30),
+                "ladder_lower_band_pct": float(getattr(
+                    ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 1.0) or 0.0),
+                "ladder_upper_band_pct": float(getattr(
+                    ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 4.0) or 0.0),
                 "levels": {str(lev): {"trades": req[0], "wr": req[1]}
                            for lev, req in LEVEL_REQS.items()},
                 # Pooled signal-type evidence shared by every strategy/TF.
@@ -11564,8 +11587,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 stage = f"{lev:.1f}x"
                 tp1 = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
                 side_tag = "LONG" if sign > 0 else "SHORT"
+                total_chunks = int(getattr(s, "ladder_total_chunks", 0) or 0)
+                chunk_index = int(getattr(s, "ladder_chunk_index", 0) or 0)
+                chunks_text = (f"{chunk_index}/{total_chunks}"
+                               if total_chunks > 0 else "—")
+                lower_band = float(getattr(s, "ladder_lower_band", 0.0) or 0.0)
+                upper_band = float(getattr(s, "ladder_upper_band", 0.0) or 0.0)
+                range_text = (f"${lower_band:.2f}-${upper_band:.2f}"
+                              if lower_band > 0 and upper_band > 0 else "—")
                 slot_lines.append(
-                    f"{C.C_MAGENTA}{badge:<18}{reset} | {side_tag:<5} "
+                    f"{C.C_MAGENTA}{badge:<18}{reset} | CH {chunks_text:<5} "
+                    f"RNG {range_text:<17} | {side_tag:<5} "
                     f"{strat.key:<16} {stage:>6} | sz {s.size:>5.2f} | "
                     f"{pnl_col}{pnl_pct:+.2f}% (${pnl_usd:+.2f} {r_mult:+.2f}R){reset} | "
                     f"SL ${s.sl_price:.2f} | T1 {tp1:<8} | T2 ${s.tp2_price:.2f} | "

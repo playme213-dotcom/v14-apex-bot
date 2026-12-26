@@ -162,12 +162,61 @@ def test_governor_config_roundtrips_execution_parameters(tmp_path):
     applied = governor.apply_config({
         "entry_min_sl_pct": 7.5,
         "entry_spacing_atr": 3.25,
+        "entry_same_direction_gap_pct": 1.75,
+        "entry_opposite_direction_gap_pct": 2.25,
+        "ladder_entry_count": 24,
+        "ladder_lower_band_pct": 1.25,
+        "ladder_upper_band_pct": 3.75,
         "tolerance": 1.5,
     })
     config_file.write_text(json.dumps(applied), encoding="utf-8")
     loaded = governor.load_config(config_file)
     assert loaded["entry_min_sl_pct"] == 7.5
     assert loaded["entry_spacing_atr"] == 3.25
+    assert loaded["entry_same_direction_gap_pct"] == 1.75
+    assert loaded["entry_opposite_direction_gap_pct"] == 2.25
+    assert loaded["ladder_entry_count"] == 24
+    assert loaded["ladder_lower_band_pct"] == 1.25
+    assert loaded["ladder_upper_band_pct"] == 3.75
+
+
+def test_engine_reload_applies_ladder_parameters(tmp_path, monkeypatch):
+    import json
+    from live import governor
+    from live import slot_engine as plugin_engine
+
+    tracked = (
+        "ENTRY_MIN_SL_PCT", "ENTRY_MIN_SPACING_ATR",
+        "ENTRY_SAME_DIRECTION_GAP_PCT",
+        "ENTRY_OPPOSITE_DIRECTION_GAP_PCT",
+        "LADDER_ENTRY_COUNT", "LADDER_ENTRY_LOWER_BAND_PCT",
+        "LADDER_ENTRY_UPPER_BAND_PCT",
+    )
+    for name in tracked:
+        monkeypatch.setattr(
+            plugin_engine.ENGINE, name, getattr(plugin_engine.ENGINE, name))
+
+    config_file = tmp_path / "governor_config.json"
+    applied = governor.apply_config({
+        "entry_min_sl_pct": 5.0,
+        "entry_spacing_atr": 2.0,
+        "entry_same_direction_gap_pct": 1.25,
+        "entry_opposite_direction_gap_pct": 2.5,
+        "ladder_entry_count": 18,
+        "ladder_lower_band_pct": 1.5,
+        "ladder_upper_band_pct": 4.5,
+    })
+    config_file.write_text(json.dumps(applied), encoding="utf-8")
+    engine = object.__new__(plugin_engine.PluginSlotEngine)
+    engine.governor_config_file = str(config_file)
+
+    engine._reload_governor_config(force=True)
+
+    assert plugin_engine.ENGINE.LADDER_ENTRY_COUNT == 18
+    assert plugin_engine.ENGINE.ENTRY_SAME_DIRECTION_GAP_PCT == 1.25
+    assert plugin_engine.ENGINE.ENTRY_OPPOSITE_DIRECTION_GAP_PCT == 2.5
+    assert plugin_engine.ENGINE.LADDER_ENTRY_LOWER_BAND_PCT == 1.5
+    assert plugin_engine.ENGINE.LADDER_ENTRY_UPPER_BAND_PCT == 4.5
 
 
 def test_entry_hooks_require_startup_setup_before_opening_orders():

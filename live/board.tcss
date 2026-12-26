@@ -299,6 +299,15 @@ Screen.compact #slots-compact {
     width: 1fr;
 }
 
+/* Keep ladder columns visible when the legacy board runs on a narrow pane. */
+Screen.narrow #book-row { layout: vertical; height: auto; }
+Screen.narrow #book-left { width: 1fr; height: 12; min-height: 12; max-height: 12; }
+Screen.narrow #book-center { width: 1fr; height: 22; min-height: 22; max-height: 22; }
+Screen.narrow #book-right { width: 1fr; height: 10; min-height: 10; max-height: 10; }
+Screen.narrow #cell-lower { layout: vertical; }
+Screen.narrow #slots-compact { width: 1fr; }
+Screen.narrow #strategies-compact { width: 1fr; }
+
 Screen.view-grid #top { height: 8; min-height: 8; max-height: 8; }
 Screen.view-grid #mid { height: 10; min-height: 10; max-height: 10; }
 Screen.view-grid #status { width: 1.3fr; min-width: 30; }

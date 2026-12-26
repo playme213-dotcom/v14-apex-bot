@@ -182,14 +182,16 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 6) 
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
+    ("SLOT", 8, "left"), ("CHUNKS", 7, "right"), ("RANGE", 18, "right"),
+    ("CLASS", 11, "left"), ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
     ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
+COMPACT_SLOT_KEYS = ("SLOT", "CHUNKS", "RANGE", "STATE", "STRATEGY",
+                     "SIZE", "ENTRY", "PNL", "R")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -211,9 +213,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("STATE", 9, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("STATE", 6, "center"), ("STRATEGY", 16, "left"),
-    ("SIZE", 4, "right"), ("ENTRY", 8, "right"), ("PNL", 13, "right"),
-    ("R", 6, "right"),
+    ("SLOT", 7, "left"), ("CHUNKS", 6, "right"), ("RANGE", 16, "right"),
+    ("STATE", 6, "center"), ("STRATEGY", 10, "left"), ("SIZE", 4, "right"),
+    ("ENTRY", 8, "right"), ("PNL", 11, "right"), ("R", 6, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -1405,6 +1407,15 @@ class Board(App):
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
+                "CHUNKS": (f"{int(slot.get('ladder_chunk_index', 0) or 0)}/"
+                           f"{int(slot.get('ladder_total_chunks', 0) or 0)}"
+                           if int(slot.get('ladder_total_chunks', 0) or 0) > 0
+                           else "—"),
+                "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
+                          f"{_money(slot.get('ladder_upper_band'))}"
+                          if float(slot.get('ladder_lower_band', 0) or 0) > 0
+                          and float(slot.get('ladder_upper_band', 0) or 0) > 0
+                          else "—"),
                 "CLASS": class_name, "STATE": state, "STRATEGY": strategy,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,

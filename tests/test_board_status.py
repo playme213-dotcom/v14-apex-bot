@@ -195,6 +195,8 @@ def test_compact_slot_columns_fit_80_column_pane_with_vote():
 
     assert sum(width for _, width, _ in COMPACT_SLOT_COLUMNS) <= 75
     assert "VOTE" in keys
+    assert "CHUNKS" in keys
+    assert "RANGE" in keys
     assert keys[:2] == ["SLOT", "VOTE"]
 
 
@@ -202,6 +204,7 @@ def test_full_slot_table_keeps_vote_visible_beside_slot():
     keys = [key for key, _, _ in SLOT_COLUMNS]
 
     assert keys[:2] == ["SLOT", "VOTE"]
+    assert keys[2:4] == ["CHUNKS", "RANGE"]
 
 
 def test_sub_slot_leverage_shows_probe_and_scale_cap():

@@ -95,6 +95,31 @@ def default_config() -> dict:
             float(os.getenv("ENTRY_MIN_SPACING_ATR", "2.0"))))
     except (TypeError, ValueError):
         spacing_atr = 2.0
+    try:
+        same_gap_pct = max(0.0, min(50.0, float(
+            os.getenv("ENTRY_SAME_DIRECTION_GAP_PCT", "1.5"))))
+    except (TypeError, ValueError):
+        same_gap_pct = 1.5
+    try:
+        opposite_gap_pct = max(0.0, min(50.0, float(
+            os.getenv("ENTRY_OPPOSITE_DIRECTION_GAP_PCT", "1.5"))))
+    except (TypeError, ValueError):
+        opposite_gap_pct = 1.5
+    try:
+        ladder_count = max(1, min(100, int(float(
+            os.getenv("LADDER_ENTRY_COUNT", "30")))))
+    except (TypeError, ValueError):
+        ladder_count = 30
+    try:
+        ladder_below = max(0.0, min(50.0, float(
+            os.getenv("LADDER_ENTRY_LOWER_BAND_PCT", "1.0"))))
+    except (TypeError, ValueError):
+        ladder_below = 1.0
+    try:
+        ladder_above = max(0.0, min(50.0, float(
+            os.getenv("LADDER_ENTRY_UPPER_BAND_PCT", "4.0"))))
+    except (TypeError, ValueError):
+        ladder_above = 4.0
     return {
         "schema": "vultr.governor.config.v1",
         "tolerance": float(GOVERNOR_TOL),
@@ -102,6 +127,11 @@ def default_config() -> dict:
             os.getenv("DIRECTION_MODE", "short")),
         "entry_min_sl_pct": round(min_sl_pct, 2),
         "entry_spacing_atr": round(spacing_atr, 2),
+        "entry_same_direction_gap_pct": round(same_gap_pct, 2),
+        "entry_opposite_direction_gap_pct": round(opposite_gap_pct, 2),
+        "ladder_entry_count": ladder_count,
+        "ladder_lower_band_pct": round(ladder_below, 2),
+        "ladder_upper_band_pct": round(ladder_above, 2),
         "levels": {
             str(level): {"min_trades": int(req[0]), "min_wr": float(req[1])}
             for level, req in sorted(LEVEL_REQS.items())
@@ -112,9 +142,8 @@ def default_config() -> dict:
 def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
     """Apply a validated level/WR configuration to the running module.
 
-    Only the five leverage tiers and the tolerance are mutable here. Invalid
-    values are ignored per-field so a partially edited JSON file can never
-    disable the Governor or make every trade pass.
+    Invalid values are ignored per-field so a partially edited JSON file can
+    never disable the Governor or make every trade pass.
     """
     global GOVERNOR_TOL
     if not isinstance(payload, Mapping):
@@ -158,6 +187,38 @@ def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
     try:
         result["entry_spacing_atr"] = round(max(0.0, min(20.0,
             float(payload.get("entry_spacing_atr", result["entry_spacing_atr"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["entry_same_direction_gap_pct"] = round(max(0.0, min(50.0,
+            float(payload.get(
+                "entry_same_direction_gap_pct",
+                result["entry_same_direction_gap_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["entry_opposite_direction_gap_pct"] = round(max(0.0, min(50.0,
+            float(payload.get(
+                "entry_opposite_direction_gap_pct",
+                result["entry_opposite_direction_gap_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["ladder_entry_count"] = max(1, min(100, int(float(
+            payload.get("ladder_entry_count",
+                        result["ladder_entry_count"])))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["ladder_lower_band_pct"] = round(max(0.0, min(50.0,
+            float(payload.get("ladder_lower_band_pct",
+                              result["ladder_lower_band_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["ladder_upper_band_pct"] = round(max(0.0, min(50.0,
+            float(payload.get("ladder_upper_band_pct",
+                              result["ladder_upper_band_pct"])))), 2)
     except (TypeError, ValueError):
         pass
     return result

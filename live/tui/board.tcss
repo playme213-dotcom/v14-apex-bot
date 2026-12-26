@@ -382,3 +382,11 @@ Screen.compact #strategy-table-compact { min-height: 1; }
 Screen.narrow #cell-lower { layout: vertical; }
 Screen.narrow #strategies-compact { width: 1fr; }
 Screen.narrow #details { width: 1fr; }
+
+/* The consolidated book row is wider than an 80-column console. Stack it on
+   narrow screens so the SLOT LEDGER gets full width and CHUNKS/RANGE stay
+   visible; the board's vertical scroll keeps depth and zones reachable. */
+Screen.narrow #book-row { layout: vertical; height: auto; }
+Screen.narrow #book-left { width: 1fr; height: 12; min-height: 12; max-height: 12; }
+Screen.narrow #book-center { width: 1fr; min-width: 0; height: 22; min-height: 22; max-height: 22; }
+Screen.narrow #book-right { width: 1fr; height: 10; min-height: 10; max-height: 10; }

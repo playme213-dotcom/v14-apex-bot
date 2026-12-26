@@ -1,3 +1,58 @@
+## v14.10.221 — directional entry gaps and opposite-signal slow TP
+
+- PARAMS now exposes separate same-direction and opposite-direction entry gaps,
+  both defaulting to 1.5% of the prior entry and reloading live from
+  `governor_config.json`.
+- A new opposite-direction ladder can only arm against a currently profitable
+  opposite slot after price clears the opposite gap. The old slot stops adding
+  ladder exposure and becomes the transfer source.
+- Each filled destination rung queues the matching quantity as a market
+  reduce-only partial close on the old slot. Realized PnL is booked per chunk,
+  the remaining source size is re-protected with its conditional stop, and the
+  source is only finalized and freed when the last chunk transfers.
+- Transfer links, pending quantities, closed quantities, and realized transfer
+  PnL persist across restarts. Failed reduce-only closes keep their pending
+  quantity for retry instead of losing accounting.
+- Legacy TP/recheck/flip exits no longer race an active slow-TP source, and the
+  overwhelming-side close skips the active transfer target.
+
+## v14.10.220 — ladder range visible across all Vultr board paths
+
+- The ANSI dashboard now prints `CH` (filled/total chunks) and `RNG`
+  (lower/upper entry band) directly in every active slot row.
+- The duplicate Textual board and narrow-screen CSS were synchronized with the
+  primary Board so `CHUNKS` and `RANGE` cannot disappear on another entrypoint.
+- Legacy open positions now backfill their entry-relative range from the active
+  ladder settings without creating any additional orders or exposure.
+
+## v14.10.219 — full-width ledger on narrow Vultr consoles
+
+- The consolidated book row now stacks vertically below 120 columns, giving
+  the SLOT LEDGER full width so `CHUNKS` and `RANGE` are readable on the
+  standard 80-column Vultr board.
+- `RANGE` now sits directly after `CHUNKS` in the wide ledger too.
+- Legacy open positions without saved ladder metadata report `1/1` instead of
+  a blank chunk cell; new ladders retain their real `filled/total` state.
+
+## v14.10.218 — compact ladder ledger and restart-safe chunk memory
+
+- The compact 80-column Vultr SLOT LEDGER now shows `CHUNKS` and `RANGE`
+  directly beside `SLOT` and `VOTE` instead of hiding them in the wide view.
+- Ladder metadata (`chunk index`, `total chunks`, lower/upper bands) now
+  persists with each active slot and restores after a restart.
+- Pending ladder rung state now persists too, so an engine restart no longer
+  forgets unfilled chunks for an active market-order ladder.
+
+## v14.10.217 — configurable ladder chunks and entry-relative range
+
+- Ladder range now anchors to the first entry price: 1% below and 4% above
+  by default instead of using the price-reaction lookback swing.
+- Long ladders mirror the range and fill order relative to shorts, preserving
+  the configured adverse-side reach in both directions.
+- PARAMS now exposes ladder chunk count plus below-entry and above-entry range
+  percentages; saved values reload directly into the live engine.
+- The PARAMS summary and Governor snapshot report the active ladder settings.
+
 ## v14.10.216 — VOTE visible in CONSOLIDATED view too
 
 - Moved `VOTE` directly after `SLOT` in the full CONSOLIDATED slot table as
