@@ -563,17 +563,17 @@ SLOT_COLUMNS = (
     ("SLOT", 8, "left"), ("LEV G/V/P/E", 20, "right"), ("CHUNKS", 8, "right"),
     ("RANGE", 20, "right"), ("PAIR", 22, "left"),
     ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
-    ("STATE", 8, "center"),
+    ("PNL", 16, "right"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
     ("NOTIONAL", 10, "right"),
     ("ENTRY", 11, "right"),
-    ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
+    ("STATE", 8, "center"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
     ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "LEV G/V/P/E", "CHUNKS", "RANGE", "STATE",
-                     "STRATEGY", "PNL")
+COMPACT_SLOT_KEYS = ("SLOT", "LEV G/V/P/E", "CHUNKS", "RANGE", "PNL",
+                     "STRATEGY", "STATE")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -598,8 +598,8 @@ COMPACT_STRATEGY_COLUMNS = (
 )
 COMPACT_SLOT_COLUMNS = (
     ("SLOT", 7, "left"), ("LEV G/V/P/E", 20, "right"),
-    ("CHUNKS", 7, "right"), ("RANGE", 17, "right"), ("STATE", 5, "center"),
-    ("STRATEGY", 8, "left"), ("PNL", 11, "right"),
+    ("CHUNKS", 7, "right"), ("RANGE", 17, "right"), ("PNL", 11, "right"),
+    ("STRATEGY", 8, "left"), ("STATE", 5, "center"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.

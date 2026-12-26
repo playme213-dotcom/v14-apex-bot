@@ -1,3 +1,11 @@
+## v14.10.233 — PNL moves ahead of STATE on the slot ledger
+
+- Swapped the `STATE` and `PNL` positions in the slot ledger so profit/loss
+  sits beside `BUDGET` in the wide table and ahead of `STRATEGY` in the
+  80-column compact table, while `STATE` moves to the tail.
+- Kept the compact ledger at its 75-column total width and preserved the
+  existing `PNL` colour treatment and `STATE` emphasis.
+
 ## v14.10.232 — adopt legacy SUB positions into the ladder
 
 - Open SUB sleeves saved before ladder metadata now backfill a filled entry
