@@ -523,6 +523,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slots = saved.get("slots") if isinstance(saved, dict) else None
             if not isinstance(slots, dict):
                 return
+            adopted = False
             for key, row in slots.items():
                 try:
                     slot_no = int(key)
@@ -569,11 +570,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     if saved_stage == 1 and actual_lev > 1.0 + 1e-9:
                         saved_stage = 2
                     slot['scale_stage'] = saved_stage if saved_stage in (1, 2) else 2
+                    if self._adopt_legacy_sub_ladder_state(slot):
+                        adopted = True
                 elif slot.get('status') == 'empty':
                     slot['entry_lev'] = 0.0
                     slot['entry_cap'] = 0.0
                     slot['market_leverage'] = 0.0
                     slot['scale_stage'] = 0
+            if adopted:
+                self._save_sub_market_slots()
             highest = 0
             for slot in self.sub_market_slots.values():
                 roll_id = str(slot.get("roll_id") or "")
@@ -4814,6 +4819,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     async def _manage_sub_market_slots(self, ranked: dict[str, dict],
                                        cfg: dict) -> None:
+        adopted = False
+        for slot in self.sub_market_slots.values():
+            if self._adopt_legacy_sub_ladder_state(slot):
+                adopted = True
+        if adopted:
+            self._save_sub_market_slots()
         live_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
                         if slot.get("status") == "open" and not slot.get("paper")
                         and slot.get("market")]
@@ -5378,6 +5389,84 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except Exception as exc:
             logger.warning("Sub-market SL arm failed for slot %s: %s", slot_no, exc)
             return False
+
+    def _adopt_legacy_sub_ladder_state(self, slot: dict) -> bool:
+        """Backfill ladder metadata for an already-open legacy SUB position.
+
+        Older saves predate ladder metadata. Treat the open position as one
+        filled entry chunk so the ledger shows ``1/1`` plus the configured
+        entry-relative band, and so later vote growth ratchets into pending
+        chunks instead of jumping straight to a full market resize.
+        """
+        if not isinstance(slot, dict) or slot.get("status") != "open":
+            return False
+        try:
+            size = float(slot.get("size", 0.0) or 0.0)
+            entry_price = float(slot.get("entry_price", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if size <= 0 or entry_price <= 0:
+            return False
+        changed = False
+        rungs = slot.get("ladder_rungs")
+        if not isinstance(rungs, list):
+            rungs = []
+            slot["ladder_rungs"] = rungs
+            changed = True
+        if not rungs:
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            opened_at = float(slot.get("opened_at", 0.0) or 0.0)
+            rungs.append({
+                "idx": 0,
+                "price": round(entry_price, 10),
+                "size": round(size, 10),
+                "notional": round(size * entry_price * contract_size, 4),
+                "margin": round(float(slot.get("entry_margin", 0.0) or 0.0), 4),
+                "order_id": str(slot.get("order_id") or ""),
+                "mode": "market",
+                "filled": True,
+                "filled_at": opened_at,
+                "filled_price": round(entry_price, 10),
+                "filled_size": round(size, 10),
+                "placed_at": opened_at,
+                "last_attempt_at": 0.0,
+                "contract_size": contract_size,
+            })
+            changed = True
+        filled_count = sum(
+            1 for rung in rungs
+            if isinstance(rung, dict) and rung.get("filled"))
+        total = int(float(slot.get("ladder_total_chunks", 0) or 0))
+        if total <= 0:
+            total = max(1, len(rungs))
+            slot["ladder_total_chunks"] = total
+            changed = True
+        index = int(float(slot.get("ladder_chunk_index", 0) or 0))
+        if index <= 0:
+            slot["ladder_chunk_index"] = min(total, max(1, filled_count))
+            changed = True
+        if int(float(slot.get("ladder_max_chunks", 0) or 0)) <= 0:
+            slot["ladder_max_chunks"] = total
+            changed = True
+        lower = float(slot.get("ladder_lower_band", 0.0) or 0.0)
+        upper = float(slot.get("ladder_upper_band", 0.0) or 0.0)
+        if lower <= 0 or upper <= 0:
+            settings = self._sub_ladder_settings(self._sub_market_config())
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            if side not in ("long", "short"):
+                side = SUB_MARKET_SIDE
+            lower, upper = ENGINE.entry_ladder_band_prices(
+                entry_price, side,
+                settings["lower_band_pct"],
+                settings["upper_band_pct"])
+            slot["ladder_lower_band"] = float(lower)
+            slot["ladder_upper_band"] = float(upper)
+            changed = True
+        if float(slot.get("ladder_anchor_price", 0.0) or 0.0) <= 0:
+            slot["ladder_anchor_price"] = float(entry_price)
+            changed = True
+        return changed
 
     @staticmethod
     def _sub_ladder_settings(cfg: dict | None = None) -> dict:
@@ -6318,6 +6407,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot["entry_margin"] = round(allocated_margin, 4)
             slot["scale_stage"] = (
                 1 if effective_lev < approved_cap - 1e-9 else 2)
+            self._adopt_legacy_sub_ladder_state(slot)
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
 
@@ -12740,6 +12830,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     'status': slot.get('status', 'empty'),
                     'opened_at': slot.get('opened_at', 0.0),
                     'sl_price': slot.get('sl_price', 0.0),
+                    'ladder_chunk_index': slot.get('ladder_chunk_index', 0),
+                    'ladder_total_chunks': slot.get('ladder_total_chunks', 0),
+                    'ladder_max_chunks': slot.get('ladder_max_chunks', 0),
+                    'ladder_lower_band': slot.get('ladder_lower_band', 0.0),
+                    'ladder_upper_band': slot.get('ladder_upper_band', 0.0),
+                    'ladder_anchor_price': slot.get('ladder_anchor_price', 0.0),
                 }
             return {"status": "ok",
                     "slots": slots,

@@ -1,3 +1,14 @@
+## v14.10.232 — adopt legacy SUB positions into the ladder
+
+- Open SUB sleeves saved before ladder metadata now backfill a filled entry
+  chunk, the configured entry-relative band, and an anchor on load, so the
+  Board shows `CHUNKS` and `RANGE` (for example `1/1`) instead of `—`.
+- When directional votes raise the approved leverage, the adopted position
+  ratchets into pending bot-managed market chunks at unique prices instead of
+  jumping straight to a single market resize.
+- The `sub_market_slots_get` control payload now includes ladder fields, and
+  the paper SUB open path records the same ladder metadata.
+
 ## v14.10.231 — track SUB stops across all contracts
 
 - Gate requires a contract id on every price-orders query. Conditional order

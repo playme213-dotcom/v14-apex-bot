@@ -583,6 +583,102 @@ def test_sub_ladder_vote_growth_increases_pending_chunk_sizes(
     assert slot["vote_leverage_peak"] >= 2.0
 
 
+def test_legacy_open_sub_slot_adopts_ladder_metadata_from_old_save(
+        tmp_path, monkeypatch):
+    state_file = tmp_path / "slots.json"
+    state_file.write_text(json.dumps({"slots": {
+        "13": {
+            "slot_no": 13, "market": "ZEC/USDT:USDT", "side": "long",
+            "status": "open", "entry_price": 100.0, "size": 2.0,
+            "entry_margin": 100.0, "contract_size": 0.5,
+            "opened_at": 1234.0, "order_id": "legacy-order",
+            "sl_pct": 5.0, "tp_pct": 4.0,
+            "sl_price": 95.0, "tp_price": 104.0,
+            "stop_order_id": "legacy-stop",
+        },
+    }}), encoding="utf-8")
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_STATE_FILE", state_file)
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_CONFIG_FILE", tmp_path / "missing.json")
+    monkeypatch.setattr(
+        slot_engine.ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 1.0)
+    monkeypatch.setattr(
+        slot_engine.ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 4.0)
+
+    engine = SleeveOpenEngine()
+
+    slot = engine.sub_market_slots[13]
+    assert slot["ladder_total_chunks"] == 1
+    assert slot["ladder_chunk_index"] == 1
+    assert slot["ladder_max_chunks"] == 1
+    assert slot["ladder_anchor_price"] == pytest.approx(100.0)
+    # Long mirrors short: short uses 1% below / 4% above, long 4%/1%.
+    assert slot["ladder_lower_band"] == pytest.approx(96.0)
+    assert slot["ladder_upper_band"] == pytest.approx(101.0)
+    rungs = slot["ladder_rungs"]
+    assert len(rungs) == 1
+    assert rungs[0]["filled"] is True
+    assert rungs[0]["price"] == pytest.approx(100.0)
+    assert rungs[0]["filled_size"] == pytest.approx(2.0)
+    assert rungs[0]["size"] == pytest.approx(2.0)
+    assert rungs[0]["contract_size"] == pytest.approx(0.5)
+    assert rungs[0]["order_id"] == "legacy-order"
+
+    saved = json.loads(state_file.read_text(encoding="utf-8"))["slots"]["13"]
+    assert saved["ladder_total_chunks"] == 1
+    assert saved["ladder_chunk_index"] == 1
+    assert saved["ladder_lower_band"] == pytest.approx(96.0)
+    assert saved["ladder_upper_band"] == pytest.approx(101.0)
+    assert len(saved["ladder_rungs"]) == 1
+
+
+def test_legacy_adopted_sub_ladder_grows_pending_chunks_on_vote(
+        tmp_path, monkeypatch):
+    state_file = tmp_path / "slots.json"
+    state_file.write_text(json.dumps({"slots": {
+        "13": {
+            "slot_no": 13, "market": "ZEC/USDT:USDT", "side": "long",
+            "status": "open", "entry_price": 100.0, "size": 1.0,
+            "entry_margin": 100.0, "contract_size": 1.0,
+            "opened_at": 1234.0, "order_id": "legacy-order",
+            "sl_pct": 5.0, "tp_pct": 4.0,
+        },
+    }}), encoding="utf-8")
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_STATE_FILE", state_file)
+    monkeypatch.setattr(
+        slot_engine, "SUB_MARKET_CONFIG_FILE", tmp_path / "missing.json")
+    monkeypatch.setattr(
+        slot_engine.ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 1.0)
+    monkeypatch.setattr(
+        slot_engine.ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 4.0)
+    monkeypatch.setattr(
+        slot_engine.ENGINE, "LADDER_ENTRY_COUNT", 30)
+
+    engine = SleeveOpenEngine()
+    slot = engine.sub_market_slots[13]
+    assert len(slot["ladder_rungs"]) == 1
+    assert slot["ladder_rungs"][0]["filled"] is True
+
+    changed = engine._resize_sub_ladder_for_vote(
+        13, slot, target_qty=4.0, price=98.0,
+        current_leverage=4.0, cfg=_cfg(), now=time.time())
+
+    assert changed is True
+    filled = [r for r in slot["ladder_rungs"] if r["filled"]]
+    pending = [r for r in slot["ladder_rungs"] if not r["filled"]]
+    assert len(filled) == 1
+    assert len(pending) >= 1
+    assert slot["ladder_chunk_index"] == 2
+    assert slot["ladder_total_chunks"] == len(slot["ladder_rungs"])
+    assert slot["ladder_max_chunks"] >= len(slot["ladder_rungs"])
+    assert len({r["price"] for r in slot["ladder_rungs"]}) == len(
+        slot["ladder_rungs"])
+    assert all(r["price"] < 98.0 for r in pending)
+    assert sum(r["size"] for r in pending) == pytest.approx(3.0, rel=1e-3)
+
+
 def test_sub_stop_is_tracked_and_classified_for_conditional_tracker(
         tmp_path, monkeypatch):
     monkeypatch.setattr(
