@@ -146,6 +146,58 @@ def test_preferred_chunks_are_reduced_by_pair_price_step_and_range(monkeypatch):
     assert result["min_step_price"] == pytest.approx(0.302)
 
 
+def test_vote_budget_auto_off_fallback_recovers_pair_lot_capacity(monkeypatch):
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 30)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
+
+    engine = _engine()
+    slot = _slot()
+    result = asyncio.run(engine._place_ladder_entry(
+        slot, "TEST", "short", 60.5, 3.0,
+        13.91, 0.2, 69.56, 139.12, 0.1,
+        2.0, 1, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        lookback_low=58.0, lookback_high=62.0,
+        fallback_qty=2.3))
+
+    assert result["fallback_used"] is True
+    assert result["vote_budget"] == pytest.approx(0.1)
+    assert result["vote_budget_effective"] == pytest.approx(1.0)
+    assert result["requested_count"] == 30
+    assert result["effective_count"] == 23
+    assert len(result["rungs"]) == 23
+    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(2.3)
+    assert result["target_notional"] == pytest.approx(139.15)
+    assert slot.ladder_total_chunks == 23
+
+
+def test_vote_budget_fallback_keeps_preferred_count_when_leverage_funds_it(
+        monkeypatch):
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_ENABLED", True)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_COUNT", 30)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_FIXED_MARGIN_PCT", 0.0)
+    monkeypatch.setattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05)
+
+    engine = _engine()
+    result = asyncio.run(engine._place_ladder_entry(
+        _slot(), "TEST", "short", 60.5, 3.0,
+        34.79, 0.6, 69.56, 347.80, 0.1,
+        5.0, 2, 63.5, 57.0, 55.0, 1.0, 2.0, 0.8,
+        lookback_low=58.0, lookback_high=62.0,
+        fallback_qty=5.8))
+
+    assert result["fallback_used"] is True
+    assert result["vote_budget_effective"] == pytest.approx(1.0)
+    assert result["effective_count"] == 30
+    assert len(result["rungs"]) == 30
+    assert sum(r["size"] for r in result["rungs"]) == pytest.approx(5.8)
+
+
 def test_cancel_clears_filled_and_pending_rungs_for_closed_slot():
     engine = _engine()
     engine.ladder_rungs[1] = [

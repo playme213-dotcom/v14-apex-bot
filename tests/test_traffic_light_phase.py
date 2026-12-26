@@ -561,7 +561,7 @@ def test_governor_verdict_applies_price_reaction_without_name_error():
     assert out.size_mult == 1.2
 
 
-def test_main_orange_uses_two_x_only_with_kdj_continuation(monkeypatch):
+def test_governor_assigned_slot_leverage_is_not_forced_to_one_x(monkeypatch):
     calls = _patch_main_super(monkeypatch)
     engine, _slot = _engine()
     engine._raw_phase_caps = lambda: _phase_caps("WEAK BEAR")
@@ -571,7 +571,8 @@ def test_main_orange_uses_two_x_only_with_kdj_continuation(monkeypatch):
     assert asyncio.run(engine.allocate_and_enter(
         1, "X_TEST", 100.0, 110.0, direction="short")) == {"status": "ok"}
     assert engine.phase_caps()["short_max"] == 1.0
-    assert calls[-1]["entry_lev"] == 1.0
+    assert calls[-1]["entry_lev"] == 4.0
+    assert calls[-1]["max_lev"] == 4.0
 
     engine._phase_sequences.clear()
     engine._main_traffic_kdj = lambda: _kdj(continuation=True)
@@ -581,6 +582,26 @@ def test_main_orange_uses_two_x_only_with_kdj_continuation(monkeypatch):
     assert engine.phase_caps()["short_max"] == 2.0
     assert calls[-1]["entry_lev"] == 2.0
     assert calls[-1]["max_lev"] == 2.0
+
+
+def test_confirmed_phase_slot_uses_governor_five_x_leverage(monkeypatch):
+    calls = _patch_main_super(monkeypatch)
+    engine, _slot = _engine()
+    engine.phase_caps = lambda: {
+        "phase": "BEAR", "bias": "BEARISH", "light": "GREEN",
+        "short_max": 5.0, "long_max": 0.0,
+        "permission_allowed": True, "entry_allowed": True,
+        "scale_allowed": True,
+    }
+    engine._governor_verdict = lambda *_args, **_kwargs: SimpleNamespace(
+        cell="SHORT|BREAKOUT", level=5, leverage=5.0, size_mult=1.0,
+        warnings=(), cap=None, wr=60.0, avg_r=0.5, trades=100,
+        indicator_level=5, indicator_filters=())
+
+    assert asyncio.run(engine.allocate_and_enter(
+        1, "X_TEST", 100.0, 110.0, direction="short")) == {"status": "ok"}
+    assert calls[-1]["max_lev"] == 5.0
+    assert calls[-1]["entry_lev"] == 5.0
 
 
 def test_price_reaction_is_always_evaluated_without_funnel():

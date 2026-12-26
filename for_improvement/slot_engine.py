@@ -9936,6 +9936,93 @@ class V14MultiSlotPortfolioEngine:
                 required_margin = round(target_notional / self.base_leverage, 2)
                 margin_required = round(target_notional / effective_margin_lev, 2)
 
+        # Ladder budget fallback: if vote sizing cannot cover the preferred
+        # chunk count because the chosen pair has a large minimum lot, recover
+        # the unvoted slot notional at the SAME Governor leverage. Every risk,
+        # tier, exposure and free-margin ceiling still applies.
+        ladder_fallback_qty = 0.0
+        if (LADDER_ENTRY_ENABLED and LADDER_ENTRY_COUNT > 1
+                and vote_budget < 1.0 - 1e-9 and vote_base_notional > 0):
+            fallback_candidate = max(
+                0.1, round(vote_base_notional / (current_price + 1e-9), 1))
+            trade_risk_cap = max(
+                0.1,
+                round((self.account_equity * MAX_TRADE_RISK_PCT)
+                      / (safe_sl_dist + 1e-9), 1),
+            )
+            fallback_candidate = min(fallback_candidate, trade_risk_cap)
+            remaining_combined = max(
+                0.0,
+                self.account_equity * MAX_COMBINED_RISK_PCT
+                - current_combined_risk,
+            )
+            if remaining_combined + 1e-9 < (0.1 * safe_sl_dist):
+                fallback_candidate = 0.0
+            else:
+                fallback_candidate = min(
+                    fallback_candidate,
+                    round(remaining_combined / (safe_sl_dist + 1e-9), 1),
+                )
+            if TIER_RISK_CAP_PCT > 0 and fallback_candidate > 0:
+                remaining_tier = max(
+                    0.0,
+                    self.account_equity * TIER_RISK_CAP_PCT
+                    - self.tier_stop_risk(self.tier_rank(slot)),
+                )
+                if remaining_tier + 1e-9 < (0.1 * safe_sl_dist):
+                    fallback_candidate = 0.0
+                else:
+                    fallback_candidate = min(
+                        fallback_candidate,
+                        round(remaining_tier / (safe_sl_dist + 1e-9), 1),
+                    )
+            if (fallback_candidate > 0 and TIER_BUDGET_ENABLED
+                    and consensus_leverage <= 0 and tier_pool > 0
+                    and not getattr(self, "_per_slot_budget", False)):
+                same_used_after = sum(
+                    self.slot_entry_notional(s) for s in self.slots.values()
+                    if s.occupied and self.tier_rank(s) == alloc_tier
+                )
+                available = max(
+                    0.0,
+                    self.tier_notional_capacity(alloc_tier) - same_used_after,
+                )
+                fallback_candidate = min(
+                    fallback_candidate,
+                    math.floor(
+                        available / (current_price + 1e-9) * 10.0) / 10.0,
+                )
+            if fallback_candidate > 0 and self.max_slot_notional_pct > 0:
+                fallback_candidate = min(
+                    fallback_candidate,
+                    math.floor(
+                        self.slot_notional_limit()
+                        / (current_price + 1e-9) * 10.0) / 10.0,
+                )
+            if fallback_candidate > 0 and self.max_portfolio_notional_pct > 0:
+                available_notional = max(
+                    0.0,
+                    self.portfolio_notional_limit()
+                    - self.current_portfolio_notional(current_price),
+                )
+                fallback_candidate = min(
+                    fallback_candidate,
+                    math.floor(
+                        available_notional
+                        / (current_price + 1e-9) * 10.0) / 10.0,
+                )
+            if fallback_candidate > 0 and not self.dry_run:
+                fallback_buffer = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
+                affordable = math.floor(
+                    max(0.0, margin_budget) / fallback_buffer
+                    * self.base_leverage / (current_price + 1e-9) * 10.0
+                ) / 10.0
+                fallback_candidate = min(fallback_candidate, affordable)
+            fallback_candidate = math.floor(
+                max(0.0, fallback_candidate) * 10.0 + 1e-9) / 10.0
+            if fallback_candidate >= max(MIN_ENTRY_QTY, 0.1):
+                ladder_fallback_qty = round(fallback_candidate, 1)
+
         dash_logger.info("")
         dash_logger.info("**************************************************************************")
         dash_logger.info(f"🚨 [ENTRY TRIGGERED: {stage_name}] >>> [SLOT-{slot.slot_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat_key}] ({strat.name}) <<<")
@@ -9976,7 +10063,8 @@ class V14MultiSlotPortfolioEngine:
                 target_notional, target_qty, allocated_margin,
                 vote_base_notional, vote_budget, effective_lev, stage_num,
                 sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r,
-                lookback_low=anchor_low, lookback_high=lookback_high)
+                lookback_low=anchor_low, lookback_high=lookback_high,
+                fallback_qty=ladder_fallback_qty)
             if ladder_result is None:
                 return  # ladder blocked or failed
             # Ladder armed: slot is occupied but entry/size update as rungs fill.
@@ -9987,7 +10075,8 @@ class V14MultiSlotPortfolioEngine:
                 safe_sl_dist, sl_price, tp_price_l, tp2_price_l,
                 stage_num, tp1_r_eff, slot.tp2_r, slot.be_r, now,
                 effective_lev, vote_base_notional=vote_base_notional,
-                vote_budget=vote_budget)
+                vote_budget=ladder_result.get(
+                    "vote_budget_effective", vote_budget))
             return
 
         order_id = f"paper-{slot.slot_no}-{int(now * 1000)}"
@@ -10250,13 +10339,15 @@ class V14MultiSlotPortfolioEngine:
         effective_lev: float, stage_num: int,
         sl_price: float, tp_price: float, tp2_price: float, tp1_r: float,
         tp2_r: float, be_r: float,
-        lookback_low: float = 0.0, lookback_high: float = 0.0) -> Optional[dict]:
+        lookback_low: float = 0.0, lookback_high: float = 0.0,
+        fallback_qty: float = 0.0) -> Optional[dict]:
         """Arm market-order ladder chunks across the price-reaction range.
 
-        The final post-vote order budget is authoritative. Gate requires a
-        minimum amount of 0.1 SOL, so when the vote/risk budget cannot fund all
-        requested rungs, the executable chunk count is reduced rather than
-        silently oversizing the trade.
+        The vote-scaled order budget is preferred. When a pair's minimum lot
+        reduces the ladder below the user's preferred count, the vote sizing is
+        automatically disabled for this entry and the same leverage is applied
+        to the unvoted slot budget. Pair/range constraints still decide the
+        final executable chunk count.
         """
         if not LADDER_ENTRY_ENABLED:
             return None
@@ -10281,20 +10372,6 @@ class V14MultiSlotPortfolioEngine:
         price_tick = float(constraints["price_tick"])
         contract_size = float(constraints["contract_size"])
         min_rung_lots = int(constraints["min_rung_lots"])
-        total_qty = float(target_qty)
-        if total_qty + 1e-9 < min_qty:
-            dash_logger.info(
-                f"🛑 [{strat_key}] Ladder blocked by pair minimum: order "
-                f"{total_qty:g} contracts < exchange minimum {min_qty:g}.")
-            return None
-        total_lots = max(1, int(math.floor(total_qty / qty_step + 1e-9)))
-        max_by_budget = total_lots // max(1, min_rung_lots)
-        if max_by_budget < 1:
-            dash_logger.info(
-                f"🛑 [{strat_key}] Ladder blocked by minimum notional: "
-                f"${constraints['min_notional']:.2f} per rung exceeds the "
-                f"${target_notional:.2f} vote-adjusted order budget.")
-            return None
 
         # Resolve the price-reaction band first, then validate whether the
         # user-preferred chunk count fits inside it at the pair's price step.
@@ -10310,34 +10387,93 @@ class V14MultiSlotPortfolioEngine:
             if band_width > 0 else 1
         )
 
-        if fixed_margin_pct > 0:
-            fixed_margin_usd = (
-                float(self.account_equity) * fixed_margin_pct / 100.0
-                * max(0.0, float(vote_budget))
-            )
-            fixed_notional = fixed_margin_usd * base_leverage
-            fixed_raw_qty = fixed_notional / (current_price + 1e-9)
-            requested_rung_lots = max(
-                min_rung_lots, int(round(fixed_raw_qty / qty_step)))
-            active_count = min(
-                preferred_count, max_by_price,
-                max(1, total_lots // requested_rung_lots))
-            remaining = total_lots
-            lot_slices = []
-            for _ in range(active_count):
-                take = min(requested_rung_lots, remaining)
-                if take < min_rung_lots:
-                    break
-                lot_slices.append(take)
-                remaining -= take
-            active_count = len(lot_slices)
-        else:
-            active_count = min(preferred_count, max_by_budget, max_by_price)
-            base_lots, extra = divmod(total_lots, active_count)
-            lot_slices = [
-                base_lots + (1 if idx < extra else 0)
-                for idx in range(active_count)
-            ]
+        def _size_candidate(quantity: float, vote_scale: float) -> Optional[dict]:
+            candidate_qty = float(quantity)
+            if candidate_qty + 1e-9 < min_qty:
+                return None
+            candidate_lots = max(
+                1, int(math.floor(candidate_qty / qty_step + 1e-9)))
+            candidate_max_by_budget = candidate_lots // max(1, min_rung_lots)
+            if candidate_max_by_budget < 1:
+                return None
+            if fixed_margin_pct > 0:
+                fixed_margin_usd = (
+                    float(self.account_equity) * fixed_margin_pct / 100.0
+                    * max(0.0, float(vote_scale))
+                )
+                fixed_notional = fixed_margin_usd * base_leverage
+                fixed_raw_qty = fixed_notional / (current_price + 1e-9)
+                requested_rung_lots = max(
+                    min_rung_lots, int(round(fixed_raw_qty / qty_step)))
+                candidate_count = min(
+                    preferred_count, max_by_price,
+                    max(1, candidate_lots // requested_rung_lots))
+                remaining = candidate_lots
+                slices = []
+                for _ in range(candidate_count):
+                    take = min(requested_rung_lots, remaining)
+                    if take < min_rung_lots:
+                        break
+                    slices.append(take)
+                    remaining -= take
+                candidate_count = len(slices)
+            else:
+                candidate_count = min(
+                    preferred_count, candidate_max_by_budget, max_by_price)
+                if candidate_count <= 0:
+                    return None
+                base_lots, extra = divmod(candidate_lots, candidate_count)
+                slices = [
+                    base_lots + (1 if idx < extra else 0)
+                    for idx in range(candidate_count)
+                ]
+            if candidate_count <= 0:
+                return None
+            return {
+                "total_qty": candidate_qty,
+                "total_lots": candidate_lots,
+                "max_by_budget": candidate_max_by_budget,
+                "active_count": candidate_count,
+                "lot_slices": slices,
+            }
+
+        total_qty = float(target_qty)
+        selected = _size_candidate(total_qty, vote_budget)
+        fallback_used = False
+        vote_budget_effective = float(vote_budget)
+        if (fallback_qty > total_qty + 1e-9
+                and float(vote_budget) < 1.0 - 1e-9):
+            fallback = _size_candidate(float(fallback_qty), 1.0)
+            voted_count = selected["active_count"] if selected else 0
+            if fallback and fallback["active_count"] > voted_count:
+                selected = fallback
+                total_qty = fallback["total_qty"]
+                target_notional = round(total_qty * current_price, 2)
+                fallback_used = True
+                vote_budget_effective = 1.0
+                dash_logger.info(
+                    f"🪜 [{strat_key}] Vote budget auto-off fallback for "
+                    f"{self.market} lot floor: x{vote_budget:.2f} gave "
+                    f"{voted_count} chunk(s); full ${target_notional:,.2f} "
+                    f"notional at {effective_lev:g}x gives "
+                    f"{fallback['active_count']}/{preferred_count}.")
+
+        if selected is None:
+            if total_qty + 1e-9 < min_qty:
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Ladder blocked by pair minimum: order "
+                    f"{total_qty:g} contracts < exchange minimum {min_qty:g}.")
+            else:
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Ladder blocked by minimum notional: "
+                    f"${constraints['min_notional']:.2f} per rung exceeds the "
+                    f"${target_notional:.2f} vote-adjusted order budget.")
+            return None
+
+        total_lots = int(selected["total_lots"])
+        max_by_budget = int(selected["max_by_budget"])
+        active_count = int(selected["active_count"])
+        lot_slices = list(selected["lot_slices"])
 
         if active_count <= 0:
             dash_logger.info(
@@ -10432,6 +10568,9 @@ class V14MultiSlotPortfolioEngine:
             "allocated_margin": float(allocated_margin),
             "vote_base_notional": float(vote_base_notional),
             "vote_budget": float(vote_budget),
+            "vote_budget_effective": float(vote_budget_effective),
+            "fallback_used": bool(fallback_used),
+            "fallback_qty": float(fallback_qty),
         }
 
     def _run_ladder_post_entry(

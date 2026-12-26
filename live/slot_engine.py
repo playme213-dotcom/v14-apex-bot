@@ -9260,12 +9260,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         prev_gov_lev = bool(getattr(self, "_governor_owns_lev", False))
         prev_entry_lev = float(getattr(self, "_governor_entry_lev", 0.0) or 0.0)
         self._governor_owns_lev = True
-        if shadow_bypass:
-            desired_entry_lev = float(slot.max_lev)
-        elif direction == "long":
-            desired_entry_lev = float(cap)
-        else:
-            desired_entry_lev = float(main_entry_lev)
+        # The Governor owns the 1x-5x notional leverage for every slot entry.
+        # ``cap`` already combines the phase floor, slot ceiling and the
+        # Governor verdict's level, so the slot must use that exact leverage.
+        desired_entry_lev = float(cap)
         self._governor_entry_lev = desired_entry_lev
         prev_source = getattr(self, "sl_atr_source", "1h")
         prev_atr = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
