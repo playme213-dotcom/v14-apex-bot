@@ -9271,11 +9271,21 @@ class V14MultiSlotPortfolioEngine:
             gate_probe = False
             gate_leverage = 0.0
         else:
-            _gate = self.entry_direction_gate(direction, current_price)
-            if not _gate["allowed"]:
-                dash_logger.info(
-                    f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
-                return
+            is_price_reaction = str(strat_key).upper() == "PRICE_REACTION"
+            if is_price_reaction:
+                # Price reaction is an independent zone-touch signal: it does
+                # not wait on the VWAP/liquidity execute gate. The governor
+                # still sets leverage (1x fallback) and votes still size it.
+                _gate = {"allowed": True, "mode": "normal", "leverage": 0.0,
+                         "reason": "price reaction: gate bypassed"}
+                gate_probe = False
+                gate_leverage = 0.0
+            else:
+                _gate = self.entry_direction_gate(direction, current_price)
+                if not _gate["allowed"]:
+                    dash_logger.info(
+                        f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
+                    return
             gate_probe = _gate.get("mode") == "probe"
             gate_leverage = float(_gate.get("leverage") or 0.0)
         # Filters vote; they never reject or down-size on their own. Their
@@ -9809,7 +9819,8 @@ class V14MultiSlotPortfolioEngine:
             ladder_result = await self._place_ladder_entry(
                 slot, strat_key, direction, current_price, safe_sl_dist,
                 allocated_margin, vote_budget, effective_lev, stage_num,
-                sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r)
+                sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r,
+                lookback_low=lookback_low, lookback_high=lookback_high)
             if ladder_result is None:
                 return  # ladder blocked or failed
             # Ladder placed: slot is occupied but entry_price/size update as rungs fill.
@@ -10017,7 +10028,8 @@ class V14MultiSlotPortfolioEngine:
         safe_sl_dist: float, allocated_margin: float, vote_budget: float,
         effective_lev: float, stage_num: int,
         sl_price: float, tp_price: float, tp2_price: float, tp1_r: float,
-        tp2_r: float, be_r: float) -> Optional[dict]:
+        tp2_r: float, be_r: float,
+        lookback_low: float = 0.0, lookback_high: float = 0.0) -> Optional[dict]:
         """Place ``LADDER_ENTRY_COUNT`` limit rungs for a slot.
 
         Returns a small info dict when at least one rung is placed, else None.
@@ -10050,7 +10062,7 @@ class V14MultiSlotPortfolioEngine:
 
         rung_prices = self._ladder_rung_prices(
             current_price, direction, count, lower_band_pct, upper_band_pct,
-            anchor_low, lookback_high, min_step_pct)
+            lookback_low, lookback_high, min_step_pct)
         if len(rung_prices) < 1:
             return None
 
