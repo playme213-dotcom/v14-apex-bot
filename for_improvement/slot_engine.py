@@ -7986,7 +7986,7 @@ class V14MultiSlotPortfolioEngine:
                             self._dispatch_and_notify(
                                 dispatch_candidates, current_price, anchor_high,
                                 self.funnel_pass_strict, self.funnel_pass_relaxed,
-                                self.volume_probe_active))
+                                self.volume_probe_active, anchor_low))
                     except RuntimeError:
                         pass
         elif triggers and entry_pacing_active:
