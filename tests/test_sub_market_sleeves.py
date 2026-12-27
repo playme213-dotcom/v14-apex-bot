@@ -959,6 +959,55 @@ def test_auto_pick_ranks_but_does_not_hard_filter_trend_and_phase(
     assert picks == ["ETH/USDT:USDT"]
 
 
+def test_auto_pick_prefers_actionable_metal_over_weak_phase_bonus(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    ranked = {
+        "XAU/USDT:USDT": {
+            "score": 87.0, "price": 3600.0, "phase": "BULL",
+            "bias": "BULLISH", "supertrend": 1, "ema_bullish": True,
+            "rsi": 65.0, "adx": 25.0, "atr_pct": 0.03,
+            "side_views": {
+                "long": {
+                    "score": 87.0, "phase": "BULL", "bias": "BULLISH",
+                    "supertrend": 1, "ema_bullish": True, "rsi": 65.0,
+                    "adx": 25.0, "atr_pct": 0.03,
+                },
+                "short": {
+                    "score": 15.0, "phase": "NEUTRAL", "bias": "NEUTRAL",
+                    "supertrend": 1, "ema_bearish": False, "rsi": 65.0,
+                    "adx": 25.0, "atr_pct": 0.03,
+                },
+            },
+        },
+        "XAUT/USDT:USDT": {
+            "score": 42.0, "price": 3600.0, "phase": "WEAK BULL",
+            "bias": "BULLISH", "supertrend": 1, "ema_bullish": True,
+            "rsi": 53.0, "adx": 16.0, "atr_pct": 0.02,
+            "side_views": {
+                "long": {
+                    "score": 42.0, "phase": "WEAK BULL", "bias": "BULLISH",
+                    "supertrend": 1, "ema_bullish": True, "rsi": 53.0,
+                    "adx": 16.0, "atr_pct": 0.02,
+                },
+                "short": {
+                    "score": 15.0, "phase": "NEUTRAL", "bias": "NEUTRAL",
+                    "supertrend": 1, "ema_bearish": False, "rsi": 53.0,
+                    "adx": 16.0, "atr_pct": 0.02,
+                },
+            },
+        },
+    }
+    cfg = _cfg(direction_mode="both", sub_market_candidate_pools={
+        "metals": ["XAUT/USDT:USDT", "XAU/USDT:USDT"],
+    })
+    engine = FakeSleeveEngine(ranked, cfg)
+
+    picks = engine._auto_pick_sub_markets(cfg, ranked, "BEAR", "BEAR")
+
+    assert picks == ["XAU/USDT:USDT"]
+
+
 class _SignalPlugin:
     def __init__(self, signal):
         self.signal = signal
@@ -1038,6 +1087,20 @@ def test_strategy_filter_both_mode_accepts_long_and_short_pools(
     assert picked is not None
     assert picked["strategy"] == "LONG_SIGNAL"
     assert picked["side"] == "long"
+
+
+def test_strategy_filter_both_mode_rejects_short_signal_in_bull_context(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_STATE_FILE", tmp_path / "slots.json")
+    engine = StrategyFilterEngine({
+        "SHORT_SIGNAL": slot_engine.Signal(True, 90.0, side="short"),
+    })
+
+    picked = engine._evaluate_sub_market_strategy_frames(
+        {}, {"market": "XAUT/USDT:USDT", "direction_mode": "both",
+             "phase": "WEAK BULL", "bias": "BULLISH"})
+
+    assert picked is None
 
 
 def _timing_frame(last_bars, spike_index=None):

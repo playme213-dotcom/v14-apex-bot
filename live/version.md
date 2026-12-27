@@ -1,3 +1,13 @@
+## v14.10.234 — align SUB metal selection with confirmed side
+
+- SUB auto-pick now ranks actionable setup quality before the weak-phase
+  preference, so stronger metals such as XAU/XAG/PAXG are not skipped in
+  favour of a lower-scoring `WEAK BULL`/`WEAK BEAR` symbol such as XAUT.
+- In `direction_mode=both`, strategy results must match the side whose context
+  was evaluated, and a confirmed long/short phase narrows evaluation to that
+  aligned side. This stops a SHORT strategy from firing inside a BULL metal
+  context and removes misleading SHORT timing failures on bullish metals.
+
 ## v14.10.233 — PNL moves ahead of STATE on the slot ledger
 
 - Swapped the `STATE` and `PNL` positions in the slot ledger so profit/loss

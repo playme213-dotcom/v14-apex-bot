@@ -1795,8 +1795,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if str(side).strip().lower() in ("short", "long")))
         if not sides:
             sides = ("short",)
+        if len(sides) > 1:
+            min_score = float((info or {}).get("min_score", 45.0) or 45.0)
+            aligned: list[str] = []
+            for side in sides:
+                row = self._sub_side_info(info, side, min_score)
+                phase = self._normalized_phase(row.get("phase") or "")
+                bias = str(row.get("bias") or "").strip().upper()
+                if side == "long":
+                    ready = (phase in ("BULL", "WEAK BULL")
+                             and bias == "BULLISH")
+                else:
+                    ready = (phase in ("BEAR", "WEAK BEAR")
+                             and bias == "BEARISH")
+                if ready:
+                    aligned.append(side)
+            if aligned:
+                sides = tuple(aligned)
         contexts: dict[str, dict] = {}
-        min_score = float(info.get("min_score", 45.0) or 45.0)
+        min_score = float((info or {}).get("min_score", 45.0) or 45.0)
         for side in sides:
             side_info = self._sub_side_info(info, side, min_score)
             ctx = self._sub_market_strategy_context(frames, side_info)
@@ -1833,7 +1850,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     continue
                 side = str(getattr(signal, "side", SUB_MARKET_SIDE)
                            or SUB_MARKET_SIDE).lower()
-                if side not in sides:
+                if side != desired_side or side not in sides:
                     continue
                 if side in ("long", "short"):
                     nearest.append((float(getattr(signal, "proximity_pct", -100.0) or -100.0),
@@ -3442,7 +3459,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     wanted_weak = "WEAK BULL" if side == "long" else "WEAK BEAR"
                     phase_priority = 2.0 if phase == wanted_weak else 1.0
                     quality = self._sub_market_quality_score(row, cfg)
-                    key = (phase_priority, quality, score)
+                    key = (quality, score, phase_priority)
                     if key > best_key:
                         best_key = key
                         best_sym = str(sym)
