@@ -4035,44 +4035,124 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             candidate_cache[sym] = None
             if not isinstance(info, dict):
                 return None
-            signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
-            if not signal:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s score %.1f phase=%s bias=%s "
-                    "no strategy signal — skipping",
-                    sym, float(info.get("score", 0.0) or 0.0),
-                    info.get("phase", "?"), info.get("bias", "?"))
-                return None
-            side = str(signal.get("side", info.get("side", SUB_MARKET_SIDE))
-                       or SUB_MARKET_SIDE).strip().lower()
+            # SUB entry trigger: orange (WEAK BEAR) or green (BEAR) traffic light.
+            # Strategy signals are for MAIN market only; they do not gate SUB entries.
+            side = str(info.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).strip().lower()
+            if side not in ("long", "short"):
+                side = SUB_MARKET_SIDE
             if not self._sub_side_allowed(cfg, side):
                 return None
             side_info = self._sub_side_info(
                 info, side, float(cfg["min_score"]))
             phase, bias = self._effective_phase(
                 side_info, float(cfg["min_score"]))
+
+            # Side-specific training gate for the determined side.
+            side_trained, _training_status = self._sub_market_training_gate(
+                sym, cfg, side=side)
+            if not side_trained:
+                self._schedule_sub_market_training(sym, cfg)
+                return None
+
+            # Fetch frames for timing/funnel/KDJ-ATR evidence (no strategy signal needed)
+            frames = await self._fetch_sub_market_frames(sym)
+            if not frames:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_FRAMES_EMPTY {sym}\n")
+                return None
+
             scope = f"SUB_LONG:{sym}" if side == "long" else f"SUB:{sym}"
             traffic = self._phase_sequence_for_side(
                 scope, phase, side, advance=True,
                 kdj=self._traffic_kdj_from_info(side_info),
                 atr_spike=self._traffic_atr_spike_from_info(side_info))
-            side_info["phase"] = phase
-            side_info["bias"] = bias
-            side_info.update(self._traffic_info_fields(traffic))
+
+            light = str(traffic.get("light", "RED")).upper()
+            kdj_continuation = bool(traffic.get("kdj_continuation"))
+            kdj_exhaustion = bool(traffic.get("kdj_exhaustion"))
+            kdj_support = kdj_continuation and not kdj_exhaustion
+            transition = str(traffic.get("transition", ""))
+            is_fresh = transition in ("1->2", "2->3", "->2")
+
+            # Orange = first probe entry. Requires fresh transition or KDJ alignment.
+            if light == "ORANGE":
+                if not (is_fresh or kdj_support):
+                    with open(str(SUB_DEBUG_LOG), "a") as _df:
+                        _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_STALE {sym} side={side} phase={phase} light={light} transition={transition} kdj={kdj_support}\n")
+                    return None
+            elif light == "GREEN":
+                pass  # Green = confirmed trend, entry + scale-in allowed
+            else:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={light} reason={traffic.get('reason')}\n")
+                return None
+
+            # Traffic permission check
             permitted = bool(traffic.get("permission_allowed")
                              or traffic.get("entry_allowed", False))
             if not permitted:
                 with open(str(SUB_DEBUG_LOG), "a") as _df:
-                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={traffic.get('light')} reason={traffic.get('reason')} perm={traffic.get('permission_allowed')} entry={traffic.get('entry_allowed')}\n")
+                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={light} reason={traffic.get('reason')} perm={traffic.get('permission_allowed')} entry={traffic.get('entry_allowed')}\n")
                 dash_logger.info(
                     "[SUB CANDIDATE] %s blocked: side=%s phase=%s light=%s reason=%s",
                     sym, side, phase, traffic.get("light"), traffic.get("reason"))
                 return None
             with open(str(SUB_DEBUG_LOG), "a") as _df:
                 _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_PASS {sym} side={side} phase={phase} light={traffic.get('light')} perm={traffic.get('permission_allowed')}\\n")
-            side_info["side"] = side
+            side_info["phase"] = phase
+            side_info["bias"] = bias
+            side_info.update(self._traffic_info_fields(traffic))
+
+            # Build signal from traffic light trigger (strategy is for MAIN only)
+            signal = {
+                "side": side,
+                "market": sym,
+                "entry_type": "TRAFFIC",
+                "strategy": "SUB_TRAFFIC",
+                "phase": phase,
+                "bias": bias,
+            }
+            signal.update(side_info)
+            signal.update(traffic)
+            signal["timing_reason"] = f"traffic {light}"
             signal["side"] = side
-            side_info.update(signal)
+
+            # Entry timing (market-structure gate, not strategy)
+            timing = self._sub_market_entry_timing(frames, signal, cfg)
+            if not timing.get("ok"):
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] TIMING_FAIL {sym} reason={timing.get('reason')}\n")
+                return None
+            signal.update(timing.get("meta") or {})
+            signal["timing_reason"] = str(timing.get("reason") or "")
+
+            # Funnel confirmation (market-structure gate, not strategy)
+            funnel = self._sub_market_funnel_confirm(frames, signal, cfg)
+            if not funnel.get("ok"):
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _meta = funnel.get("meta", {}) or {}
+                    _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {sym} score={_meta.get('funnel_score',0)}/4 min={_meta.get('funnel_min_score',3)} reason={funnel.get('reason')}\n")
+                return None
+            signal.update(funnel.get("meta") or {})
+            signal["funnel_reason"] = str(funnel.get("reason") or "")
+
+            # Governor sets base leverage; vote can increase it for remaining chunks.
+            verdict = self._sub_market_governor_verdict(
+                sym, str(signal.get("strategy", "") or ""),
+                str(signal.get("entry_type", "") or ""), cfg, signal)
+            if verdict is not None:
+                signal.update({
+                    "governor_cell": str(verdict.cell),
+                    "governor_level": int(verdict.level),
+                    "governor_leverage": float(verdict.leverage),
+                    "governor_size_mult": float(verdict.size_mult),
+                    "governor_wr": float(verdict.wr),
+                    "governor_trades": int(verdict.trades),
+                    "governor_source": str(verdict.source),
+                })
+
+            side_info["side"] = side
+            side_info.update(self._traffic_info_fields(traffic))
             merged = dict(side_info)
             merged.update(signal)
             merged["market"] = sym
