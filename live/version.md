@@ -1,3 +1,14 @@
+## v14.10.237 — traffic light orange-or-green entry gate; governor/vote set leverage
+
+- Traffic light gate: entry and permission now allowed on both `ORANGE` and `GREEN`
+  lights (previously only `ORANGE` in a `WEAK BEAR` phase), so phase no longer sets the
+  max leverage — the governor and vote control leverage instead.
+- Removed the per-side sub-market leverage caps (LONG 2x cap and SHORT floor) so the
+  governor base leverage + vote-approved leverage apply to both long and short.
+- Loosened SUB funnel defaults: `SUB_MARKET_MAX_CHASE_ATR` 1.8→6.0, min score 3→2,
+  core flags `candle,volume,trend`→`candle`, min volume 10M→2M USDT — prioritizing
+  multi-chunk execution over vote budget where acceptable.
+
 ## v14.10.234 — align SUB metal selection with confirmed side
 
 - SUB auto-pick now ranks actionable setup quality before the weak-phase
