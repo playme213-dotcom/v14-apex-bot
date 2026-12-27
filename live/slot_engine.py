@@ -6020,10 +6020,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             side = str(slot.get("side", SUB_MARKET_SIDE)
                        or SUB_MARKET_SIDE).strip().lower()
             rung_price = float(rung.get("price", 0.0) or 0.0)
-            hit = (
-                (side == "short" and tick_price >= rung_price)
-                or (side == "long" and tick_price <= rung_price)
-            )
+            anchor = float(slot.get("ladder_anchor_price", 0.0) or 0.0) or float(
+                slot.get("entry_price", 0.0) or 0.0)
+            # Anchor guard: a rung only fires once live price has moved from
+            # the anchor entry to the rung. This stops below-anchor short /
+            # above-anchor long rungs from filling at the entry price (the
+            # repeated same-price fill bug).
+            if anchor > 0:
+                if rung_price < anchor:
+                    hit = tick_price <= rung_price
+                elif rung_price > anchor:
+                    hit = tick_price >= rung_price
+                else:
+                    hit = False
+            else:
+                hit = (
+                    (side == "short" and tick_price >= rung_price)
+                    or (side == "long" and tick_price <= rung_price)
+                )
             if not hit:
                 continue
             if await self._execute_sub_ladder_rung(
@@ -6518,6 +6532,37 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 pass
             return {"status": "error",
                     "message": f"Market setup failed: {exc}"}
+
+        # Pre-flight: ask the exchange for current exposure on this market so
+        # we never stack onto an untracked position or leave stale orders
+        # behind. Positions may be keyed by symbol/market and amount/contracts
+        # depending on the exchange endpoint shape.
+        try:
+            fetch_positions = getattr(self.exchange, "fetch_positions", None)
+            if callable(fetch_positions):
+                positions = await fetch_positions([market]) or []
+                for pos in positions:
+                    if not isinstance(pos, dict):
+                        continue
+                    pos_market = str(pos.get("symbol", pos.get("market", "")) or "")
+                    if pos_market != market:
+                        continue
+                    if float(pos.get("contracts", pos.get("amount", 0.0) or 0.0)) > 0:
+                        return {"status": "error",
+                                "message": f"Open position already on {market}."}
+        except Exception as exc:
+            logger.debug("SUB pre-flight position query failed for %s: %s", market, exc)
+        try:
+            fetch_open_orders = getattr(self.exchange, "fetch_open_orders", None)
+            if callable(fetch_open_orders):
+                open_orders = await fetch_open_orders(market) or []
+                for order in open_orders:
+                    try:
+                        await self.exchange.cancel_order(order.get("id"), market)
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.debug("SUB pre-flight open-order cancel failed for %s: %s", market, exc)
 
         order = None
         first_rung = ladder["rungs"][0]

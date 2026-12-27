@@ -3028,3 +3028,16 @@ Added an ATR SPIKE cell (15m) to the board SYSTEM OVERVIEW showing:
   ▲/▼ Up/Down price direction from the 15m ATR spike
   SPIKE/watch tag with magnitude vs trailing average and ATR%
 Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
+
+## v14.10.235 — SUB ladder anchor guard + exchange pre-flight
+
+- Ladder rung hit guard: a SUB ladder chunk now fires only once live price has
+  moved from the anchor entry to the rung (below-anchor short / above-anchor
+  long rungs no longer fill at the entry price). Fixes repeated same-price
+  ladder fills. Falls back to the previous comparison when the anchor is not
+  set.
+- SUB entry pre-flight: before the first market chunk, the engine queries the
+  exchange for open positions on the market (skips entry if an exposure
+  already exists) and cancels stale open orders, so untracked exchange exposure
+  cannot be stacked on or left orphaned. Guarded so exchanges without these
+  endpoints (paper/test) still enter normally.

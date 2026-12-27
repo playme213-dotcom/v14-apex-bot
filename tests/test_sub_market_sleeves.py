@@ -512,9 +512,9 @@ def test_sub_market_live_ladder_fills_next_chunk_and_replaces_stop(
     old_stop_id = slot["stop_order_id"]
     old_size = slot["size"]
 
-    engine.exchange.entry_fill_price = 99.2
+    engine.exchange.entry_fill_price = 99.0
     filled = asyncio.run(engine._monitor_sub_market_ladders(
-        cfg, ranked={"BTC/USDT:USDT": {"price": 99.2}}))
+        cfg, ranked={"BTC/USDT:USDT": {"price": 99.0}}))
 
     assert filled == 1
     assert slot["ladder_chunk_index"] == 3
