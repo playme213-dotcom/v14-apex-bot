@@ -35,9 +35,32 @@ class FakeSleeveEngine(slot_engine.PluginSlotEngine):
         self.exchange = None
         self.sub_market_slots = {}
         self._init_sub_market_slots()
+        # --- traffic-light entry mocks (candidate_for pipeline) ---
+        self._fake_traffic_by_market: dict[str, dict | None] = {}
+        self._fake_frames: dict | None = None
+        self._fake_timing = {"ok": True, "reason": "ok", "meta": {}}
+        self._fake_funnel = {
+            "ok": True, "reason": "ok",
+            "meta": {"funnel_score": 4, "funnel_min_score": 4, "fresh_44": True},
+        }
+        self._fake_governor = None
+        # Attributes read by inherited directional_regime() (FakeSleeveEngine
+        # skips super().__init__()):
+        self.depth_bias_side = ""
+        self.depth_btc_bias_side = ""
+        self.fng_value = 50
+        self.bull_regime = False
+        self.macro_pass = False
+        self.liq_total_24h = 0.0
+        self.liq_last_update = 0.0
+        self.depth_imbalance = 0.0
+        self.depth_btc_imbalance = 0.0
 
     def _sub_market_config(self):
-        return dict(self._cfg)
+        c = dict(self._cfg)
+        c.setdefault("governor_sizing", False)
+        c.setdefault("train_enabled", False)
+        return c
 
     async def _scan_all_markets(self, **kwargs):
         return dict(self._ranked)
@@ -60,6 +83,60 @@ class FakeSleeveEngine(slot_engine.PluginSlotEngine):
         self.closed.append((slot_no, reason))
         return True
 
+
+    async def _fetch_sub_market_frames(self, market):
+        if self._fake_frames is not None:
+            return self._fake_frames
+        idx = pd.date_range("2024-01-01", periods=60, freq="1min")
+        base = pd.DataFrame({
+            "timestamp": idx.astype("int64") // 10**6,
+            "open": 100.0, "high": 101.0, "low": 99.0,
+            "close": 100.0, "volume": 10.0,
+        })
+        return {"1m": base.copy(), "5m": base.copy()}
+
+    def _phase_sequence_for_side(self, scope, phase, side, advance=True, **kwargs):
+        sym = (
+            str(scope)
+            .replace("SUB_LONG:", "")
+            .replace("SUB:", "")
+            .strip()
+            .upper()
+        )
+        store = getattr(self, "_phase_sequences", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._phase_sequences = store
+        if self._fake_traffic_by_market:
+            traffic = self._fake_traffic_by_market.get(sym)
+            if traffic is None:
+                traffic = {
+                    "light": "RED", "permission_allowed": False,
+                    "entry_allowed": False, "transition": "",
+                    "kdj_continuation": False, "kdj_exhaustion": False,
+                    "reason": "mock blocked", "sequence_met": False,
+                }
+            else:
+                traffic = dict(traffic)
+        else:
+            return super()._phase_sequence_for_side(
+                scope, phase, side, advance=advance, **kwargs
+            )
+        store[scope] = dict(traffic)
+        return traffic
+
+    def _sub_market_training_gate(self, market, cfg, side=None):
+        return (True, "disabled")
+
+    def _sub_market_entry_timing(self, frames, signal, cfg=None):
+        return dict(self._fake_timing)
+
+    def _sub_market_funnel_confirm(self, frames, signal, cfg=None):
+        return dict(self._fake_funnel)
+
+    def _sub_market_governor_verdict(self, market, strategy_key, entry_type, cfg,
+                                       signal=None):
+        return self._fake_governor
 
 def _cfg(**overrides):
     cfg = {
@@ -238,6 +315,9 @@ def test_autopilot_blocks_direct_bear_without_weak_bear_step(
         },
     }
     engine = FakeSleeveEngine(ranked, _cfg())
+    engine._fake_traffic_by_market = {
+        "ETH/USDT:USDT": None  # direct bear phase -> RED, blocked
+    }
     asyncio.run(engine._sub_market_autopilot_tick())
     assert engine.opened == []
     assert engine._phase_sequences["SUB:ETH/USDT:USDT"]["light"] == "RED"
@@ -911,6 +991,15 @@ def test_autopilot_skips_exhausted_market_for_clean_candidate(
         },
     }
     engine = FakeSleeveEngine(ranked, _cfg())
+    engine._fake_traffic_by_market = {
+        "HOT/USDT:USDT": None,  # exhausted -> RED blocked
+        "CLEAN/USDT:USDT": {
+            "light": "ORANGE", "permission_allowed": True,
+            "entry_allowed": True, "transition": "1->2",
+            "kdj_continuation": False, "kdj_exhaustion": False,
+            "reason": "mock clean", "sequence_met": True,
+        },
+    }
 
     hot_priority = engine._sub_market_quality_score(ranked["HOT/USDT:USDT"], _cfg())
     clean_priority = engine._sub_market_quality_score(ranked["CLEAN/USDT:USDT"], _cfg())
