@@ -3048,3 +3048,14 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   phases: `BULL`/`BEAR` = 14 points, `WEAK BULL`/`WEAK BEAR` = 8 points
   (previously inverted: weak outranked confirmed). A weaker setup can no
   longer win a close auto-pick race over a confirmed-phase metal.
+
+## v14.10.237 — traffic light gate opens on orange or green; phase no longer caps leverage
+
+- Traffic light entry gate now permits entry on ORANGE (WEAK BEAR) or GREEN (BEAR)
+  instead of GREEN-only; ORANGE = first probe, GREEN = entry + scale-in.
+- Removed phase/side leverage caps (sub_market_long_max_leverage 2x) from SUB entry,
+  governor verdict, and slot cap resolution. Phase answers "am I allowed to enter?",
+  governor sets base leverage, vote can increase it for remaining chunks.
+- Loosened SUB entry gates so orange/green setups fill more often: funnel min_score
+  3 -> 2, funnel core flags reduced to candle only, max_chase_atr 1.8 -> 6.0,
+  min volume $10M -> $2M.

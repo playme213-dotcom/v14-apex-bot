@@ -228,7 +228,7 @@ def test_traffic_state_requires_red_orange_green_in_order():
 
     green = advance(orange, "BEAR")
     assert green["light"] == "GREEN"
-    assert green["entry_allowed"] is False
+    assert green["entry_allowed"] is True
     assert green["scale_allowed"] is True
 
     direct = advance(red, "BEAR")
@@ -449,7 +449,7 @@ def test_main_traffic_gate_controls_permission_and_funnel_is_timing(monkeypatch)
         1, "X_TEST", 100.0, 110.0, direction="short")) is None
     assert len(calls) == before
 
-    # GREEN permits scaling an existing probe but never opens a fresh entry.
+    # GREEN permits fresh entry as well as scaling (orange or green gate).
     engine.funnel_pass_strict = True
     engine.funnel_pass_relaxed = True
     engine._phase_sequences.clear()
@@ -457,9 +457,12 @@ def test_main_traffic_gate_controls_permission_and_funnel_is_timing(monkeypatch)
         engine._phase_sequence("MAIN", phase, advance=True)
     engine._raw_phase_caps = lambda: _phase_caps("BEAR")
     assert engine.phase_caps()["scale_allowed"] is True
-    assert asyncio.run(engine.allocate_and_enter(
-        1, "X_TEST", 100.0, 110.0, direction="short")) is None
-    assert len(calls) == before
+    assert engine.phase_caps()["entry_allowed"] is True
+    result = asyncio.run(engine.allocate_and_enter(
+        1, "X_TEST", 100.0, 110.0, direction="short"))
+    assert result == {"status": "ok"}
+    assert len(calls) == before + 1
+    assert calls[-1]["max_lev"] == 2.0
 
 
 def test_price_reaction_survives_stats_reload_and_strategy_cap(monkeypatch):

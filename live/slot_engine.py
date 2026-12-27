@@ -2467,9 +2467,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if gov_side not in ("long", "short"):
             gov_side = SUB_MARKET_SIDE
         cap = float(_sub_market_leverage_cap(cfg))
-        if gov_side == "long":
-            cap = max(1.0, min(
-                cap, float(cfg.get("sub_market_long_max_leverage", 2) or 2)))
         kwargs: dict[str, float] = {}
         atr_pct = float(payload.get("atr_pct", 0.0) or 0.0)
         rsi = float(payload.get("rsi", 0.0) or 0.0)
@@ -3061,14 +3058,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
-                os.getenv("SUB_MARKET_MAX_CHASE_ATR", "1.8") or 1.8),
+                os.getenv("SUB_MARKET_MAX_CHASE_ATR", "6.0") or 6.0),
             "sub_market_funnel_enabled": os.getenv(
                 "SUB_MARKET_FUNNEL_ENABLED", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
             "sub_market_funnel_min_score": float(
-                os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "3") or 3),
+                os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "2") or 2),
             "sub_market_funnel_core_flags": os.getenv(
-                "SUB_MARKET_FUNNEL_CORE", "candle,volume,trend"),
+                "SUB_MARKET_FUNNEL_CORE", "candle"),
             "sub_market_funnel_volume_mult": float(
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
             "sub_market_phase_confirm_enabled": os.getenv(
@@ -3083,7 +3080,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_phase_confirm_long_min": int(
                 os.getenv("SUB_PHASE_CONFIRM_LONG_MIN", "4") or 4),
             "sub_market_min_volume_usdt": float(
-                os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "10000000") or 10000000),
+                os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "2000000") or 2000000),
             "sub_market_rsi_floor": float(
                 os.getenv("SUB_MARKET_RSI_FLOOR", "60") or 60),
             "sub_market_phase_mode": os.getenv(
@@ -4463,11 +4460,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             or slot.get("governor_leverage", 0.0)
             or (cfg or {}).get("leverage", 1)
             or 1.0)
-        if side == "long":
-            cap = min(
-                cap,
-                float((cfg or {}).get("sub_market_long_max_leverage", 2) or 2),
-            )
         return max(1.0, cap)
 
     def _sub_governor_base_leverage(self, slot: dict, cfg: dict) -> float:
@@ -6284,12 +6276,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         governor_active = ("governor_level" in info
                            or bool(str(info.get("governor_source", "") or "")))
         approved_cap = requested_leverage
-        # LONG sub-market sleeves are capped lower than shorts: they run
-        # against the main book and are still an unproven edge. Default 2x.
-        if is_long:
-            approved_cap = max(1, min(
-                approved_cap,
-                int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
         approved_cap = max(1, int(approved_cap))
         governor_base = 1.0
         if governor_active and governor_leverage > 0:
@@ -9178,9 +9164,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "light": light,
                 "stage": int(next_stage),
                 "sequence_met": light in ("ORANGE", "GREEN"),
-                "entry_allowed": light == "ORANGE" and phase == "WEAK BEAR",
+                "entry_allowed": light in ("ORANGE", "GREEN"),
                 "scale_allowed": light == "GREEN" and phase == "BEAR",
-                "permission_allowed": light == "ORANGE" and phase == "WEAK BEAR",
+                "permission_allowed": light in ("ORANGE", "GREEN"),
                 "reason": reason,
                 "retest_from_green": bool(retest_from_green),
                 "transition": transition,

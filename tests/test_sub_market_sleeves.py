@@ -272,7 +272,7 @@ def test_sub_market_timing_config_defaults_on_and_survives_save(tmp_path, monkey
     cfg = slot_engine.PluginSlotEngine._sub_market_config(engine)
     assert cfg["entry_timing"] is True
     assert cfg["bounce_reject"] is True
-    assert cfg["max_chase_atr"] == 1.8
+    assert cfg["max_chase_atr"] == 6.0
     assert cfg["governor_sizing"] is True
     assert cfg["governor_min_own_trades"] == 5
     assert cfg["volatility_guard"] is True
