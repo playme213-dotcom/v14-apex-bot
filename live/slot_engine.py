@@ -1295,13 +1295,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         veto = max(0.0, float(cfg.get("exhaustion_score", 60.0) or 60.0))
         priority = score
         if side == "long":
-            priority += {"WEAK BULL": 14.0, "BULL": 8.0}.get(phase, -14.0)
+            priority += {"WEAK BULL": 8.0, "BULL": 14.0}.get(phase, -14.0)
             if bias != "BULLISH":
                 priority -= 10.0
             priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) > 0 else -5.0
             priority += 3.0 if bool(info.get("ema_bullish", False)) else -3.0
         else:
-            priority += {"WEAK BEAR": 14.0, "BEAR": 8.0}.get(phase, -14.0)
+            priority += {"WEAK BEAR": 8.0, "BEAR": 14.0}.get(phase, -14.0)
             if bias != "BEARISH":
                 priority -= 10.0
             priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) < 0 else -5.0

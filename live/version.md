@@ -3041,3 +3041,10 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   already exists) and cancels stale open orders, so untracked exchange exposure
   cannot be stacked on or left orphaned. Guarded so exchanges without these
   endpoints (paper/test) still enter normally.
+
+## v14.10.236 — strict confirmed-phase preference in SUB auto-pick
+
+- `_sub_market_quality_score` now scores confirmed phases higher than weak
+  phases: `BULL`/`BEAR` = 14 points, `WEAK BULL`/`WEAK BEAR` = 8 points
+  (previously inverted: weak outranked confirmed). A weaker setup can no
+  longer win a close auto-pick race over a confirmed-phase metal.
