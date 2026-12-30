@@ -3109,3 +3109,13 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - `close_slot` closes the FULL exchange-side quantity when the slot is the last
   standing slot for its side, preventing residual orphan contracts when tracked
   `slot.size` drifted below the real exchange position.
+
+## v14.10.242 — honor configured tp_pct (params master, stop forcing TP1 == SL)
+
+- Entry path (`live/slot_engine.py`): replaced hard `tp_pct = sl_pct` override
+  with the configured `tp_pct` (clamped 0.1..50). `_configured_tp` was read but
+  never used, so params tp_pct was always ignored.
+- Repair block in `_manage_sub_market_slots`: use `cfg["tp_pct"]` (fallback SL
+  only when unset) instead of forcing `tp_pct = sl_pct`.
+- TP1 still equals SL naturally when the config sets `tp_pct == sl_pct`; when
+  set differently, the bot now respects the params value.

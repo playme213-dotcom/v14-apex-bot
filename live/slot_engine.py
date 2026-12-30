@@ -4950,9 +4950,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 # Repair persisted SL/TP levels for the slot's side so a
                 # surviving sleeve always has a valid protective trigger.
                 sl_pct = float(cfg.get("sl_pct", 2.0) or 2.0)
-                # TP1 == SL per settings/params config (master). Distance from
-                # entry to TP1 always equals distance from entry to SL.
-                tp_pct = sl_pct
+                # Params are master: honor the configured tp_pct instead of
+                # forcing TP1 == SL. Falls back to SL only when unset.
+                tp_pct = float(cfg.get("tp_pct", sl_pct) or sl_pct)
                 sl_price = float(slot.get("sl_price", 0.0) or 0.0)
                 tp_price = float(slot.get("tp_price", 0.0) or 0.0)
                 healed = False
@@ -6455,9 +6455,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Config SL is primary; floor only raises it if configured SL is below floor.
         sl_pct = max(_configured_sl, _floor_sl_pct)
         sl_pct = min(_max_sl, sl_pct)
-        # TP1 = SL by default. Use configured tp_pct only if explicitly set
-        # different from sl_pct; otherwise TP1 equals SL.
-        tp_pct = sl_pct
+        # Params are master: honor the configured tp_pct. TP1 equals SL only
+        # when the config sets them equal (or tp_pct is unset).
+        tp_pct = max(0.1, min(50.0, float(_configured_tp or sl_pct)))
         # Side-aware protective trigger: SHORT stop above / TP below;
         # LONG stop below / TP above. Wrong-side prices make Gate reject the
         # trigger and leave the position unprotected.
