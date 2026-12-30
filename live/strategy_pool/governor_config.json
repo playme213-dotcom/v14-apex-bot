@@ -1,5 +1,6 @@
 {
   "schema": "vultr.governor.config.v1",
+  "entry_min_sl_pct": 2.0,
   "tolerance": 1.5,
   "direction_mode": "short",
   "entry_same_direction_gap_pct": 1.5,

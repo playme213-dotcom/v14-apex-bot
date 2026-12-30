@@ -238,6 +238,20 @@ def _minimum_entry_sl_pct() -> float:
     )
 
 
+def _resolve_fixed_sl_pct(config: Mapping[str, Any] | None = None) -> float:
+    """Env override wins; otherwise use master params SL/TP1 percentage."""
+    raw_env = os.getenv("ENTRY_FIXED_SL_PCT")
+    if raw_env is not None and str(raw_env).strip() != "":
+        raw: Any = raw_env
+    else:
+        cfg = config if isinstance(config, Mapping) else {}
+        raw = cfg.get("entry_min_sl_pct", 5.0)
+    try:
+        return max(0.0, min(25.0, float(raw)))
+    except (TypeError, ValueError):
+        return 5.0
+
+
 def _enforced_sl_tp_pct(sl_pct: float, tp_pct: float,
                         *, max_sl_pct: float | None = None) -> tuple[float, float]:
     """Apply the 5% SL floor and the never-worse-than-1:1 TP1 floor."""
@@ -7135,6 +7149,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             min_sl_pct = max(0.0, min(25.0, float(
                 config.get("entry_min_sl_pct", 0.0))))
             ENGINE.ENTRY_MIN_SL_PCT = min_sl_pct / 100.0
+            self.entry_fixed_sl_pct = _resolve_fixed_sl_pct(config)
             ENGINE.ENTRY_MIN_SPACING_ATR = max(0.0, min(20.0, float(
                 config.get("entry_spacing_atr", 2.0))))
             ENGINE.ENTRY_SAME_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(
@@ -8745,7 +8760,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._close_shadow(pos, exit_price, reason)
 
     def _init_beta_exits(self) -> None:
-        """Live exit policy: fixed 5% SL/TP geometry, no time-based cuts."""
+        """Live exit policy: fixed params SL/TP geometry, no time-based cuts."""
         self._beta_short_early_exit_adv = float(
             os.getenv("BETA_SHORT_EARLY_EXIT_ADV_PCT", "999.0"))
         self._beta_short_early_exit_mins = float(
@@ -8753,8 +8768,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.time_stops_enabled = os.getenv(
             "TIME_STOPS_ENABLED", "false").strip().lower() in (
                 "1", "true", "yes", "on")
-        self.entry_fixed_sl_pct = max(
-            0.0, min(25.0, float(os.getenv("ENTRY_FIXED_SL_PCT", "5.0") or 5.0)))
+        self.entry_fixed_sl_pct = _resolve_fixed_sl_pct(
+            getattr(self, "_governor_config", None))
         # Fixed geometry replaces the legacy 10x-ATR stop that could widen a
         # MAIN stop far beyond the operator's 5% setting.
         self.sl_atr_exact = False

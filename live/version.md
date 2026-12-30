@@ -3119,3 +3119,13 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   only when unset) instead of forcing `tp_pct = sl_pct`.
 - TP1 still equals SL naturally when the config sets `tp_pct == sl_pct`; when
   set differently, the bot now respects the params value.
+
+## v14.10.243 — params master for fixed SL; SUB SL/TP1 aligned to 2%
+
+- Main fixed SL now resolves from the Parameters `SL/TP1 MIN %` value
+  (`governor_config.entry_min_sl_pct`) unless an explicit
+  `ENTRY_FIXED_SL_PCT` environment override is set. Previously it defaulted
+  to a hardcoded 5%, so a 2% params setting still produced 5% stops.
+- Runtime `sub_market_config.json` aligned to `sl_pct=2.0`, `tp_pct=2.0`
+  (TP1 == SL), matching the 2% params setting; TP2 runner remains 10%.
+- Added regression coverage for master params SL resolution.

@@ -41,6 +41,13 @@ def test_live_init_sets_five_percent_sl_and_disables_time_exits(monkeypatch):
         live_engine.ENGINE.TIME_STOPS_ENABLED = old_flag
 
 
+def test_live_init_uses_master_params_sl_when_env_unset(monkeypatch):
+    monkeypatch.delenv("ENTRY_FIXED_SL_PCT", raising=False)
+    engine = SimpleNamespace(_governor_config={"entry_min_sl_pct": 2.0})
+    live_engine.PluginSlotEngine._init_beta_exits(engine)
+    assert engine.entry_fixed_sl_pct == 2.0
+
+
 def test_fixed_stop_target_is_side_aware():
     target = live_engine.PluginSlotEngine._fixed_stop_target
     assert target(59.4, "short", 5.0) == 62.37
