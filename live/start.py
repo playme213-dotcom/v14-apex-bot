@@ -25,6 +25,13 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PACKAGE_DIR.parent
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(ROOT_DIR / ".env", override=False)
+except Exception:
+    pass
+
 BASE_URL = os.getenv("V14_UPDATE_BASE",
                      "https://raw.githubusercontent.com/playme213-dotcom/"
                      "v14-apex-bot/main/")
@@ -43,6 +50,8 @@ for path in (ROOT_DIR, PACKAGE_DIR):
     value = str(path)
     if value not in sys.path:
         sys.path.insert(0, value)
+
+from live.follower_onboarding import start_https_thread
 
 
 def log(message: str) -> None:
@@ -194,6 +203,25 @@ def stop_bot(process: subprocess.Popen | None, timeout: int = 25) -> None:
             process.kill()
 
 
+def start_tui_board() -> None:
+    """Start the Textual Board in a tmux session when the supervisor launches."""
+    try:
+        subprocess.run(["tmux", "kill-session", "-t", TUI_SESSION],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+    board = ROOT_DIR / "v14_board.py"
+    if not board.is_file():
+        log("TUI board not found; skipping tmux session")
+        return
+    cmd = ["tmux", "new-session", "-d", "-s", TUI_SESSION,
+           f"cd {ROOT_DIR} && exec {sys.executable} {board}"]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=15)
+        log(f"Started Textual Board tmux session {TUI_SESSION}")
+    except Exception as exc:
+        log(f"TUI board start failed: {exc}")
+
 def start_bot() -> subprocess.Popen:
     env = os.environ.copy()
     env["V14_UPDATER_MANAGED"] = "1"
@@ -248,6 +276,17 @@ def main() -> int:
         bundle_selection.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root_selection, bundle_selection)
 
+    # Bring the Textual Board up once when the supervisor starts.
+    start_tui_board()
+    # Start the HTTPS server for remote top-up / monitor / credential intake
+    # when TLS cert + origin are configured (bot on https).
+    try:
+        https_thread = start_https_thread()
+        if https_thread:
+            log("HTTPS server started for follower setup / top-up / monitor")
+    except Exception as exc:
+        log(f"HTTPS server not started: {exc}")
+
     process: subprocess.Popen | None = None
     last_check = 0.0
     while not stop_requested:
@@ -276,15 +315,27 @@ def main() -> int:
             drift: list[str] = []
         else:
             drift = drifted_files(manifest)
-            if (parse_version(remote_version) <= parse_version(local_version())
-                    and not drift):
+            version_ahead = parse_version(remote_version) > parse_version(
+                local_version())
+            if not version_ahead and not drift:
+                continue
+
+            if drift and not version_ahead:
+                # Local files differ from the remote manifest but no new
+                # version exists. Log it without restarting so the engine
+                # keeps trading and the board stays connected.
+                preview = ", ".join(drift[:4])
+                if len(drift) > 4:
+                    preview += f", +{len(drift) - 4} more"
+                log(f"Local release drift (no restart): {preview}")
+                last_check = time.time()
                 continue
 
         if drift:
             preview = ", ".join(drift[:4])
             if len(drift) > 4:
                 preview += f", +{len(drift) - 4} more"
-            log(f"Local release drift in {len(drift)} file(s): {preview}")
+            log(f"Local release drift: {preview}")
         else:
             log(f"New release {remote_version} > {local_version()}; applying patch")
         stop_bot(process)
@@ -307,6 +358,11 @@ def main() -> int:
         last_check = time.time()
 
     stop_bot(process)
+    try:
+        subprocess.run(["tmux", "kill-session", "-t", TUI_SESSION],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
     log("Stopped")
     return 0
 

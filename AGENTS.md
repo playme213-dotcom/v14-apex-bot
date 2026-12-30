@@ -6,7 +6,7 @@ for `for_improvement/` lives in `for_improvement/AGENTS.md`; read both and obey
 the stricter of the two where they overlap.
 
 ## Version
-- Local: `v14.10.144` (see `VERSION` file)
+- Local: `v14.10.178` (see `VERSION` file)
 - Remote Vultr: `v14.10.144` at `root@45.76.202.148:/root/v14-bot`, tmux sessions
   `v14engine` (headless engine) and `v14bot` (Textual Board)
 - `DRY_RUN=true` (paper trade). NOT yet live for real money.
@@ -64,8 +64,118 @@ Then run `py_compile` on every edited `.py` before deploy:
 7. Confirm `DRY_RUN=true`, no errors, ~60s scan cycles. Append release notes to
    `live/version.md` and bump `VERSION`.
 
-## Sub-market scalper (slots 11-15)
-- 5 sub-market slots, separate budget.
+## Agent orchestration (Codex-native)
+The Codex session is the **main orchestrator**. The legacy Python orchestrator
+package (`agents/`, `python3 -m agents`, `agents.monitor`, `v14orchestrator`,
+`v14monitor`) has been removed. All work now runs through project-scoped Codex
+subagents defined in `.codex/agents/*.toml`; there is no resident Python loop.
+
+Codex subagents (built-in `spawn_agent`) are the coders. The main orchestrator
+must:
+1. Write a concrete, bounded job with a **disjoint write set** per subagent.
+2. Tell it to edit files directly, run `py_compile` + focused tests, and list
+   changed files.
+3. Review the patch as the main orchestrator; never let two subagents edit the
+   same file.
+4. Run the full suite, refresh `FILES`/`MANIFEST.sha256`, clear `__pycache__`,
+   commit (push only when told), then restart the live engine if asked.
+5. Keep every change paper/DRY_RUN until a full-year walk-forward clears the
+   eligibility law. Subagents never place live orders.
+
+### Training vs live (shared evidence)
+
+- All SR plugins live in `live/shadow_strategies/` and are **shadow-only**:
+  they feed the rule-free shadow journal and the universal scenario, never the
+  live book.
+- `live/strategies/` is the filtered live set. Only `enabled` keys there may
+  dispatch orders.
+- Build the universal scenario from multiple SR journals:
+  `python3 scripts/build_universal_sr_scenario.py` -> updates
+  `live/strategy_pool/sub_market_priors.json`.
+- The Governor is **shared**: cells are keyed `SIDE|ENTRY_TYPE` only, never by
+  strategy or timeframe. SR shadow seeds those cells as *priors*; live
+  strategies then contribute their own **live** closes to the same pooled
+  cells. Shadow closes never write live buckets. This is the overfitting guard.
+
+### Project subagents (`.codex/agents/*.toml`)
+
+The main Codex session is the orchestrator. Project-scoped subagents are:
+
+| Agent | Mirrors | Sandbox | Job |
+|---|---|---|---|
+| `test_agent` | TestAgent | workspace-write | py_compile + focused/full pytest |
+| `fix_agent` | FixAgent | workspace-write | mechanical compile/test repairs |
+| `telegram_agent` | TelegramAgent | workspace-write | client/admin TG UX, buttons, deposit |
+| `main_market_agent` | MainMarketAgent | read-only | trained main book, selector, priority |
+| `sub_market_agent` | SubMarketAgent | read-only | SUB 11-13 only, phase/switch |
+| `copy_agent` | CopyAgent | read-only | copier mirror, side, rental, exits |
+| `client_agent` | ClientAgent | workspace-write | human copier flow through TG |
+| `implement_agent` | ImplementAgent | workspace-write | bounded feature spec |
+| `optimize_agent` | OptimizeAgent | workspace-write | churn, fees, DD, risk tuning |
+| `strategy_agent` | StrategyAgent | read-only | SR profitability and eligibility |
+| `experiment_agent` | ExperimentAgent | workspace-write | full-year offline replays |
+| `planner_agent` | PlannerAgent | read-only | annualise PnL, target verdict, plan |
+| `deploy_agent` | DeployAgent | workspace-write | explicit deploy, sync, restart |
+| `openrouter_agent` | OpenRouterAgent | workspace-write | tool-using coder, bounded edits |
+| `orchestrator` | Orchestrator | read-only | planning; main session owns spawning |
+| `monitor` | monitor.py | read-only | cycle, logs, model, alive status |
+| `reviewer` | extra | read-only | diff/security/regression audit |
+
+Spawn explicitly with a bounded job and a **disjoint write set**, e.g.:
+```
+Spawn `test_agent` to run the full suite after these edits. In parallel, spawn
+`reviewer` to audit only live/strategy_pool/selection.json (read-only).
+```
+Never spawn two writers on the same file. The orchestrator reviews every patch,
+runs the final suite, refreshes `FILES`/`MANIFEST.sha256`, clears
+`__pycache__`, and commits. `max_threads=4`, `max_depth=1` in
+`.codex/config.toml`; subagents may not recursively spawn their own children.
+
+### Codex subagents guide (TOML)
+
+Codex supports custom subagents through TOML files. Scope them globally in
+`~/.codex/agents/<name>.toml` or project-locally in
+`.codex/agents/<name>.toml`. A file named after a built-in role (`default`,
+`worker`, `explorer`) overrides that role. This repo uses project-local files
+so the roster travels with the bot.
+
+Per-agent fields:
+```toml
+name = "reviewer"
+description = "Reviews diffs for bugs, security risks, and regressions."
+model = "gpt-5.3-codex-spark"          # optional; omit to inherit the parent
+model_reasoning_effort = "high"         # optional: low, medium, high
+sandbox_mode = "read-only"              # read-only or workspace-write
+nickname_candidates = ["Atlas", "Echo"]
+
+developer_instructions = """
+Review the requested diff carefully. Do not modify files. Return prioritized
+findings with file/line evidence and a concise verdict.
+"""
+```
+An agent TOML may also carry an `[mcp_servers]` block when only that role needs
+extra tools.
+
+Global limits live in `.codex/config.toml` (or `~/.codex/config.toml`):
+```toml
+[agents]
+enabled = true
+max_threads = 4
+max_depth = 1
+```
+
+Triggering and inspection:
+- Custom agents are not auto-invoked merely because files exist. Name them
+  explicitly: "Spawn `strategy_agent` to rank the SR ledger, and spawn
+  `reviewer` read-only on the resulting diff."
+- Use `/subagents` (or `/agent`) in the CLI to inspect threads, steer a thread,
+  or answer approvals.
+- `spawn_agents_on_csv` can fan out repetitive jobs across multiple agents.
+- `max_depth=1` prevents child agents from spawning their own children, so the
+  main Codex session remains the only orchestrator.
+
+## Sub-market scalper (slots 11-13)
+- 3 compact sub-market slots, shared budget.
 - Funnel: entry needs `3/4` with mandatory core `candle,volume,trend`; sweep is
   optional and only completes `4/4` (cannot rescue a missing core flag).
 - Freshness: prior closed bar must be below the chosen threshold.
@@ -77,12 +187,11 @@ Then run `py_compile` on every edited `.py` before deploy:
 - Auto-pick picks de-correlated markets vs main market bias (metals / company /
   alts). SHORT only on confirmed bearish phase; LONG on bullish.
 
-## Swing sleeve pool (slots 16-20, v14.10.144)
-- 5 swing slots, separate budget (30% of free margin default, 10% per-slot cap).
-- Entries: HTF close-of-candle (1h default), SR strategy trigger — not 1m timing.
-- Stops: ATR-multiplied (`2x` SL / `4x` TP default), LONG leverage capped at `2x`.
-- Exits: max hold 48h default, SL/TP hits, HTF trend fade after 3 scans.
-- Auto-pick shares candidate pools with sub-market, de-correlated vs main market.
+## Retired swing sleeve pool (slots 16-20)
+- The former 5-slot swing allocation is retired. Only the three SUB sleeves
+  (`11-13`) allocate from the sub-market shared budget.
+- Legacy swing settings may remain in persisted config, but `swing_enabled` is
+  forced off and slots `16-20` are not initialized or offered for new entries.
 
 ## Testing law
 - Test **one strategy per run**; full year (`--start-index 0 --max-bars 0`).
@@ -109,12 +218,32 @@ Runs ~7-8 min for 524k bars. Results under `sim/results/`.
 Eligibility for active pool: ≥20 closed trades, positive return, WR ≥ 60%,
 PF ≥ 1.30, max DD ≤ 15% (one-year isolated run).
 
+## Decision trace / metrics (non-negotiable)
+Every decision the strategy/exit logic makes must leave a **structured record**
+so a failure is debuggable from data, not by grepping free-text logs.
+- `trace(event, **fields)` in `for_improvement/slot_engine.py` appends one JSON
+  line to `$V14_TRACE_LOG` (default `$LOG_DIR/decision_trace.jsonl`; disabled
+  with `V14_TRACE=0`). It never raises. Call it wherever a gate rejects or the
+  exit ladder acts. Current events: `entry`, `fee_gate_reject`,
+  `entry_spacing_reject`, `tp1_hit`, `tp1_full_clean`, `post_tp1_lock`,
+  `tp2_hit`, `stop_loss`, `time_stop`.
+- Each replay writes its own `sim/results/decision_trace_<run_id>.jsonl` and
+  embeds `trace_metrics` (per-event count + field means) and `trace_log` in
+  `offline_summary_<run_id>.json`.
+- Quick view: `python3 sim/trace_report.py [file]` (defaults to the newest
+  trace) — prints event counts, per-strategy breakdown and field means.
+- **Rule:** when a reject/exit/gate is added or changed, also `trace()` it and
+  keep the event name + fields stable; the trace is how sweeps are explained.
+
 ## Monitoring
 - Watch `logs/sub_debug.log` for `NO_CANDIDATE` / `REACHES_CANDIDATE_FOR` /
   `FUNNEL_FAIL` / `SUB_VOLUME_*`.
-- Confirm swing entries fire (`SWING_OPEN`) and exits work
-  (`SWING_EXIT`, SL/TP, max-hold, trend-fade).
-- Compare swing vs sub-market PnL over several days.
+- Watch the decision trace for the main book: `python3 sim/trace_report.py`
+  (or `tail -f logs/decision_trace.jsonl` live) for which gate is blocking and
+  how the exit ladder is firing (`tp1_hit`, `post_tp1_lock`, `stop_loss`,
+  `time_stop`).
+- Confirm only `SUB-01..SUB-03` are visible and allocatable; `SUB-06..SUB-10`
+  must not return. Notional values appear in the slot ledger.
 - Rotate/truncate `logs/sub_debug.log` (unbounded append-only).
 
 ## Live-readiness verdict

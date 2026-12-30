@@ -60,6 +60,18 @@ def _pct(value: Any, signed: bool = True, digits: int = 2) -> str:
     return f"{number:+.{digits}f}%" if signed else f"{number:.{digits}f}%"
 
 
+def _slot_chunks_text(slot: dict[str, Any]) -> str:
+    """Show ladder progress against the affordable pair-floor ceiling."""
+    try:
+        index = int(float(slot.get("ladder_chunk_index", 0) or 0))
+        total = int(float(slot.get("ladder_total_chunks", 0) or 0))
+        affordable = int(float(slot.get("ladder_max_chunks", 0) or 0))
+    except (TypeError, ValueError):
+        return "—"
+    maximum = max(affordable, total)
+    return f"{index}/{maximum}" if maximum > 0 else "—"
+
+
 def _plain(value: Any) -> str:
     return str(value).strip() if value is not None else ""
 
@@ -182,14 +194,16 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 6) 
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("CLASS", 11, "left"), ("STATE", 8, "center"),
+    ("SLOT", 8, "left"), ("CHUNKS", 7, "right"), ("RANGE", 18, "right"),
+    ("CLASS", 11, "left"), ("STATE", 8, "center"),
     ("STRATEGY", 18, "left"), ("SIZE", 8, "right"), ("ENTRY", 11, "right"),
     ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
     ("LEV", 7, "right"), ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIZE", "ENTRY", "PNL", "R")
+COMPACT_SLOT_KEYS = ("SLOT", "CHUNKS", "RANGE", "STATE", "STRATEGY",
+                     "SIZE", "ENTRY", "PNL", "R")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -211,9 +225,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("STATE", 9, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("STATE", 6, "center"), ("STRATEGY", 16, "left"),
-    ("SIZE", 4, "right"), ("ENTRY", 8, "right"), ("PNL", 13, "right"),
-    ("R", 6, "right"),
+    ("SLOT", 7, "left"), ("CHUNKS", 6, "right"), ("RANGE", 16, "right"),
+    ("STATE", 6, "center"), ("STRATEGY", 10, "left"), ("SIZE", 4, "right"),
+    ("ENTRY", 8, "right"), ("PNL", 11, "right"), ("R", 6, "right"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -670,7 +684,7 @@ class Board(App):
                     with Horizontal(id="book-right"):
                         with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
                             yield Static("", id="book-depth-text")
-                        with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
+                        with Panel("⚡ PRICE REACTION", id="book-depth-btc"):
                             yield Static("", id="book-depth-btc-text")
                 with Panel("◷ EVENT STREAM", id="events"):
                     pass
@@ -966,6 +980,7 @@ class Board(App):
         self._render_slots(data)
         self._render_book_depth(data)
         self._render_strategies(data)
+        self._render_price_reaction(data)
         self._render_events(data)
         if self.compact:
             self._render_compact_events(data)
@@ -1126,10 +1141,18 @@ class Board(App):
 
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
+        broker = data.get("broker") or {}
         equity = float(data.get("equity") or 0.0)
         realized = float(totals.get("realized") or 0.0)
         daily = float(totals.get("daily") or 0.0)
         upnl = float(totals.get("upnl") or 0.0)
+        net_upnl = float(broker.get("upnl")
+                         if broker.get("upnl") is not None else upnl)
+        net_upnl_pct = (net_upnl / equity * 100.0 if equity > 0 else
+                        float(broker.get("upnl_pct") or 0.0))
+        daily_pct = float(totals.get("daily_pct") or 0.0)
+        if "daily_pct" not in totals:
+            daily_pct = daily / equity * 100.0 if equity > 0 else 0.0
         closed = int(totals.get("closed_trades") or 0)
         wins = int(totals.get("win_trades") or 0)
         wr = wins / closed * 100.0 if closed else 0.0
@@ -1154,7 +1177,8 @@ class Board(App):
                 f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
                 f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
                 f"[#738794]({_pct(rpnl_pct)})[/] "
-                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
+                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f} ({_pct(daily_pct)})[/] "
+                f"[#738794]NET UPNL[/] [{col(net_upnl)}]{float(net_upnl):+,.0f} ({_pct(net_upnl_pct)})[/] "
                 f"[#738794]W[/] {wr:.0f}%",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
@@ -1162,11 +1186,11 @@ class Board(App):
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
             _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
-            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
-            _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
+            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)} ({_pct(daily_pct)})[/]") + "  " +
+            _kv("NET UPNL", f"[{col(net_upnl)}]{_money(net_upnl, True)} ({_pct(net_upnl_pct)})[/]"),
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
             _kv("START", _money(start)),
-            _kv("MARGIN", _money(start_margin)) if start_margin else "",
+            _kv("MARGIN", _money(equity)) if equity else "",
             _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
             _kv("USED", _money(totals.get('margin'))),
         ]
@@ -1395,6 +1419,12 @@ class Board(App):
             stage = f"{lev:.1f}x" if occupied and lev > 0 else "—"
             slots_values = {
                 "SLOT": f"SLOT-{int(slot.get('slot_no') or 0):02d}",
+                "CHUNKS": _slot_chunks_text(slot),
+                "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
+                          f"{_money(slot.get('ladder_upper_band'))}"
+                          if float(slot.get('ladder_lower_band', 0) or 0) > 0
+                          and float(slot.get('ladder_upper_band', 0) or 0) > 0
+                          else "—"),
                 "CLASS": class_name, "STATE": state, "STRATEGY": strategy,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
@@ -1428,6 +1458,49 @@ class Board(App):
         btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC")))
         self._query_text("book-depth", sol_text)
         self._query_text("book-depth-btc", btc_text)
+
+    def _render_price_reaction(self, data: dict[str, Any]) -> None:
+        """Show current price vs the nearest price-reaction zone level."""
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            self._query_text("book-depth-btc", Text.from_markup(
+                "[#738794]PRICE REACTION[/]\n[#888888]tracker disabled[/]"))
+            return
+        price = float(data.get("price") or 0.0)
+        zone = float(pr.get("zone_center") or 0.0)
+        bias = str(pr.get("bias") or "NEUTRAL")
+        approach = str(pr.get("approach_dir") or "FLAT")
+        in_zone = bool(pr.get("in_zone"))
+        confirm = float(pr.get("confirmation_score") or 0.0)
+        reversal = float(pr.get("reversal_rate") or 0.0)
+        touches = int(pr.get("touches") or 0)
+        size_mult = float(pr.get("size_multiplier") or 1.0)
+
+        bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
+        zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
+        appr_col = "#54d18c" if approach == "UP" else "#ef6b6b" if approach == "DOWN" else "#e2b34b"
+
+        if price > 0 and zone > 0:
+            dist_pct = (price - zone) / zone * 100.0
+            dist_str = f"{dist_pct:+.2f}%"
+            dist_col = "#ef6b6b" if abs(dist_pct) < 0.1 else "#54d18c"
+        else:
+            dist_str = "n/a"
+            dist_col = "#888888"
+
+        lines = [
+            f"[bold #8fd7ff]PRICE[/] {price:.4f}",
+            f"[{bias_col}]ZONE {bias}[/] {zone:.4f}  {zone_state}",
+            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]DIST {dist_str}[/]",
+            f"[#738794]REVERSAL {reversal*100:.0f}%[/]  [#738794]TOUCHES {touches}[/]",
+            f"[#738794]CONFIRM {confirm:.2f}[/]  [#738794]SIZE x{size_mult:.2f}[/]",
+            # Learned vs current-data comparison: current data is source of truth.
+            f"[#738794]LIVE vs LEARNED[/] "
+            f"{'[#54d18c]CONFIRMS[/]' if pr.get('current_confirms_learned') else '[#ef6b6b]DIFFERS[/]'} "
+            f"live {str(pr.get('live_zone_bias') or 'NEUTRAL')[:4]} / "
+            f"learned {str(pr.get('learned_zone_bias') or 'NEUTRAL')[:4]}",
+        ]
+        self._query_text("book-depth-btc", Text.from_markup("\n".join(lines)))
 
     def _render_strategies(self, data: dict[str, Any]) -> None:
         tables = []

@@ -102,6 +102,35 @@ def test_simulator_respects_short_only_side_vector():
     assert records == []
 
 
+def test_simulator_enters_next_bar_and_records_long_reward():
+    df = _frame(2, bars=240)
+    entry = float(df["open"].iloc[51])
+    df.loc[60, "close"] = entry * 1.06
+    df.loc[60, "high"] = entry * 1.06
+    df.loc[60, "low"] = entry * 0.99
+    cache = _fake_cache(len(df), trigger_index=50)
+    cache["sides"]["TREND_KST"] = np.where(
+        cache["triggers"]["TREND_KST"], 1, 0).astype(np.int8)
+    cache["tf_1h_st"] = np.full(len(df), 1.0)
+    records = training.simulate_long_training(
+        df, _cfg(), {"TREND_KST": {"timeframe": "5m"}}, cache=cache)
+
+    assert len(records) == 1
+    assert records[0]["side"] == "long"
+    assert records[0]["reward_r"] == 2.0
+    assert records[0]["exit"] == "TP"
+
+
+def test_long_training_ignores_legacy_side_less_short_vectors():
+    df = _frame(2, bars=240)
+    cache = _fake_cache(len(df), trigger_index=50)
+    cache.pop("sides")
+    records = training.simulate_long_training(
+        df, _cfg(), {"TREND_KST": {"timeframe": "5m"}}, cache=cache)
+
+    assert records == []
+
+
 def test_training_store_roundtrip_and_restart_recovery(tmp_path):
     path = tmp_path / "training.json"
     store = training.TrainingStore(path)
@@ -120,6 +149,46 @@ def test_training_store_roundtrip_and_restart_recovery(tmp_path):
     again.load()
     assert again.is_trained(SUB)
     assert again.market(SUB)["trades"] == 12
+    assert again.trained_sides(SUB) == ("short",)
+
+
+def test_training_store_tracks_dual_side_completion(tmp_path):
+    path = tmp_path / "training.json"
+    store = training.TrainingStore(path)
+    store.load()
+    loop = store.next_loop()
+    store.mark_training(SUB, 31, loop)
+    store.mark_trained(SUB, {
+        "days": 31, "bars": 44640, "trades": 20, "wr": 55.0,
+        "avg_r": 0.3, "trained_sides": ["short", "long"],
+    }, loop)
+
+    restored = training.TrainingStore(path)
+    restored.load()
+    assert restored.is_trained(SUB, "short") is True
+    assert restored.is_trained(SUB, "long") is True
+    assert restored.is_trained_for(SUB, ("short", "long")) is True
+    assert restored.is_trained_for(SUB, ("short", "long", "both")) is False
+
+
+def test_training_gate_allows_trained_side_while_other_side_trains(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_TRAINING_FILE",
+                        tmp_path / "training.json")
+    engine = TrainingEngine()
+    store = engine._sub_market_training()
+    loop = store.next_loop()
+    store.mark_trained(SUB, {
+        "days": 31, "bars": 44640, "trades": 8, "wr": 50.0,
+        "avg_r": 0.2, "trained_sides": ["short"],
+    }, loop)
+    cfg = _cfg(direction_mode="both")
+
+    allowed, status = engine._sub_market_training_gate(SUB, cfg)
+    assert allowed is True
+    assert status == "partial:long"
+    assert engine._sub_market_training_gate(SUB, cfg, side="short")[0] is True
+    assert engine._sub_market_training_gate(SUB, cfg, side="long")[0] is False
 
 
 class TrainingEngine(slot_engine.PluginSlotEngine):
@@ -173,6 +242,82 @@ def test_month_training_writes_only_the_sub_market_governor(
     assert local.buckets["SHORT|BOUNCE"].trades == 2
     assert engine.governor.buckets["SHORT|BOUNCE"].trades == 10
     assert engine._sub_market_governor_path(SUB).is_file()
+
+
+def test_month_training_both_mode_writes_both_governor_sides(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR",
+                        tmp_path / "gov")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_TRAINING_FILE",
+                        tmp_path / "training.json")
+    df = _frame(31)
+    short_record = {
+        "strategy": "TREND_KST", "timeframe": "5m", "entry_type": "BOUNCE",
+        "side": "short", "price": 100.0, "atr_pct": 0.01, "rsi": 38.0,
+        "supertrend": -1.0, "volume_ratio": 1.2, "reward_r": 2.0,
+    }
+    long_record = dict(
+        short_record, side="long", rsi=62.0, supertrend=1.0, reward_r=-1.0)
+
+    async def fake_fetch(*_args, **_kwargs):
+        return df
+
+    monkeypatch.setattr(training, "fetch_training_candles", fake_fetch)
+    monkeypatch.setattr(training, "simulate_short_training",
+                        lambda *_a, **_k: [short_record])
+    monkeypatch.setattr(training, "simulate_long_training",
+                        lambda *_a, **_k: [long_record])
+
+    engine = TrainingEngine()
+    summary = asyncio.run(engine._train_sub_market_month(
+        SUB, _cfg(direction_mode="both")))
+
+    assert summary["trades"] == 2
+    assert summary["trained_sides"] == ["short", "long"]
+    assert summary["side_summaries"]["short"]["trades"] == 1
+    assert summary["side_summaries"]["long"]["trades"] == 1
+    local = engine._sub_market_governors[SUB]
+    assert local.buckets["SHORT|BOUNCE"].trades == 1
+    assert local.buckets["LONG|BOUNCE"].trades == 1
+
+
+def test_month_training_keeps_zero_trade_side_untrained(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_GOVERNOR_DIR",
+                        tmp_path / "gov")
+    monkeypatch.setattr(slot_engine, "SUB_MARKET_TRAINING_FILE",
+                        tmp_path / "training.json")
+    df = _frame(31)
+    short_record = {
+        "strategy": "TREND_KST", "timeframe": "5m", "entry_type": "BOUNCE",
+        "side": "short", "price": 100.0, "atr_pct": 0.01, "rsi": 38.0,
+        "supertrend": -1.0, "volume_ratio": 1.2, "reward_r": 2.0,
+    }
+
+    async def fake_fetch(*_args, **_kwargs):
+        return df
+
+    monkeypatch.setattr(training, "fetch_training_candles", fake_fetch)
+    monkeypatch.setattr(training, "simulate_short_training",
+                        lambda *_a, **_k: [short_record])
+    monkeypatch.setattr(training, "simulate_long_training",
+                        lambda *_a, **_k: [])
+
+    engine = TrainingEngine()
+    summary = asyncio.run(engine._train_sub_market_month(
+        SUB, _cfg(direction_mode="both")))
+
+    assert summary["trades"] == 1
+    assert summary["trained_sides"] == ["short"]
+    assert summary["side_summaries"]["long"]["trades"] == 0
+
+    try:
+        asyncio.run(engine._train_sub_market_month(
+            SUB, _cfg(direction_mode="long")))
+    except RuntimeError as exc:
+        assert "no paper trades" in str(exc)
+    else:
+        raise AssertionError("zero-trade LONG training should fail")
 
 
 def test_gate_blocks_until_month_training_completes(tmp_path, monkeypatch):

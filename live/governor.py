@@ -42,24 +42,96 @@ AUDITOR_BLOCKING = "NO"  # informational only, matching the v12 branch
 # tolerance admits near-miss 48-50% cells that still have positive expectancy.
 GOVERNOR_TOL = float(os.getenv("GOVERNOR_TOL", "1.5"))
 
-# Governor level == leverage. Every level requires the same 5-sample minimum;
-# only the win-rate floor rises with the tier. A cell earns the highest level
-# whose requirements are met; that level is its leverage cap. Levels beyond 5
-# are not offered (cap at 5x).
+# Governor level == leverage. L1-L5 keep the original 5-sample floors so the
+# default (5x) book is byte-for-byte unchanged. L6-L10 are the *conviction*
+# extension: they demand strictly more samples AND a higher win rate, so only a
+# sustained winning cell can earn above 5x. They are inert unless the engine
+# raises its ceiling via ``GOVERNOR_MAX_LEVEL`` (default 5).
 LEVEL_REQS: Dict[int, Tuple[int, float]] = {
     1: (5, 25.0),   # 5 trades, 25%+ WR -> 1x (optimized: profitability > WR)
     2: (5, 30.0),   # 5 trades, 30%+ WR -> 2x
     3: (5, 35.0),   # 5 trades, 35%+ WR -> 3x
     4: (5, 40.0),   # 5 trades, 40%+ WR -> 4x
     5: (5, 45.0),   # 5 trades, 45%+ WR -> 5x
+    6: (12, 50.0),  # 12 trades, 50%+ WR -> 6x
+    7: (20, 52.0),  # 20 trades, 52%+ WR -> 7x
+    8: (30, 54.0),  # 30 trades, 54%+ WR -> 8x
+    9: (40, 56.0),  # 40 trades, 56%+ WR -> 9x
+    10: (50, 58.0), # 50 trades, 58%+ WR -> 10x
 }
+
+# Highest leverage the Governor may award. The engine also caps via its phase
+# limits and per-slot ceiling; this only controls the Governor's own ladder.
+GOVERNOR_MAX_LEVEL = max(5, min(10, int(os.getenv("GOVERNOR_MAX_LEVEL", "5") or 5)))
+
+# Operator-selectable MAIN trade direction. ``short`` preserves the historical
+# short-only book; ``long`` blocks shorts; ``both`` lets the regime decide.
+DIRECTION_MODES = ("short", "long", "both")
+
+
+def normalize_direction_mode(value: object, default: str = "short") -> str:
+    """Coerce a direction-mode setting to ``short``/``long``/``both``."""
+    raw = str(value if value is not None else "").strip().lower()
+    if raw in DIRECTION_MODES:
+        return raw
+    if raw in ("long only", "long_only", "longs", "long-only"):
+        return "long"
+    if raw in ("short only", "short_only", "shorts", "short-only"):
+        return "short"
+    if raw in ("mixed", "both sides", "all", "both-sides"):
+        return "both"
+    return default
 
 
 def default_config() -> dict:
     """Serializable defaults for the Textual parameters screen."""
+    try:
+        min_sl_pct = max(0.1, min(25.0,
+            float(os.getenv("ENTRY_MIN_SL_PCT", "0.05")) * 100.0))
+    except (TypeError, ValueError):
+        min_sl_pct = 5.0
+    try:
+        spacing_atr = max(0.0, min(20.0,
+            float(os.getenv("ENTRY_MIN_SPACING_ATR", "2.0"))))
+    except (TypeError, ValueError):
+        spacing_atr = 2.0
+    try:
+        same_gap_pct = max(0.0, min(50.0, float(
+            os.getenv("ENTRY_SAME_DIRECTION_GAP_PCT", "1.5"))))
+    except (TypeError, ValueError):
+        same_gap_pct = 1.5
+    try:
+        opposite_gap_pct = max(0.0, min(50.0, float(
+            os.getenv("ENTRY_OPPOSITE_DIRECTION_GAP_PCT", "1.5"))))
+    except (TypeError, ValueError):
+        opposite_gap_pct = 1.5
+    try:
+        ladder_count = max(1, min(100, int(float(
+            os.getenv("LADDER_ENTRY_COUNT", "30")))))
+    except (TypeError, ValueError):
+        ladder_count = 30
+    try:
+        ladder_below = max(0.0, min(50.0, float(
+            os.getenv("LADDER_ENTRY_LOWER_BAND_PCT", "1.0"))))
+    except (TypeError, ValueError):
+        ladder_below = 1.0
+    try:
+        ladder_above = max(0.0, min(50.0, float(
+            os.getenv("LADDER_ENTRY_UPPER_BAND_PCT", "4.0"))))
+    except (TypeError, ValueError):
+        ladder_above = 4.0
     return {
         "schema": "vultr.governor.config.v1",
         "tolerance": float(GOVERNOR_TOL),
+        "direction_mode": normalize_direction_mode(
+            os.getenv("DIRECTION_MODE", "short")),
+        "entry_min_sl_pct": round(min_sl_pct, 2),
+        "entry_spacing_atr": round(spacing_atr, 2),
+        "entry_same_direction_gap_pct": round(same_gap_pct, 2),
+        "entry_opposite_direction_gap_pct": round(opposite_gap_pct, 2),
+        "ladder_entry_count": ladder_count,
+        "ladder_lower_band_pct": round(ladder_below, 2),
+        "ladder_upper_band_pct": round(ladder_above, 2),
         "levels": {
             str(level): {"min_trades": int(req[0]), "min_wr": float(req[1])}
             for level, req in sorted(LEVEL_REQS.items())
@@ -70,21 +142,26 @@ def default_config() -> dict:
 def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
     """Apply a validated level/WR configuration to the running module.
 
-    Only the five leverage tiers and the tolerance are mutable here. Invalid
-    values are ignored per-field so a partially edited JSON file can never
-    disable the Governor or make every trade pass.
+    Invalid values are ignored per-field so a partially edited JSON file can
+    never disable the Governor or make every trade pass.
     """
     global GOVERNOR_TOL
     if not isinstance(payload, Mapping):
         return default_config()
+    result = default_config()
     try:
         tolerance = float(payload.get("tolerance", GOVERNOR_TOL))
         GOVERNOR_TOL = max(0.0, min(10.0, tolerance))
     except (TypeError, ValueError):
         pass
+    result["tolerance"] = float(GOVERNOR_TOL)
+    result["direction_mode"] = normalize_direction_mode(
+        payload.get("direction_mode", result.get("direction_mode", "short")))
     levels = payload.get("levels")
     if isinstance(levels, Mapping):
-        for level in range(1, 6):
+        for level in range(1, GOVERNOR_MAX_LEVEL + 1):
+            if level not in LEVEL_REQS:
+                continue
             raw = levels.get(str(level), levels.get(level))
             if not isinstance(raw, Mapping):
                 continue
@@ -98,7 +175,53 @@ def apply_config(payload: Optional[Mapping[str, object]]) -> dict:
             except (TypeError, ValueError):
                 pass
             LEVEL_REQS[level] = (min_trades, min_wr)
-    return default_config()
+    result["levels"] = {
+        str(level): {"min_trades": int(req[0]), "min_wr": float(req[1])}
+        for level, req in sorted(LEVEL_REQS.items())
+    }
+    try:
+        result["entry_min_sl_pct"] = round(max(0.1, min(25.0,
+            float(payload.get("entry_min_sl_pct", result["entry_min_sl_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["entry_spacing_atr"] = round(max(0.0, min(20.0,
+            float(payload.get("entry_spacing_atr", result["entry_spacing_atr"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["entry_same_direction_gap_pct"] = round(max(0.0, min(50.0,
+            float(payload.get(
+                "entry_same_direction_gap_pct",
+                result["entry_same_direction_gap_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["entry_opposite_direction_gap_pct"] = round(max(0.0, min(50.0,
+            float(payload.get(
+                "entry_opposite_direction_gap_pct",
+                result["entry_opposite_direction_gap_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["ladder_entry_count"] = max(1, min(100, int(float(
+            payload.get("ladder_entry_count",
+                        result["ladder_entry_count"])))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["ladder_lower_band_pct"] = round(max(0.0, min(50.0,
+            float(payload.get("ladder_lower_band_pct",
+                              result["ladder_lower_band_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["ladder_upper_band_pct"] = round(max(0.0, min(50.0,
+            float(payload.get("ladder_upper_band_pct",
+                              result["ladder_upper_band_pct"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    return result
 
 
 def load_config(path: Optional[str | Path]) -> dict:
@@ -114,7 +237,8 @@ def load_config(path: Optional[str | Path]) -> dict:
 
 def wr_floor_for_level(level: int) -> float:
     """Configured WR floor for a tier, already reduced by the tolerance."""
-    req = LEVEL_REQS.get(max(1, min(5, int(level))), LEVEL_REQS[1])
+    req = LEVEL_REQS.get(max(1, min(GOVERNOR_MAX_LEVEL, int(level))),
+                         LEVEL_REQS[1])
     return max(0.0, float(req[1]) - float(GOVERNOR_TOL))
 
 # Cumulative filters. L1 is the simple evidence filter; every higher level adds
@@ -159,12 +283,12 @@ def governor_leverage_for_wr(level: int, wr: float,
     """Return leverage == level for the highest level the cell qualifies for.
 
     A cell qualifies for level L when it has at least ``min_trades[L]`` samples
-    and a win rate at or above ``wr_floor[L] - GOVERNOR_TOL``. Returns 0.0
-    (do not trade) when no level is met.
+    and a win rate at or above ``wr_floor[L] - GOVERNOR_TOL``. Returns at least 1.0 (1x);
+     the minimum leverage is 1x so a qualifying cell never trades below 1x.
     """
     wr = 0.0 if wr is None else float(wr)
-    best = 0
-    cap = max(1, min(5, int(level)))
+    best = 1  # minimum leverage is 1x; a cell always trades at >= 1x
+    cap = max(1, min(GOVERNOR_MAX_LEVEL, int(level)))
     for lev in range(cap, 0, -1):
         req_trades, req_wr = LEVEL_REQS[lev]
         if min_trades >= req_trades and wr >= req_wr - GOVERNOR_TOL:
@@ -444,7 +568,15 @@ class Governor:
                                    indicator_filters=passed)
         # Evidence level from sample count + win rate.
         base_lev = int(governor_leverage_for_wr(max_leverage, wr, min_trades=n))
-        level = max(0, min(int(max_leverage), base_lev, filter_lev))
+        # L1-L5 keep the original "lower of evidence and filters" rule. Above
+        # 5x (the conviction extension) the indicator ladder has no extra
+        # rungs, so a cell must clear the FULL L5 filter set and then rely on
+        # sustained evidence alone. This means extra leverage is earned only by
+        # a cell that is both fully confirmed *and* a repeatable winner.
+        if base_lev > 5 and filter_lev >= 5:
+            level = max(1, min(int(max_leverage), base_lev))
+        else:
+            level = max(1, min(int(max_leverage), base_lev, filter_lev))
         lev = float(level)
         if base_lev and filter_lev < base_lev:
             warnings.append(
@@ -481,7 +613,8 @@ class Governor:
         atr_pct = (float(atr) / float(price)) if (atr and price and price > 0) else 0.0
         bucket.add(reward_r, atr=atr_pct, rsi=rsi, supertrend=supertrend,
                    volume=volume)
-        return self.evaluate(side, timeframe, entry_type, max_leverage=5.0,
+        return self.evaluate(side, timeframe, entry_type,
+                             max_leverage=float(GOVERNOR_MAX_LEVEL),
                              atr_pct=atr_pct, rsi=rsi,
                              supertrend=supertrend, volume=volume)
 

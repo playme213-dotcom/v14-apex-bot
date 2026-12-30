@@ -27,6 +27,7 @@ Run the long-polling loop directly::
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
 import time
@@ -47,21 +48,34 @@ def _button(text: str, callback_data: str) -> dict[str, str]:
     return {"text": text, "callback_data": callback_data}
 
 
+def _url_button(text: str, url: str) -> dict[str, str]:
+    return {"text": text, "url": url}
+
+
 def _row(*buttons: dict[str, str]) -> list[dict[str, str]]:
     return list(buttons)
+
+
+def _e(value: object) -> str:
+    return html.escape(str(value), quote=False)
 
 
 class TelegramBot:
     """Inline-keyboard Telegram bot for copier rental (client) and admin control."""
 
-    def __init__(self, alerter: TelegramAlerter | None = None) -> None:
+    def __init__(self, alerter: TelegramAlerter | None = None,
+                 https_available=None) -> None:
         self.alerter = alerter or TelegramAlerter()
         self.admin_chat_id = os.getenv(
             "TELEGRAM_ADMIN_CHAT_ID", self.alerter.chat_id
         ).strip()
+        self._https_available = https_available
         self._running = False
         self._last_update_id = 0
         self._awaiting_broadcast: set[str] = set()
+        # Tracks the live menu message id per chat so menus edit in place
+        # instead of piling up residue in the chat.
+        self._menu_msg_id: dict[str, int] = {}
 
     # ------------------------------------------------------------------ send
 
@@ -72,13 +86,51 @@ class TelegramBot:
         buttons: list[list[dict[str, str]]] | None = None,
         key: str = "bot",
         force: bool = False,
+        delete_prior: bool = False,
     ) -> bool:
-        return await self.alerter.send(
-            text, key=key, force=force, chat_id=chat_id, buttons=buttons
-        )
+        options = {
+            "key": key,
+            "force": force,
+            "chat_id": chat_id,
+            "buttons": buttons,
+        }
+        if delete_prior:
+            options["delete_prior"] = True
+        html_sender = getattr(self.alerter, "send_html", None)
+        if callable(html_sender):
+            return await html_sender(text, **options)
+        return await self.alerter.send(text, **options)
 
     async def answer_callback(self, callback_id: object, text: str = "") -> bool:
         return await self.alerter.answer_callback_query(callback_id, text)
+
+    # ------------------------------------------------------------- menu send (residue-free)
+
+    async def send_menu(self, chat_id: object, text: str,
+                        buttons: list[list[dict[str, str]]],
+                        key: str = "menu", force: bool = True) -> bool | int:
+        """Render a menu, editing the previous menu message in place when
+        possible so the chat never accumulates residue.
+
+        Falls back to deleting the old message and sending a new one when the
+        existing message can no longer be edited.
+        """
+        target = str(chat_id)
+        prior_id = self._menu_msg_id.get(target)
+        if prior_id:
+            ok = await self.alerter.edit_message(target, prior_id, text, buttons)
+            if ok:
+                return prior_id
+            try:
+                await self.alerter.delete_message(target, prior_id)
+            except Exception:
+                pass
+        result = await self.send_text(
+            text, chat_id=chat_id, buttons=buttons, key=key, force=force,
+            delete_prior=True)
+        if isinstance(result, int):
+            self._menu_msg_id[target] = result
+        return result
 
     # ------------------------------------------------------------- formatting
 
@@ -108,8 +160,8 @@ class TelegramBot:
             else "state unknown"
         )
         return (
-            f"• <b>{name}</b> (`{uid}`)\n"
-            f"  status: <b>{status}</b> | {slot_str} | {expiry_str}\n"
+            f"• <b>{_e(name)}</b> (<code>{_e(uid)}</code>)\n"
+            f"  status: <b>{_e(status)}</b> | {_e(slot_str)} | {_e(expiry_str)}\n"
             f"  open trades: {trades} | {prot_str}"
         )
 
@@ -131,6 +183,37 @@ class TelegramBot:
         except Exception:
             return False
 
+    def _https_ready(self) -> bool:
+        origin = os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/")
+        if not origin.startswith("https://"):
+            return False
+        if self._https_available is None:
+            return True
+        try:
+            return bool(self._https_available())
+        except Exception:
+            return False
+
+    def _topup_https_link(self, uid: str) -> str | None:
+        if not self._https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_topup_link
+            return issue_topup_link(
+                str(uid), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
+    def _monitor_https_link(self, uid: str) -> str | None:
+        if not self._https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_monitor_link
+            return issue_monitor_link(
+                str(uid), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
     # ------------------------------------------------------------- menus
 
     def client_menu_buttons(self) -> list[list[dict[str, str]]]:
@@ -143,11 +226,18 @@ class TelegramBot:
 
     def admin_menu_buttons(self) -> list[list[dict[str, str]]]:
         return [
-            _row(_button("📋 Pending applications", f"{CB_ADMIN}:pending")),
-            _row(_button("👥 List users", f"{CB_ADMIN}:users")),
-            _row(_button("🎫 Assign / unassign slot", f"{CB_ADMIN}:slots")),
-            _row(_button("📣 Broadcast", f"{CB_ADMIN}:broadcast")),
-            _row(_button("🏠 Home", f"{CB_ADMIN}:home")),
+            _row(
+                _button("📋 Pending", f"{CB_ADMIN}:pending"),
+                _button("👥 Users", f"{CB_ADMIN}:users"),
+            ),
+            _row(
+                _button("🎫 Slots", f"{CB_ADMIN}:slots"),
+                _button("📣 Broadcast", f"{CB_ADMIN}:broadcast"),
+            ),
+            _row(
+                _button("🌐 HTTPS monitor", f"{CB_ADMIN}:monitor"),
+                _button("🏠 Home", f"{CB_ADMIN}:home"),
+            ),
         ]
 
     def admin_home_buttons(self) -> list[list[dict[str, str]]]:
@@ -156,6 +246,7 @@ class TelegramBot:
             _row(_button("👥 List users", f"{CB_ADMIN}:users")),
             _row(_button("🎫 Manage slots", f"{CB_ADMIN}:slots")),
             _row(_button("📣 Broadcast", f"{CB_ADMIN}:broadcast")),
+            _row(_button("🌐 HTTPS monitor", f"{CB_ADMIN}:monitor")),
         ]
 
     def rent_buttons(self) -> list[list[dict[str, str]]]:
@@ -169,7 +260,7 @@ class TelegramBot:
 
     def render_welcome(self, uid: str, name: str, is_admin: bool) -> tuple[str, list[list[dict[str, str]]]]:
         text = (
-            f"👋 Welcome, <b>{name}</b> (`{uid}`).\n\n"
+            f"👋 Welcome, <b>{_e(name)}</b> (<code>{_e(uid)}</code>).\n\n"
             "I manage your copier rental and seat assignments for the trading bot.\n\n"
         )
         if is_admin:
@@ -192,8 +283,8 @@ class TelegramBot:
             name = str(row.get("name") or uid)
         status = str(row.get("status", "not registered")).upper()
         lines = [
-            f"📊 <b>Your account</b> — {name} (`{uid}`)",
-            f"Status: <b>{status}</b>",
+            f"📊 <b>Your account</b> — {_e(name)} (<code>{_e(uid)}</code>)",
+            f"Status: <b>{_e(status)}</b>",
         ]
         if row.get("slot") is not None:
             try:
@@ -236,7 +327,7 @@ class TelegramBot:
         buttons: list[list[dict[str, str]]] = []
         for uid, row in pending:
             name = str(row.get("name", uid))
-            lines.append(f"• {name} (`{uid}`)")
+            lines.append(f"• {_e(name)} (<code>{_e(uid)}</code>)")
             buttons.append(
                 _row(
                     _button("✅ Approve", f"{CB_ADMIN}:approve:{uid}"),
@@ -274,9 +365,9 @@ class TelegramBot:
         slot = row.get("slot")
         seat_text = f"Slot {slot}" if slot is not None else "unassigned"
         text = (
-            f"🎫 <b>Manage {name}</b> (`{uid}`)\n"
-            f"Status: <b>{status}</b>\n"
-            f"Seat: {seat_text}"
+            f"🎫 <b>Manage {_e(name)}</b> (<code>{_e(uid)}</code>)\n"
+            f"Status: <b>{_e(status)}</b>\n"
+            f"Seat: {_e(seat_text)}"
         )
         buttons: list[list[dict[str, str]]] = []
         if status == "APPROVED" and slot is not None:
@@ -311,7 +402,7 @@ class TelegramBot:
         }
         available = [n for n in range(1, max_slots + 1) if n not in seated]
         text = (
-            f"🎫 <b>Assign slot to {name}</b> (`{target_uid}`)\n"
+            f"🎫 <b>Assign slot to {_e(name)}</b> (<code>{_e(target_uid)}</code>)\n"
             f"Pick a seat number. Available: {', '.join(map(str, available)) or 'none'}"
         )
         buttons: list[list[dict[str, str]]] = []
@@ -324,18 +415,41 @@ class TelegramBot:
         self.alerter.save_user_name(chat_id, name)
         is_admin = self._is_admin(chat_id)
         text, buttons = self.render_welcome(uid, name, is_admin)
-        await self.send_text(text, chat_id=chat_id, buttons=buttons, key=f"start:{uid}", force=True)
+        await self.send_menu(chat_id, text, buttons, key=f"start:{uid}", force=True)
 
     async def handle_help(self, chat_id: object) -> None:
         text = (
             "❓ <b>Help</b>\n\n"
             "• <b>My status</b> — view your copier seat and rental.\n"
             "• <b>Rent / extend slot</b> — get or renew a copier seat (admin approves).\n"
+            "• <b>Top up</b> — open HTTPS QR top-up, or use /deposit TRANSACTION_HASH as backup.\n"
             "• Admin can approve applications, assign slots, and broadcast.\n\n"
             "Commands: /start  /menu  /status  /wallet  /deposit  /help\n"
-            "Admin: /admin\n"
+            "Admin: /admin  /monitor\n"
         )
-        await self.send_text(text, chat_id=chat_id, buttons=self.client_menu_buttons(), key="help", force=True)
+        await self.send_menu(chat_id, text, self.client_menu_buttons(), key="help", force=True)
+
+    async def handle_monitor(self, chat_id: object) -> None:
+        if not self._is_admin(chat_id):
+            await self.send_text(
+                "🚫 Admin-only command.", chat_id=chat_id,
+                key=f"monitor:deny:{chat_id}", force=True)
+            return
+        link = self._monitor_https_link(str(chat_id))
+        if not link:
+            await self.send_text(
+                "🌐 The HTTPS remote monitor is not configured or its service is offline. "
+                "Use /status in Telegram and ask the administrator to check the HTTPS service.",
+                chat_id=chat_id, key=f"monitor:offline:{chat_id}", force=True)
+            return
+        await self.send_text(
+            "🌐 <b>V14 Remote Monitor</b>\n\n"
+            "Open this short-lived HTTPS link from any browser. It is read-only: "
+            "no trade, market, configuration, or API credential controls.\n"
+            "Never forward the link.\n\n" + _e(link),
+            chat_id=chat_id,
+            buttons=[[_url_button("🌐 Open remote monitor", link)]],
+            key=f"monitor:link:{chat_id}", force=True)
 
     async def handle_status(self, chat_id: object, uid: str) -> None:
         registry = self.alerter.load_user_registry()
@@ -343,7 +457,7 @@ class TelegramBot:
         row = registry.get(uid, {})
         name = str(names.get(uid) or (row or {}).get("name") or uid)
         text, buttons = self.render_client_status(registry, uid, name)
-        await self.send_text(text, chat_id=chat_id, buttons=buttons, key=f"status:{uid}", force=True)
+        await self.send_menu(chat_id, text, buttons, key=f"status:{uid}", force=True)
 
     # ------------------------------------------------------------- wallet / topup
 
@@ -358,49 +472,101 @@ class TelegramBot:
         seat_text = f"Slot {slot}" if slot is not None else "not assigned"
         status = str(row.get("status", "not registered")).upper()
         address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+        topup_link = self._topup_https_link(uid) if address else None
         lines = [
-            f"💳 Copier rental wallet — {uid}",
+            f"💳 Copier rental wallet — {_e(uid)}",
             f"Balance: {balance:.6f} credits (1 credit = 1 USDT)",
-            f"Status: {status} | Seat: {seat_text}",
+            f"Status: {_e(status)} | Seat: {_e(seat_text)}",
         ]
         if address:
             lines.append("")
-            lines.append(
-                "Deposit native TRX to this TRON address, then submit /deposit TRANSACTION_HASH:\n"
-                + address
-            )
+            lines.append("Deposit native TRX on the TRON network to this address:\n" + _e(address))
+            if topup_link:
+                lines.append(
+                    "\nTap HTTPS top-up for a QR code and on-site confirmation. "
+                    "If HTTPS is unavailable, send /deposit TRANSACTION_HASH here in Telegram."
+                )
+            else:
+                lines.append(
+                    "\nAfter the transfer confirms, submit /deposit TRANSACTION_HASH. "
+                    "HTTPS top-up is currently unavailable, so Telegram confirmation remains the backup."
+                )
         else:
             lines.append("")
             lines.append("TRX deposits are not configured yet. Contact the admin.")
-        buttons = [
+        buttons = []
+        if topup_link:
+            buttons.append([_url_button("🌐 HTTPS top-up + QR", topup_link)])
+            buttons.append([_button("📋 Telegram hash fallback", f"{CB_MENU}:deposit")])
+        else:
+            buttons.append([_button("➕ Top up (TRX)", f"{CB_MENU}:deposit")])
+        buttons.extend([
             [_button("📊 My status", f"{CB_MENU}:status")],
             [_button("◀ Back", f"{CB_MENU}:home")],
-        ]
+        ])
         return "\n".join(lines), buttons
 
     async def handle_wallet(self, chat_id: object, uid: str) -> None:
         text, buttons = self.render_wallet_menu(uid)
-        await self.send_text(
-            text, chat_id=chat_id, buttons=buttons, key=f"wallet:{uid}", force=True
+        await self.send_menu(
+            chat_id, text, buttons, key=f"wallet:{uid}", force=True
         )
+
+    async def _send_deposit_prompt(self, chat_id: object, uid: str) -> None:
+        address = os.getenv("COPIER_TRON_RECEIVING_ADDRESS", "").strip()
+        if not address:
+            await self.send_text(
+                "TRX deposits are not configured yet. Contact the admin.",
+                chat_id=chat_id,
+                buttons=[[_button("◀ Back", f"{CB_MENU}:wallet")]],
+                key=f"deposit:prompt:{uid}",
+                force=True,
+            )
+            return
+        topup_link = self._topup_https_link(uid)
+        if topup_link:
+            text = (
+                "➕ <b>Top up with TRX</b>\n\n"
+                "1. Tap <b>Open HTTPS top-up</b> for the QR code, address, and on-site confirmation.\n"
+                "2. Send native TRX on the TRON network only.\n"
+                "3. Paste the transaction hash on the HTTPS page.\n\n"
+                "<b>Telegram backup:</b> if HTTPS is unavailable, send\n"
+                "<code>/deposit YOUR_TRANSACTION_HASH</code>\n\n"
+                f"TRON address:\n<code>{_e(address)}</code>\n\n"
+                "Credits appear only after the transfer is confirmed."
+            )
+            buttons = [
+                [_url_button("🌐 Open HTTPS top-up", topup_link)],
+                [_button("◀ Back", f"{CB_MENU}:wallet")],
+            ]
+        else:
+            text = (
+                "➕ <b>Top up with TRX</b>\n\n"
+                "1. Send native TRX on the TRON network to this address:\n"
+                f"<code>{_e(address)}</code>\n\n"
+                "2. Submit the transaction hash exactly like this:\n"
+                "<code>/deposit YOUR_TRANSACTION_HASH</code>\n\n"
+                "HTTPS top-up is unavailable right now; Telegram hash confirmation is the backup via "
+                "<code>/deposit TRANSACTION_HASH</code>. "
+                "Credits appear after the transfer is confirmed."
+            )
+            buttons = [[_button("◀ Back", f"{CB_MENU}:wallet")]]
+        await self.send_menu(
+            chat_id, text, buttons, key=f"deposit:prompt:{uid}", force=True)
 
     async def handle_deposit(
         self, chat_id: object, uid: str, txid: str | None
     ) -> None:
         if not txid:
-            await self.send_text(
-                "Usage: /deposit TRANSACTION_HASH",
-                chat_id=chat_id,
-                key=f"deposit:usage:{uid}",
-                force=True,
-            )
+            await self._send_deposit_prompt(chat_id, uid)
             return
         registry = self.alerter.load_user_registry()
         row = registry.get(uid, {})
         if not isinstance(row, dict) or row.get("status") != "approved":
-            await self.send_text(
+            await self.send_menu(
+                chat_id,
                 "Register with /start and wait for admin approval before topping up.",
-                chat_id=chat_id,
+                [[_button("◀ Back", f"{CB_MENU}:wallet")]],
                 key=f"deposit:not_approved:{uid}",
                 force=True,
             )
@@ -443,11 +609,11 @@ class TelegramBot:
             )
         except PaymentVerificationError as exc:
             await self.send_text(
-                f"❌ {exc}", chat_id=chat_id, key=f"deposit:err:{uid}", force=True
+                f"❌ {_e(exc)}", chat_id=chat_id, key=f"deposit:err:{uid}", force=True
             )
         except WalletError as exc:
             await self.send_text(
-                f"❌ Deposit not credited: {exc}",
+                f"❌ Deposit not credited: {_e(exc)}",
                 chat_id=chat_id,
                 key=f"deposit:err:{uid}",
                 force=True,
@@ -474,13 +640,14 @@ class TelegramBot:
         sent = 0
         for target_uid in targets:
             try:
-                await self.send_text(
-                    f"📣 Broadcast from admin\n\n{message}",
+                delivered = await self.send_text(
+                    f"📣 Broadcast from admin\n\n{_e(message)}",
                     chat_id=target_uid,
                     key=f"broadcast:{target_uid}",
                     force=True,
                 )
-                sent += 1
+                if delivered:
+                    sent += 1
             except Exception:
                 pass
         await self.send_text(
@@ -562,13 +729,16 @@ class TelegramBot:
         if data == f"{CB_MENU}:home":
             registry = self.alerter.load_user_registry()
             text, buttons = self.render_client_status(registry, uid, name)
-            await self.send_text(text, chat_id=chat_id, buttons=buttons, key=f"menu:{uid}", force=True)
+            await self.send_menu(chat_id, text, buttons, key=f"menu:{uid}", force=True)
             return
         if data == f"{CB_MENU}:status":
             await self.handle_status(chat_id, uid)
             return
         if data == f"{CB_MENU}:wallet":
             await self.handle_wallet(chat_id, uid)
+            return
+        if data == f"{CB_MENU}:deposit":
+            await self._send_deposit_prompt(chat_id, uid)
             return
         if data == f"{CB_MENU}:rent":
             await self.handle_rent(chat_id, uid)
@@ -591,6 +761,9 @@ class TelegramBot:
         if data == f"{CB_ADMIN}:home" or data == f"{CB_ADMIN}:panel":
             text, buttons = self.render_admin_panel()
             await self.send_text(text, chat_id=chat_id, buttons=buttons, key="admin:home", force=True)
+            return
+        if data == f"{CB_ADMIN}:monitor":
+            await self.handle_monitor(chat_id)
             return
         if data == f"{CB_ADMIN}:pending":
             registry = self.alerter.load_user_registry()
@@ -636,7 +809,7 @@ class TelegramBot:
             self.alerter.save_user_registry(registry)
             if err:
                 await self.send_text(
-                    f"❌ {err}", chat_id=chat_id, key=f"admin:pickslot:{target_uid}", force=True
+                    f"❌ {_e(err)}", chat_id=chat_id, key=f"admin:pickslot:{target_uid}", force=True
                 )
             else:
                 await self.send_text(
@@ -652,7 +825,7 @@ class TelegramBot:
             result = self.alerter.unassign_copier_slot(registry, target_uid, now=time.time())
             self.alerter.save_user_registry(registry)
             if isinstance(result, str):
-                await self.send_text(f"⚠ {result}", chat_id=chat_id, key=f"admin:unassign:{target_uid}", force=True)
+                await self.send_text(f"⚠ {_e(result)}", chat_id=chat_id, key=f"admin:unassign:{target_uid}", force=True)
             else:
                 await self.send_text(
                     f"✅ Released Slot {result} for {target_uid}.",
@@ -668,7 +841,7 @@ class TelegramBot:
             self.alerter.save_user_registry(registry)
             if err:
                 await self.send_text(
-                    f"❌ {err}", chat_id=chat_id, key=f"admin:extend:{target_uid}", force=True
+                    f"❌ {_e(err)}", chat_id=chat_id, key=f"admin:extend:{target_uid}", force=True
                 )
             else:
                 await self.send_text(
@@ -730,7 +903,7 @@ class TelegramBot:
             self.alerter.save_user_registry(registry)
             if err:
                 await self.send_text(
-                    f"❌ {err}", chat_id=chat_id, key=f"rent:err:{uid}", force=True
+                    f"❌ {_e(err)}", chat_id=chat_id, key=f"rent:err:{uid}", force=True
                 )
                 return
             await self.send_text(
@@ -755,7 +928,7 @@ class TelegramBot:
         self.alerter.save_user_registry(registry)
         if err:
             await self.send_text(
-                f"❌ {err}", chat_id=chat_id, key=f"rent:err:{uid}", force=True
+                f"❌ {_e(err)}", chat_id=chat_id, key=f"rent:err:{uid}", force=True
             )
             return
         await self.send_text(
@@ -782,7 +955,7 @@ class TelegramBot:
         self.alerter.save_user_registry(registry)
         name = str(row.get("name", target_uid))
         await self.send_text(
-            f"✅ Approved {name} (`{target_uid}`).",
+            f"✅ Approved {_e(name)} (<code>{_e(target_uid)}</code>).",
             chat_id=chat_id,
             key=f"admin:approve:{target_uid}",
             force=True,
@@ -814,7 +987,7 @@ class TelegramBot:
         self.alerter.save_user_registry(registry)
         name = str(row.get("name", target_uid))
         await self.send_text(
-            f"❌ Declined {name} (`{target_uid}`).",
+            f"❌ Declined {_e(name)} (<code>{_e(target_uid)}</code>).",
             chat_id=chat_id,
             key=f"admin:decline:{target_uid}",
             force=True,
@@ -848,7 +1021,7 @@ class TelegramBot:
         if not text:
             return False
         command = text.split()[0].lower()
-        if command in ("/menu", "/admin", "/broadcast", "/deposit"):
+        if command in ("/menu", "/admin", "/monitor", "/broadcast", "/deposit"):
             return True
         chat_id = (message.get("chat") or {}).get("id")
         return (str(chat_id) in self._awaiting_broadcast
@@ -897,6 +1070,8 @@ class TelegramBot:
                 else:
                     message = " ".join(text.split()[1:])
                     await self.handle_broadcast(chat_id, message)
+            elif command == "/monitor":
+                await self.handle_monitor(chat_id)
             elif command == "/admin":
                 if not self._is_admin(chat_id):
                     await self.send_text(
@@ -933,6 +1108,7 @@ class TelegramBot:
             {"command": "deposit", "description": "Credit a TRX top-up by transaction hash"},
             {"command": "help", "description": "Show help"},
             {"command": "admin", "description": "Admin panel (admin only)"},
+            {"command": "monitor", "description": "Open HTTPS read-only monitor (admin only)"},
         ]
         await self.alerter.set_commands(commands)
 

@@ -1,7 +1,7 @@
 {
   "schema": "vultr.strategy_pool.v1",
   "git_folder": "pool/strategies",
-  "updated_at": "2026-12-03",
+  "updated_at": "2026-12-18",
   "notes": "Engine owns SL/BE/trail/filter/slots/budget. Strategies own short signal + tp1_r/tp2_r + time_stop_min + timeframe. Installed entries keep legacy portfolio attribution (validation.annual_trades, portfolio_pnl_usd) and add fresh routed isolated 1Y metrics (isolated_*) from slot_engine_offline_testing.py (no-filter, full-year SOL CSV, v14.9.8 conviction-first routing). Fully-tested strategies not yet installed are listed under tested_strategies for promotion review. isolated_trades with zero slot counts can mean no short trigger for that signal (long-overlay only), not a routing failure; check long_x1/long_x2.",
   "strategies": [
     {
@@ -591,6 +591,34 @@
       "timeframe": "5m",
       "tp1_r": 2.0,
       "tp2_r": 3.5
+    },
+    {
+      "key": "KDJ_PEAK_EXHAUSTION",
+      "name": "KDJ Peak Exhaustion",
+      "file": "kdj_peak_exhaustion.py",
+      "tier": 1,
+      "tier_label": "5x",
+      "weight": 78,
+      "description": "30m KDJ overbought roll-over within 5% of peak inside a bearish 4H trend (3M: WR 62.5%, DD 0.63%, PF 4.11)",
+      "source_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/kdj_peak_exhaustion.py",
+      "validation": {
+        "source": "sim/results/offline_summary_kdj_peak_3m_v2.json (live engine, 3-month SOL 1m replay)",
+        "period": "3 months (2025-11-25 to 2026-02-24, 131040 bars)",
+        "engine": "v14.10.178 live engine (engine owns SL/BE/trail/filter/routing)",
+        "closed_trades": 8,
+        "annual_trades": 32,
+        "win_rate_pct": 62.5,
+        "profit_factor": 4.108,
+        "max_drawdown_pct": 0.63,
+        "return_pct": 1.45,
+        "gross_pnl_usd": 3.559,
+        "fees_paid_usd": 0.38,
+        "promotion": "paper-trade probation; full-year walk-forward still required before live",
+        "summary_file": "offline_summary_kdj_peak_3m_v2.json"
+      },
+      "timeframe": "30m",
+      "tp1_r": 1.8,
+      "tp2_r": 3.2
     },
     {
       "key": "MFI_STOCH",

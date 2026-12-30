@@ -109,6 +109,7 @@ def test_consensus_budget_is_one_fifth_or_two_fifths(monkeypatch: pytest.MonkeyP
 
 
 def test_consensus_entry_has_broker_owned_exit_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(E, "TP1_1TO1", False)
     monkeypatch.setattr(E, "BROKER_CONSENSUS_TP1_R", 1.5)
     monkeypatch.setattr(E, "BROKER_CONSENSUS_TP2_R", 3.0)
     monkeypatch.setattr(E, "BROKER_CONSENSUS_BE_R", 1.0)

@@ -81,10 +81,12 @@ async def prepare_copier_account(exchange: Any, market: str,
                                 require_flat: bool = True) -> None:
     """Configure hedge/isolated/fixed leverage on a futures account.
 
-    Gate position mode is settlement-wide, so setup is refused while any
+    Gate position mode is settlement-wide, so normal setup is refused while any
     futures position or order remains open on the account. The source engine
     passes ``require_flat=False`` on restart because its sub-market sleeves may
-    legitimately hold positions and protective orders across a restart.
+    legitimately hold positions and protective orders across a restart, and for
+    an explicit operator-approved LIVE override where existing exposure remains
+    unmanaged.
     """
     if require_flat:
         await _require_flat_account(exchange)

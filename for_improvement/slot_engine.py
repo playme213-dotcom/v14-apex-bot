@@ -39,12 +39,13 @@ import json
 import time
 import shutil
 import asyncio
+import inspect
 import logging
 import math
 import re
 from collections import deque
 from pathlib import Path
-from typing import Dict, Any, Iterable, List, Optional
+from typing import Dict, Any, Iterable, List, Mapping, Optional
 from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
@@ -85,6 +86,35 @@ def _read_engine_version() -> str:
     except Exception:
         pass
     return "v14.9.0"
+
+
+def order_rejected(order: Any) -> bool:
+    """Return True when an exchange order response indicates rejection."""
+    if not isinstance(order, Mapping):
+        return True
+    status = str(order.get("status") or "").strip().lower()
+    finish_as = str(
+        order.get("finish_as") or order.get("finishAs") or ""
+    ).strip().lower()
+    if status in {"rejected", "canceled", "cancelled", "expired", "failed"}:
+        return True
+    if finish_as in {
+        "rejected", "canceled", "cancelled", "failed",
+        "reduce_only", "position_closed",
+    }:
+        return True
+    if status in {"closed", "finished", "filled"}:
+        return False
+    error = order.get("error") or order.get("err_msg") or order.get("message")
+    if error:
+        return True
+    code = order.get("code")
+    if code is not None:
+        try:
+            return int(code) != 0
+        except (TypeError, ValueError):
+            return True
+    return False
 
 
 ENGINE_VERSION = _read_engine_version()
@@ -148,6 +178,78 @@ MAX_TRADE_RISK_PCT = float(os.getenv("MAX_TRADE_RISK_PCT", "2.25")) / 100.0     
 MAX_COMBINED_RISK_PCT = float(os.getenv("MAX_COMBINED_RISK_PCT", "6.5")) / 100.0  # all open SLs hit together
 MAX_STOPS_PER_CLUSTER = int(os.getenv("MAX_STOPS_PER_CLUSTER", "3"))              # max slots with SLs bunched together
 STOP_CLUSTER_ATR_FRAC = float(os.getenv("STOP_CLUSTER_ATR_FRAC", "0.25"))         # "bunched" = within 0.25 x 1H ATR
+# Entry spacing: give each trade room. Reject a new entry when an open
+# position on the same side entered within ENTRY_MIN_SPACING_ATR x ATR of the
+# current price — avoid piling several entries at nearly the same price
+# (all-in in one spot). The ATR is the same reference the stop uses. DEFAULT
+# 2.0 with a trend staircase: SHORT rungs must be >= 2x 4H ATR below the
+# lowest open short (bearish pyramiding); LONG rungs must be >= 2x 4H ATR
+# above the highest open long. Set ENTRY_SPACING_MODE=both for an absolute
+# ±ATR guard, classic for the opposite directional grid, or 0 ATR to disable.
+ENTRY_MIN_SPACING_ATR = float(os.getenv("ENTRY_MIN_SPACING_ATR", "2.0"))
+ENTRY_SPACING_MODE = os.getenv("ENTRY_SPACING_MODE", "trend").strip().lower()
+
+# Entry-to-entry price gaps, expressed as a percentage of the prior entry.
+# Same-direction ladders must be separated from existing entries on their own
+# side. An opposite-direction entry may only be armed against a profitable
+# opposite slot once price has moved at least this far beyond that slot's
+# entry; that slot then becomes the transfer source for the new ladder.
+ENTRY_SAME_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(os.getenv(
+    "ENTRY_SAME_DIRECTION_GAP_PCT", "1.5"))))
+ENTRY_OPPOSITE_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(os.getenv(
+    "ENTRY_OPPOSITE_DIRECTION_GAP_PCT", "1.5"))))
+
+
+def entry_spacing_check(current_price: float, entries: list[float],
+                        spacing: float, direction: str,
+                        mode: str = "trend") -> tuple[bool, float, float]:
+    """Return (blocked, reference_entry, grid_limit) for same-side rung spacing."""
+    entries = [float(ep) for ep in entries if float(ep) > 0]
+    if not entries or spacing <= 0:
+        return False, 0.0, 0.0
+    side = str(direction or "short").lower()
+    mode = str(mode or "trend").lower()
+    if mode == "both":
+        too_close = [ep for ep in entries if abs(current_price - ep) < spacing]
+        if not too_close:
+            return False, 0.0, 0.0
+        ref = min(too_close, key=lambda ep: abs(current_price - ep))
+        return True, ref, 0.0
+    if mode == "classic":
+        if side == "short":
+            ref = max(entries)
+            limit = ref + spacing
+            return current_price < limit, ref, limit
+        ref = min(entries)
+        limit = ref - spacing
+        return current_price > limit, ref, limit
+    if side == "short":
+        ref = min(entries)
+        limit = ref - spacing
+        return current_price > limit, ref, limit
+    ref = max(entries)
+    limit = ref + spacing
+    return current_price < limit, ref, limit
+
+
+def directional_entry_gap_check(current_price: float, entries: list[float],
+                                gap_pct: float, direction: str
+                                ) -> tuple[bool, float, float]:
+    """Return (blocked, reference_entry, limit) for an entry-relative gap."""
+    refs = [float(ep) for ep in entries if float(ep) > 0]
+    gap_pct = max(0.0, float(gap_pct or 0.0))
+    if not refs or gap_pct <= 0:
+        return False, 0.0, 0.0
+    side = str(direction or "short").lower()
+    if side == "long":
+        ref = max(refs)
+        limit = ref * (1.0 + gap_pct / 100.0)
+        return current_price < limit, ref, limit
+    ref = min(refs)
+    limit = ref * (1.0 - gap_pct / 100.0)
+    return current_price > limit, ref, limit
+
+
 EXCHANGE_STOP_BUFFER = float(os.getenv("EXCHANGE_STOP_BUFFER", "0.05"))           # exchange SL sits $0.05 past software SL
 # Hedge mode requires side-specific protective orders: one aggregate buy stop
 # cannot protect shorts and longs at the same time. The live plugin enables
@@ -169,12 +271,16 @@ ENTRY_REJECT_BACKOFF_SECS = float(os.getenv("ENTRY_REJECT_BACKOFF_SECS", "300"))
 # cooldown; this is the primary anti-churn control.
 STRATEGY_REENTRY_COOLDOWN_SECS = max(
     0.0, float(os.getenv("STRATEGY_REENTRY_COOLDOWN_SECS", "900")))
-CONFIRM_WINDOW_SECS = 3.0
+CONFIRM_WINDOW_SECS = 3.0                                                     # keyboard: press twice to confirm
 # Gate.io taker/maker fee schedule applied to UPNL so the dashboard shows
 # net proceeds after paying maker on entry and taker on exit.
 MAKER_FEE_PCT = float(os.getenv("MAKER_FEE_PCT", "0.0002"))   # 0.02% entry
 TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0005"))   # 0.05% exit
-                                                         # keyboard: press twice to confirm
+# Fee-aware entry gate. Round-trip fee drag on a trade is
+# ``2 * fee_rate / stop_distance_pct``; once that exceeds a fraction of 1R the
+# setup is too noisy for the edge. Reject entries where the round-trip fee
+# exceeds FEE_STOP_GATE_FRAC of the stop distance. 0 disables the gate.
+FEE_STOP_GATE_FRAC = float(os.getenv("FEE_STOP_GATE_FRAC", "0.10"))
 
 # Fear & Greed conviction/size throttle (offline tester & dashboard)
 FNG_ENABLED = os.getenv("FNG_ENABLED", "false").lower() in ("1", "true", "yes", "on")
@@ -222,14 +328,19 @@ DEPTH_TP_ROOM_ENABLED = os.getenv("DEPTH_TP_ROOM_ENABLED", "true").lower() in ("
 DEPTH_TP_MIN_CLEAR_PCT = float(os.getenv("DEPTH_TP_MIN_CLEAR_PCT", "0.35"))
 DEPTH_TP_FULL_CLEAR_PCT = float(os.getenv("DEPTH_TP_FULL_CLEAR_PCT", "0.70"))
 DEPTH_TP_MIN_SCALE = float(os.getenv("DEPTH_TP_MIN_SCALE", "0.25"))
-DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "250000"))
+# Gate's interval=1 ladder groups thousands of orders into one integer level,
+# so most levels near SOL's touch clear $250k. A wall must be material at book
+# scale; $2M is roughly a 5% share of one side inside the 20% band.
+DEPTH_TP_WALL_MIN_USD = float(os.getenv("DEPTH_TP_WALL_MIN_USD", "2000000"))
 # Liquidity-vacuum guard. A whole-number level is hollow when it holds less
-# than 1000 contracts (or no order at all). A whale can sweep a run of those
+# than 10,000 contracts (or no order at all). A whale can sweep a run of those
 # and print a violent candle. Count consecutive hollow levels from the touch
-# and block/scale.
+# and block/scale. SOL's touch level routinely holds 100k+ contracts, so the
+# former 1,000,000 default marked every level hollow and pinned entries to the
+# 0.1 SOL minimum size.
 DEPTH_VACUUM_ENABLED = os.getenv("DEPTH_VACUUM_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_VACUUM_BAND_PCT = float(os.getenv("DEPTH_VACUUM_BAND_PCT", "0.02"))
-DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "1000000"))
+DEPTH_VACUUM_MIN_SIZE = float(os.getenv("DEPTH_VACUUM_MIN_SIZE", "10000"))
 DEPTH_VACUUM_SCALE_LEVELS = int(os.getenv("DEPTH_VACUUM_SCALE_LEVELS", "2"))
 DEPTH_VACUUM_BLOCK_LEVELS = int(os.getenv("DEPTH_VACUUM_BLOCK_LEVELS", "3"))
 DEPTH_VACUUM_SCALE = float(os.getenv("DEPTH_VACUUM_SCALE", "0.50"))
@@ -241,6 +352,8 @@ DEPTH_LADDER_ROWS = int(os.getenv("DEPTH_LADDER_ROWS", "24"))
 # independent conviction modifier for SOL entries.
 DEPTH_BTC_ENABLED = os.getenv("DEPTH_BTC_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 DEPTH_BTC_SYMBOL = os.getenv("DEPTH_BTC_SYMBOL", "BTC_USDT")
+# Gate BTC_USDT futures quote sizes in contracts of 0.0001 BTC.
+DEPTH_BTC_CONTRACT_SIZE = float(os.getenv("DEPTH_BTC_CONTRACT_SIZE", "0.0001") or 0.0001)
 DEPTH_BTC_IMBALANCE_THRESHOLD = float(os.getenv("DEPTH_BTC_IMBALANCE_THRESHOLD", "0.20"))
 DEPTH_BTC_IMPACT_MAX = float(os.getenv("DEPTH_BTC_IMPACT_MAX", "0.30"))  # max scale on strong signal
 
@@ -261,6 +374,8 @@ MIN_ENTRY_QTY = float(os.getenv("MIN_ENTRY_QTY", "0.1"))
 MIN_ENTRY_NOTIONAL = float(os.getenv("MIN_ENTRY_NOTIONAL", "0.0"))
 TIME_STOP_MINUTES = float(os.getenv("TIME_STOP_MINUTES", "360"))
 EARLY_TIME_STOP_MINUTES = float(os.getenv("EARLY_TIME_STOP_MINUTES", "100000"))
+TIME_STOPS_ENABLED = os.getenv(
+    "TIME_STOPS_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 BLOCK_RELAXED_ENTRIES = os.getenv("BLOCK_RELAXED_ENTRIES", "false").lower() == "true"
 MAX_SL_ATR_MULT = float(os.getenv("MAX_SL_ATR_MULT", "3.0"))
 # Adaptive relative-volume confirmation by effective leverage. Level 1 is a
@@ -397,6 +512,135 @@ TRAIL_TIGHTEN_AT_R = max(0.0, float(os.getenv("TRAIL_TIGHTEN_AT_R", "3.0")))
 TRAIL_ARM_WITH_BE = os.getenv("TRAIL_ARM_WITH_BE", "false").lower() in ("1", "true", "yes", "on")
 # After TP1 the stop locks in +0.2R of profit for every strategy.
 TP1_LOCK_R = float(os.getenv("TP1_LOCK_R", "0.2"))
+# --- Fee-fighting exit ladder (post-TP1) --------------------------------
+# TP1 is taken at 1:1 with the wide ATR stop (tp1_r = 1.0) when this is on,
+# so the first target is as wide as the risk and fees are paid on far fewer
+# round trips. After TP1 the trade is NOT closed: the stop moves to BE and
+# waits a delay (time to breathe), while a tightening trailing stop follows
+# the price above entry. When the delay expires the stop snaps up to the TP1
+# price (a full 1R is locked even if the runner then fails) and the runner
+# keeps going to TP2 with the tightening trail.
+TP1_1TO1 = os.getenv("TP1_1TO1", "true").lower() in ("1", "true", "yes", "on")
+# Time-stop multiplier applied to each strategy's time_stop_min when the slot
+# is configured. With a 10x-ATR stop, 1R is a wide move; the 360-min default
+# often expires before TP1 (the median exit is the time stop). Raise this so
+# the trade has time to reach a 1:1 TP1. 1.0 = unchanged.
+TIME_STOP_MULT = max(0.0, float(os.getenv("TIME_STOP_MULT", "1.0")))
+# Progress-aware time stop. A negative threshold keeps the legacy behavior
+# (close exactly at time_stop_min). At >= 0, a trade that is making at least
+# this much favorable R at time_stop_min is allowed to continue up to
+# time_stop_min * TIME_STOP_HARD_MULT before the absolute cap closes it.
+TIME_STOP_MIN_PROGRESS_R = float(os.getenv("TIME_STOP_MIN_PROGRESS_R", "-1.0"))
+TIME_STOP_HARD_MULT = max(1.0, float(os.getenv("TIME_STOP_HARD_MULT", "2.0")))
+# Trending markets (market_state == 1) give a runner room to reach TP1;
+# consolidation (state 2) keeps the base cutoff to avoid holding chop.
+TREND_TIME_STOP_MULT = max(1.0, float(os.getenv("TREND_TIME_STOP_MULT", "2.0")))
+
+
+def time_stop_due(elapsed_mins: float, time_stop_min: float,
+                  favorable_r: float) -> bool:
+    """Return True when a trade without TP1 should be closed by time."""
+    if not TIME_STOPS_ENABLED:
+        return False
+    if TIME_STOP_MIN_PROGRESS_R < 0:
+        return elapsed_mins >= time_stop_min
+    if elapsed_mins >= time_stop_min * TIME_STOP_HARD_MULT:
+        return True
+    return (elapsed_mins >= time_stop_min
+            and favorable_r < TIME_STOP_MIN_PROGRESS_R)
+
+
+def effective_time_stop_min(time_stop_min: float, market_state: int) -> float:
+    """Trending regimes may extend the slot's time stop; chop keeps it."""
+    if int(market_state) == 1:
+        return float(time_stop_min) * TREND_TIME_STOP_MULT
+    return float(time_stop_min)
+
+
+# ----------------------------------------------------------------------
+# Ladder Entry: multiple limit entries split between a lower band and
+# upper band around the signal price.
+# A signal at price P creates N limit rungs evenly spaced from
+# lower_band_price = P * (1 - lower_band_pct) to
+# upper_band_price = P * (1 + upper_band_pct).
+# Shorts: rungs ascend from lower band to upper band (price must fall to fill).
+# Longs:  rungs descend from upper band to lower band (price must rise to fill).
+# Each rung reserves a fixed margin slice; pending (unfilled) rungs reduce the
+# available budget so the book never over-commits. No two rungs share a price.
+# ----------------------------------------------------------------------
+LADDER_ENTRY_ENABLED = os.getenv("LADDER_ENTRY_ENABLED", "false").lower() in (
+    "1", "true", "yes", "on")
+LADDER_ENTRY_COUNT = max(1, int(os.getenv("LADDER_ENTRY_COUNT", "30")))
+LADDER_ENTRY_LOWER_BAND_PCT = max(0.0, float(os.getenv(
+    "LADDER_ENTRY_LOWER_BAND_PCT", "1.0")))   # short below; long mirrors; 0 = lookback
+LADDER_ENTRY_UPPER_BAND_PCT = max(0.0, float(os.getenv(
+    "LADDER_ENTRY_UPPER_BAND_PCT", "4.0")))   # short above; long mirrors; 0 = lookback
+LADDER_ENTRY_FIXED_MARGIN_PCT = max(0.0, float(os.getenv(
+    "LADDER_ENTRY_FIXED_MARGIN_PCT", "0.0")))  # 0 = split slot budget evenly across rungs
+LADDER_ENTRY_ORDER_TYPE = os.getenv("LADDER_ENTRY_ORDER_TYPE", "limit").strip().lower()
+
+# Minimum price step between adjacent ladder rungs as a fraction of price.
+# Prevents rungs from collapsing onto the same tick when bands are tight.
+LADDER_ENTRY_MIN_STEP_PCT = max(0.0, float(os.getenv(
+    "LADDER_ENTRY_MIN_STEP_PCT", "0.05")))
+
+
+def entry_ladder_band_prices(entry_price: float, direction: str,
+                             lower_band_pct: float,
+                             upper_band_pct: float) -> tuple[float, float]:
+    """Return entry-relative lower/upper prices with long-side mirroring."""
+    lower_pct = max(0.0, float(lower_band_pct or 0.0))
+    upper_pct = max(0.0, float(upper_band_pct or 0.0))
+    if str(direction or "short").lower() == "long":
+        lower_pct, upper_pct = upper_pct, lower_pct
+    entry = float(entry_price or 0.0)
+    return (round(entry * (1.0 - lower_pct / 100.0), 8),
+            round(entry * (1.0 + upper_pct / 100.0), 8))
+
+# Minimum SL/TP1 movement as a fraction of price. TP1 is 1R (same distance
+# as SL) when TP1_1TO1 is on, so a 5% floor means SL >= 5% and TP1 >= 5%.
+# Runner TP2 remains protected by BE + trailing stop after TP1 fills.
+ENTRY_MIN_SL_PCT = max(0.0, float(os.getenv("ENTRY_MIN_SL_PCT", "0.05")))  # 5% default
+
+# Minimum SL/TP1 movement as a fraction of price. TP1 is 1R (same distance
+# as SL) when TP1_1TO1 is on, so a 5% floor means SL >= 5% and TP1 >= 5%.
+# Runner TP2 remains protected by BE + trailing stop after TP1 fills.
+ENTRY_MIN_SL_PCT = max(0.0, float(os.getenv("ENTRY_MIN_SL_PCT", "0.05")))  # 5% default
+
+
+def enforce_entry_min_sl(sl_dist: float, price: float) -> float:
+    """Apply the minimum stop room (5% of price) to every entry path."""
+    return round(max(float(sl_dist), 0.60, float(price) * ENTRY_MIN_SL_PCT), 2)
+
+
+def fixed_entry_sl_distance(price: float, pct: float) -> float:
+    """Return an exact percentage stop distance for live SL/TP geometry."""
+    price = float(price or 0.0)
+    pct = float(pct or 0.0)
+    if price <= 0 or pct <= 0:
+        return 0.0
+    return round(price * pct / 100.0, 8)
+# Dual-signal entry timing: the 4H regime sets the DIRECTION (slow, doesn't
+# flip), then a lower-TF strategy signal times the ENTRY. Require the 4H
+# bias to agree with the trade side before entering, so we never short into a
+# bullish 4H trend or long into a bearish one.
+ENTRY_4H_BIAS_ENABLED = os.getenv("ENTRY_4H_BIAS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+ENTRY_4H_ST_CONFIRM = os.getenv(
+    "ENTRY_4H_ST_CONFIRM", "false").lower() in ("1", "true", "yes", "on")
+ENTRY_4H_BOLL_CONFIRM = os.getenv(
+    "ENTRY_4H_BOLL_CONFIRM", "false").lower() in ("1", "true", "yes", "on")
+# Explicit TP1 distance in R (0 = off). Lets a sweep test a TP1 that the 6h
+# time stop can actually reach (the trace shows time-stopped trades top out
+# near 0.87R, so a 1.0R TP1 barely fires).
+TP1_R_OVERRIDE = max(0.0, float(os.getenv("TP1_R_OVERRIDE", "0")))
+POST_TP1_BE_LOCK_DELAY_MIN = float(
+    os.getenv("POST_TP1_BE_LOCK_DELAY_MIN", "30"))
+# Tightening trail used after TP1: distance shrinks from START to END (in R)
+# as favourable excursion grows from 1R to TRAIL_TIGHTEN_AT_R.
+POST_TP1_TRAIL_DIST_START_R = max(
+    0.0, float(os.getenv("POST_TP1_TRAIL_DIST_START_R", "0.8")))
+POST_TP1_TRAIL_DIST_END_R = max(
+    0.0, float(os.getenv("POST_TP1_TRAIL_DIST_END_R", "0.25")))
 # Universal post-TP1 trailing: distance = the TP1 distance (entry -> TP1).
 POST_TP1_TRAIL_START_R = float(os.getenv("POST_TP1_TRAIL_START_R", "0.5"))
 # Stage-2 (full slot leverage) is only for strict 4/4 funnel signals. These
@@ -498,32 +742,53 @@ BROKER_CONSENSUS_TRAIL_DISTANCE_R = max(
     0.0, float(os.getenv("BROKER_CONSENSUS_TRAIL_DISTANCE_R", "0.75")))
 BROKER_CONSENSUS_TIME_STOP_MIN = max(
     1.0, float(os.getenv("BROKER_CONSENSUS_TIME_STOP_MIN", "360")))
+def _tp1_target_r(configured: float) -> float:
+    """TP1 distance in R. When TP1_1TO1 is on, TP1 is 1:1 with the wide ATR
+    stop so the first target is as wide as the risk (fewer round trips, less
+    fee drag). TP1_R_OVERRIDE (env, >0) wins over both and sets an explicit
+    TP1 distance (e.g. 0.5 = half an R, reachable in the 6h time stop).
+    Set TP1_1TO1=false to keep the per-profile value."""
+    if TP1_R_OVERRIDE > 0:
+        return TP1_R_OVERRIDE
+    return 1.0 if TP1_1TO1 else configured
+
+
+def effective_tp1_r(tp1_r: float, stage_num: int = 2) -> float:
+    """Apply probe sizing and keep TP1 at least 1R under the SL floor."""
+    value = float(tp1_r or 0.0)
+    if int(stage_num or 2) == 1 and PROBE_TP1_HALF:
+        value *= 0.5
+    if ENTRY_MIN_SL_PCT > 0:
+        value = max(value, 1.0)
+    return max(value, 1e-9)
+
+
 # Broker-owned trade policy by conviction. A single signal is enough to enter;
 # conviction decides which slot and which SL/TP/BE profile it leases.
 CONVICTION_PROFILES = {
     "RISKY": {
-        "tp1_r": float(os.getenv("CONVICTION_RISKY_TP1_R", "1.6")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_RISKY_TP1_R", "1.6"))),
         "tp2_r": float(os.getenv("CONVICTION_RISKY_TP2_R", "3.2")),
         "be_r": float(os.getenv("CONVICTION_RISKY_BE_R", "0.9")),
         "sl_atr_mult": float(os.getenv("CONVICTION_RISKY_SL_ATR", "1.0")),
         "time_stop_min": float(os.getenv("CONVICTION_RISKY_TIME_STOP", "360")),
     },
     "BALANCED": {
-        "tp1_r": float(os.getenv("CONVICTION_BALANCED_TP1_R", "1.6")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_BALANCED_TP1_R", "1.6"))),
         "tp2_r": float(os.getenv("CONVICTION_BALANCED_TP2_R", "3.2")),
         "be_r": float(os.getenv("CONVICTION_BALANCED_BE_R", "0.9")),
         "sl_atr_mult": float(os.getenv("CONVICTION_BALANCED_SL_ATR", "1.0")),
         "time_stop_min": float(os.getenv("CONVICTION_BALANCED_TIME_STOP", "360")),
     },
     "NORMAL": {
-        "tp1_r": float(os.getenv("CONVICTION_NORMAL_TP1_R", "1.6")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_NORMAL_TP1_R", "1.6"))),
         "tp2_r": float(os.getenv("CONVICTION_NORMAL_TP2_R", "3.2")),
         "be_r": float(os.getenv("CONVICTION_NORMAL_BE_R", "0.9")),
         "sl_atr_mult": float(os.getenv("CONVICTION_NORMAL_SL_ATR", "1.1")),
         "time_stop_min": float(os.getenv("CONVICTION_NORMAL_TIME_STOP", "360")),
     },
     "HIGH": {
-        "tp1_r": float(os.getenv("CONVICTION_HIGH_TP1_R", "1.8")),
+        "tp1_r": _tp1_target_r(float(os.getenv("CONVICTION_HIGH_TP1_R", "1.8"))),
         "tp2_r": float(os.getenv("CONVICTION_HIGH_TP2_R", "3.8")),
         "be_r": float(os.getenv("CONVICTION_HIGH_BE_R", "1.0")),
         "sl_atr_mult": float(os.getenv("CONVICTION_HIGH_SL_ATR", "1.2")),
@@ -554,16 +819,44 @@ DIRECTIONAL_VOTE_MARGIN = float(os.getenv("DIRECTIONAL_VOTE_MARGIN", "2.0"))  # 
 # Direct weighted comparison: the larger side wins; only a near-tie within
 # this band is NEUTRAL. Default 0.01 means any real lead decides.
 DIRECTIONAL_TIE_MARGIN = float(os.getenv("DIRECTIONAL_TIE_MARGIN", "0.01"))
-# Vote used as an AUXILIARY signal (never a hard gate): size up when a trade
-# aligns with the dominant vote, size down when opposed. Neutral = unchanged.
+# Vote is the budget allocator only. Governor/gates own permission and
+# leverage; the vote chooses 10%-100% of the slot's margin allocation.
 VOTE_SIZE_ENABLED = os.getenv("VOTE_SIZE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-VOTE_SIZE_ALIGNED = float(os.getenv("VOTE_SIZE_ALIGNED", "1.25"))   # aligned -> size up
-VOTE_SIZE_OPPOSED = float(os.getenv("VOTE_SIZE_OPPOSED", "0.60"))   # opposed -> size down
+VOTE_SIZE_ALIGNED = float(os.getenv("VOTE_SIZE_ALIGNED", "1.00"))   # legacy compatibility
+VOTE_SIZE_OPPOSED = float(os.getenv("VOTE_SIZE_OPPOSED", "0.10"))   # legacy compatibility
 VOTE_CONVICTION_ALIGNED = float(os.getenv("VOTE_CONVICTION_ALIGNED", "6.0"))  # score pts when aligned
 VOTE_CONVICTION_OPPOSED = float(os.getenv("VOTE_CONVICTION_OPPOSED", "-6.0")) # score pts when opposed
 VOTE_PREEMPT_BONUS = float(os.getenv("VOTE_PREEMPT_BONUS", "5.0"))  # preemption edge when aligned
 VOTE_EXIT_TIGHTEN = os.getenv("VOTE_EXIT_TIGHTEN", "true").lower() in ("1", "true", "yes", "on")
 VOTE_EXIT_TIGHTEN_FACTOR = float(os.getenv("VOTE_EXIT_TIGHTEN_FACTOR", "0.5"))  # trail distance x
+# Periodic trade re-check: every RECHECK_EVERY_MIN minutes an open slot asks
+# "is this trade still good?" (gate-consistent: would a new entry on this
+# side still be allowed, or is the raw vote opposed) and closes the slot
+# (reason RECHECK_EXIT) when the market has flipped against it. Probes show
+# closing on a re-check HURTS this book (recheck exits average ~-$1.5,
+# 30k-bar window -0.81% -> -1.34% vote / -1.99% gate) — the vote flips ~50%
+# of the time and the trades recover. DEFAULT 0 (off); set 120 to enable the
+# 2-hourly check.
+RECHECK_EVERY_MIN = float(os.getenv("RECHECK_EVERY_MIN", "0"))
+RECHECK_CLOSE_ON_OPPOSED = os.getenv(
+    "RECHECK_CLOSE_ON_OPPOSED", "true").lower() in ("1", "true", "yes", "on")
+# Only close on an opposed re-check when the trade is not already working:
+# favorable excursion <= RECHECK_MIN_R (R). The vote is noisy (opposed ~50% at
+# re-checks), so closing every opposed re-check churns flat trades. 0 = close
+# only when the trade is at or below breakeven.
+RECHECK_MIN_R = float(os.getenv("RECHECK_MIN_R", "0.0"))
+# 4H flip guard (profit protector): every FLIP_GUARD_EVERY_MIN minutes, for
+# each open slot that is in profit, check the 4H regime. If the bearish bias
+# broke (h4_valid False: 4H EMA20 crossed back above EMA50 / slope positive)
+# OR the directional vote flipped against the side, close the trade to lock
+# profit. Only fires when favorable_r >= FLIP_GUARD_MIN_R so we never scratch
+# a tiny winner. Shipped off by default (set FLIP_GUARD_EVERY_MIN=120).
+FLIP_GUARD_EVERY_MIN = float(os.getenv("FLIP_GUARD_EVERY_MIN", "0"))
+FLIP_GUARD_MIN_R = float(os.getenv("FLIP_GUARD_MIN_R", "0.5"))
+FLIP_GUARD_ON_H4_INVALID = os.getenv(
+    "FLIP_GUARD_ON_H4_INVALID", "true").lower() in ("1", "true", "yes", "on")
+FLIP_GUARD_ON_VOTE_FLIP = os.getenv(
+    "FLIP_GUARD_ON_VOTE_FLIP", "true").lower() in ("1", "true", "yes", "on")
 # Weighted votes: liquidity senses danger for shorts, so it carries more
 # weight than the trend/momentum filters. Weights are per-filter.
 # Every filter carries a distinct weight so exact ties are rare. Values are
@@ -626,15 +919,21 @@ ENTRY_GATE_SHORT_REQUIRE_STRICT = os.getenv(
 # liquidity): a NEUTRAL vote does not grant a full entry.
 ENTRY_GATE_REQUIRE_VOTE_WIN = os.getenv(
     "ENTRY_GATE_REQUIRE_VOTE_WIN", "false").lower() in ("1", "true", "yes", "on")
-# Vote-to-budget: the winning side's share of the total vote scales its
-# notional between these bounds. 50% share = 1.0x, 100% share = max boost.
-VOTE_BUDGET_SCALE_ENABLED = os.getenv("VOTE_BUDGET_SCALE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
-VOTE_BUDGET_MIN = max(0.0, float(os.getenv("VOTE_BUDGET_MIN", "0.75")))
-VOTE_BUDGET_MAX = max(VOTE_BUDGET_MIN, float(os.getenv("VOTE_BUDGET_MAX", "1.50")))
-# The vote winner is never downsized: its budget runs 1.0x .. VOTE_BUDGET_MAX.
-VOTE_BUDGET_WINNER_MIN = max(1.0, float(os.getenv("VOTE_BUDGET_WINNER_MIN", "1.0")))
-# Extra notional the vote may add on top of a tier slot's allocation.
-VOTE_TIER_BOOST_MAX = max(0.0, float(os.getenv("VOTE_TIER_BOOST_MAX", "0.35")))
+# Vote-to-leverage: the Governor sets the entry base leverage and the winning
+# side's share of the directional vote may raise it toward the approved cap.
+# Vote never scales the slot's structural margin allocation.
+VOTE_LEVERAGE_SCALE_ENABLED = os.getenv(
+    "VOTE_LEVERAGE_SCALE_ENABLED",
+    os.getenv("VOTE_BUDGET_SCALE_ENABLED", "true"),
+).lower() in ("1", "true", "yes", "on")
+# Open positions are resized when the vote changes. Vote may increase the
+# effective leverage applied to the slot allocation, never shrink it.
+VOTE_POSITION_RESIZE_ENABLED = os.getenv(
+    "VOTE_POSITION_RESIZE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+VOTE_POSITION_RESIZE_INTERVAL_SECS = max(
+    5.0, float(os.getenv("VOTE_POSITION_RESIZE_INTERVAL_SECS", "60")))
+VOTE_POSITION_RESIZE_MIN_DELTA_PCT = max(
+    1.0, float(os.getenv("VOTE_POSITION_RESIZE_MIN_DELTA_PCT", "8")))
 # Hollow-book flow booster: a run of empty whole-number levels is a path for
 # aggressive flow. When the book profile shows hollow levels on a side and the
 # taker/flow momentum points the same way, that side's vote is amplified.
@@ -755,6 +1054,72 @@ if os.getenv("V14_CONSOLE_LOG", "").lower() in ("1", "true", "yes"):
     dash_logger.addHandler(dc_handler)
 
 
+# --- Decision trace (structured JSONL) -------------------------------------
+# One JSON line per decision the strategy/exit logic makes, written to
+# ``$V14_TRACE_LOG`` (default ``$LOG_DIR/decision_trace.jsonl``). It is the
+# fastest way to see *why* the book did or did not do something without
+# grepping free-text logs: every fee-gate reject, entry-spacing reject, TP1
+# hit, post-TP1 lock, time stop and entry is one record with its numbers.
+# Disabled with V14_TRACE=0. Failures never raise into the engine.
+TRACE_ENABLED = os.getenv("V14_TRACE", "1").lower() not in ("0", "false", "no", "off")
+TRACE_LOG_PATH = os.getenv("V14_TRACE_LOG")
+
+def trace(event: str, **fields: Any) -> None:
+    """Append one structured decision record to the trace JSONL."""
+    if not TRACE_ENABLED:
+        return
+    try:
+        import json as _json
+        path = TRACE_LOG_PATH or os.path.join(LOG_DIR, "decision_trace.jsonl")
+        rec = {"ts": round(time.time(), 3), "event": str(event)}
+        for key, value in fields.items():
+            if isinstance(value, float):
+                rec[key] = round(value, 6)
+            else:
+                rec[key] = value
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(_json.dumps(rec, default=str) + "\n")
+    except Exception:
+        pass
+
+
+def trace_metrics(prefix: str = "") -> Dict[str, float]:
+    """Aggregate the trace file into per-event counts and numeric summaries.
+
+    Returns ``{"<prefix>event.count": n, "<prefix>event.<field>.mean": v, ...}``
+    so a replay/summary can embed it without parsing JSONL again.
+    """
+    path = TRACE_LOG_PATH or os.path.join(LOG_DIR, "decision_trace.jsonl")
+    out: Dict[str, float] = {}
+    try:
+        sums: Dict[tuple, float] = {}
+        counts: Dict[str, int] = {}
+        numeric: Dict[tuple, int] = {}
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                ev = str(rec.get("event") or "")
+                if not ev:
+                    continue
+                counts[ev] = counts.get(ev, 0) + 1
+                for key, value in rec.items():
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        sums[(ev, key)] = sums.get((ev, key), 0.0) + float(value)
+                        numeric[(ev, key)] = numeric.get((ev, key), 0) + 1
+        for ev, n in counts.items():
+            out[f"{prefix}{ev}.count"] = float(n)
+        for (ev, key), total in sums.items():
+            n = numeric[(ev, key)]
+            if n:
+                out[f"{prefix}{ev}.{key}.mean"] = round(total / n, 6)
+    except OSError:
+        pass
+    return out
+
+
 @dataclass
 class PhysicalSlot:
     """Fixed Sovereign Physical Slot holding dedicated margin budget & leverage."""
@@ -787,11 +1152,26 @@ class PhysicalSlot:
     size: float = 0.0
     entry_time: float = 0.0
     tp1_hit: bool = False
+    tp1_hit_time: float = 0.0
+    tp1_locked: bool = False
+    last_recheck_time: float = 0.0
+    last_flip_guard_time: float = 0.0
     tp1_realized_usd: float = 0.0
     be_active: bool = False
     vol_locked: bool = False
     scale_stage: int = 0       # 1: 1x Probe, 2: Full Leverage
     entry_lev: float = 0.0     # leverage actually applied by the Governor/gate
+    entry_cap: float = 0.0     # configured slot leverage cap at fill time
+    allocated_margin: float = 0.0          # structural slot margin for this lease
+    governor_base_leverage: float = 0.0    # Governor-owned base leverage
+    vote_leverage_at_entry: float = 0.0    # leverage applied when lease opened
+    vote_leverage_peak: float = 0.0        # highest applied leverage (ratchet)
+    # Legacy vote-budget fields remain readable for old saved state only.
+    vote_base_notional: float = 0.0
+    vote_governor_leverage: float = 0.0
+    vote_budget_at_entry: float = 0.0
+    vote_budget_peak: float = 0.0
+    last_vote_resize_at: float = 0.0
     order_id: Optional[str] = None
     stop_order_id: Optional[str] = None
     tp2_order_id: Optional[str] = None
@@ -801,6 +1181,22 @@ class PhysicalSlot:
     mfe: float = 0.0                # max favorable excursion since entry (direction-normalized %)
     mae: float = 0.0                # max adverse excursion since entry (direction-normalized %)
     direction: str = "short"        # hedge mode: this lease's side (long/short)
+    # Ladder entry ledger: budget split into fixed chunks across a price band.
+    ladder_total_chunks: int = 0    # total rungs (e.g. 30)
+    ladder_max_chunks: int = 0      # affordable rungs at pair floor + budget
+    ladder_chunk_index: int = 0     # next chunk to fire (1-based, e.g. 1 of 30)
+    ladder_lower_band: float = 0.0  # lower band price of the ladder range
+    ladder_upper_band: float = 0.0  # upper band price of the ladder range
+    ladder_anchor_price: float = 0.0  # original signal price for vote-sized planning
+    # Opposite-signal staged transfer ledger. A target slot records the old
+    # profitable slot it is taking over; the source records its target and the
+    # quantity/PnL already transferred in partial reduce-only closes.
+    transfer_source_slot_no: int = 0
+    transfer_target_slot_no: int = 0
+    transfer_pending_qty: float = 0.0
+    transfer_closed_qty: float = 0.0
+    transfer_realized_usd: float = 0.0
+    transfer_mode: str = ""
 
     def __post_init__(self):
         self.tier_label = f"{self.conviction} ({self.max_lev:.0f}x)"
@@ -830,16 +1226,41 @@ class PhysicalSlot:
         self.size = 0.0
         self.entry_time = 0.0
         self.tp1_hit = False
+        self.tp1_hit_time = 0.0
+        self.tp1_locked = False
+        self.last_recheck_time = 0.0
         self.tp1_realized_usd = 0.0
         self.be_active = False
         self.vol_locked = False
         self.scale_stage = 0
         self.entry_lev = 0.0
+        self.entry_cap = 0.0
+        self.allocated_margin = 0.0
+        self.governor_base_leverage = 0.0
+        self.vote_leverage_at_entry = 0.0
+        self.vote_leverage_peak = 0.0
+        self.vote_base_notional = 0.0
+        self.vote_governor_leverage = 0.0
+        self.vote_budget_at_entry = 0.0
+        self.vote_budget_peak = 0.0
+        self.last_vote_resize_at = 0.0
         self.mae = 0.0
         self.order_id = None
         self.stop_order_id = None
         self.tp2_order_id = None
         self.mae = 0.0
+        self.ladder_total_chunks = 0
+        self.ladder_max_chunks = 0
+        self.ladder_chunk_index = 0
+        self.ladder_lower_band = 0.0
+        self.ladder_upper_band = 0.0
+        self.ladder_anchor_price = 0.0
+        self.transfer_source_slot_no = 0
+        self.transfer_target_slot_no = 0
+        self.transfer_pending_qty = 0.0
+        self.transfer_closed_qty = 0.0
+        self.transfer_realized_usd = 0.0
+        self.transfer_mode = ""
         self.tp2_order_id = None
         self.stop_armed_price = 0.0
         self.stop_armed_size = 0.0
@@ -903,7 +1324,7 @@ class StrategyProfile:
 
 
 class V14MultiSlotPortfolioEngine:
-    def __init__(self):
+    def __init__(self, plugin_dir=None):
         self.market = MARKET
         self.settle = SETTLE
         self.dry_run = DRY_RUN
@@ -933,13 +1354,25 @@ class V14MultiSlotPortfolioEngine:
         # Slot book is explicit and testable. CONVICTION_LAYOUT gives the
         # broker a RISKY 1x, BALANCED 2x, NORMAL 3x, and HIGH 5x book. The
         # legacy layouts remain available for reproducible A/B replays.
-        default_layout = "governor5" if CONVICTION_ROUTING else "10"
+        default_layout = "governor3" if CONVICTION_ROUTING else "10"
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
+        per_slot_budget_layout = layout in (
+            "governor3", "governor-3", "gov3", "3gov",
+            "3", "3slot", "3-slot", "compact3", "compact-3",
+            "governor5", "governor-5", "gov5", "5gov")
+        # The compact main book spends its full configured margin budget
+        # directly on the three slots instead of re-splitting by leverage tier.
+        self._per_slot_budget = per_slot_budget_layout
         budget_scale = float(os.getenv("SLOT_BUDGET_SCALE", "1.0"))
+        # Leverage ceiling the Governor may award (default 5x). Raising this
+        # only lifts the slots that already carry the top ceiling; lower tiers
+        # keep their conservative 4x/3x/2x/1x caps so risk stays tier-graded.
+        gov_ceil = max(5.0, min(10.0, float(
+            os.getenv("GOVERNOR_MAX_LEVEL", "5") or 5)))
         if layout in ("conviction", "conviction7", "conviction-7", "7",
                       "7slot", "7-slot"):
             specs = [
-                (1, 1, 5.0, 0.155, "HIGH"),
+                (1, 1, gov_ceil, 0.155, "HIGH"),
                 (2, 2, 4.0, 0.120, "NORMAL"),
                 (3, 3, 3.0, 0.082, "NORMAL"),
                 (4, 4, 2.0, 0.082, "BALANCED"),
@@ -974,11 +1407,20 @@ class V14MultiSlotPortfolioEngine:
             # ceiling: 20% margin at 5x = 1/5 of the 5x book (one equity unit
             # of notional). The Governor caps leverage per entry.
             specs = [
-                (1, 1, 5.0, 0.20, "HIGH"),
-                (2, 2, 5.0, 0.20, "NORMAL"),
-                (3, 3, 5.0, 0.20, "NORMAL"),
-                (4, 4, 5.0, 0.20, "BALANCED"),
-                (5, 5, 5.0, 0.20, "RISKY"),
+                (1, 1, gov_ceil, 0.20, "HIGH"),
+                (2, 2, gov_ceil, 0.20, "NORMAL"),
+                (3, 3, gov_ceil, 0.20, "NORMAL"),
+                (4, 4, gov_ceil, 0.20, "BALANCED"),
+                (5, 5, gov_ceil, 0.20, "RISKY"),
+            ]
+        elif per_slot_budget_layout:
+            # Spacing already caps the main book to about three concurrent
+            # rungs. Keep only three shared slots and redistribute the full
+            # main-book margin budget equally: 33.33% per slot.
+            specs = [
+                (1, 1, gov_ceil, 1.0 / 3.0, "HIGH"),
+                (2, 2, gov_ceil, 1.0 / 3.0, "NORMAL"),
+                (3, 5, gov_ceil, 1.0 / 3.0, "RISKY"),
             ]
         elif layout in ("4", "4slot", "4-slot", "compact"):
             specs = [
@@ -1016,6 +1458,8 @@ class V14MultiSlotPortfolioEngine:
             if layout in ("governor5", "governor-5", "gov5", "5gov"):
                 # Equal per-slot allocation: 1/5 of the 5x notional book.
                 slot.budget_pct = 0.20 * budget_scale
+            elif per_slot_budget_layout:
+                slot.budget_pct = (1.0 / 3.0) * budget_scale
             else:
                 total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
                 slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
@@ -1195,6 +1639,11 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_mfe = 0.0
         self.long_bull_size = 0.0
         self.long_bull_leverage = 0.0
+        self.long_bull_governor_base_leverage = 0.0
+        self.long_bull_vote_leverage_at_entry = 0.0
+        self.long_bull_vote_leverage_peak = 0.0
+        self.long_bull_vote_budget_at_entry = 0.0
+        self.long_bull_vote_budget_peak = 0.0
         self.long_bull_sl = 0.0
         self.long_bull_initial_sl = 0.0
         self.long_bull_tp1 = 0.0
@@ -1251,6 +1700,13 @@ class V14MultiSlotPortfolioEngine:
         # In-flight/idempotency guard: a broker timeout may hide an accepted
         # market order. Do not immediately submit the same slot intent again.
         self._entry_intents: Dict[str, float] = {}
+        # Ladder Entry state: pending (unfilled) rungs per slot.
+        # Key = slot_no (int), Value = list of rung dicts:
+        #   {price, size, margin, order_id, filled: bool, filled_at, filled_price}
+        self.ladder_rungs: Dict[int, list[dict]] = {}
+        # Reverse map: exchange order_id -> (slot_no, rung_price) for fill
+        # reconciliation when a limit order fills.
+        self.ladder_order_map: Dict[str, tuple[int, float]] = {}
         self._engine_start_time: float = time.time()
         self.last_market_data_time = 0.0
         self.telegram = TelegramAlerter() if TelegramAlerter else None
@@ -1454,6 +1910,31 @@ class V14MultiSlotPortfolioEngine:
                 "engine configures dual-side mode and the required leverage. This one-time HTTPS "
                 "link expires in 15 minutes:\n" + link)
 
+    def _telegram_https_ready(self) -> bool:
+        thread = getattr(self, "_follower_https_thread", None)
+        return bool(thread is not None and thread.is_alive()
+                    and os.getenv("FOLLOWER_SETUP_ORIGIN", "").startswith("https://"))
+
+    def _telegram_topup_link(self, chat_id) -> str | None:
+        if not self._telegram_https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_topup_link
+            return issue_topup_link(
+                str(chat_id), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
+    def _telegram_monitor_link(self, chat_id) -> str | None:
+        if not self._telegram_https_ready():
+            return None
+        try:
+            from live.follower_onboarding import issue_monitor_link
+            return issue_monitor_link(
+                str(chat_id), os.getenv("FOLLOWER_SETUP_ORIGIN", "").rstrip("/"))
+        except Exception:
+            return None
+
     async def _telegram_wallet_menu(self, chat_id: object) -> tuple[str, list[list[dict]] | None]:
         from live.copier_wallet import CopierWallet, fetch_trx_prices
         wallet = CopierWallet()
@@ -1507,9 +1988,16 @@ class V14MultiSlotPortfolioEngine:
             text += ("\n\nSave your verified API credentials through secure HTTPS before "
                      "selecting a seat. You can top up rental credit here first.")
         if address:
+            topup_link = self._telegram_topup_link(chat_id)
             text += ("\n\nDeposit native TRX on the TRON network to this address:\n" +
                      address + "\nAfter it confirms, submit /deposit TRANSACTION_HASH. "
                      "The confirmed TRX amount is converted to USDT credits using a fresh price quote.")
+            if topup_link:
+                text += ("\n\nHTTPS top-up with QR code and on-site confirmation is available. "
+                         "If HTTPS is unavailable, use /deposit TRANSACTION_HASH as the Telegram backup.")
+            else:
+                text += ("\n\nHTTPS top-up is currently unavailable; Telegram /deposit "
+                         "TRANSACTION_HASH remains the backup confirmation path.")
         else:
             text += "\n\nTRX deposits are not configured yet."
         from live.copier_wallet import rental_minute_cost
@@ -1525,6 +2013,8 @@ class V14MultiSlotPortfolioEngine:
             label = "Resume rental" if action == "resume_rental" else "Stop rental"
             buttons.append([{"text": label, "callback_data": action}])
         buttons.append([{"text": "Refresh wallet", "callback_data": "wallet_menu"}])
+        if address and topup_link:
+            buttons.insert(0, [{"text": "🌐 HTTPS top-up + QR", "url": topup_link}])
         if address:
             buttons.append([{"text": "📖 GCash / GCrypto top-up guide",
                              "callback_data": "topup_guide"}])
@@ -1896,7 +2386,10 @@ class V14MultiSlotPortfolioEngine:
         # /menu, /admin, and /broadcast (plus the broadcast text reply).
         try:
             from live.telegram_bot import TelegramBot
-            self._friendly_telegram_bot = TelegramBot(self.telegram)
+            self._friendly_telegram_bot = TelegramBot(
+                self.telegram,
+                https_available=self._telegram_https_ready,
+            )
         except Exception:
             self._friendly_telegram_bot = None
             logger.exception("Friendly Telegram menu failed to initialize")
@@ -1910,6 +2403,7 @@ class V14MultiSlotPortfolioEngine:
             {"command": "api_setup", "description": "View secure setup status"},
             {"command": "menu", "description": "Open the button menu"},
             {"command": "help", "description": "Show available commands"},
+            {"command": "monitor", "description": "Open HTTPS read-only monitor (admin only)"},
         ]
         admin_commands = copier_commands + [
             {"command": "admin", "description": "Open the admin button menu"},
@@ -2072,7 +2566,9 @@ class V14MultiSlotPortfolioEngine:
                             buttons=[[{"text": "Applications / users",
                                        "callback_data": "admin_users"}],
                                      [{"text": "Source bot status",
-                                       "callback_data": "admin_status"}]])
+                                       "callback_data": "admin_status"}],
+                                     [{"text": "🌐 HTTPS monitor",
+                                       "callback_data": "admin_monitor"}]])
                         self._ack_telegram_update(telegram_update_id)
                         continue
                     if text == "/start" and not self.telegram.status_chat_allowed(chat_id):
@@ -2364,6 +2860,22 @@ class V14MultiSlotPortfolioEngine:
                                                  force=True, chat_id=chat_id)
                         self._ack_telegram_update(telegram_update_id)
                         continue
+                    if text == "/monitor":
+                        if not is_admin:
+                            reply = "This HTTPS monitor command is admin-only."
+                        else:
+                            monitor_link = self._telegram_monitor_link(chat_id)
+                            reply = (
+                                "🌐 V14 Remote Monitor (read-only, no trading controls). "
+                                "Open from any browser and do not forward the link:\n\n" + monitor_link
+                                if monitor_link else
+                                "The HTTPS remote monitor is unavailable. Check that the HTTPS service is running."
+                            )
+                        await self.telegram.send(
+                            reply, key=f"monitor:{chat_id}", force=True, chat_id=chat_id,
+                        )
+                        self._ack_telegram_update(telegram_update_id)
+                        continue
                     if text in ("/wallet", "/slot") and not is_admin:
                         wallet_text, wallet_buttons = await self._telegram_wallet_menu(chat_id)
                         await self.telegram.send(wallet_text, key=f"wallet:{chat_id}",
@@ -2386,7 +2898,14 @@ class V14MultiSlotPortfolioEngine:
                         elif not receiver:
                             result = "TRX deposits are not configured. Contact the administrator."
                         elif len(command_parts) != 2:
-                            result = "Usage: /deposit TRANSACTION_HASH"
+                            topup_link = self._telegram_topup_link(chat_id)
+                            result = (
+                                "Open the HTTPS top-up page for the QR code and on-site confirmation. "
+                                "If HTTPS is unavailable, save your transaction hash and use the backup "
+                                "command /deposit TRANSACTION_HASH.\n\n" + topup_link
+                                if topup_link else
+                                "HTTPS top-up is unavailable. Backup command: /deposit TRANSACTION_HASH"
+                            )
                         else:
                             try:
                                 from live.tron_payments import verify_trx_payment
@@ -2467,7 +2986,9 @@ class V14MultiSlotPortfolioEngine:
                                 buttons=[[{"text": "Registration requests",
                                            "callback_data": "admin_users"}],
                                          [{"text": "Bot status",
-                                           "callback_data": "admin_status"}]])
+                                           "callback_data": "admin_status"}],
+                                         [{"text": "🌐 HTTPS monitor",
+                                           "callback_data": "admin_monitor"}]])
                             self._ack_telegram_update(telegram_update_id)
                             continue
                         await self.telegram.send(
@@ -2764,6 +3285,18 @@ class V14MultiSlotPortfolioEngine:
                                 self._telegram_status_text(callback_chat, "MASTER ADMIN"),
                                 key=f"admin_status:{callback_chat}", force=True,
                                 chat_id=callback_chat)
+                        elif (callback.get("data") == "admin_monitor" and is_admin):
+                            monitor_link = self._telegram_monitor_link(callback_chat)
+                            reply = (
+                                "🌐 V14 Remote Monitor (read-only). Open from any browser and do not forward the link:\n\n" + monitor_link
+                                if monitor_link else
+                                "The HTTPS remote monitor is unavailable. Check that the HTTPS service is running."
+                            )
+                            await self.telegram.send(
+                                reply, key=f"admin_monitor:{callback_chat}", force=True,
+                                chat_id=callback_chat,
+                                buttons=([[{"text": "🌐 Open remote monitor", "url": monitor_link}]]
+                                         if monitor_link else None))
                         elif (callback.get("data") == "api_setup"
                                 and self.telegram.status_chat_allowed(callback_chat)):
                             if not is_admin and user_record.get("status") != "approved":
@@ -2928,6 +3461,15 @@ class V14MultiSlotPortfolioEngine:
         return max(0.0, min(float(requested),
                             float(self.free_margin) - MIN_FREE_MARGIN_USD))
 
+    async def _maybe_free_sub_budget(self, need_usd: float) -> float:
+        """Hook: release margin held by SUB sleeves for a MAIN entry.
+
+        The base engine holds no SUB sleeves; the live engine overrides this
+        to close SUB sleeves (positive first, else the worst loser) when the
+        MAIN book needs margin. Returns the margin reclaimed, in USD.
+        """
+        return 0.0
+
     def _record_entry_rejection(self, slot: "PhysicalSlot", strat: "StrategyProfile",
                                 err_text: str) -> None:
         """Surface a broker rejection and back the strategy off instead of retrying."""
@@ -2962,7 +3504,18 @@ class V14MultiSlotPortfolioEngine:
     # leverage only changes the collateral, never the budget being allocated.
     @staticmethod
     def tier_rank(slot: PhysicalSlot) -> int:
-        """Lower number = higher priority. 5x=1, 4x=2, 3x=3, 2x=4, 1x=5."""
+        """Lower number = higher priority.
+
+        The declared slot tier is authoritative. Legacy layouts set it to the
+        leverage class (5x=1 .. 1x=5); the Governor layouts keep distinct
+        priority classes even though every slot carries the same 5x ceiling.
+        """
+        try:
+            tier = int(getattr(slot, "tier", 0) or 0)
+        except (TypeError, ValueError):
+            tier = 0
+        if 1 <= tier <= 5:
+            return tier
         if slot.max_lev >= 5.0:
             return 1
         if slot.max_lev >= 4.0:
@@ -3217,14 +3770,11 @@ class V14MultiSlotPortfolioEngine:
         return "neutral"
 
     def vote_scale(self, direction: str) -> float:
-        """Size multiplier from the vote: aligned -> up, opposed -> down."""
-        if not VOTE_SIZE_ENABLED:
-            return 1.0
-        a = self.vote_alignment(direction)
-        if a == "aligned":
-            return max(0.1, VOTE_SIZE_ALIGNED)
-        if a == "opposed":
-            return max(0.1, VOTE_SIZE_OPPOSED)
+        """Legacy hook retained for compatibility.
+
+        Vote leverage is applied explicitly through
+        :meth:`vote_boosted_leverage`; it never multiplies notional budget.
+        """
         return 1.0
 
     def vote_conviction_pts(self, direction: str) -> float:
@@ -3728,6 +4278,12 @@ class V14MultiSlotPortfolioEngine:
             return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
         if not state_ok:
             return {"mode": "block", "reason": "market state", "volume_profile": False}
+        # 4H bias gate: long only when the 4H trend is bullish
+        # (EMA20<=EMA50, slope<=0.02). Slow-moving, so it does not flip
+        # tick-to-tick; used as the DIRECTION filter, lower-TF signals time it.
+        if ENTRY_4H_BIAS_ENABLED and not bool(getattr(self, "h4_valid", True)):
+            return {"mode": "block", "reason": "4H bias not bullish",
+                    "volume_profile": False}
         # ADX no longer hard-blocks; it is a weighted voter in
         # ``directional_regime``. VWAP and market-state remain the only
         # structural gates, so a high-ADX bear phase can still short.
@@ -3781,6 +4337,12 @@ class V14MultiSlotPortfolioEngine:
             return {"mode": "block", "reason": "price/VWAP gate", "volume_profile": False}
         if not state_ok:
             return {"mode": "block", "reason": "market state", "volume_profile": False}
+        # 4H bias gate: short only when the 4H trend is bearish
+        # (EMA20<=EMA50, slope<=0.02). Slow-moving, so it does not flip
+        # tick-to-tick; used as the DIRECTION filter, lower-TF signals time it.
+        if ENTRY_4H_BIAS_ENABLED and not bool(getattr(self, "h4_valid", True)):
+            return {"mode": "block", "reason": "4H bias not bearish",
+                    "volume_profile": False}
         # ADX no longer hard-blocks; it is a weighted voter in
         # ``directional_regime``. VWAP and market-state remain the only
         # structural gates, so a high-ADX bear phase can still short.
@@ -4038,6 +4600,24 @@ class V14MultiSlotPortfolioEngine:
         band or a volume-profile override is a 1x probe and may only lease a
         physical 1x slot; it must not occupy a 4x/5x slot at probe size.
         """
+        # Traffic-owned live entries have already passed the single permission
+        # gate. Conviction remains display/sizing context, but it must not turn
+        # a low/zero-desirability signal into a second entry veto.
+        traffic_eligible = (
+            bool(getattr(self, "traffic_gate_owned", False))
+            and bool((getattr(self, "_strat_entry_meta", {}).get(strat_key) or {}).get(
+                "traffic_eligible", False))
+        )
+        if traffic_eligible:
+            self.conviction_for_signal(strat_key, price, strict, relaxed)
+            free = [
+                s for s in self.slots.values()
+                if not s.occupied and not s.reserved_for
+                and not self.is_long_slot(s)
+            ]
+            return (sorted(free, key=lambda s: (-float(s.max_lev), s.slot_no))[0]
+                    if free else None)
+
         # Every dispatch computes conviction so same-tier preemption can work
         # even when slot routing remains on the legacy layout.
         if not CONVICTION_ROUTING:
@@ -4058,13 +4638,18 @@ class V14MultiSlotPortfolioEngine:
             or str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up")
         )
         if probe_mode:
-            one_x = [
+            one_x_slots = [
                 s for s in self.slots.values()
-                if not s.occupied and not s.reserved_for
-                and not self.is_long_slot(s) and float(s.max_lev) <= 1.0
+                if not s.reserved_for and not self.is_long_slot(s)
+                and float(s.max_lev) <= 1.0
             ]
+            one_x = [s for s in one_x_slots if not s.occupied]
             if one_x:
                 return sorted(one_x, key=lambda s: s.slot_no)[0]
+            # Legacy layouts have a physical 1x slot: if it is occupied the
+            # probe must wait, never borrow a higher-leverage slot.
+            if one_x_slots:
+                return None
             # Governor layout: every slot carries a 5x *ceiling* and the
             # entry itself is sized at 1x via ``min(PROBE_LEVERAGE_MULT,
             # slot.max_lev)``. Requiring a physical 1x slot here left probe
@@ -4266,6 +4851,26 @@ class V14MultiSlotPortfolioEngine:
                 self.daily_realized_pnl = 0.0
             self._saved_active_slots = data.get("active_slots", {})
             self._saved_long_bull = data.get("long_bull", {})
+            self.ladder_rungs = {}
+            self.ladder_order_map = {}
+            saved_ladders = data.get("ladder_rungs", {})
+            if isinstance(saved_ladders, Mapping):
+                for slot_no_raw, rungs in saved_ladders.items():
+                    if not isinstance(rungs, list):
+                        continue
+                    try:
+                        slot_no = int(slot_no_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    restored = [dict(rung) for rung in rungs
+                                if isinstance(rung, Mapping)]
+                    if restored:
+                        self.ladder_rungs[slot_no] = restored
+                        for rung in restored:
+                            order_id = str(rung.get("order_id") or "")
+                            if order_id:
+                                self.ladder_order_map[order_id] = (
+                                    slot_no, float(rung.get("price", 0.0) or 0.0))
             self.conditional_order_ledger = data.get("conditional_order_ledger", {}) or {}
             strat_stats = data.get("strategies", {})
             for key, strat in self.strategy_pool.items():
@@ -4281,6 +4886,18 @@ class V14MultiSlotPortfolioEngine:
                     strat.last_exit_reason = str(strat_stats[key].get("last_exit_reason", ""))
                     if "enabled" in strat_stats[key]:
                         strat.enabled = bool(strat_stats[key]["enabled"])
+                    # Restore any operator/governor-set strategy settings that
+                    # were persisted (vote weights, leverage caps, etc.).
+                    settings = strat_stats[key].get("settings") or {}
+                    for k in (
+                        "vote_weight", "leverage_cap", "max_position_pct",
+                        "min_confidence", "risk_per_trade",
+                    ):
+                        if k in settings:
+                            try:
+                                setattr(strat, k, settings[k])
+                            except Exception:
+                                pass
             restored_slots_count = len(self._saved_active_slots)
             dash_logger.info(f"💾 [STATE PERSISTENCE] Loaded persistent statistics: {self.total_closed_trades} trades, {self.total_win_trades} wins, ${self.total_realized_pnl:+.2f} PnL ({restored_slots_count} active slots tracked, Today PnL: ${self.daily_realized_pnl:+.2f})")
         except Exception as e:
@@ -4305,6 +4922,17 @@ class V14MultiSlotPortfolioEngine:
                     "last_exit_reason": strat.last_exit_reason,
                     "enabled": strat.enabled,
                     "reduced": strat.reduced,
+                    # Forward-compatible memory for any operator/governor-set
+                    # strategy settings (e.g. vote weights, leverage caps) so
+                    # they survive a restart instead of reverting to defaults.
+                    "settings": {
+                        k: getattr(strat, k)
+                        for k in (
+                            "vote_weight", "leverage_cap", "max_position_pct",
+                            "min_confidence", "risk_per_trade",
+                        )
+                        if hasattr(strat, k) and getattr(strat, k) is not None
+                    },
                 }
             # Remember the launch scope these on/off states belong to, so a
             # changed selection is not overridden by stale live toggles.
@@ -4339,11 +4967,48 @@ class V14MultiSlotPortfolioEngine:
                     "vol_locked": s.vol_locked,
                     "scale_stage": s.scale_stage,
                     "entry_lev": s.entry_lev,
+                    "entry_cap": s.entry_cap,
+                    "allocated_margin": float(getattr(
+                        s, "allocated_margin", 0.0) or 0.0),
+                    "governor_base_leverage": float(getattr(
+                        s, "governor_base_leverage", 0.0) or 0.0),
+                    "vote_leverage_at_entry": float(getattr(
+                        s, "vote_leverage_at_entry", 0.0) or 0.0),
+                    "vote_leverage_peak": float(getattr(
+                        s, "vote_leverage_peak", 0.0) or 0.0),
+                    "vote_base_notional": s.vote_base_notional,
+                    "vote_governor_leverage": s.vote_governor_leverage,
+                    "vote_budget_at_entry": s.vote_budget_at_entry,
+                    "vote_budget_peak": float(
+                        getattr(s, "vote_budget_peak", 0.0) or 0.0),
                     "direction": str(getattr(s, "direction", "short") or "short"),
                     "stop_order_id": s.stop_order_id,
                     "stop_armed_price": s.stop_armed_price,
                     "stop_armed_size": s.stop_armed_size,
                     "conviction_score": s.conviction_score,
+                    "ladder_total_chunks": int(getattr(
+                        s, "ladder_total_chunks", 0) or 0),
+                    "ladder_max_chunks": int(getattr(
+                        s, "ladder_max_chunks", 0) or 0),
+                    "ladder_chunk_index": int(getattr(
+                        s, "ladder_chunk_index", 0) or 0),
+                    "ladder_lower_band": float(getattr(
+                        s, "ladder_lower_band", 0.0) or 0.0),
+                    "ladder_upper_band": float(getattr(
+                        s, "ladder_upper_band", 0.0) or 0.0),
+                    "ladder_anchor_price": float(getattr(
+                        s, "ladder_anchor_price", 0.0) or 0.0),
+                    "transfer_source_slot_no": int(getattr(
+                        s, "transfer_source_slot_no", 0) or 0),
+                    "transfer_target_slot_no": int(getattr(
+                        s, "transfer_target_slot_no", 0) or 0),
+                    "transfer_pending_qty": float(getattr(
+                        s, "transfer_pending_qty", 0.0) or 0.0),
+                    "transfer_closed_qty": float(getattr(
+                        s, "transfer_closed_qty", 0.0) or 0.0),
+                    "transfer_realized_usd": float(getattr(
+                        s, "transfer_realized_usd", 0.0) or 0.0),
+                    "transfer_mode": str(getattr(s, "transfer_mode", "") or ""),
                     "entry_type": str(getattr(s, "_beta_entry_type", "") or ""),
                     "entry_type_source": str(getattr(s, "_beta_sig_source", "") or ""),
                 }
@@ -4362,19 +5027,33 @@ class V14MultiSlotPortfolioEngine:
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
                 "active_slots_count": len(occupied_slots),
                 "active_slots": slots_data,
+                "ladder_rungs": {
+                    str(s.slot_no): list(self.ladder_rungs.get(s.slot_no, []))
+                    for s in occupied_slots
+                    if self.ladder_rungs.get(s.slot_no)
+                },
                 "conditional_order_ledger": self.conditional_order_ledger,
                 "long_bull": {
                     "active": self.long_bull_active,
                     "entry": self.long_bull_entry,
                     "peak": self.long_bull_peak,
                     "size": self.long_bull_size,
+                    "leverage": getattr(self, "long_bull_leverage", 0.0),
+                    "governor_base_leverage": getattr(
+                        self, "long_bull_governor_base_leverage", 0.0),
+                    "vote_leverage_at_entry": getattr(
+                        self, "long_bull_vote_leverage_at_entry", 0.0),
+                    "vote_leverage_peak": getattr(
+                        self, "long_bull_vote_leverage_peak", 0.0),
+                    "vote_budget_at_entry": self.long_bull_vote_budget_at_entry,
+                    "vote_budget_peak": self.long_bull_vote_budget_peak,
                     "sl": self.long_bull_sl,
                     "initial_sl": self.long_bull_initial_sl,
                     "tp1": self.long_bull_tp1,
                     "tp": self.long_bull_tp,
                     "tp1_hit": self.long_bull_tp1_hit,
                     "tp1_realized": self.long_bull_tp1_realized,
-                "recovery": bool(getattr(self, "long_bull_recovery", False)),
+                    "recovery": bool(getattr(self, "long_bull_recovery", False)),
                     "entry_time": self.long_bull_entry_time,
                     "slot_no": self.long_bull_slot_no,
                     "be_active": self.long_bull_be_active,
@@ -4458,20 +5137,22 @@ class V14MultiSlotPortfolioEngine:
         await self.exchange.load_markets()
         dash_logger.info("==========================================================================")
         dash_logger.info(f"🚀 V14 APEX MULTI-SLOT ENGINE ({self.engine_version}) LOADED!")
-        dash_logger.info("   ARCHITECTURE: 7 Fixed Short Slots + 1 Long Slot (Fixed Budget & Leverage)")
-        dash_logger.info(f"   POOL: {len(self.strategy_pool)} Elite Audited Strategies Leased on FCFS Strike")
-        dash_logger.info(f"   TIER 1: Slot 1 = 5.0x | {TIER_5X_BUDGET_PCT:.1f}% tier budget")
-        dash_logger.info(f"   TIER 2: Slot 2 = 4.0x | {TIER_4X_BUDGET_PCT:.1f}% tier budget")
-        dash_logger.info(f"   TIER 3: Slot 3 = 3.0x | {TIER_3X_BUDGET_PCT:.1f}% tier budget")
+        slot_groups: Dict[int, List[PhysicalSlot]] = {}
+        for slot in self.slots.values():
+            slot_groups.setdefault(int(slot.tier), []).append(slot)
+        tier_text = " | ".join(
+            f"T{tier} {len(group)} slot(s) @{max(s.max_lev for s in group):.0f}x cap, "
+            f"{group[0].budget_pct * 100:.1f}% each"
+            for tier, group in sorted(slot_groups.items())
+        )
         dash_logger.info(
-            f"   TIER 4: Slots 4-5 = 2.0x | {TIER_2X_BUDGET_PCT/2.0:.1f}% each "
-            f"({TIER_2X_BUDGET_PCT:.1f}% total)")
+            f"   ARCHITECTURE: {len(self.slots)} shared hedge slots "
+            f"(long/short selected per signal)")
+        dash_logger.info(f"   SLOT BOOK: {tier_text}")
+        dash_logger.info(f"   POOL: {len(self.strategy_pool)} strategies in the leased pool")
         dash_logger.info(
-            f"   TIER 5: Slots 6-7 = 1.0x | {TIER_1X_BUDGET_PCT/2.0:.1f}% each "
-            f"({TIER_1X_BUDGET_PCT:.1f}% total)")
-        dash_logger.info(
-            f"   LONG: 1x-2x | {LONG_BULL_BUDGET_PCT*100:.1f}% notional at 1x "
-            f"({LONG_BULL_BUDGET_PCT*100*max(LONG_FLEX_SLOT_MAX_LEV, 1.0):.1f}% at 2x)")
+            f"   LONG/SHORT: shared slots | Governor-capped leverage | "
+            f"portfolio notional {self.max_portfolio_notional_pct:.1f}x equity")
         dash_logger.info("==========================================================================")
 
         # Configure the source account before live signals. For paper-source
@@ -4514,24 +5195,32 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.warning(f"Could not bind control socket {self.sock_path}: {e}")
 
-        await self.cleanup_all_exchange_triggers()
+        # Keep any stop orders the saved slots still own so a restart does not
+        # wipe protective triggers that must be re-verified and re-armed.
+        _keep_stop_ids = set(self._tracked_conditional_order_ids())
+        for _s_info in getattr(self, "_saved_active_slots", {}).values():
+            _oid = _s_info.get("stop_order_id")
+            if _oid:
+                _keep_stop_ids.add(str(_oid))
+        await self.cleanup_all_exchange_triggers(keep_ids=_keep_stop_ids)
         await self.sync_existing_positions_on_startup()
 
-    async def cleanup_all_exchange_triggers(self, keep_order_id: str = None):
-        """Purges orphan open conditional stop-loss orders on Gate.io."""
+    async def cleanup_all_exchange_triggers(self, keep_ids=()):
+        """Purges orphan open conditional stop-loss orders on Gate.io.
+
+        Any order id in ``keep_ids`` is preserved so stops the bot still owns
+        (e.g. restored slot stops across a restart) are not wiped before they
+        can be re-verified and re-armed.
+        """
         if self.dry_run:
             return
         try:
-            # Gate price-triggered orders live outside ccxt's regular open
-            # order list. Clear that book explicitly so stale stops from an
-            # older process cannot survive a restart and stack with the
-            # current master stop.
-            keep = {str(keep_order_id)} if keep_order_id else set()
+            keep = {str(x) for x in keep_ids if x}
             await self.cancel_all_price_orders(keep_ids=keep)
             open_triggers = await self.exchange.fetch_open_orders(self.market)
             for o in open_triggers:
-                o_id = o.get("id")
-                if keep_order_id and str(o_id) == str(keep_order_id):
+                o_id = str(o.get("id") or "")
+                if not o_id or o_id in keep:
                     continue
                 try:
                     await self.exchange.cancel_order(o_id, self.market)
@@ -4623,6 +5312,115 @@ class V14MultiSlotPortfolioEngine:
                                     # was a 1x probe, stage 2 used the ceiling.
                                     slot.entry_lev = (1.0 if slot.scale_stage == 1
                                                       else slot.max_lev)
+                                slot.entry_cap = float(
+                                    s_info.get("entry_cap", 0.0) or 0.0)
+                                if slot.entry_cap <= 0:
+                                    slot.entry_cap = float(slot.max_lev)
+                                entry_notional = max(
+                                    0.0, slot.entry_price * slot.size)
+                                slot.allocated_margin = float(
+                                    s_info.get("allocated_margin", 0.0) or 0.0)
+                                if slot.allocated_margin <= 0:
+                                    saved_margin = float(
+                                        s_info.get("entry_margin", 0.0) or 0.0)
+                                    if saved_margin > 0:
+                                        slot.allocated_margin = saved_margin
+                                    elif (entry_notional > 0
+                                          and slot.entry_lev > 0):
+                                        slot.allocated_margin = (
+                                            entry_notional / slot.entry_lev)
+                                    elif float(slot.budget_pct or 0.0) > 0:
+                                        slot.allocated_margin = max(
+                                            float(getattr(
+                                                self, "account_equity", 0.0)
+                                                or 0.0)
+                                            * float(slot.budget_pct), 0.0)
+                                slot.allocated_margin = round(
+                                    max(0.0, slot.allocated_margin), 4)
+                                slot.vote_base_notional = float(
+                                    s_info.get("vote_base_notional", 0.0) or 0.0)
+                                slot.vote_governor_leverage = float(
+                                    s_info.get("vote_governor_leverage", 0.0) or 0.0)
+                                slot.governor_base_leverage = float(
+                                    s_info.get("governor_base_leverage", 0.0)
+                                    or 0.0)
+                                if slot.governor_base_leverage <= 0:
+                                    slot.governor_base_leverage = (
+                                        slot.vote_governor_leverage or min(
+                                            slot.entry_cap,
+                                            max(1.0, slot.entry_lev)
+                                            if slot.entry_lev > 0
+                                            else slot.entry_cap))
+                                slot.governor_base_leverage = min(
+                                    slot.entry_cap,
+                                    max(1.0, slot.governor_base_leverage))
+                                slot.vote_governor_leverage = float(
+                                    slot.governor_base_leverage)
+                                slot.vote_leverage_at_entry = float(
+                                    s_info.get("vote_leverage_at_entry", 0.0)
+                                    or 0.0)
+                                if slot.vote_leverage_at_entry <= 0:
+                                    slot.vote_leverage_at_entry = max(
+                                        slot.governor_base_leverage,
+                                        slot.entry_lev)
+                                slot.vote_leverage_peak = max(
+                                    slot.vote_leverage_at_entry,
+                                    float(s_info.get(
+                                        "vote_leverage_peak", 0.0) or 0.0),
+                                    slot.entry_lev)
+                                slot.vote_budget_at_entry = float(
+                                    s_info.get("vote_budget_at_entry", 0.0) or 0.0)
+                                slot.vote_budget_peak = float(
+                                    s_info.get("vote_budget_peak", 0.0) or 0.0)
+                                slot.ladder_total_chunks = int(
+                                    s_info.get("ladder_total_chunks", 0) or 0)
+                                slot.ladder_max_chunks = int(
+                                    s_info.get("ladder_max_chunks", 0) or 0)
+                                slot.ladder_chunk_index = int(
+                                    s_info.get("ladder_chunk_index", 0) or 0)
+                                slot.ladder_lower_band = float(
+                                    s_info.get("ladder_lower_band", 0.0) or 0.0)
+                                slot.ladder_upper_band = float(
+                                    s_info.get("ladder_upper_band", 0.0) or 0.0)
+                                slot.ladder_anchor_price = float(
+                                    s_info.get("ladder_anchor_price", 0.0) or 0.0)
+                                slot.transfer_source_slot_no = int(
+                                    s_info.get("transfer_source_slot_no", 0) or 0)
+                                slot.transfer_target_slot_no = int(
+                                    s_info.get("transfer_target_slot_no", 0) or 0)
+                                slot.transfer_pending_qty = float(
+                                    s_info.get("transfer_pending_qty", 0.0) or 0.0)
+                                slot.transfer_closed_qty = float(
+                                    s_info.get("transfer_closed_qty", 0.0) or 0.0)
+                                slot.transfer_realized_usd = float(
+                                    s_info.get("transfer_realized_usd", 0.0) or 0.0)
+                                slot.transfer_mode = str(
+                                    s_info.get("transfer_mode", "") or "")
+                                if (slot.ladder_total_chunks <= 0
+                                        and slot.size > 0):
+                                    # Legacy saves predate ladder metadata. An
+                                    # already-open position is still one entry
+                                    # chunk, so show 1/1 instead of a blank cell.
+                                    slot.ladder_total_chunks = 1
+                                    slot.ladder_chunk_index = 1
+                                if slot.ladder_max_chunks <= 0:
+                                    slot.ladder_max_chunks = slot.ladder_total_chunks
+                                if (slot.size > 0 and slot.entry_price > 0
+                                        and (slot.ladder_lower_band <= 0
+                                             or slot.ladder_upper_band <= 0)):
+                                    # Preserve visibility of the configured
+                                    # entry-relative range for legacy trades.
+                                    # This is display metadata only: no pending
+                                    # orders are created from a restored row.
+                                    slot.ladder_lower_band, slot.ladder_upper_band = (
+                                        entry_ladder_band_prices(
+                                            slot.entry_price,
+                                            getattr(slot, "direction", "short"),
+                                            LADDER_ENTRY_LOWER_BAND_PCT,
+                                            LADDER_ENTRY_UPPER_BAND_PCT))
+                                if (slot.ladder_anchor_price <= 0
+                                        and slot.entry_price > 0):
+                                    slot.ladder_anchor_price = slot.entry_price
                                 strat.current_slot_no = s_no
                                 restored_size += slot.size
                                 restored_by_side[slot.direction] += max(0.0, slot.size)
@@ -4689,6 +5487,8 @@ class V14MultiSlotPortfolioEngine:
                 dash_logger.info("**************************************************************************")
                 await self.rearm_exchange_master_stop_loss()
             else:
+                self.ladder_rungs = {}
+                self.ladder_order_map = {}
                 dash_logger.info("✅ Startup position check: 0 open contracts on Gate.io (100% Cash Margin Liquid).")
         except Exception as e:
             logger.error(f"Error checking existing positions on startup: {e}")
@@ -4708,6 +5508,28 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_entry = float(saved.get("entry", entry_price))
         self.long_bull_peak = float(saved.get("peak", self.long_bull_entry))
         self.long_bull_size = float(contracts)
+        self.long_bull_leverage = float(
+            saved.get("leverage", 0.0)
+            or saved.get("vote_leverage_at_entry", 0.0)
+            or saved.get("vote_leverage_peak", 0.0)
+            or 1.0)
+        self.long_bull_governor_base_leverage = float(
+            saved.get("governor_base_leverage", 0.0) or 0.0)
+        self.long_bull_vote_leverage_at_entry = float(
+            saved.get("vote_leverage_at_entry", 0.0) or 0.0)
+        self.long_bull_vote_leverage_peak = float(
+            saved.get("vote_leverage_peak", 0.0) or 0.0)
+        if self.long_bull_governor_base_leverage <= 0:
+            self.long_bull_governor_base_leverage = 1.0
+        if self.long_bull_vote_leverage_at_entry <= 0:
+            self.long_bull_vote_leverage_at_entry = self.long_bull_leverage
+        self.long_bull_vote_leverage_peak = max(
+            self.long_bull_vote_leverage_at_entry,
+            self.long_bull_vote_leverage_peak,
+            self.long_bull_leverage,
+        )
+        self.long_bull_vote_budget_at_entry = 0.0
+        self.long_bull_vote_budget_peak = 0.0
         self.long_bull_sl = float(saved.get("sl", self.long_bull_entry - risk))
         self.long_bull_initial_sl = self.long_bull_entry - risk
         self.long_bull_tp1 = float(saved.get("tp1", 0.0))
@@ -5123,6 +5945,8 @@ class V14MultiSlotPortfolioEngine:
         bot_wr_str = f"{(self.total_win_trades / self.total_closed_trades * 100.0):.1f}%" if self.total_closed_trades > 0 else "0.0%"
         realized_col = C_GREEN if self.total_realized_pnl >= 0 else C_RED
         daily_col = C_GREEN if self.daily_realized_pnl >= 0 else C_RED
+        daily_pct = (self.daily_realized_pnl / self.account_equity * 100.0
+                     if self.account_equity > 0 else 0.0)
 
         # Broker Master Position
         short_sol_contracts = round(sum(s.size for s in occupied_slots), 2)
@@ -5174,7 +5998,7 @@ class V14MultiSlotPortfolioEngine:
             pnl_pct_str = ""
             start_cap_str = ""
         dash_logger.info(
-            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | RPNL: {realized_col}${rpnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f}{C_RESET}) | "
+            f"Capital: ${self.account_equity:,.2f}{start_cap_str} | RPNL: {realized_col}${rpnl:+,.2f}{C_RESET}{pnl_pct_str} (Today: {daily_col}${self.daily_realized_pnl:+,.2f} ({daily_pct:+.2f}%){C_RESET}) | "
             f"UPnL: {upnl_col}${upnl_usd:+,.2f} ({upnl_pct:+.2f}%){C_RESET} | Win Rate: {C_GREEN}{bot_wr_str}{C_RESET} ({self.total_win_trades}/{self.total_closed_trades})"
         )
         dash_logger.info(
@@ -5329,6 +6153,23 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"   Slots: {len(self.slots)} Sovereign Physical Slots | Pool: {enabled_count}/{len(self.strategy_pool)} enabled | Max Risk: {MAX_PORTFOLIO_RISK_PCT*100:.1f}%")
         dash_logger.info("==========================================================================")
 
+    async def _exchange_stop_exists(self, order_id: str) -> bool:
+        """Return True if a Gate.io price-triggered order is still open on the exchange.
+
+        Used to detect a stale ``stop_order_id`` that survived in memory but
+        was filled or cancelled on Gate.io (e.g. across a restart). A stale id
+        must not be trusted, or a slot would run without a protective stop.
+        """
+        if not order_id or self.dry_run:
+            return False
+        try:
+            o = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
+                "settle": self.settle, "order_id": str(order_id)})
+            status = str(o.get("status") or "").lower()
+            return status in ("open", "active", "triggered")
+        except Exception:
+            return False
+
     async def arm_slot_exchange_stop(self, slot: PhysicalSlot):
         """Places or updates an individual protective stop order on Gate.io for this slot.
 
@@ -5357,19 +6198,24 @@ class V14MultiSlotPortfolioEngine:
         # restart, while the exchange still retains the old trigger. Keep all
         # currently owned ids and remove every other trigger first.
         try:
-            keep_ids = {
-                str(self.master_stop_order_id) if self.master_stop_order_id else "",
-                str(self.long_stop_order_id) if self.long_stop_order_id else "",
-            }
-            keep_ids.update(str(s.stop_order_id) for s in self.slots.values()
-                            if getattr(s, "stop_order_id", None))
+            keep_ids = self._tracked_conditional_order_ids()
             await self.cancel_all_price_orders(keep_ids=keep_ids)
         except Exception as e:
             logger.warning(f"Could not sweep stale triggers before SLOT-{slot.slot_no:02d} stop: {e}")
 
         # Skip if nothing changed (same stop price and qty already armed)
+        # AND the order is still alive on the exchange. A stale saved id
+        # (cancelled externally, or lost across a restart) must be re-armed
+        # or the slot would run unprotected.
         if slot.stop_order_id and abs(slot.stop_armed_price - target_sl) < 0.02 and abs(slot.stop_armed_size - target_qty) < 0.05:
-            return
+            if await self._exchange_stop_exists(slot.stop_order_id):
+                return
+            dash_logger.info(
+                f"🔄 [SLOT-{slot.slot_no:02d}] Saved stop {slot.stop_order_id} "
+                f"no longer on exchange; re-arming at ${target_sl:.2f}.")
+            slot.stop_order_id = None
+            slot.stop_armed_price = 0.0
+            slot.stop_armed_size = 0.0
 
         # Cancel this specific slot's existing conditional order first
         # (avoids stacking multiple orders for the same slot)
@@ -5415,19 +6261,20 @@ class V14MultiSlotPortfolioEngine:
         target_sl = round(float(self.long_bull_sl), 2)
         target_qty = round(float(self.long_bull_size), 1)
         try:
-            keep_ids = {
-                str(self.master_stop_order_id) if self.master_stop_order_id else "",
-                str(self.long_stop_order_id) if self.long_stop_order_id else "",
-            }
-            keep_ids.update(str(s.stop_order_id) for s in self.slots.values()
-                            if getattr(s, "stop_order_id", None))
+            keep_ids = self._tracked_conditional_order_ids()
             await self.cancel_all_price_orders(keep_ids=keep_ids)
         except Exception as e:
             logger.warning(f"Could not sweep stale triggers before long stop: {e}")
         if (self.long_stop_order_id
                 and abs(self.long_stop_armed_price - target_sl) < 0.02
                 and abs(self.long_stop_armed_size - target_qty) < 0.05):
-            return
+            if await self._exchange_stop_exists(self.long_stop_order_id):
+                return
+            dash_logger.info(
+                "🔄 [LONG_BULL] Saved stop no longer on exchange; re-arming.")
+            self.long_stop_order_id = None
+            self.long_stop_armed_price = 0.0
+            self.long_stop_armed_size = 0.0
         await self.cancel_long_exchange_stop()
         try:
             order = await self.exchange.create_order(
@@ -5491,46 +6338,128 @@ class V14MultiSlotPortfolioEngine:
             logger.warning(f"Could not fetch open orders for count: {e}")
             return 0
 
-    async def list_price_orders(self) -> list:
-        """List Gate.io price-triggered (conditional) orders for this contract.
+    def _conditional_stop_markets(self) -> list[str]:
+        """Return every contract that can currently own a broker stop."""
+        markets: list[str] = []
+        for market in [getattr(self, "market", "")] + [
+                str(slot.get("market", "") or "")
+                for slot in (getattr(self, "sub_market_slots", {}) or {}).values()
+                if isinstance(slot, dict)] + [
+                str(row.get("market", "") or "")
+                for row in (getattr(self, "conditional_order_ledger", {}) or {}).values()
+                if isinstance(row, dict)]:
+            clean = str(market or "").strip()
+            if clean and clean not in markets:
+                markets.append(clean)
+        return markets
+
+    @staticmethod
+    def _gate_contract_id(exchange, market: str) -> str:
+        clean = str(market or "").strip()
+        if not clean:
+            return ""
+        try:
+            spec = exchange.market(clean) if callable(
+                getattr(exchange, "market", None)) else (
+                    (getattr(exchange, "markets", {}) or {}).get(clean) or {})
+            contract = str((spec or {}).get("id") or "")
+            if contract:
+                return contract
+        except Exception:
+            pass
+        return clean.replace("/", "_").replace(":USDT", "")
+
+    async def list_price_orders(
+            self, markets: Iterable[str] | None = None) -> list:
+        """List Gate.io price-triggered orders across MAIN and SUB contracts.
 
         Stop-loss orders created with ``stopLossPrice`` land in Gate.io's
         ``price_orders`` book, NOT the regular open-orders book. ccxt's
         ``fetch_open_orders``/``cancel_order`` do not see or cancel them, which
         is why they were stacking. This uses the native price-orders endpoint.
+        Gate requires one contract per query, so the bot fans out across every
+        contract that can currently own a conditional stop.
         """
         if self.dry_run:
             return []
         self.conditional_order_last_error = ""
-        try:
-            # Gate's native price-order endpoint expects the contract id
-            # (e.g. ``SOL_USDT``), while CCXT uses ``SOL/USDT:USDT``.
-            try:
-                contract = str(self.exchange.market(self.market).get("id") or "")
-            except Exception:
-                contract = ""
+        query_markets = list(markets) if markets is not None else (
+            self._conditional_stop_markets())
+        if not query_markets:
+            query_markets = [str(getattr(self, "market", "") or "")]
+        orders: list = []
+        seen: set[str] = set()
+        errors: list[str] = []
+        for market in dict.fromkeys(str(m or "").strip() for m in query_markets):
+            if not market:
+                continue
+            contract = self._gate_contract_id(self.exchange, market)
             if not contract:
-                contract = self.market.replace("/", "_").replace(":USDT", "")
-            resp = await self.exchange.privateFuturesGetSettlePriceOrders({
-                "settle": self.settle,
-                "contract": contract,
-                "status": "open",
-            })
-            return list(resp or [])
-        except Exception as e:
-            self.conditional_order_last_error = str(e)
-            logger.warning(f"Could not list Gate price orders: {e}")
-            return []
+                errors.append(f"{market}: missing Gate contract id")
+                continue
+            try:
+                resp = await self.exchange.privateFuturesGetSettlePriceOrders({
+                    "settle": self.settle,
+                    "contract": contract,
+                    "status": "open",
+                })
+            except Exception as e:
+                errors.append(f"{market}: {e}")
+                continue
+            for raw_order in resp or []:
+                if not isinstance(raw_order, dict):
+                    continue
+                order = dict(raw_order)
+                order.setdefault("_v14_market", market)
+                oid = str(order.get("id") or order.get("id_string") or "")
+                if oid and oid in seen:
+                    continue
+                if oid:
+                    seen.add(oid)
+                orders.append(order)
+        if errors:
+            self.conditional_order_last_error = "; ".join(errors)
+            logger.warning(
+                "Could not list Gate price orders across all stops: %s",
+                self.conditional_order_last_error)
+        return orders
+
+    def _tracked_conditional_order_ids(self) -> set[str]:
+        """Return every broker stop id currently owned by MAIN or SUB."""
+        tracked: set[str] = set()
+        if getattr(self, "master_stop_order_id", None):
+            tracked.add(str(self.master_stop_order_id))
+        if getattr(self, "long_stop_order_id", None):
+            tracked.add(str(self.long_stop_order_id))
+        for slot in (getattr(self, "slots", {}) or {}).values():
+            order_id = getattr(slot, "stop_order_id", None)
+            if order_id:
+                tracked.add(str(order_id))
+        for slot in (getattr(self, "sub_market_slots", {}) or {}).values():
+            if not isinstance(slot, dict):
+                continue
+            order_id = slot.get("stop_order_id")
+            if order_id:
+                tracked.add(str(order_id))
+        tracked.discard("")
+        tracked.discard("None")
+        return tracked
 
     def _conditional_order_owner(self, order_id: str) -> str:
         order_id = str(order_id)
-        if self.master_stop_order_id and str(self.master_stop_order_id) == order_id:
+        master_stop_id = getattr(self, "master_stop_order_id", None)
+        long_stop_id = getattr(self, "long_stop_order_id", None)
+        if master_stop_id and str(master_stop_id) == order_id:
             return "MASTER"
-        if self.long_stop_order_id and str(self.long_stop_order_id) == order_id:
+        if long_stop_id and str(long_stop_id) == order_id:
             return "LONG_BULL"
-        for slot in self.slots.values():
+        for slot in (getattr(self, "slots", {}) or {}).values():
             if getattr(slot, "stop_order_id", None) and str(slot.stop_order_id) == order_id:
                 return f"SLOT-{slot.slot_no:02d}"
+        for slot_no, slot in (getattr(self, "sub_market_slots", {}) or {}).items():
+            if (isinstance(slot, dict) and slot.get("stop_order_id")
+                    and str(slot.get("stop_order_id")) == order_id):
+                return f"SUB-{int(slot_no)}"
         return "UNTRACKED"
 
     async def sync_conditional_order_ledger(self) -> list[dict]:
@@ -5559,14 +6488,21 @@ class V14MultiSlotPortfolioEngine:
                 "trigger_price": float(trigger.get("price") or 0.0),
                 "amount": float(initial.get("amount") or initial.get("size") or 0.0),
                 "reduce_only": bool(initial.get("is_reduce_only", False)),
+                "market": str(order.get("_v14_market") or row.get("market") or ""),
                 "created_at": float(order.get("create_time") or row.get("created_at") or 0.0),
                 "last_seen": now,
                 "raw_status": order.get("status"),
             })
-        # IDs that disappear from the open book are retained for audit. Query
-        # their native endpoint when possible so filled/cancelled is explicit.
+        # Reconcile IDs that disappear from the open book so filled/cancelled
+        # rows do not remain in the tracker as stale active orders.
         for order_id, row in list(self.conditional_order_ledger.items()):
             if order_id in seen or row.get("status") not in ("open", "active"):
+                # Drop finished/stale entries so the ledger doesn't grow forever.
+                if row.get("status") in (
+                    "finished", "triggered", "canceled", "cancelled",
+                    "expired", "failed", "missing",
+                ):
+                    del self.conditional_order_ledger[order_id]
                 continue
             try:
                 detail = await self.exchange.privateFuturesGetSettlePriceOrdersOrderId({
@@ -5576,9 +6512,14 @@ class V14MultiSlotPortfolioEngine:
                 status = "missing"
             row["status"] = status
             row["last_checked"] = now
+            # Remove confirmed-finished orders from the ledger.
+            if status in (
+                "finished", "triggered", "canceled", "cancelled",
+                "expired", "failed",
+            ):
+                del self.conditional_order_ledger[order_id]
         self.conditional_order_count = len(orders)
-        # Keep the ledger durable so a restart can explain where an order id
-        # went, even after Gate removes it from the open book.
+        # Persist the reconciled open-book snapshot for the tracker.
         self.save_statistics()
         return list(self.conditional_order_ledger.values())
 
@@ -5627,6 +6568,52 @@ class V14MultiSlotPortfolioEngine:
             regular = 0
         self.conditional_order_count = len(price_orders) + regular
         return self.conditional_order_count
+
+    async def _rearm_or_cancel_untracked_price_order(self, order_id: str) -> None:
+        """Classify a live conditional order the bot is not currently tracking.
+
+        If the order is recorded in ``conditional_order_ledger`` as owned by an
+        occupied slot, re-arm that slot's protective stop instead of cancelling
+        (the id survived a restart but was dropped from memory). Otherwise the
+        order is a true orphan and is cancelled.
+        """
+        row = self.conditional_order_ledger.get(str(order_id), {}) or {}
+        owner = str(row.get("owner", "") or "")
+        slot_no = None
+        if owner.startswith("SLOT-"):
+            try:
+                slot_no = int(owner.split("-", 1)[1])
+            except ValueError:
+                slot_no = None
+        if slot_no is not None:
+            slot = self.slots.get(slot_no)
+            if slot is not None and slot.occupied and slot.size > 0:
+                dash_logger.info(
+                    f"🔁 [ORDER MATCH] Price order {order_id} is owned by "
+                    f"[SLOT-{slot_no:02d} | {slot.active_strat_key}]; re-arming "
+                    f"slot stop instead of cancelling.")
+                await self.arm_slot_exchange_stop(slot)
+                return
+        if owner.startswith("SUB-"):
+            try:
+                sub_slot_no = int(owner.split("-", 1)[1])
+            except ValueError:
+                sub_slot_no = None
+            if sub_slot_no is not None:
+                slot = (getattr(self, "sub_market_slots", {}) or {}).get(sub_slot_no)
+                arm_sub_stop = getattr(self, "_arm_sub_market_stop", None)
+                if (isinstance(slot, dict) and slot.get("status") == "open"
+                        and float(slot.get("size", 0.0) or 0.0) > 0
+                        and not bool(slot.get("paper", False))
+                        and callable(arm_sub_stop)):
+                    dash_logger.info(
+                        f"🔁 [ORDER MATCH] Price order {order_id} is owned by "
+                        f"[SUB-{sub_slot_no}]; re-arming SUB stop instead of "
+                        "cancelling.")
+                    await arm_sub_stop(sub_slot_no)
+                    return
+        # True orphan: no active slot claims it.
+        await self.cancel_price_order(order_id)
 
     async def reconcile_active_order_status(self):
         """Polls Gate.io to verify if conditional Master or Slot SL fired on exchange, and reconciles positions."""
@@ -5686,15 +6673,7 @@ class V14MultiSlotPortfolioEngine:
                     self._set_safety_halt(
                         f"unable to verify Gate conditional orders: {self.conditional_order_last_error}")
                     open_price_orders = []
-                tracked_ids = {
-                    str(self.master_stop_order_id) if self.master_stop_order_id else "",
-                    str(self.long_stop_order_id) if self.long_stop_order_id else "",
-                }
-                tracked_ids.update(
-                    str(s.stop_order_id) for s in self.slots.values()
-                    if getattr(s, "stop_order_id", None)
-                )
-                tracked_ids.discard("")
+                tracked_ids = self._tracked_conditional_order_ids()
                 extras = [str(o.get("id")) for o in open_price_orders
                           if str(o.get("id")) not in tracked_ids]
                 # Fail closed: every live conditional order must belong to a
@@ -5703,9 +6682,9 @@ class V14MultiSlotPortfolioEngine:
                 if extras or len(open_price_orders) > len(tracked_ids):
                     dash_logger.info(
                         f"🧹 [ORDER HYGIENE] {len(open_price_orders)} price orders open "
-                        f"(tracked {len(tracked_ids)}); cancelling {len(extras)} stale.")
+                        f"(tracked {len(tracked_ids)}); reconciling {len(extras)} untracked.")
                     for o_id in extras:
-                        await self.cancel_price_order(o_id)
+                        await self._rearm_or_cancel_untracked_price_order(o_id)
                     if not HEDGE_MODE:
                         await self.rearm_exchange_master_stop_loss()
                 if not self.conditional_order_last_error and not MASTER_STOP_ONLY:
@@ -5727,6 +6706,34 @@ class V14MultiSlotPortfolioEngine:
                         conditional_protection_ok = False
                         self._set_safety_halt("missing broker stop for LONG hedge")
                         await self.arm_long_exchange_stop()
+                arm_sub_stop = getattr(self, "_arm_sub_market_stop", None)
+                if callable(arm_sub_stop) and not self.conditional_order_last_error:
+                    open_ids = {str(o.get("id")) for o in open_price_orders}
+                    sub_unprotected = []
+                    for sub_no, sub_slot in (getattr(
+                            self, "sub_market_slots", {}) or {}).items():
+                        if not isinstance(sub_slot, dict):
+                            continue
+                        if (sub_slot.get("status") != "open"
+                                or bool(sub_slot.get("paper", False))
+                                or float(sub_slot.get("size", 0.0) or 0.0) <= 0):
+                            continue
+                        stop_id = str(sub_slot.get("stop_order_id") or "")
+                        if not stop_id or stop_id not in open_ids:
+                            sub_unprotected.append((int(sub_no), sub_slot))
+                    failed_sub = []
+                    for sub_no, _sub_slot in sub_unprotected:
+                        if await arm_sub_stop(sub_no):
+                            dash_logger.info(
+                                f"🛡️ [SUB STOP REPAIR] SUB-{sub_no} broker "
+                                "stop re-armed.")
+                        else:
+                            failed_sub.append(sub_no)
+                    if failed_sub:
+                        conditional_protection_ok = False
+                        self._set_safety_halt(
+                            "missing broker stop for " + ", ".join(
+                                f"SUB-{slot_no}" for slot_no in failed_sub))
             except Exception as e:
                 conditional_protection_ok = False
                 self._set_safety_halt(f"conditional-order safety check failed: {e}")
@@ -5849,6 +6856,542 @@ class V14MultiSlotPortfolioEngine:
         except Exception as e:
             logger.error(f"Failed to arm exchange Master Stop Loss: {e}")
 
+    def _main_vote_resize_target_qty(self, slot: PhysicalSlot,
+                                     price: float,
+                                     reference_qty: Optional[float] = None) -> float:
+        """Return the MAIN quantity for the vote-boosted effective leverage."""
+        current = max(0.0, float(getattr(slot, "size", 0.0) or 0.0))
+        if reference_qty is not None:
+            current = max(0.0, float(reference_qty or 0.0))
+        anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
+                  or float(getattr(slot, "entry_price", 0.0) or 0.0)
+                  or float(price or 0.0))
+        if anchor <= 0:
+            return current
+        direction = str(getattr(slot, "direction", "short") or "short").lower()
+        ceiling = max(1.0, float(
+            getattr(slot, "entry_cap", 0.0)
+            or getattr(slot, "max_lev", 1.0) or 1.0))
+        base_lev = float(
+            getattr(slot, "governor_base_leverage", 0.0)
+            or getattr(slot, "vote_governor_leverage", 0.0) or 0.0)
+        if base_lev <= 0:
+            base_lev = min(
+                ceiling,
+                max(1.0, float(getattr(slot, "entry_lev", 0.0) or 1.0)),
+            )
+        vote_lev = self.vote_boosted_leverage(direction, base_lev, ceiling)
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        if allocated_margin <= 0:
+            allocated_margin = max(
+                float(getattr(self, "account_equity", 0.0) or 0.0)
+                * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                0.0,
+            )
+        if allocated_margin <= 0:
+            return current
+        raw_qty = (allocated_margin * vote_lev) / (anchor + 1e-9)
+        target_qty = round(max(0.1, raw_qty), 1)
+
+        # Safety ceilings never enlarge a position; they may only trim a
+        # vote-driven increase.
+        sl_dist = max(0.0, float(getattr(slot, "sl_dist", 0.0) or 0.0))
+        equity = max(0.0, float(getattr(self, "account_equity", 0.0) or 0.0))
+        if target_qty > current and sl_dist > 0 and equity > 0:
+            risk_qty = (equity * MAX_TRADE_RISK_PCT) / sl_dist
+            risk_qty = max(0.1, np.floor(risk_qty * 10.0) / 10.0)
+            target_qty = min(target_qty, float(risk_qty))
+
+        mark_price = float(price or anchor)
+        if target_qty > current and mark_price > 0:
+            try:
+                if self.max_slot_notional_pct > 0:
+                    slot_cap_qty = np.floor(
+                        self.slot_notional_limit() / mark_price * 10.0) / 10.0
+                    target_qty = min(target_qty, float(max(0.1, slot_cap_qty)))
+                if self.max_portfolio_notional_pct > 0:
+                    other = max(0.0, self.current_portfolio_notional(mark_price)
+                                - self.slot_mark_notional(slot, mark_price))
+                    available = max(0.0, self.portfolio_notional_limit() - other)
+                    port_cap_qty = np.floor(
+                        available / mark_price * 10.0) / 10.0
+                    target_qty = min(target_qty, float(max(0.1, port_cap_qty)))
+            except Exception:
+                pass
+        return round(max(0.1, target_qty), 1)
+
+    def _vote_resize_strategy_in_range(self, strat_key: str) -> bool:
+        """Return True while a lease's strategy stays inside its range.
+
+        A proximity above 100% means the strategy has run past its reaction
+        range, so vote-driven budget growth is frozen (never reduced here).
+        A missing reading (-100 sentinel) or unknown strategy stays permissive.
+        """
+        key = str(strat_key or "").strip()
+        if not key:
+            return True
+        strat = (getattr(self, "strategy_pool", {}) or {}).get(key)
+        if strat is None:
+            return True
+        try:
+            prox = float(getattr(strat, "proximity_pct", -100.0))
+        except (TypeError, ValueError):
+            return True
+        if not math.isfinite(prox) or prox <= -100.0:
+            return True
+        return prox <= 100.0
+
+    def _resize_main_ladder_for_vote(
+            self, slot: PhysicalSlot, target_qty: float, price: float,
+            current_leverage: float, now: float) -> tuple[bool, float]:
+        """Expand an active market ladder with vote-boosted leverage."""
+        slot_no = int(slot.slot_no)
+        direction = str(getattr(slot, "direction", "short") or "short").lower()
+        is_long = direction == "long"
+        anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
+                  or float(getattr(slot, "entry_price", 0.0) or 0.0)
+                  or float(price or 0.0))
+        if anchor <= 0:
+            return False, 0.0
+
+        constraints = self._ladder_market_constraints(anchor)
+        qty_step = float(constraints["qty_step"])
+        price_tick = float(constraints["price_tick"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = int(constraints["min_rung_lots"])
+        if qty_step <= 0 or min_rung_lots <= 0:
+            return False, 0.0
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        if allocated_margin <= 0:
+            allocated_margin = max(
+                float(getattr(self, "account_equity", 0.0) or 0.0)
+                * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                0.0,
+            )
+        if allocated_margin <= 0:
+            return False, 0.0
+
+        lower = float(getattr(slot, "ladder_lower_band", 0.0) or 0.0)
+        upper = float(getattr(slot, "ladder_upper_band", 0.0) or 0.0)
+        if lower <= 0 or upper <= 0:
+            lower, upper = entry_ladder_band_prices(
+                anchor, direction, LADDER_ENTRY_LOWER_BAND_PCT,
+                LADDER_ENTRY_UPPER_BAND_PCT)
+
+        raw_rungs = [dict(rung) for rung in
+                     self.ladder_rungs.get(slot_no, []) if isinstance(rung, dict)]
+        if not raw_rungs and float(getattr(slot, "size", 0.0) or 0.0) > 0:
+            fill_price = float(getattr(slot, "entry_price", 0.0) or 0.0) or anchor
+            fill_size = float(getattr(slot, "size", 0.0) or 0.0)
+            raw_rungs = [{
+                "idx": 0,
+                "price": fill_price,
+                "size": fill_size,
+                "notional": round(fill_size * fill_price * contract_size, 2),
+                "margin": round(
+                    fill_size * fill_price
+                    / max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0),
+                    4),
+                "order_id": None,
+                "mode": "market",
+                "filled": True,
+                "filled_at": float(getattr(slot, "entry_time", 0.0) or 0.0),
+                "filled_price": fill_price,
+                "filled_size": fill_size,
+                "placed_at": float(getattr(slot, "entry_time", 0.0) or 0.0),
+                "contract_size": contract_size,
+            }]
+
+        filled_rungs = [r for r in raw_rungs if r.get("filled", False)]
+        pending_rungs = [r for r in raw_rungs if not r.get("filled", False)]
+        filled_qty = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            for r in filled_rungs)
+        old_pending_qty = sum(
+            float(r.get("size", 0.0) or 0.0) for r in pending_rungs)
+        old_planned_qty = round(filled_qty + old_pending_qty, 10)
+        old_count = len(raw_rungs)
+
+        preferred_count = max(1, int(LADDER_ENTRY_COUNT))
+        grid, lower, upper = self._ladder_rung_prices(
+            anchor, direction, preferred_count, 0.0, 0.0, lower, upper,
+            LADDER_ENTRY_MIN_STEP_PCT, price_tick=price_tick)
+        band_width = abs(float(upper) - float(lower))
+        min_step_price = max(
+            anchor * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
+            price_tick, 1e-9)
+        full_max_by_price = max(
+            1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+
+        unit_notional = max(anchor * contract_size * qty_step, 1e-9)
+        target_lots = max(
+            0, int(math.floor(float(target_qty) / qty_step + 1e-9)))
+        filled_lots = max(
+            0, int(math.floor(filled_qty / qty_step + 1e-9)))
+        filled_notional = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            * float(r.get("filled_price", 0.0) or r.get("price", 0.0) or 0.0)
+            * contract_size
+            for r in filled_rungs)
+        budget_notional = (
+            allocated_margin * max(1.0, float(current_leverage)))
+        remaining_budget_lots = max(0, int(math.floor(
+            max(0.0, budget_notional - filled_notional)
+            / unit_notional + 1e-9)))
+        pending_target_lots = max(0, target_lots - filled_lots)
+        pending_lots = min(pending_target_lots, remaining_budget_lots)
+        max_by_budget_total = (
+            len(filled_rungs) + pending_lots // min_rung_lots)
+        old_max_chunks = int(getattr(slot, "ladder_max_chunks", 0) or 0)
+        new_max_chunks = max(
+            old_max_chunks,
+            len(filled_rungs),
+            min(preferred_count, max_by_budget_total, full_max_by_price),
+        )
+        max_changed = old_max_chunks != new_max_chunks
+        slot.ladder_max_chunks = new_max_chunks
+        if new_max_chunks <= 0:
+            return max_changed, old_planned_qty
+
+        min_gap = max(
+            float(price) * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
+            price_tick, 1e-9)
+        taken_prices = [float(r.get("price", 0.0) or 0.0) for r in raw_rungs]
+        eligible_prices: list[float] = []
+        for grid_price in grid:
+            if any(abs(grid_price - seen) < 1e-9 for seen in taken_prices):
+                continue
+            if is_long:
+                if grid_price > float(price) - min_gap + 1e-9:
+                    continue
+            elif grid_price < float(price) + min_gap - 1e-9:
+                continue
+            eligible_prices.append(float(grid_price))
+        if not is_long:
+            eligible_prices.sort()
+        else:
+            eligible_prices.sort(reverse=True)
+
+        max_pending_count = max(
+            0, new_max_chunks - len(filled_rungs))
+        max_pending_by_budget = pending_lots // min_rung_lots
+        max_pending_by_price = len(pending_rungs) + len(eligible_prices)
+        desired_pending_count = min(
+            max_pending_count, max_pending_by_budget, max_pending_by_price)
+        if (desired_pending_count < len(pending_rungs)
+                or desired_pending_count <= 0):
+            return max_changed, old_planned_qty
+
+        add_count = desired_pending_count - len(pending_rungs)
+        new_prices = eligible_prices[:add_count]
+        if len(new_prices) < add_count:
+            return max_changed, old_planned_qty
+
+        pending_all = list(pending_rungs)
+        for new_price in new_prices:
+            pending_all.append({
+                "idx": 0,
+                "price": round(float(new_price), 8),
+                "size": 0.0,
+                "notional": 0.0,
+                "margin": 0.0,
+                "order_id": None,
+                "mode": "market",
+                "filled": False,
+                "filled_at": 0.0,
+                "filled_price": 0.0,
+                "filled_size": 0.0,
+                "placed_at": now,
+                "contract_size": contract_size,
+            })
+
+        pending_all.sort(
+            key=lambda r: float(r.get("price", 0.0) or 0.0),
+            reverse=is_long)
+        base_lots, extra_lots = divmod(pending_lots, len(pending_all))
+        if base_lots < min_rung_lots:
+            return max_changed, old_planned_qty
+        for idx, rung in enumerate(pending_all):
+            lots = base_lots + (1 if idx < extra_lots else 0)
+            rung_qty = round(lots * qty_step, 10)
+            rung_price = float(rung.get("price", 0.0) or 0.0)
+            rung_notional = round(
+                rung_qty * rung_price * contract_size, 2)
+            rung["size"] = rung_qty
+            rung["notional"] = rung_notional
+            rung["margin"] = round(
+                rung_notional
+                / max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0),
+                4)
+            rung["contract_size"] = contract_size
+
+        all_rungs = filled_rungs + pending_all
+        all_rungs.sort(
+            key=lambda r: float(r.get("price", 0.0) or 0.0),
+            reverse=is_long)
+        for idx, rung in enumerate(all_rungs):
+            rung["idx"] = idx
+
+        self.ladder_rungs[slot_no] = all_rungs
+        slot.ladder_lower_band = float(lower)
+        slot.ladder_upper_band = float(upper)
+        slot.ladder_anchor_price = float(anchor)
+        slot.ladder_total_chunks = len(all_rungs)
+        slot.ladder_max_chunks = max(
+            new_max_chunks, int(slot.ladder_total_chunks))
+        slot.ladder_chunk_index = (
+            min(len(all_rungs), len(filled_rungs) + 1)
+            if pending_all else len(all_rungs))
+        slot.last_vote_resize_at = now
+        planned_leverage = float(target_qty) * anchor / allocated_margin
+        slot.vote_leverage_peak = max(
+            float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            min(float(current_leverage), planned_leverage),
+        )
+        planned_qty = filled_qty + pending_lots * qty_step
+        dash_logger.info(
+            "🗳️ [VOTE RESIZE] SLOT-%02d %s ladder lev %.2fx "
+            "(peak %.2fx): %d -> %d chunks, planned %.1f -> %.1f SOL",
+            slot.slot_no, str(getattr(slot, "direction", "short")).upper(),
+            float(current_leverage), float(slot.vote_leverage_peak),
+            old_count, len(all_rungs), old_planned_qty, float(planned_qty))
+        return True, float(planned_qty)
+
+    async def _resize_main_slots_for_vote(self, price: float) -> None:
+        """Ratchet open MAIN leverage up with directional vote strength.
+
+        The Governor sets the base leverage at entry. While a trade is open,
+        the vote may raise effective leverage toward the approved ceiling but
+        never lower it, and only while the strategy proximity remains in range.
+        Quantity changes only as a consequence of leverage applied to the same
+        structural slot margin allocation.
+        """
+        if (not VOTE_POSITION_RESIZE_ENABLED
+                or getattr(self, "copier_shadow_test_mode", False)
+                or getattr(self, "daily_pnl_rest", False)
+                or getattr(self, "safety_halt", False)
+                or float(price or 0.0) <= 0):
+            return
+        now = time.time()
+        if now - float(getattr(self, "_last_vote_resize_sweep", 0.0) or 0.0) \
+                < VOTE_POSITION_RESIZE_INTERVAL_SECS:
+            return
+        self._last_vote_resize_sweep = now
+        changed = False
+
+        for slot in list(self.slots.values()):
+            slot_no = int(slot.slot_no)
+            ladder_map = getattr(self, "ladder_rungs", {}) or {}
+            is_ladder = (
+                int(getattr(slot, "ladder_total_chunks", 0) or 0) > 0
+                or bool(ladder_map.get(slot_no)))
+            if (not slot.occupied or not slot.active_strat_key
+                    or self.is_long_slot(slot)
+                    or slot.active_strat_key == "LONG_BULL"
+                    or bool(getattr(slot, "tp1_hit", False))
+                    or str(getattr(slot, "transfer_mode", "") or "")
+                    or (not is_ladder
+                        and float(getattr(slot, "entry_price", 0.0) or 0.0) <= 0)):
+                continue
+            # Do not resize while an exchange stop is already breached.
+            is_long = str(getattr(slot, "direction", "short")).lower() == "long"
+            sl_price = float(getattr(slot, "sl_price", 0.0) or 0.0)
+            if sl_price > 0 and ((is_long and price <= sl_price)
+                                 or (not is_long and price >= sl_price)):
+                continue
+            if not self._vote_resize_strategy_in_range(slot.active_strat_key):
+                continue
+
+            current_qty = round(float(slot.size or 0.0), 1)
+            rungs = ladder_map.get(slot_no, []) if is_ladder else []
+            planned_qty = current_qty
+            if rungs:
+                planned_qty = round(sum(
+                    float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+                    if r.get("filled", False)
+                    else float(r.get("size", 0.0) or 0.0)
+                    for r in rungs), 8)
+            elif is_ladder and int(getattr(slot, "ladder_total_chunks", 0) or 0) > 0:
+                planned_qty = 0.0
+            anchor = (float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0)
+                      or float(slot.entry_price or 0.0))
+            if is_ladder and anchor <= 0:
+                anchor = float(price or 0.0)
+                slot.ladder_anchor_price = anchor
+                changed = True
+            elif (is_ladder and float(getattr(
+                    slot, "ladder_anchor_price", 0.0) or 0.0) <= 0):
+                slot.ladder_anchor_price = anchor
+                changed = True
+            if (not is_ladder and current_qty <= 0) or anchor <= 0:
+                continue
+            reference_qty = planned_qty if is_ladder else current_qty
+            allocated_margin = float(
+                getattr(slot, "allocated_margin", 0.0) or 0.0)
+            if allocated_margin <= 0:
+                allocated_margin = max(
+                    float(getattr(self, "account_equity", 0.0) or 0.0)
+                    * float(getattr(slot, "budget_pct", 0.0) or 0.0),
+                    0.0,
+                )
+                if allocated_margin > 0:
+                    slot.allocated_margin = round(allocated_margin, 4)
+                    changed = True
+            if allocated_margin <= 0:
+                continue
+            applied_lev = (
+                reference_qty * anchor / allocated_margin
+                if reference_qty > 0 else 0.0)
+            ceiling = max(1.0, float(
+                getattr(slot, "entry_cap", 0.0)
+                or getattr(slot, "max_lev", 1.0) or 1.0))
+            base_lev = float(
+                getattr(slot, "governor_base_leverage", 0.0)
+                or getattr(slot, "vote_governor_leverage", 0.0) or 0.0)
+            if base_lev <= 0:
+                base_lev = min(
+                    ceiling,
+                    max(1.0, applied_lev
+                        or float(getattr(slot, "entry_lev", 0.0) or 1.0)),
+                )
+                slot.governor_base_leverage = round(base_lev, 4)
+                changed = True
+            entry_lev = float(
+                getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0)
+            if entry_lev <= 0:
+                entry_lev = max(base_lev, applied_lev)
+                slot.vote_leverage_at_entry = round(entry_lev, 4)
+                changed = True
+            peak = max(
+                entry_lev,
+                float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            )
+            current_leverage = self.vote_boosted_leverage(
+                slot.direction, base_lev, ceiling)
+            # Increase-only ratchet: a lower vote never shrinks the lease.
+            if current_leverage <= peak + 1e-6:
+                if float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0) != peak:
+                    slot.vote_leverage_peak = round(peak, 4)
+                    changed = True
+                continue
+
+            target_qty = self._main_vote_resize_target_qty(
+                slot, price, reference_qty=reference_qty)
+            if is_ladder:
+                if (target_qty > reference_qty + 1e-9
+                        and not self.dry_run):
+                    buffer_mult = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
+                    available_margin = max(
+                        0.0, float(self.free_margin) - MIN_FREE_MARGIN_USD)
+                    max_add_qty = math.floor(
+                        available_margin / buffer_mult * self.base_leverage
+                        / (price + 1e-9) * 10.0) / 10.0
+                    target_qty = min(
+                        target_qty,
+                        round(reference_qty + max(0.0, max_add_qty), 1))
+                resized, _new_plan = self._resize_main_ladder_for_vote(
+                    slot, target_qty, price, current_leverage, now)
+                if resized:
+                    changed = True
+                continue
+            if target_qty <= reference_qty + 1e-9:
+                continue
+
+            delta_qty = round(target_qty - current_qty, 1)
+            if delta_qty < 0.1:
+                continue
+            delta_pct = delta_qty / max(current_qty, 1e-9) * 100.0
+            if delta_pct < VOTE_POSITION_RESIZE_MIN_DELTA_PCT:
+                continue
+            if now - float(getattr(slot, "last_vote_resize_at", 0.0) or 0.0) \
+                    < VOTE_POSITION_RESIZE_INTERVAL_SECS:
+                continue
+
+            if not self.dry_run:
+                # Increasing exposure must still respect real free margin.
+                buffer_mult = 1.0 + ENTRY_MARGIN_BUFFER_PCT / 100.0
+                available_margin = max(
+                    0.0, float(self.free_margin) - MIN_FREE_MARGIN_USD)
+                max_add_qty = np.floor(
+                    available_margin / buffer_mult * self.base_leverage
+                    / (price + 1e-9) * 10.0) / 10.0
+                delta_qty = min(delta_qty, float(max(0.0, max_add_qty)))
+                delta_qty = round(delta_qty, 1)
+                if delta_qty < 0.1:
+                    logger.info(
+                        "[VOTE RESIZE] SLOT-%02d increase held: free margin "
+                        "$%.2f below required buffer.", slot.slot_no,
+                        float(self.free_margin))
+                    continue
+
+            side = "buy" if is_long else "sell"
+            fill_price = float(price)
+            filled_qty = delta_qty
+            live_path = not self.dry_run
+
+            if live_path:
+                await self.cancel_slot_exchange_stop(slot)
+                try:
+                    from live.copier_trading import prepare_copier_account
+                    await prepare_copier_account(
+                        self.exchange, self.market, 5, require_flat=False)
+                    order = await self.exchange.create_order(
+                        self.market, "market", side, filled_qty, None,
+                        {"reduceOnly": False,
+                         "_copier_trade_id": f"slot:{slot.slot_no}"})
+                    if order_rejected(order):
+                        raise RuntimeError("exchange rejected vote resize order")
+                    fill_price = float(
+                        (order or {}).get("average")
+                        or (order or {}).get("price") or price)
+                    got = float(
+                        (order or {}).get("filled")
+                        or (order or {}).get("amount") or filled_qty)
+                    if got > 0 and math.isfinite(got):
+                        filled_qty = got
+                except Exception as exc:
+                    logger.error(
+                        "[VOTE RESIZE] SLOT-%02d order failed: %s",
+                        slot.slot_no, exc)
+                    await self.arm_slot_exchange_stop(slot)
+                    continue
+
+            old_qty = current_qty
+            new_qty = round(old_qty + filled_qty, 1)
+            new_entry = round(
+                (float(slot.entry_price) * old_qty
+                 + fill_price * filled_qty) / max(new_qty, 1e-9), 2)
+
+            slot.size = new_qty
+            slot.entry_price = new_entry
+            allocation_margin = max(
+                float(getattr(slot, "allocated_margin", 0.0) or 0.0)
+                or float(self.account_equity) * float(slot.budget_pct or 0.0),
+                1e-9)
+            slot.allocated_margin = round(allocation_margin, 4)
+            slot.entry_lev = round(
+                (new_qty * new_entry) / allocation_margin, 4)
+            slot.vote_leverage_peak = max(
+                float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+                min(current_leverage, slot.entry_lev),
+            )
+            slot.last_vote_resize_at = now
+            self.record_notional_peak(price)
+            if live_path:
+                await self.arm_slot_exchange_stop(slot)
+                await self.rearm_exchange_master_stop_loss()
+            changed = True
+            dash_logger.info(
+                "🗳️ [VOTE RESIZE] SLOT-%02d %s lev %.2fx (peak %.2fx): "
+                "%.1f -> %.1f SOL @ $%.2f", slot.slot_no,
+                str(slot.direction).upper(), current_leverage,
+                slot.vote_leverage_peak, old_qty, new_qty, fill_price)
+
+        if changed:
+            self.save_statistics()
+
     async def manage_slot_exits(self, tick_price: float):
         """Evaluates exits on occupied physical slots, releasing slots immediately upon trade finish."""
         occupied_slots = [s for s in self.slots.values()
@@ -5856,6 +7399,23 @@ class V14MultiSlotPortfolioEngine:
                           and s.active_strat_key != "LONG_BULL"]
         if not occupied_slots:
             return
+        # Reconcile ladder limit-order fills: any rung that filled on the
+        # exchange updates the slot's aggregated entry price/size. When all
+        # rungs of a ladder slot are filled, arm the protective stop.
+        await self._reconcile_ladder_fills(tick_price)
+        # Fire MARKET orders for any pending ladder rungs that price has
+        # reached. No limit orders sit on the exchange; each rung is a chunk
+        # sized from the slot margin and vote-boosted leverage.
+        await self._monitor_market_ladder(tick_price)
+        # Match destination rung fills to partial reduce-only closes on the
+        # old profitable opposite slot. Failed closes remain queued here.
+        await self._reconcile_transfer_closes(tick_price)
+        # Full market reconciliation: cancel untracked orders and close
+        # untracked positions every 30 seconds.
+        await self._reconcile_all_market_orders()
+        # Close opposing side when one side is overwhelming (strongly in profit).
+        # Prevents being caught on both sides when one direction is dominating.
+        self._close_opposing_side_when_overwhelming(tick_price)
         # Hedge mode: each slot carries its own direction. ``sign`` is +1 for a
         # long (profit when price rises) and -1 for a short, so every distance
         # formula below collapses to one expression for both sides.
@@ -5863,7 +7423,6 @@ class V14MultiSlotPortfolioEngine:
             return 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
         def _fav(slot, price) -> float:
             return (price - slot.entry_price) * _sign(slot)
-
         # 1. Check Master Stop Loss Ceiling
         cur_time = time.time()
         latest_entry_time = max(s.entry_time for s in occupied_slots)
@@ -5873,6 +7432,9 @@ class V14MultiSlotPortfolioEngine:
                 await self.close_slot(s, reason="MASTER_SL")
             await self.rearm_exchange_master_stop_loss()
             return
+
+        # 1b. Vote-owned budget maintenance for already-open MAIN leases.
+        await self._resize_main_slots_for_vote(tick_price)
 
         # 2. Check Each Occupied Slot Independently
         need_master_rearm = False
@@ -5885,6 +7447,9 @@ class V14MultiSlotPortfolioEngine:
             strat = self.strategy_pool[s.active_strat_key]
             elapsed_secs = cur_time - s.entry_time
             elapsed_mins = elapsed_secs / 60.0
+            # Direction-normalized favorable excursion in R, used by the
+            # re-check and flip-guard blocks below.
+            _fav_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
 
             if elapsed_secs < 30.0:
                 continue
@@ -5893,6 +7458,96 @@ class V14MultiSlotPortfolioEngine:
             _mv = _fav(s, tick_price) / max(s.entry_price, 1e-9) * 100.0
             s.mfe = max(s.mfe, _mv)
             s.mae = max(s.mae, -_mv)
+
+            # A source slot is being taken profit chunk-by-chunk by the new
+            # opposite ladder. Keep its hard stop, but do not let legacy TP,
+            # recheck, time-stop or flip exits race the staged transfer.
+            transfer_target_no = int(
+                getattr(s, "transfer_target_slot_no", 0) or 0)
+            transfer_target = self.slots.get(transfer_target_no)
+            if (transfer_target_no and transfer_target is not None
+                    and transfer_target.occupied
+                    and str(getattr(transfer_target, "transfer_mode", ""))
+                    == "target"):
+                _sl_hit = ((tick_price <= s.sl_price) if _sign(s) > 0
+                           else (tick_price >= s.sl_price))
+                if _sl_hit:
+                    dash_logger.info(
+                        f"🛑 [SLOT-{s.slot_no:02d} | {strat.key}] TRANSFER "
+                        f"SOURCE STOP HIT: ${tick_price:.2f} vs ${s.sl_price:.2f}.")
+                    trace("transfer_source_stop", strat=strat.key,
+                          slot=s.slot_no, side=s.direction,
+                          price=tick_price, sl=s.sl_price)
+                    await self.close_slot(s, reason="TRANSFER_SOURCE_SL")
+                    need_master_rearm = True
+                continue
+
+            # Periodic re-check every RECHECK_EVERY_MIN minutes: is the trade
+            # still good? Ask the current directional vote. If the market has
+            # flipped against this side ("opposed") close the slot; otherwise
+            # record the check and let it run. Fires on the clock, not per tick.
+            if (RECHECK_EVERY_MIN > 0
+                    and (cur_time - (s.last_recheck_time or s.entry_time))
+                    >= RECHECK_EVERY_MIN * 60.0):
+                s.last_recheck_time = cur_time
+                _align = self.vote_alignment(s.direction)
+                # Gate-consistent test: would a NEW entry on this side still be
+                # allowed now? (entry_direction_gate is the real execute gate;
+                # the raw vote alone is noisy — ~50% opposed at rechecks.)
+                try:
+                    _gate_now = self.entry_direction_gate(s.direction, tick_price)
+                    _gate_ok = bool(_gate_now.get("allowed", True))
+                except Exception:
+                    _gate_ok = True
+                _do_close = ((not _gate_ok) or (_align == "opposed" and RECHECK_CLOSE_ON_OPPOSED))
+                _do_close = _do_close and _fav_r <= RECHECK_MIN_R
+                trace("recheck", strat=strat.key, slot=s.slot_no,
+                      side=s.direction, alignment=_align, gate_ok=_gate_ok,
+                      holding_min=elapsed_mins, favorable_r=_fav_r,
+                      close=_do_close)
+                if _do_close:
+                    dash_logger.info(
+                        f"🔍 [SLOT-{s.slot_no:02d} | {strat.key}] RECHECK @ "
+                        f"{elapsed_mins:.0f}m: market vote is now OPPOSED to "
+                        f"the {s.direction} trade -> closing (RECHECK_EXIT).")
+                    trace("recheck_exit", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, holding_min=elapsed_mins,
+                          favorable_r=_fav_r)
+                    await self.close_slot(s, reason="RECHECK_EXIT")
+                    need_master_rearm = True
+                    continue
+
+            # 4H flip guard (profit protector): every FLIP_GUARD_EVERY_MIN min,
+            # if in profit, close when the 4H bearish bias broke (h4_valid False:
+            # 4H EMA20 back above EMA50 / slope positive) or the vote flipped
+            # against the side. Locks profit before a flip turns a winner into
+            # a loser. Only fires above FLIP_GUARD_MIN_R.
+            if (FLIP_GUARD_EVERY_MIN > 0
+                    and _fav_r > FLIP_GUARD_MIN_R
+                    and (cur_time - (s.last_flip_guard_time or s.entry_time))
+                    >= FLIP_GUARD_EVERY_MIN * 60.0):
+                s.last_flip_guard_time = cur_time
+                _h4_ok = bool(getattr(self, "h4_valid", True))
+                _align = self.vote_alignment(s.direction)
+                _flip = ((FLIP_GUARD_ON_H4_INVALID and not _h4_ok)
+                         or (FLIP_GUARD_ON_VOTE_FLIP and _align == "opposed"))
+                trace("flip_guard_ok", strat=strat.key, slot=s.slot_no,
+                      side=s.direction, holding_min=elapsed_mins,
+                      favorable_r=_fav_r, h4_valid=_h4_ok,
+                      vote_alignment=_align, flip=_flip)
+                if _flip:
+                    dash_logger.info(
+                        f"🔄 [SLOT-{s.slot_no:02d} | {strat.key}] FLIP_GUARD @ "
+                        f"{elapsed_mins:.0f}m fav={_fav_r:.2f}R h4_valid={_h4_ok} "
+                        f"vote={_align}: market may flip -> locking profit "
+                        f"(FLIP_GUARD_EXIT).")
+                    trace("flip_guard_exit", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, holding_min=elapsed_mins,
+                          favorable_r=_fav_r, h4_valid=_h4_ok,
+                          vote_alignment=_align)
+                    await self.close_slot(s, reason="FLIP_GUARD_EXIT")
+                    need_master_rearm = True
+                    continue
 
             # TELEMETRY EARLY EXIT (short): if price rises more than
             # SHORT_EARLY_EXIT_ADV_PCT above entry within the first
@@ -5947,6 +7602,7 @@ class V14MultiSlotPortfolioEngine:
                 trail_active = True
                 trail_start_r = s.trailing_start_r
             if (trail_active and s.sl_dist > 0
+                    and not (TP1_1TO1 and s.tp1_hit)
                     and TRAIL_DISTANCE_START_R > 0 and favorable_r >= trail_start_r):
                 span = max(TRAIL_TIGHTEN_AT_R - trail_start_r, 1e-9)
                 frac = min(1.0, max(0.0, (favorable_r - trail_start_r) / span))
@@ -5972,25 +7628,60 @@ class V14MultiSlotPortfolioEngine:
                     _better = (tighten_price > s.sl_price) if _sign(s) > 0 else (tighten_price < s.sl_price)
                     if _better:
                         s.sl_price = tighten_price
-            # Universal post-TP1 trailing: once TP1 is hit the runner trails by
-            # exactly the TP1 distance (entry -> TP1), for every strategy.
+            # Post-TP1 ladder (fee-fighting). While the BE delay is running
+            # the stop stays at entry (BE) and a trail follows price above
+            # entry; the trail distance keeps TIGHTENING as favourable
+            # excursion grows. When the delay expires the stop snaps up to the
+            # TP1 price (locks a full 1R) and the runner keeps going to TP2.
             if s.tp1_hit and s.tp1_price > 0:
                 tp1_dist = abs(s.entry_price - s.tp1_price)
-                trail_start = max(POST_TP1_TRAIL_START_R * s.sl_dist, tp1_dist)
                 favorable_r = _fav(s, tick_price) / max(s.sl_dist, 1e-9)
-                if favorable_r * s.sl_dist >= trail_start:
-                    trail_price = round(tick_price - _sign(s) * tp1_dist, 2)
+                delay_elapsed = (not TP1_1TO1 or s.tp1_hit_time <= 0
+                                 or (time.time() - s.tp1_hit_time) >= POST_TP1_BE_LOCK_DELAY_MIN * 60.0)
+                if TP1_1TO1 and delay_elapsed and not s.tp1_locked:
+                    # Lock the TP1 price: the runner can no longer lose the
+                    # first target even if it reverses completely. Fires once.
+                    _lock = round(s.tp1_price, 2)
+                    if _sign(s) > 0:
+                        s.sl_price = max(s.sl_price, _lock)
+                    else:
+                        s.sl_price = min(s.sl_price, _lock)
+                    s.tp1_locked = True
+                    trace("post_tp1_lock", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, tp1=s.tp1_price, sl_now=s.sl_price,
+                          delay_min=POST_TP1_BE_LOCK_DELAY_MIN)
+                if TP1_1TO1:
+                    # Tightening trail: distance shrinks from START to END as
+                    # favourable excursion grows from 1R to TRAIL_TIGHTEN_AT_R.
+                    span = max(TRAIL_TIGHTEN_AT_R - 1.0, 1e-9)
+                    frac = min(1.0, max(0.0, (favorable_r - 1.0) / span))
+                    dist_r = (POST_TP1_TRAIL_DIST_START_R
+                              + (POST_TP1_TRAIL_DIST_END_R - POST_TP1_TRAIL_DIST_START_R) * frac)
+                    trail_price = round(tick_price - _sign(s) * dist_r * s.sl_dist, 2)
                     _better = (trail_price > s.sl_price) if _sign(s) > 0 else (trail_price < s.sl_price)
                     if _better:
                         s.sl_price = trail_price
                         dash_logger.info(
                             f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] POST-TP1 TRAIL "
-                            f"dist ${tp1_dist:.2f} ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
+                            f"dist {dist_r:.2f}R ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
+                else:
+                    trail_start = max(POST_TP1_TRAIL_START_R * s.sl_dist, tp1_dist)
+                    if favorable_r * s.sl_dist >= trail_start:
+                        trail_price = round(tick_price - _sign(s) * tp1_dist, 2)
+                        _better = (trail_price > s.sl_price) if _sign(s) > 0 else (trail_price < s.sl_price)
+                        if _better:
+                            s.sl_price = trail_price
+                            dash_logger.info(
+                                f"🪜 [SLOT-{s.slot_no:02d} | {strat.key}] POST-TP1 TRAIL "
+                                f"dist ${tp1_dist:.2f} ({favorable_r:.2f}R) -> ${s.sl_price:.2f}")
 
             # Individual Stop Loss
             _sl_hit = (tick_price <= s.sl_price) if _sign(s) > 0 else (tick_price >= s.sl_price)
             if _sl_hit:
                 dash_logger.info(f"🛑 [SLOT-{s.slot_no:02d} | {strat.key}] STOP LOSS HIT: Price ${tick_price:.2f} vs SL ${s.sl_price:.2f}. Liquidating share of {s.size:.2f} SOL.")
+                trace("stop_loss", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      price=tick_price, sl=s.sl_price, entry=s.entry_price,
+                      tp1_hit=s.tp1_hit)
                 await self.close_slot(s, reason="SL")
                 need_master_rearm = True
                 continue
@@ -6009,26 +7700,28 @@ class V14MultiSlotPortfolioEngine:
                 # (never attempt a sub-0.1 dust order that the exchange rejects).
                 if scale_qty < 0.1 or rem_size < 0.1:
                     dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Clean full exit ({s.size:.1f} SOL) at ${tick_price:.2f} (position <= 0.2 SOL).")
+                    trace("tp1_full_clean", strat=strat.key, slot=s.slot_no,
+                          side=s.direction, price=tick_price, size=s.size)
                     await self.close_slot(s, reason="TP1_FULL_CLEAN")
                     need_master_rearm = True
                     continue
 
                 partial_realized_usd = (tick_price - s.entry_price) * _sign(s) * scale_qty
-                self.total_realized_pnl += partial_realized_usd
-                self._add_daily_realized_pnl(partial_realized_usd)
-                strat.live_realized_pnl += partial_realized_usd
-                s.tp1_realized_usd += partial_realized_usd
-                self.save_statistics()
-                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                 if not self.dry_run:
                     try:
                         _close_side = "sell" if _sign(s) > 0 else "buy"
-                        await self.exchange.create_order(
+                        _tp1_order = await self.exchange.create_order(
                             self.market, "market", _close_side, scale_qty,
                             params={"reduceOnly": True,
                                     "_copier_trade_id": f"slot:{s.slot_no}"})
+                        if order_rejected(_tp1_order):
+                            logger.error(
+                                f"[{strat.key}] TP1 order rejected for SLOT-{s.slot_no:02d}; retrying next tick.")
+                            continue
                     except Exception as e:
-                        logger.error(f"[{strat.key}] TP1 order error: {e}")
+                        logger.error(
+                            f"[{strat.key}] TP1 order error: {e}; retrying next tick.")
+                        continue
                 elif getattr(self, "copy_paper_signals", False):
                     _close_side = "sell" if _sign(s) > 0 else "buy"
                     await self._mirror_master_order(
@@ -6036,12 +7729,37 @@ class V14MultiSlotPortfolioEngine:
                         {"reduceOnly": True},
                         {"id": f"paper-tp1-{s.slot_no}-{time.time_ns()}"},
                         source_trade_id=f"slot:{s.slot_no}")
+                self.total_realized_pnl += partial_realized_usd
+                self._add_daily_realized_pnl(partial_realized_usd)
+                strat.live_realized_pnl += partial_realized_usd
+                s.tp1_realized_usd += partial_realized_usd
+                self.save_statistics()
+                dash_logger.info(f"💰 [SLOT-{s.slot_no:02d} | {strat.key}] TP1 HIT! Scaling out 50% ({scale_qty:.1f} SOL) at ${tick_price:.2f} | Realized: +${partial_realized_usd:.2f}")
                 s.size = rem_size
                 s.tp1_hit = True
+                s.tp1_hit_time = time.time()
                 s.be_active = True
-                # Universal: lock +TP1_LOCK_R (0.2R) of profit after TP1.
-                # Shorts profit as price falls, so the locked stop sits BELOW entry.
-                s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
+                # Fee-fighting ladder: on TP1 the stop moves to BREAKEVEN
+                # (entry), not to the TP1 price. A delay starts while a
+                # tightening trail follows price above entry; once the delay
+                # elapses the stop snaps up to the TP1 price (a full 1R is
+                # locked) and the runner continues to TP2. TP1_1TO1=false
+                # restores the legacy +TP1_LOCK_R lock.
+                if TP1_1TO1:
+                    # Move the stop to BREAKEVEN (entry) but never loosen an
+                    # existing tighter stop (BE auto-arm may already sit above
+                    # entry). The delay + trail then ratchet it to TP1 price.
+                    _be = round(s.entry_price, 2)
+                    if _sign(s) > 0:
+                        s.sl_price = max(s.sl_price, _be)
+                    else:
+                        s.sl_price = min(s.sl_price, _be)
+                else:
+                    s.sl_price = round(s.entry_price + _sign(s) * TP1_LOCK_R * s.sl_dist, 2)
+                trace("tp1_hit", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      entry=s.entry_price, tp1=s.tp1_price, price=tick_price,
+                      sl_dist=s.sl_dist, tp1_r=s.tp1_r,
+                      scale_qty=scale_qty, sl_after=s.sl_price)
                 await self.arm_slot_exchange_stop(s)
                 if self.dry_run and getattr(self, "copy_paper_signals", False):
                     await self._mirror_paper_slot_protection(s)
@@ -6050,13 +7768,24 @@ class V14MultiSlotPortfolioEngine:
             # TP2 Full Target Runner
             elif ((tick_price >= s.tp2_price) if _sign(s) > 0 else (tick_price <= s.tp2_price)):
                 dash_logger.info(f"🏆 [SLOT-{s.slot_no:02d} | {strat.key}] TP2 RUNNER HIT! Full target reached at ${tick_price:.2f} <= ${s.tp2_price:.2f}. Liquidating remaining share.")
+                trace("tp2_hit", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      price=tick_price, tp2=s.tp2_price, entry=s.entry_price)
                 await self.close_slot(s, reason="TP2")
                 need_master_rearm = True
                 continue
 
             # Stagnation time stop (slot-owned conviction profile)
-            elif not s.tp1_hit and ((elapsed_mins >= EARLY_TIME_STOP_MINUTES and _fav(s, tick_price) <= -0.30 * s.sl_dist) or elapsed_mins >= s.time_stop_min):
+            elif TIME_STOPS_ENABLED and not s.tp1_hit and (
+                    (elapsed_mins >= EARLY_TIME_STOP_MINUTES
+                     and _fav(s, tick_price) <= -0.30 * s.sl_dist)
+                    or time_stop_due(
+                        elapsed_mins,
+                        effective_time_stop_min(s.time_stop_min,
+                                                getattr(self, "market_state", 0)),
+                        _fav(s, tick_price) / max(s.sl_dist, 1e-9))):
                 dash_logger.info(f"⏰ [SLOT-{s.slot_no:02d} | {strat.key}] STAGNATION TIME STOP: {elapsed_mins:.0f} mins elapsed without TP1. Closing trade.")
+                trace("time_stop", strat=strat.key, slot=s.slot_no, side=s.direction,
+                      holding_min=elapsed_mins, favorable_r=_fav(s, tick_price) / max(s.sl_dist, 1e-9))
                 await self.close_slot(s, reason="TIME_STOP")
                 need_master_rearm = True
                 continue
@@ -6064,37 +7793,315 @@ class V14MultiSlotPortfolioEngine:
         if need_master_rearm:
             await self.rearm_exchange_master_stop_loss()
 
-    async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL"):
+    def _close_opposing_side_when_overwhelming(self, tick_price: float) -> None:
+        """Close all positions on the side opposite to an overwhelming position.
+
+        An "overwhelming" position is one in strong favorable R (>= OVERWHELMING_FAV_R).
+        When found, all positions on the opposing side are closed to avoid
+        being trapped on both sides of a dominant move.
+        """
+        try:
+            overwhelming_fav_r = float(os.getenv("OVERWHELMING_FAV_R", "1.0"))
+        except Exception:
+            overwhelming_fav_r = 1.0
+        occupied = [s for s in self.slots.values()
+                    if s.occupied and s.active_strat_key != "LONG_BULL"
+                    and not int(getattr(s, "transfer_source_slot_no", 0) or 0)]
+        if not occupied:
+            return
+        # Separate by direction
+        longs = [s for s in occupied if str(getattr(s, "direction", "short")).lower() == "long"]
+        shorts = [s for s in occupied if str(getattr(s, "direction", "short")).lower() == "short"]
+        # Check if any short is overwhelming
+        short_overwhelming = any(
+            (tick_price - s.entry_price) * -1.0 >= (s.sl_dist or 0.0) * overwhelming_fav_r
+            for s in shorts if s.entry_price > 0 and s.sl_dist > 0)
+        # Check if any long is overwhelming
+        long_overwhelming = any(
+            (tick_price - s.entry_price) * 1.0 >= (s.sl_dist or 0.0) * overwhelming_fav_r
+            for s in longs if s.entry_price > 0 and s.sl_dist > 0)
+        # Close opposing longs if a short is overwhelming
+        if short_overwhelming and longs:
+            for s in longs:
+                if s.entry_price > 0:
+                    asyncio.create_task(self.close_slot(s, reason="OPPOSING_SHORT_OVERWHELMING"))
+                    dash_logger.info(
+                        f"🔄 [OPPOSING CLOSE] Closing LONG SLOT-{s.slot_no:02d} "
+                        f"({s.active_strat_key}) — short side overwhelming at "
+                        f"${tick_price:.2f} (fav R >= {overwhelming_fav_r}).")
+        # Close opposing shorts if a long is overwhelming
+        if long_overwhelming and shorts:
+            for s in shorts:
+                if s.entry_price > 0:
+                    asyncio.create_task(self.close_slot(s, reason="OPPOSING_LONG_OVERWHELMING"))
+                    dash_logger.info(
+                        f"🔄 [OPPOSING CLOSE] Closing SHORT SLOT-{s.slot_no:02d} "
+                        f"({s.active_strat_key}) — long side overwhelming at "
+                        f"${tick_price:.2f} (fav R >= {overwhelming_fav_r}).")
+
+    async def _detach_transfer_peers(self, slot: PhysicalSlot) -> None:
+        """Break a transfer link when either side ends for another reason."""
+        source_no = int(getattr(slot, "transfer_source_slot_no", 0) or 0)
+        if source_no:
+            source = self.slots.get(source_no)
+            if (source is not None and source.occupied
+                    and int(getattr(source, "transfer_target_slot_no", 0) or 0)
+                    == int(slot.slot_no)):
+                source.transfer_target_slot_no = 0
+                source.transfer_mode = ""
+                dash_logger.info(
+                    f"🔄 [TRANSFER DETACH] SLOT-{slot.slot_no:02d} ended; "
+                    f"SLOT-{source.slot_no:02d} resumes standalone protection.")
+        target_no = int(getattr(slot, "transfer_target_slot_no", 0) or 0)
+        if target_no:
+            target = self.slots.get(target_no)
+            if (target is not None and target.occupied
+                    and int(getattr(target, "transfer_source_slot_no", 0) or 0)
+                    == int(slot.slot_no)):
+                target.transfer_source_slot_no = 0
+                target.transfer_pending_qty = 0.0
+                target.transfer_mode = ""
+                dash_logger.info(
+                    f"🔄 [TRANSFER DETACH] SLOT-{slot.slot_no:02d} ended; "
+                    f"SLOT-{target.slot_no:02d} continues as a standalone trade.")
+
+    async def _on_slot_closed(self, slot: PhysicalSlot, reason: str) -> None:
+        """Overridable hook fired only after a close fill is confirmed."""
+        await self._detach_transfer_peers(slot)
+        # Cancel any unfilled ladder rungs for this slot so the book doesn't
+        # keep residue orders after the position is closed.
+        if getattr(slot, "slot_no", None) is not None:
+            cancelled = await self._cancel_ladder_rungs(int(slot.slot_no))
+            if cancelled:
+                dash_logger.info(
+                    f"🪜 [LADDER CANCEL] SLOT-{slot.slot_no:02d}: cancelled "
+                    f"{cancelled} unfilled rung(s) on close ({reason}).")
+
+    async def _finalize_transfer_source(self, source: PhysicalSlot,
+                                        reason: str) -> None:
+        """Book and free a source slot after its last chunk was transferred."""
+        await self.cancel_slot_exchange_stop(source)
+        strat = self.strategy_pool.get(source.active_strat_key)
+        transfer_pnl = float(getattr(source, "transfer_realized_usd", 0.0) or 0.0)
+        realized_usd = transfer_pnl + float(source.tp1_realized_usd or 0.0)
+        # Transfer chunks and TP1 were already booked to total/daily PnL as
+        # they filled. Finalize only the trade counters and strategy totals.
+        self.total_closed_trades += 1
+        if realized_usd > 0:
+            self.total_win_trades += 1
+        if strat is not None:
+            strat.live_closed_trades += 1
+            strat.live_realized_pnl += realized_usd
+            if realized_usd > 0:
+                strat.live_win_trades += 1
+            if realized_usd < 0:
+                strat.consec_losses += 1
+                if strat.consec_losses >= LOSS_STREAK_PAUSE_N:
+                    strat.paused_until = time.time() + (LOSS_STREAK_PAUSE_HOURS * 3600.0)
+            elif realized_usd > 0:
+                strat.consec_losses = 0
+        dash_logger.info(
+            f"✅ [TRANSFER COMPLETE] SLOT-{source.slot_no:02d} "
+            f"[{source.active_strat_key}] fully slow-TP'd | "
+            f"Realized: ${realized_usd:+,.2f} ({transfer_pnl:+,.2f} transferred) "
+            f"| Reason: {reason}")
+        closed_hook = self._on_slot_closed(source, reason)
+        if inspect.isawaitable(closed_hook):
+            await closed_hook
+        if strat is not None:
+            strat.current_slot_no = None
+            strat.last_exit_time = time.time()
+            strat.last_exit_reason = reason
+        source.reset()
+        self.save_statistics()
+
+    async def _partial_close_slot_for_transfer(
+            self, source: PhysicalSlot, qty: float,
+            current_price: float, reason: str = "OPPOSITE_TRANSFER"
+    ) -> tuple[bool, float, float]:
+        """Reduce an old slot by one transferred chunk and re-arm its stop."""
+        if not source.occupied or source.size <= 0 or qty <= 0:
+            return False, 0.0, 0.0
+        source_side = str(getattr(source, "direction", "short") or "").lower()
+        if source_side not in ("long", "short"):
+            return False, 0.0, 0.0
+        sign = 1.0 if source_side == "long" else -1.0
+        requested = min(float(qty), float(source.size))
+        min_order_qty = max(float(MIN_ENTRY_QTY), 0.1)
+        # Never strand an exchange-minimum dust remainder after a transfer.
+        if 1e-9 < (source.size - requested) < min_order_qty:
+            requested = float(source.size)
+        if requested <= 1e-9:
+            return False, 0.0, 0.0
+
+        await self.cancel_slot_exchange_stop(source)
+        fill_price = float(current_price)
+        filled_qty = requested
+        close_side = "sell" if source_side == "long" else "buy"
+        try:
+            if not self.dry_run:
+                order = await self.exchange.create_order(
+                    self.market, "market", close_side, requested,
+                    params={"reduceOnly": True,
+                            "_copier_trade_id": f"slot:{source.slot_no}:transfer"})
+                if order_rejected(order):
+                    raise RuntimeError(
+                        f"transfer reduce-only order rejected status="
+                        f"{str((order or {}).get('status') or '')!r}")
+                order_id = str((order or {}).get("id") or "")
+                avg = ((order or {}).get("average")
+                       or (order or {}).get("price")
+                       or (order or {}).get("fill_price"))
+                got = (order or {}).get("filled")
+                if got is not None:
+                    try:
+                        got_float = float(got)
+                        if math.isfinite(got_float) and got_float > 0:
+                            filled_qty = got_float
+                    except (TypeError, ValueError):
+                        pass
+                if (not avg or got is None) and order_id:
+                    fetched = await self.exchange.fetch_order(
+                        order_id, self.market)
+                    fetched = fetched or {}
+                    avg = avg or fetched.get("average") or fetched.get("price")
+                    fetched_filled = fetched.get("filled")
+                    if fetched_filled is not None:
+                        try:
+                            got_float = float(fetched_filled)
+                            if math.isfinite(got_float) and got_float > 0:
+                                filled_qty = got_float
+                        except (TypeError, ValueError):
+                            pass
+                if avg:
+                    parsed = float(avg)
+                    if math.isfinite(parsed) and parsed > 0:
+                        fill_price = parsed
+            elif getattr(self, "copy_paper_signals", False):
+                await self._mirror_master_order(
+                    self.market, "market", close_side, requested, None,
+                    {"reduceOnly": True},
+                    {"id": f"paper-transfer-{source.slot_no}-{time.time_ns()}"},
+                    source_trade_id=f"slot:{source.slot_no}")
+        except Exception as exc:
+            dash_logger.info(
+                f"🛑 [TRANSFER CLOSE] SLOT-{source.slot_no:02d} failed: {exc}; "
+                f"retaining pending chunk and restoring its stop.")
+            try:
+                await self.arm_slot_exchange_stop(source)
+            except Exception:
+                pass
+            return False, 0.0, 0.0
+
+        filled_qty = min(max(float(filled_qty), 0.0), float(source.size))
+        if filled_qty <= 1e-9:
+            try:
+                await self.arm_slot_exchange_stop(source)
+            except Exception:
+                pass
+            return False, 0.0, 0.0
+
+        pnl = ((fill_price - source.entry_price) * sign * filled_qty)
+        size_before = float(source.size)
+        source.size = round(max(0.0, size_before - filled_qty), 8)
+        source.transfer_closed_qty = round(
+            float(getattr(source, "transfer_closed_qty", 0.0) or 0.0)
+            + filled_qty, 8)
+        source.transfer_realized_usd = round(
+            float(getattr(source, "transfer_realized_usd", 0.0) or 0.0)
+            + pnl, 8)
+        self.total_realized_pnl += pnl
+        self._add_daily_realized_pnl(pnl)
+        dash_logger.info(
+            f"🔄 [SLOW TP {reason}] SLOT-{source.slot_no:02d} "
+            f"{source_side.upper()} reduced {filled_qty:.4g} @ ${fill_price:.4f} "
+            f"| PnL ${pnl:+,.2f} | remaining {source.size:.4g}")
+
+        if source.size <= 1e-8:
+            await self._finalize_transfer_source(source, reason)
+        else:
+            try:
+                await self.arm_slot_exchange_stop(source)
+            except Exception as exc:
+                dash_logger.info(
+                    f"🛑 [TRANSFER CLOSE] SLOT-{source.slot_no:02d} stop "
+                    f"re-arm failed after partial: {exc}")
+            self.save_statistics()
+        return True, filled_qty, fill_price
+
+    async def _reconcile_transfer_closes(self, tick_price: float) -> None:
+        """Retry pending transfer closes and match fills to old opposite slots."""
+        touched = False
+        for target in list(getattr(self, "slots", {}).values()):
+            if not target.occupied:
+                continue
+            source_no = int(getattr(target, "transfer_source_slot_no", 0) or 0)
+            if source_no <= 0:
+                continue
+            source = self.slots.get(source_no)
+            if source is None or not source.occupied or source.size <= 1e-8:
+                target.transfer_source_slot_no = 0
+                target.transfer_pending_qty = 0.0
+                target.transfer_mode = ""
+                touched = True
+                continue
+            pending = float(getattr(target, "transfer_pending_qty", 0.0) or 0.0)
+            attempts = 0
+            while pending > 1e-8 and source.occupied and source.size > 1e-8 \
+                    and attempts < 3:
+                ok, closed_qty, _fill_price = (
+                    await self._partial_close_slot_for_transfer(
+                        source, min(pending, float(source.size)),
+                        float(tick_price),
+                        reason=f"OPPOSITE_TRANSFER_TO_SLOT-{target.slot_no:02d}"))
+                if not ok or closed_qty <= 1e-9:
+                    break
+                pending = max(0.0, pending - closed_qty)
+                target.transfer_pending_qty = pending
+                touched = True
+                attempts += 1
+            if not source.occupied:
+                target.transfer_source_slot_no = 0
+                target.transfer_pending_qty = 0.0
+                target.transfer_mode = ""
+                touched = True
+        if touched:
+            self.save_statistics()
+
+    async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL") -> bool:
         """Liquidates dedicated position of this physical slot and immediately frees it up."""
         if self.is_long_slot(slot):
             # The long-only slot is not a short position. Its exit is a sell,
             # never a reduceOnly buy, so it must go through the long path.
             self._close_long_bull(self.current_price, f"LONG_{reason}")
-            return
+            return True
         if not slot.occupied or not slot.active_strat_key:
             await self.cancel_slot_exchange_stop(slot)
+            await self._cancel_ladder_rungs(int(slot.slot_no))
             slot.reset()
-            return
+            return True
 
         strat = self.strategy_pool[slot.active_strat_key]
         exec_qty = round(slot.size, 1)
         close_order_qty = exec_qty
         if exec_qty <= 0:
             await self.cancel_slot_exchange_stop(slot)
+            await self._cancel_ladder_rungs(int(slot.slot_no))
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
             strat.last_exit_reason = reason
             slot.reset()
             self.save_statistics()
-            return
+            return True
 
         _slot_direction = str(getattr(slot, "direction", "short") or "").lower()
         if _slot_direction not in ("long", "short"):
             logger.error(f"[SAFETY] Refusing close for SLOT-{slot.slot_no:02d}: invalid direction {_slot_direction!r}")
             await self.cancel_slot_exchange_stop(slot)
+            await self._cancel_ladder_rungs(int(slot.slot_no))
             slot.reset()
             self.save_statistics()
-            return
+            return True
         _slot_dir_long = (_slot_direction == "long")
         peer_slots = [s for s in self.slots.values()
                       if s.occupied and not self.is_long_slot(s)
@@ -6130,13 +8137,54 @@ class V14MultiSlotPortfolioEngine:
             except Exception:
                 pass
 
+        _sign = 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
+
+        # Submit the live close BEFORE booking PnL or freeing the slot. If the
+        # exchange rejects the order, the slot stays occupied and protected so
+        # the next tick can retry instead of leaving phantom PnL/residual size.
+        if not self.dry_run and close_order_qty > 0:
+            try:
+                _close_side = "sell" if _sign > 0 else "buy"
+                close_order = await self.exchange.create_order(
+                    self.market, "market", _close_side, close_order_qty,
+                    params={"reduceOnly": True,
+                            "_copier_trade_id": f"slot:{slot.slot_no}"})
+                if order_rejected(close_order):
+                    logger.error(
+                        f"Close order for SLOT-{slot.slot_no:02d} was rejected; keeping slot open.")
+                    return False
+            except Exception as e:
+                logger.error(
+                    f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}; keeping slot open.")
+                return False
+        elif self.dry_run and getattr(self, "copy_paper_signals", False) and close_order_qty > 0:
+            _close_side = "sell" if _sign > 0 else "buy"
+            await self._mirror_master_order(
+                self.market, "market", _close_side, close_order_qty, None,
+                {"reduceOnly": True},
+                {"id": f"paper-exit-{slot.slot_no}-{time.time_ns()}"},
+                source_trade_id=f"slot:{slot.slot_no}")
+
+        # Cancel this slot's individual protective stop on Gate.io only after
+        # the reduce-only close was accepted (or when there is nothing to close).
+        await self.cancel_slot_exchange_stop(slot)
+
+        if self.dry_run and getattr(self, "copy_paper_signals", False):
+            source_stop_id = getattr(slot, "copier_stop_source_id", None)
+            if source_stop_id:
+                await self._mirror_master_cancel(
+                    str(source_stop_id), self.market, {"trigger": True})
+                slot.copier_stop_source_id = None
+
         # TP1 was already booked to total/daily PnL when the partial filled, so
         # only the runner's PnL is new. ``realized_usd`` is the whole-trade
         # figure used for win/loss classification. Hedge mode: a long profits
         # when price rises, a short when it falls.
-        _sign = 1.0 if str(getattr(slot, "direction", "short")).lower() == "long" else -1.0
         runner_pnl = (self.current_price - slot.entry_price) * _sign * exec_qty
-        realized_usd = runner_pnl + slot.tp1_realized_usd
+        transfer_realized_usd = float(
+            getattr(slot, "transfer_realized_usd", 0.0) or 0.0)
+        realized_usd = (runner_pnl + slot.tp1_realized_usd
+                        + transfer_realized_usd)
         self.total_realized_pnl += runner_pnl
         self.total_closed_trades += 1
         if realized_usd > 0:
@@ -6168,40 +8216,25 @@ class V14MultiSlotPortfolioEngine:
             f"Strategy Live WR: {strat.live_win_rate:.1f}% ({strat.live_win_trades}/{strat.live_closed_trades}) | Reason: {reason}"
         )
 
-        # Cancel this slot's individual protective stop on Gate.io
-        await self.cancel_slot_exchange_stop(slot)
-
-        if self.dry_run and getattr(self, "copy_paper_signals", False):
-            source_stop_id = getattr(slot, "copier_stop_source_id", None)
-            if source_stop_id:
-                await self._mirror_master_cancel(
-                    str(source_stop_id), self.market, {"trigger": True})
-                slot.copier_stop_source_id = None
-
-        if not self.dry_run and close_order_qty > 0:
-            try:
-                _close_side = "sell" if _sign > 0 else "buy"
-                await self.exchange.create_order(
-                    self.market, "market", _close_side, close_order_qty,
-                    params={"reduceOnly": True,
-                            "_copier_trade_id": f"slot:{slot.slot_no}"})
-            except Exception as e:
-                logger.error(f"Error executing close order for SLOT-{slot.slot_no:02d}: {e}")
-        elif self.dry_run and getattr(self, "copy_paper_signals", False) and close_order_qty > 0:
-            _close_side = "sell" if _sign > 0 else "buy"
-            await self._mirror_master_order(
-                self.market, "market", _close_side, close_order_qty, None,
-                {"reduceOnly": True},
-                {"id": f"paper-exit-{slot.slot_no}-{time.time_ns()}"},
-                source_trade_id=f"slot:{slot.slot_no}")
-
         # Free the slot and release strategy. The same strategy must then wait
         # out STRATEGY_REENTRY_COOLDOWN_SECS before it can lease another slot.
+        closed_hook = self._on_slot_closed(slot, reason)
+        if inspect.isawaitable(closed_hook):
+            await closed_hook
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
         strat.last_exit_reason = reason
         slot.reset()
         self.save_statistics()
+        return True
+
+    def _independent_entry_keys(self) -> set[str]:
+        """Plugin keys allowed to bypass the shared funnel timing layer.
+
+        The archive engine has no standalone entry plugins. The live engine
+        declares its fixed-trust price-reaction signal here.
+        """
+        return set()
 
     def _plugin_triggers(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
                          df_15m: pd.DataFrame, triggers: List[str],
@@ -6247,9 +8280,9 @@ class V14MultiSlotPortfolioEngine:
         """Apply strategy-preferred exit policy to a leased slot."""
         # Disjoint ownership: the strategy supplies its reward multiples and its
         # time stop. The engine keeps its own BE/trailing/SL policy on the slot.
-        slot.tp1_r = strat.tp1_r
+        slot.tp1_r = _tp1_target_r(strat.tp1_r)
         slot.tp2_r = strat.tp2_r
-        slot.time_stop_min = strat.time_stop_min
+        slot.time_stop_min = strat.time_stop_min * TIME_STOP_MULT
         # Consolidation / ranging phase: tighten exits so a quick reversal does
         # not give back gains. Early BE at +CONSOL_BE_R and early TP targets.
         consol = int(getattr(self, "market_state", 0)) == 2
@@ -6265,10 +8298,10 @@ class V14MultiSlotPortfolioEngine:
 
     def _configure_consensus_slot(self, slot: "PhysicalSlot") -> None:
         """Apply broker-owned exits to a consensus fallback entry."""
-        slot.tp1_r = max(BROKER_CONSENSUS_TP1_R, 1e-9)
+        slot.tp1_r = _tp1_target_r(max(BROKER_CONSENSUS_TP1_R, 1e-9))
         slot.tp2_r = max(BROKER_CONSENSUS_TP2_R, slot.tp1_r)
         slot.be_r = BROKER_CONSENSUS_BE_R
-        slot.time_stop_min = BROKER_CONSENSUS_TIME_STOP_MIN
+        slot.time_stop_min = BROKER_CONSENSUS_TIME_STOP_MIN * TIME_STOP_MULT
         if (BROKER_CONSENSUS_TRAIL_START_R > 0 and
                 BROKER_CONSENSUS_TRAIL_DISTANCE_R > 0):
             slot.trailing_start_r = BROKER_CONSENSUS_TRAIL_START_R
@@ -6284,6 +8317,7 @@ class V14MultiSlotPortfolioEngine:
 
         current_price = float(df_1m["close"].iloc[-1]) if self.current_price <= 0 else self.current_price
         lookback_high = float(df_1m["high"].iloc[-62:-2].max())
+        lookback_low = float(df_1m["low"].iloc[-62:-2].min())
 
         # -------------------------------------------------------------
         # 1. 1m CLOSED CANDLE REJECTION & LIQUIDITY SWEEP FUNNEL
@@ -6769,20 +8803,26 @@ class V14MultiSlotPortfolioEngine:
             bool(self.funnel_pass_strict),
             bool(self.funnel_pass_relaxed),
         )
-        if rsi_mode == "block":
-            return
-        if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
-            return
-        # Supertrend regime (ported from harness): only short when the 4H
-        # Supertrend is bearish. RSI probe bands are exempt (they have their
-        # own 1x-only rule and already require funnel confirmation).
-        if (SUPERTREND_FILTER_ENABLED and self.supertrend_4h != 0
-                and rsi_mode not in ("probe_down", "probe_up")
-                and self.supertrend_4h != -1):
-            return
+        # Traffic-owned live engines use the traffic light as the sole entry
+        # permission gate. RSI, macro, and Supertrend remain advisory context
+        # and size inputs; the funnel below remains the timing layer.
+        if not getattr(self, "traffic_gate_owned", False):
+            if rsi_mode == "block":
+                return
+            if not self.macro_pass and rsi_mode not in ("probe_down", "probe_up"):
+                return
+            # Supertrend regime (ported from harness): only short when the 4H
+            # Supertrend is bearish. RSI probe bands are exempt (they have their
+            # own 1x-only rule and already require funnel confirmation).
+            if (SUPERTREND_FILTER_ENABLED and self.supertrend_4h != 0
+                    and rsi_mode not in ("probe_down", "probe_up")
+                    and self.supertrend_4h != -1):
+                return
 
         recent_15m_high = df_1m["high"].iloc[-15:].max() if len(df_1m) >= 15 else lookback_high
+        recent_15m_low = df_1m["low"].iloc[-15:].min() if len(df_1m) >= 15 else lookback_low
         anchor_high = max(lookback_high, bar_high) if not pd.isna(lookback_high) else recent_15m_high
+        anchor_low = min(lookback_low, bar_low) if not pd.isna(lookback_low) else recent_15m_low
 
         self._plugin_update_proximity(df_1m, df_5m, df_15m, current_price,
                                       anchor_high, self.funnel_pass_strict,
@@ -6799,20 +8839,44 @@ class V14MultiSlotPortfolioEngine:
                     dash_logger.info(f"🚀 [SCALE-IN TRIGGERED: SLOT-{s.slot_no:02d} | {strat.key}] Strict 4-4 confirmed & Proximity +{strat.proximity_pct:.0f}% in [50%, 90%]. Upgrading from 1x Probe to Full {s.max_lev:.0f}x Leverage!")
                     asyncio.create_task(self.scale_in_slot(s.slot_no, current_price, anchor_high))
 
+        # Traffic-owned live entries have already passed the single permission
+        # gate. The strategy trigger plus funnel is the timing layer: normal
+        # strategies wait for the funnel, while declared independent plugin
+        # signals (for example PRICE_REACTION) must still reach _plugin_triggers.
+        independent_keys = set(self._independent_entry_keys())
+        if (getattr(self, "traffic_gate_owned", False)
+                and not (self.funnel_pass_strict or self.funnel_pass_relaxed)
+                and not independent_keys):
+            dash_logger.info(
+                "⏳ [ENTRY TIMING] WAIT FUNNEL: traffic allowed, but the "
+                "strategy funnel has not confirmed a setup yet.")
+            return
+
         # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
-        if (BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
-                and rsi_mode not in ("probe_down", "probe_up")
-                and not self.volume_probe_active):
+        block_relaxed = bool(
+            BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
+            and rsi_mode not in ("probe_down", "probe_up")
+            and not self.volume_probe_active)
+        if block_relaxed and not independent_keys:
             return
         triggers = []
-        # Microstructure Round-Number sweeps (self-contained order-book sweeps)
-        if self._can_trigger("OBI_ROUND_25") and sig_obi_25:
-            triggers.append("OBI_ROUND_25")
-        if self._can_trigger("OBI_ROUND_1") and sig_obi_1:
-            triggers.append("OBI_ROUND_1")
+        # Microstructure Round-Number sweeps (self-contained order-book sweeps).
+        # Traffic-owned live books still require funnel timing for every normal
+        # strategy; independent plugin keys are added later by _plugin_triggers.
+        normal_timing_ok = (
+            not getattr(self, "traffic_gate_owned", False)
+            or self.funnel_pass_strict or self.funnel_pass_relaxed)
+        if normal_timing_ok and not block_relaxed:
+            if self._can_trigger("OBI_ROUND_25") and sig_obi_25:
+                triggers.append("OBI_ROUND_25")
+            if self._can_trigger("OBI_ROUND_1") and sig_obi_1:
+                triggers.append("OBI_ROUND_1")
 
-        # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4) passes
-        if self.funnel_pass_strict or self.funnel_pass_relaxed:
+        # All other strategies trigger if strict 4-4 OR relaxed (>= 2/4)
+        # passes.  Independent plugins may still run when relaxed entries are
+        # intentionally blocked; they must not re-open the normal cohort.
+        if ((self.funnel_pass_strict or self.funnel_pass_relaxed)
+                and not block_relaxed):
             # === Tier 1 Snipers (5x Dedicated Leverage | 30.0% Tier Budget) ===
             if self._can_trigger("CVD_ACCEL_SNIPER") and sig_cvd_accel:
                 triggers.append("CVD_ACCEL_SNIPER")
@@ -6884,8 +8948,13 @@ class V14MultiSlotPortfolioEngine:
                     dash_logger.info(f"📋 [WAITING LIST] All 8 physical slots occupied! Strategy [{strat_key}] queued.")
             return
 
-        # Check Waiting Queue if a slot is free
-        if self.waiting_queue and occupied_count < len(self.slots) and not entry_pacing_active:
+        has_independent_trigger = any(
+            key in independent_keys for key in triggers)
+
+        # Check Waiting Queue if a slot is free. An independent zone touch
+        # must not be replaced by an older queued normal strategy.
+        if (self.waiting_queue and occupied_count < len(self.slots)
+                and not entry_pacing_active and not has_independent_trigger):
             queued_item = self.waiting_queue.pop(0)
             q_key = queued_item['strat']
             q_strat = self.strategy_pool[q_key]
@@ -6897,14 +8966,20 @@ class V14MultiSlotPortfolioEngine:
                 triggers = [k for k in triggers if k != q_key]
 
         # Dispatch highest conviction strategy to available slot matching tier (Loop to prevent Head-of-Line Blocking)
-        if triggers and not entry_pacing_active and occupied_count < len(self.slots):
+        if (triggers and (not entry_pacing_active or has_independent_trigger)
+                and occupied_count < len(self.slots)):
             triggers.sort(key=lambda k: self.strategy_pool[k].weight, reverse=True)
             dispatch_candidates = []
             for chosen_strat_key in triggers:
                 chosen_strat = self.strategy_pool[chosen_strat_key]
-                # Pre-filter to avoid picking exhausted signals or strategies currently in cooldown
+                # Pre-filter to avoid picking exhausted signals or strategies
+                # currently in cooldown. PRICE_REACTION is independent and
+                # fixed-trust, so a fresh zone touch is not muted by the
+                # generic strategy re-entry cooldown.
                 if chosen_strat.in_position or (
-                        now - chosen_strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS):
+                        chosen_strat_key not in independent_keys
+                        and now - chosen_strat.last_exit_time
+                        < STRATEGY_REENTRY_COOLDOWN_SECS):
                     continue
                 # Legacy exhaustion filter. It only makes sense for the v14.9
                 # builtin strategies, where a proximity above 90 meant the move
@@ -6931,7 +9006,8 @@ class V14MultiSlotPortfolioEngine:
                         )
                         asyncio.create_task(self._preempt_and_enter(
                             preempt_slot.slot_no, chosen_strat_key, current_price,
-                            anchor_high, self.funnel_pass_strict, self.funnel_pass_relaxed,
+                            anchor_high, anchor_low,
+                            self.funnel_pass_strict, self.funnel_pass_relaxed,
                             new_score,
                         ))
                         break
@@ -6946,15 +9022,6 @@ class V14MultiSlotPortfolioEngine:
                 if target_slot:
                     target_slot.conviction_score = chosen_strat.last_conviction_score
                     dash_logger.info(f"🎯 [CONVICTION DISPATCH] [{chosen_strat_key}] -> {chosen_strat.last_conviction} (score {chosen_strat.last_conviction_score:.1f}) -> [SLOT-{target_slot.slot_no:02d} | {target_slot.conviction} {target_slot.max_lev:.0f}x].")
-                    if self.telegram and self.telegram.enabled:
-                        try:
-                            asyncio.create_task(self.telegram.send(
-                                f"🎯 V14 GOVERNOR\n{chosen_strat_key} -> SLOT-{target_slot.slot_no:02d}\n"
-                                f"Conviction: {chosen_strat.last_conviction} | Score: {chosen_strat.last_conviction_score:.1f}\n"
-                                f"Leverage ceiling: {target_slot.max_lev:.1f}x",
-                                key=f"governor:{chosen_strat_key}"))
-                        except RuntimeError:
-                            pass
                     dispatch_candidates.append(
                         (target_slot.slot_no, chosen_strat_key))
             if dispatch_candidates:
@@ -6962,17 +9029,24 @@ class V14MultiSlotPortfolioEngine:
                 # Breaking on the first *scheduled* entry let a strategy whose
                 # TP-room/spread/Gate order failed block every valid trigger
                 # behind it (head-of-line blocking).
-                asyncio.create_task(self._dispatch_first_fill(
-                    dispatch_candidates, current_price, anchor_high,
-                    self.funnel_pass_strict, self.funnel_pass_relaxed,
-                    self.volume_probe_active))
+                active_dispatch = getattr(self, "_dispatch_task", None)
+                if active_dispatch is None or active_dispatch.done():
+                    try:
+                        self._dispatch_task = asyncio.create_task(
+                            self._dispatch_and_notify(
+                                dispatch_candidates, current_price, anchor_high,
+                                self.funnel_pass_strict, self.funnel_pass_relaxed,
+                                self.volume_probe_active, anchor_low))
+                    except RuntimeError:
+                        pass
         elif triggers and entry_pacing_active:
             dash_logger.info(f"⏳ [ENTRY PACING] {len(triggers)} strike signals ready, pacing entry ({10.0 - (now - last_any_entry):.1f}s left).")
 
     async def _dispatch_first_fill(self, candidates, current_price, anchor_high,
                                    strict: bool, relaxed: bool,
-                                   volume_probe: bool) -> bool:
-        """Allocate the first candidate that actually fills a slot."""
+                                   volume_probe: bool,
+                                   anchor_low: float = 0.0) -> Optional[dict]:
+        """Allocate the first candidate and return its verified fill record."""
         for slot_no, strat_key in candidates:
             slot = self.slots.get(slot_no)
             if slot is None or slot.occupied:
@@ -6982,16 +9056,90 @@ class V14MultiSlotPortfolioEngine:
                 continue
             try:
                 await self.allocate_and_enter(
-                    slot_no, strat_key, current_price, anchor_high,
+                    slot_no, strat_key, current_price, anchor_high, anchor_low,
                     is_strict=strict, volume_probe=volume_probe)
             except Exception as exc:
                 logger.debug(f"dispatch {strat_key} failed: {exc}")
-            if slot.occupied or strat.in_position:
-                return True
-        return False
+            if slot.occupied and slot.active_strat_key == strat_key:
+                strat = self.strategy_pool.get(strat_key)
+                entry_price = float(slot.entry_price or current_price or 0.0)
+                size = float(slot.size or 0.0)
+                return {
+                    "slot_no": int(slot.slot_no),
+                    "strat_key": strat_key,
+                    "market": str(getattr(self, "market", "") or ""),
+                    "side": str(slot.direction or "short").upper(),
+                    "entry_price": entry_price,
+                    "size": size,
+                    "notional": size * entry_price,
+                    "leverage": float(getattr(slot, "entry_lev", 0.0) or 0.0),
+                    "leverage_cap": float(
+                        getattr(slot, "entry_cap", 0.0)
+                        or getattr(slot, "max_lev", 0.0) or 0.0),
+                    "conviction": str(
+                        getattr(strat, "last_conviction", "") or slot.conviction or ""),
+                    "score": float(
+                        getattr(strat, "last_conviction_score", 0.0)
+                        or slot.conviction_score or 0.0),
+                    "paper": bool(getattr(self, "dry_run", False)),
+                    "entry_time": float(
+                        getattr(slot, "entry_time", 0.0) or time.time()),
+                }
+        return None
+
+    def _governor_fill_message(self, fill: dict) -> str:
+        header = ("✅ V14 PAPER FILL" if fill.get("paper")
+                  else "✅ V14 ENTRY EXECUTED")
+        mode = "PAPER" if fill.get("paper") else "LIVE"
+        market = fill.get("market") or "MARKET"
+        side = str(fill.get("side") or "SHORT").upper()
+        slot_no = int(fill.get("slot_no") or 0)
+        strat_key = fill.get("strat_key") or "UNKNOWN"
+        conviction = fill.get("conviction") or "UNKNOWN"
+        score = float(fill.get("score") or 0.0)
+        entry_price = float(fill.get("entry_price") or 0.0)
+        size = float(fill.get("size") or 0.0)
+        notional = float(fill.get("notional") or 0.0)
+        leverage = float(fill.get("leverage") or 0.0)
+        leverage_cap = float(fill.get("leverage_cap") or 0.0)
+        return (
+            f"{header}\n"
+            f"{market} | {side} | {mode}\n"
+            f"SLOT-{slot_no:02d} | {strat_key}\n"
+            f"Conviction: {conviction} | Score: {score:.1f}\n"
+            f"Entry: ${entry_price:,.4f} | Size: {size:,.4f} | "
+            f"Notional: ${notional:,.2f}\n"
+            f"Effective leverage: {leverage:.2f}x | "
+            f"Ceiling: {leverage_cap:.1f}x"
+        )
+
+    async def _dispatch_and_notify(self, candidates, current_price, anchor_high,
+                                   strict: bool, relaxed: bool,
+                                   volume_probe: bool,
+                                   anchor_low: float = 0.0) -> Optional[dict]:
+        """Dispatch once, then notify Telegram only after a verified fill."""
+        try:
+            fill = await self._dispatch_first_fill(
+                candidates, current_price, anchor_high,
+                strict, relaxed, volume_probe, anchor_low)
+            if not fill:
+                return None
+            telegram = getattr(self, "telegram", None)
+            if telegram is not None and getattr(telegram, "enabled", False):
+                stamp = int(float(fill.get("entry_time") or time.time()) * 1000)
+                key = (f"governor_fill:{int(fill.get('slot_no') or 0)}:"
+                       f"{fill.get('strat_key') or 'unknown'}:{stamp}")
+                try:
+                    await telegram.send(
+                        self._governor_fill_message(fill), key=key)
+                except Exception as exc:
+                    logger.debug(f"verified entry Telegram alert failed: {exc}")
+            return fill
+        finally:
+            self._dispatch_task = None
 
     async def _preempt_and_enter(self, slot_no: int, strat_key: str,
-                                 price: float, lookback_high: float,
+                                 price: float, lookback_high: float, lookback_low: float,
                                  strict: bool, relaxed: bool, score: float) -> None:
         """Close a weaker same-tier slot and reopen it with the stronger signal."""
         slot = self.slots.get(slot_no)
@@ -7002,6 +9150,7 @@ class V14MultiSlotPortfolioEngine:
             return
         slot.conviction_score = score
         await self.allocate_and_enter(slot.slot_no, strat_key, price, lookback_high,
+                                      lookback_low,
                                       is_strict=strict,
                                       volume_probe=bool(self.volume_probe_active))
 
@@ -7031,7 +9180,7 @@ class V14MultiSlotPortfolioEngine:
               and self.long_bull_tp1 > 0 and price >= self.long_bull_tp1):
             # Non-runner model: trim TP1, then let the trailing stop manage the rest.
             self._trim_long_bull_tp1(price)
-        elif elapsed_min >= LONG_BULL_TIME_STOP_MIN:
+        elif TIME_STOPS_ENABLED and elapsed_min >= LONG_BULL_TIME_STOP_MIN:
             self._close_long_bull(price, "LONG_TIME_STOP")
 
     def _trim_long_bull_tp1(self, price: float) -> None:
@@ -7199,42 +9348,18 @@ class V14MultiSlotPortfolioEngine:
                        LONG_BULL_MAX_LEVERAGE, LONG_FLEX_SLOT_MAX_LEV,
                        max(gate_cap, 1.0))
         long_leverage = 2.0 if long_lev >= 1.5 else 1.0
-        long_notional = max(self.account_equity
-                            * max(LONG_BULL_BUDGET_PCT, 0.0) * long_lev, 0.0)
-        # Vote-to-budget: the aggregate vote scales this long's notional.
-        vote_budget = self.vote_budget_scale("long")
-        if abs(vote_budget - 1.0) > 1e-9:
-            original_notional = long_notional
-            long_notional = round(long_notional * vote_budget, 2)
-            dash_logger.info(
-                f"🗳️ [VOTE BUDGET] Long x{vote_budget:.2f}: "
-                f"${original_notional:,.2f} -> ${long_notional:,.2f}.")
-        # Long-priority size boost: scale up when filters read against shorts.
-        lp = self.long_priority_boost()
-        if lp.get("size_mult", 1.0) > 1.0:
-            boosted = round(long_notional * float(lp["size_mult"]), 2)
-            dash_logger.info(
-                f"⬆️ [LONG PRIORITY BOOST] filters aligned {lp.get('aligned')}; "
-                f"notional ${long_notional:,.2f} -> ${boosted:,.2f}.")
-            long_notional = boosted
+        long_allocation_notional = max(self.account_equity
+                                       * max(LONG_BULL_BUDGET_PCT, 0.0)
+                                       * long_lev, 0.0)
+        # Gate leverage already incorporates the directional vote; never apply
+        # a second budget fraction on top of the structural long allocation.
+        long_notional = round(long_allocation_notional, 2)
         planned_tp1 = self._long_bull_tp1_price(price)
         tp_room = self.depth_tp_room("long", price, planned_tp1,
                                      notional=long_notional)
         if not tp_room["ok"]:
             dash_logger.info(
                 f"🗳️ [TP ROOM] Long adverse ({tp_room['reason']}); vote-only.")
-        tp_room_scale = (float(tp_room.get("scale", 1.0))
-                         * self.depth_vacuum_scale("long")
-                         * self.depth_bias_scale("long")
-                         * self.depth_btc_scale("long")
-                         * self.vote_scale("long"))
-        if abs(tp_room_scale - 1.0) > 1e-9:
-            original_notional = long_notional
-            long_notional = round(long_notional * tp_room_scale, 2)
-            dash_logger.info(
-                f"🛡️ [BOOK/VOTE SCALE] Long ${original_notional:,.2f} -> "
-                f"${long_notional:,.2f} ({tp_room['reason']})."
-            )
         qty = max(0.1, round(long_notional / (price + 1e-9), 1))
         required_margin = (qty * price) / LEVERAGE_BASIS
         if not self.dry_run and self.free_margin < required_margin + 1.0:
@@ -7259,6 +9384,11 @@ class V14MultiSlotPortfolioEngine:
         self.long_bull_peak = float(price)
         self.long_bull_size = qty
         self.long_bull_leverage = float(long_leverage)
+        self.long_bull_governor_base_leverage = 1.0
+        self.long_bull_vote_leverage_at_entry = float(long_leverage)
+        self.long_bull_vote_leverage_peak = float(long_leverage)
+        self.long_bull_vote_budget_at_entry = 0.0
+        self.long_bull_vote_budget_peak = 0.0
         self.long_bull_sl = round(price - sl_dist, 2)
         self.long_bull_initial_sl = self.long_bull_sl
         self.long_bull_tp1 = self._long_bull_tp1_price(price)
@@ -7333,6 +9463,12 @@ class V14MultiSlotPortfolioEngine:
             asyncio.create_task(self._submit_long_entry(add_qty))
         self.long_bull_size = round(float(self.long_bull_size) + add_qty, 1)
         self.long_bull_leverage = 2.0
+        if self.long_bull_vote_leverage_at_entry <= 0:
+            self.long_bull_vote_leverage_at_entry = 1.0
+        self.long_bull_vote_leverage_peak = max(
+            float(getattr(self, "long_bull_vote_leverage_peak", 0.0) or 0.0),
+            2.0,
+        )
         self.long_bull_recovery = False
         self._rearm_long_stop_async()
         dash_logger.info(
@@ -7530,28 +9666,37 @@ class V14MultiSlotPortfolioEngine:
             return "long"
         return ""
 
-    def vote_budget_scale(self, direction: str) -> float:
-        """Scale notional by how strongly the aggregate vote backs a side.
+    def vote_boosted_leverage(self, direction: str, base_lev: float,
+                              ceiling_lev: float) -> float:
+        """Raise Governor base leverage with directional vote strength.
 
-        The winning side's share of the *directional* vote (long + short,
-        neutral excluded) maps linearly from 50% (even split) to 100%
-        (unanimous) onto ``VOTE_BUDGET_WINNER_MIN`` .. ``VOTE_BUDGET_MAX``.
-        A side that is not the vote winner gets ``VOTE_BUDGET_MIN``, never
-        zero: the gate itself decides whether that side may trade at all.
+        The Governor result is the floor. When the raw vote matches the trade
+        side, its share from 50% to 100% maps linearly from ``base_lev`` to
+        ``ceiling_lev``. Neutral or opposed votes leave leverage at the
+        Governor base, and no call can exceed the approved ceiling.
         """
-        if not VOTE_BUDGET_SCALE_ENABLED:
-            return 1.0
-        regime = self.directional_regime()
+        base = max(1.0, float(base_lev or 1.0))
+        ceiling = max(base, float(ceiling_lev or base))
+        if not VOTE_LEVERAGE_SCALE_ENABLED or ceiling <= base + 1e-9:
+            return round(base, 4)
+        direction = str(direction or "").strip().lower()
+        if direction not in ("long", "short"):
+            return round(base, 4)
+        try:
+            regime = self.directional_regime()
+        except Exception:
+            return round(base, 4)
+        state = str(regime.get("raw_state") or regime.get("state") or "neutral")
+        if state != direction:
+            return round(base, 4)
         long_w = float(regime.get("long_weight") or 0.0)
         short_w = float(regime.get("short_weight") or 0.0)
         directional = long_w + short_w
-        if regime.get("state") != direction:
-            return VOTE_BUDGET_MIN
         if directional <= 0:
-            return VOTE_BUDGET_WINNER_MIN
+            return round(base, 4)
         share = (long_w if direction == "long" else short_w) / directional
         frac = min(1.0, max(0.0, (share - 0.5) / 0.5))
-        return VOTE_BUDGET_WINNER_MIN + frac * (VOTE_BUDGET_MAX - VOTE_BUDGET_WINNER_MIN)
+        return round(min(ceiling, base + frac * (ceiling - base)), 4)
 
     def liquidity_flow_side(self) -> str:
         """Combined liquidity read used by the entry gate.
@@ -7585,21 +9730,21 @@ class V14MultiSlotPortfolioEngine:
         The granted side's share of the directional vote (long + short,
         neutral excluded) maps 50% -> ``min_lev`` and 100% -> ``max_lev``.
         A side the vote opposes is clamped to ``min_lev``; it is never
-        inverted. This is how votes "increase size/budget" without becoming
-        a second blocker.
+        inverted. This is how votes increase leverage without becoming a
+        second blocker.
         """
         if max_lev <= min_lev:
-            return max(0.0, max_lev)
+            return max(1.0, max_lev)
         regime = self.directional_regime()
         long_w = float(regime.get("long_weight") or 0.0)
         short_w = float(regime.get("short_weight") or 0.0)
         directional = long_w + short_w
         if directional <= 0:
-            return float(min_lev)
+            return max(1.0, float(min_lev))
         share = (long_w if direction == "long" else short_w) / directional
         # Share of the directional vote: 50% -> min leverage, 100% -> max.
         frac = min(1.0, max(0.0, (share - 0.5) / 0.5))
-        return round(float(min_lev) + frac * (float(max_lev) - float(min_lev)), 2)
+        return max(1.0, round(float(min_lev) + frac * (float(max_lev) - float(min_lev)), 2))
 
     def entry_direction_gate(self, direction: str,
                              price: Optional[float] = None) -> Dict[str, Any]:
@@ -7903,6 +10048,11 @@ class V14MultiSlotPortfolioEngine:
 
     async def _submit_long_entry(self, qty: float) -> None:
         try:
+            if not self.dry_run:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
             await self.exchange.create_order(
                 self.market, "market", "buy", qty,
                 params={"reduceOnly": False, "_copier_trade_id": "long_bull"}
@@ -7935,6 +10085,11 @@ class V14MultiSlotPortfolioEngine:
             asyncio.create_task(self._submit_long_exit(qty))
         self.long_bull_active = False
         self.long_bull_size = 0.0
+        self.long_bull_governor_base_leverage = 0.0
+        self.long_bull_vote_leverage_at_entry = 0.0
+        self.long_bull_vote_leverage_peak = 0.0
+        self.long_bull_vote_budget_at_entry = 0.0
+        self.long_bull_vote_budget_peak = 0.0
         self.long_bull_tp1_hit = False
         self.long_bull_tp1_realized = 0.0
         self.long_bull_recovery = False
@@ -7966,22 +10121,29 @@ class V14MultiSlotPortfolioEngine:
 
         strat = self.strategy_pool[slot.active_strat_key]
 
-        if self.long_short_conflict("short"):
+        _direction = "long" if str(getattr(slot, "direction", "short")).lower() == "long" else "short"
+        _is_long = (_direction == "long")
+        _scale_side = "buy" if _is_long else "sell"
+        _sign = 1.0 if _is_long else -1.0
+
+        if self.long_short_conflict(_direction):
             dash_logger.info(
                 f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
-                "Long overlay is open; long and short cannot coexist.")
+                f"{_direction} overlay conflict; scale-in blocked.")
             return
 
+        traffic_owned = bool(getattr(self, "traffic_gate_owned", False))
         if strat.reduced:
             dash_logger.info(f"🛡️  [SCALE-IN BLOCKED: SLOT-{slot.slot_no:02d} | {strat.key}] Strategy in REDUCED 1x probe mode. Scale-in disallowed.")
             return
-        if str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up"):
+        if (not traffic_owned
+                and str(getattr(self, "rsi_short_mode", "")) in ("probe_down", "probe_up")):
             dash_logger.info(
                 f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
                 f"RSI 20-30 probe band ({self.rsi_short_reason}); scale-in stays at 1x."
             )
             return
-        if getattr(self, "volume_probe_active", False):
+        if not traffic_owned and getattr(self, "volume_probe_active", False):
             dash_logger.info(
                 f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] "
                 "Volume-profile override is a cautious 1x probe; scale-in stays disabled."
@@ -7989,21 +10151,39 @@ class V14MultiSlotPortfolioEngine:
             return
 
         # Enforce Rule: "only if it pass strict allow full if not above 90 and not below 50"
-        if not self.funnel_pass_strict:
+        if not traffic_owned and not self.funnel_pass_strict:
             dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Waiting for Strict 4-4 Funnel confirmation.")
             return
-        if not (50.0 <= strat.proximity_pct <= 90.0):
+        if not traffic_owned and not (50.0 <= strat.proximity_pct <= 90.0):
             dash_logger.info(f"⏸️ [SCALE-IN HELD: SLOT-{slot.slot_no:02d} | {strat.key}] Proximity ({strat.proximity_pct:+.1f}%) outside [50%, 90%].")
             return
 
         now = time.time()
 
-        # Dedicated Slot Margin Budget (fixed per slot by tier)
-        allocated_margin = round(self.account_equity * slot.budget_pct, 2)
+        # Dedicated Slot Margin Budget (fixed for the life of the lease).
+        allocated_margin = round(float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0
+            or self.account_equity * float(slot.budget_pct or 0.0)), 2)
 
         usable_margin = (allocated_margin if self.dry_run
                          else self.affordable_margin(allocated_margin))
-        full_target_notional = round(usable_margin * slot.max_lev, 2)
+        scale_cap = float(getattr(slot, "entry_cap", 0.0) or 0.0)
+        if scale_cap <= 0:
+            scale_cap = float(slot.max_lev)
+        governor_base = float(
+            getattr(slot, "governor_base_leverage", 0.0)
+            or getattr(slot, "vote_governor_leverage", 0.0) or 0.0)
+        if governor_base <= 0:
+            stored_entry_lev = float(
+                getattr(slot, "entry_lev", 0.0) or 0.0)
+            governor_base = min(
+                scale_cap,
+                max(1.0, stored_entry_lev if stored_entry_lev > 0
+                    else scale_cap),
+            )
+        effective_lev = self.vote_boosted_leverage(
+            _direction, governor_base, scale_cap)
+        full_target_notional = round(usable_margin * effective_lev, 2)
         full_target_qty = max(0.1, round(full_target_notional / (current_price + 1e-9), 1))
 
         # Notional caps apply to the full post-scale position, not just the add.
@@ -8048,10 +10228,18 @@ class V14MultiSlotPortfolioEngine:
 
         if not self.dry_run:
             try:
-                await self.exchange.create_order(
-                    self.market, "market", "sell", additional_qty,
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
+                _scale_order = await self.exchange.create_order(
+                    self.market, "market", _scale_side, additional_qty,
                     params={"reduceOnly": False,
                             "_copier_trade_id": f"slot:{slot.slot_no}"})
+                if order_rejected(_scale_order):
+                    logger.error(
+                        f"Stage 2 scale-in rejected for SLOT-{slot.slot_no:02d}; keeping probe size.")
+                    return
             except Exception as e:
                 logger.error(f"Stage 2 scale-in order error: {e}")
                 return
@@ -8059,15 +10247,25 @@ class V14MultiSlotPortfolioEngine:
         slot.entry_price = round(((slot.entry_price * slot.size) + (current_price * additional_qty)) / full_target_qty, 2)
         slot.size = full_target_qty
         slot.scale_stage = 2
-        slot.entry_lev = (full_target_qty * current_price
-                          / max(usable_margin, 1e-9))
-        slot.tp1_price = round(slot.entry_price - (slot.tp1_r * slot.sl_dist), 2)
-        slot.tp2_price = round(slot.entry_price - (slot.tp2_r * slot.sl_dist), 2)
+        slot.allocated_margin = round(allocated_margin, 4)
+        slot.entry_lev = round(
+            (full_target_qty * slot.entry_price) / max(allocated_margin, 1e-9), 4)
+        slot.governor_base_leverage = round(governor_base, 4)
+        if float(getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0) <= 0:
+            slot.vote_leverage_at_entry = round(
+                float(slot.entry_lev), 4)
+        slot.vote_leverage_peak = max(
+            float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            min(effective_lev, float(slot.entry_lev)),
+        )
+        slot.vote_governor_leverage = governor_base
+        slot.last_vote_resize_at = time.time()
+        slot.tp1_price = round(slot.entry_price + _sign * (slot.tp1_r * slot.sl_dist), 2)
+        slot.tp2_price = round(slot.entry_price + _sign * (slot.tp2_r * slot.sl_dist), 2)
         self.record_notional_peak(current_price)
         await self.arm_slot_exchange_stop(slot)
         await self.rearm_exchange_master_stop_loss()
         if self.dry_run and getattr(self, "copy_paper_signals", False):
-            _scale_side = "buy" if str(slot.direction).lower() == "long" else "sell"
             await self._mirror_master_order(
                 self.market, "market", _scale_side, additional_qty, None,
                 {"reduceOnly": False},
@@ -8077,7 +10275,8 @@ class V14MultiSlotPortfolioEngine:
         self.save_statistics()
 
     async def allocate_and_enter(self, slot_no: int, strat_key: str, current_price: float,
-                                 lookback_high: float, direction: str = "short",
+                                 lookback_high: float, anchor_low: float = 0.0,
+                                 direction: str = "short",
                                  is_strict: bool = False,
                                  consensus_leverage: float = 0.0,
                                  bypass_entry_filter: bool = False,
@@ -8090,6 +10289,16 @@ class V14MultiSlotPortfolioEngine:
         slot = self.slots[slot_no]
         strat = self.strategy_pool[strat_key]
         now = time.time()
+        try:
+            self._daily_pnl_rest_reset_if_new_day()
+        except Exception:
+            pass
+        if getattr(self, "daily_pnl_rest", False):
+            dash_logger.info(
+                f"🌙 [{strat_key}] Entry held: daily PnL rest is active "
+                f"(resumes next UTC day).")
+            return
+        traffic_owned = bool(getattr(self, "traffic_gate_owned", False))
 
         data_age = now - float(getattr(self, "last_market_data_time", 0.0) or 0.0)
         if data_age > MARKET_DATA_STALE_SECS:
@@ -8136,21 +10345,34 @@ class V14MultiSlotPortfolioEngine:
         if not strat.enabled:
             dash_logger.info(f"🚫 [{strat_key}] Entry Blocked: Strategy is DISABLED by walk-forward safety audit.")
             return
-        # 1b. Vote-driven entry gate is the ONLY hard gate on direction:
-        #   price below VWAP + short liquidity -> shorts 1x..5x
-        #   price above VWAP + long liquidity  -> longs 1x..2x
-        #   anything else                      -> short 1x probe, 4/4 only
-        _gate = self.entry_direction_gate(direction, current_price)
-        if not _gate["allowed"]:
-            dash_logger.info(
-                f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
-            return
-        gate_probe = _gate.get("mode") == "probe"
-        gate_leverage = float(_gate.get("leverage") or 0.0)
+        # 1b. Traffic-owned live entries have already passed their sole
+        # permission gate. The VWAP/liquidity direction gate is sizing/vote
+        # context there, not a second veto.
+        if traffic_owned:
+            _gate = {"allowed": True, "mode": "traffic", "leverage": 0.0,
+                     "reason": "traffic-owned"}
+            gate_probe = False
+            gate_leverage = 0.0
+        else:
+            is_price_reaction = str(strat_key).upper() == "PRICE_REACTION"
+            if is_price_reaction:
+                # Price reaction is an independent zone-touch signal: it does
+                # not wait on the VWAP/liquidity execute gate. The governor
+                # still sets leverage (1x fallback) and votes still size it.
+                _gate = {"allowed": True, "mode": "normal", "leverage": 0.0,
+                         "reason": "price reaction: gate bypassed"}
+                gate_probe = False
+                gate_leverage = 0.0
+            else:
+                _gate = self.entry_direction_gate(direction, current_price)
+                if not _gate["allowed"]:
+                    dash_logger.info(
+                        f"⏸️ [{strat_key}] Entry Blocked: {_gate['reason']}.")
+                    return
+            gate_probe = _gate.get("mode") == "probe"
+            gate_leverage = float(_gate.get("leverage") or 0.0)
         # Filters vote; they never reject or down-size on their own. Their
         # reading is already inside the aggregate vote and the gate above.
-        vote_only = DIRECTIONAL_VOTE_ONLY
-        vote_scale = 1.0
         if not self.fng_entry_allowed(direction):
             dash_logger.info(
                 f"🗳️ [{strat_key}] F&G {self.fng_value} adverse to {direction}; "
@@ -8197,7 +10419,9 @@ class V14MultiSlotPortfolioEngine:
         if not is_plugin_signal and strat.proximity_pct > 90.0:
             dash_logger.info(f"🛑 [{strat_key}] Entry Blocked: Signal exhausted (+{strat.proximity_pct:.0f}% > 90%).")
             return
-        if now - strat.last_exit_time < STRATEGY_REENTRY_COOLDOWN_SECS:
+        if (strat_key not in self._independent_entry_keys()
+                and now - strat.last_exit_time
+                < STRATEGY_REENTRY_COOLDOWN_SECS):
             remaining = STRATEGY_REENTRY_COOLDOWN_SECS - (now - strat.last_exit_time)
             dash_logger.info(
                 f"⏳ [{strat_key}] Entry Blocked: SAME-STRATEGY COOLDOWN "
@@ -8232,8 +10456,15 @@ class V14MultiSlotPortfolioEngine:
             atr_ref = getattr(self, "macro_atr_4h", 0.0) or self.macro_atr_1h
         atr_mult_override = getattr(self, "sl_atr_mult_override", None)
         atr_exact = bool(getattr(self, "sl_atr_exact", False))
-        if atr_exact and atr_mult_override and atr_mult_override > 0:
-            safe_sl_dist = round(max(0.60, atr_mult_override * atr_ref), 2)
+        fixed_sl_pct = max(
+            0.0, float(getattr(self, "entry_fixed_sl_pct", 0.0) or 0.0))
+        if fixed_sl_pct > 0:
+            fixed_sl_pct = max(fixed_sl_pct, ENTRY_MIN_SL_PCT * 100.0)
+            safe_sl_dist = max(
+                0.01, fixed_entry_sl_distance(current_price, fixed_sl_pct))
+        elif atr_exact and atr_mult_override and atr_mult_override > 0:
+            safe_sl_dist = enforce_entry_min_sl(
+                max(0.60, atr_mult_override * atr_ref), current_price)
         else:
             min_breathing_room = max(0.60, 1.2 * atr_ref)
             raw_sl_dist = max(min_breathing_room,
@@ -8242,10 +10473,33 @@ class V14MultiSlotPortfolioEngine:
                           else slot.sl_atr_mult if slot.sl_atr_mult and slot.sl_atr_mult > 0
                           else MAX_SL_ATR_MULT)
             safe_sl_dist = round(min(raw_sl_dist, sl_atr_cap * atr_ref), 2)
+            # Minimum stop-loss room applies to both the ATR-capped and exact
+            # 10x-ATR replay/live paths. A stop tighter than 5% is noise and
+            # gets whipsawed before the trend matures.
+            safe_sl_dist = enforce_entry_min_sl(safe_sl_dist, current_price)
         if direction == "long":
             sl_price = round(current_price - safe_sl_dist, 2)
         else:
             sl_price = round(current_price + safe_sl_dist, 2)
+
+        # Fee-aware stop gate: reject setups where the round-trip fee is too
+        # large a fraction of 1R. Churn on tight stops is where fees eat the
+        # edge; a wider stop (or fewer trades) is preferred over paying fees.
+        if FEE_STOP_GATE_FRAC > 0 and current_price > 0 and safe_sl_dist > 0:
+            stop_pct = safe_sl_dist / current_price
+            round_trip_fee = float(MAKER_FEE_PCT) + float(TAKER_FEE_PCT)
+            fee_frac = round_trip_fee / stop_pct if stop_pct > 0 else 0.0
+            if fee_frac > FEE_STOP_GATE_FRAC:
+                self.fee_gate_blocks = int(getattr(self, "fee_gate_blocks", 0)) + 1
+                trace("fee_gate_reject", strat=strat_key, side=direction,
+                      price=current_price, stop_pct=stop_pct,
+                      fee_frac=fee_frac, threshold=FEE_STOP_GATE_FRAC)
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Entry Blocked: fee drag "
+                    f"{fee_frac*100:.1f}% of stop > "
+                    f"{FEE_STOP_GATE_FRAC*100:.1f}% (stop "
+                    f"{stop_pct*100:.2f}%, fee {round_trip_fee*100:.3f}%).")
+                return
 
         # 3. Stop Clustering Check (Domino Stop Prevention)
         cluster_band = STOP_CLUSTER_ATR_FRAC * atr_ref
@@ -8253,6 +10507,107 @@ class V14MultiSlotPortfolioEngine:
         if len(clustered_slots) >= MAX_STOPS_PER_CLUSTER:
             dash_logger.info(f"🛑 [STOP CLUSTER REJECT] {len(clustered_slots)} slots already have stops clustered within +/-${cluster_band:.2f} of ${sl_price:.2f}. Blocking [{strat_key}] to prevent domino stops.")
             return
+
+        # 3b. Entry spacing: keep distance between same-side entries so SOL
+        #     wicks don't stack the book at one price (no all-in at one spot).
+        #     Directional modes implement the smart-grid staircase.
+        if ENTRY_MIN_SPACING_ATR > 0:
+            spacing_atr_ref = float(getattr(self, "macro_atr_4h", 0.0) or 0.0)
+            spacing_atr_label = "4h"
+            if spacing_atr_ref <= 0:
+                spacing_atr_ref = float(atr_ref or 0.0)
+                spacing_atr_label = "fallback"
+        else:
+            spacing_atr_ref = 0.0
+            spacing_atr_label = "off"
+        if ENTRY_MIN_SPACING_ATR > 0 and spacing_atr_ref > 0:
+            spacing = ENTRY_MIN_SPACING_ATR * spacing_atr_ref
+            same_side_entries = []
+            for _s in self.slots.values():
+                if (not _s.occupied or _s is slot
+                        or str(getattr(_s, "direction", "short")) != str(direction or "short")):
+                    continue
+                _ep = float(getattr(_s, "entry_price", 0.0) or 0.0)
+                if _ep > 0:
+                    same_side_entries.append(_ep)
+            if same_side_entries:
+                side = str(direction or "short").lower()
+                blocked, open_entry, grid_limit = entry_spacing_check(
+                    current_price, same_side_entries, spacing, side,
+                    ENTRY_SPACING_MODE)
+                if blocked:
+                    self.entry_spacing_blocks = int(getattr(self, "entry_spacing_blocks", 0)) + 1
+                    gap = abs(current_price - open_entry) if open_entry else 0.0
+                    trace("entry_spacing_reject", strat=strat_key, side=side,
+                          price=current_price, open_entry=open_entry,
+                          gap=gap, spacing=spacing,
+                          spacing_atr=ENTRY_MIN_SPACING_ATR,
+                          spacing_atr_timeframe=spacing_atr_label,
+                          mode=ENTRY_SPACING_MODE, grid_limit=grid_limit)
+                    if ENTRY_SPACING_MODE == "both":
+                        detail = f"gap ${gap:.2f} < ${spacing:.2f}"
+                    elif ENTRY_SPACING_MODE == "classic":
+                        detail = (f"needs {'above' if side == 'short' else 'below'} "
+                                  f"${grid_limit:.2f}")
+                    else:
+                        detail = (f"needs {'below' if side == 'short' else 'above'} "
+                                  f"${grid_limit:.2f}")
+                    dash_logger.info(
+                        f"🛑 [{strat_key}] Entry Blocked: smart-grid spacing "
+                        f"({side}, {ENTRY_SPACING_MODE}, {detail}). Give it room.")
+                    return
+
+        # 3c. Directional entry-relative gaps. These are independent of the
+        # legacy ATR staircase and use the operator's percentage parameters.
+        same_direction_gap_pct = float(
+            globals().get("ENTRY_SAME_DIRECTION_GAP_PCT", 0.0) or 0.0)
+        opposite_direction_gap_pct = float(
+            globals().get("ENTRY_OPPOSITE_DIRECTION_GAP_PCT", 0.0) or 0.0)
+        same_direction_entries = [
+            float(s.entry_price)
+            for s in self.slots.values()
+            if (s.occupied and s is not slot
+                and float(getattr(s, "entry_price", 0.0) or 0.0) > 0
+                and str(getattr(s, "direction", "short")).lower()
+                == str(direction or "short").lower())
+        ]
+        if same_direction_gap_pct > 0 and same_direction_entries:
+            blocked, ref_entry, gap_limit = directional_entry_gap_check(
+                current_price, same_direction_entries,
+                same_direction_gap_pct, direction)
+            if blocked:
+                self.entry_gap_blocks = int(
+                    getattr(self, "entry_gap_blocks", 0)) + 1
+                trace("same_direction_gap_reject", strat=strat_key,
+                      side=direction, price=current_price,
+                      reference_entry=ref_entry, gap_limit=gap_limit,
+                      gap_pct=same_direction_gap_pct)
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Entry Blocked: same-direction gap "
+                    f"{same_direction_gap_pct:g}% requires "
+                    f"{direction} price {'>=' if str(direction).lower() == 'long' else '<='} "
+                    f"${gap_limit:.4f} (open ${ref_entry:.4f}).")
+                return
+
+        transfer_source: Optional[PhysicalSlot] = None
+        profitable_opposite = self._profitable_opposite_slots(
+            direction, current_price)
+        if profitable_opposite:
+            transfer_source = self._select_opposite_transfer_source(
+                direction, current_price, opposite_direction_gap_pct)
+            if transfer_source is None and opposite_direction_gap_pct > 0:
+                self.entry_gap_blocks = int(
+                    getattr(self, "entry_gap_blocks", 0)) + 1
+                trace("opposite_transfer_gap_reject", strat=strat_key,
+                      side=direction, price=current_price,
+                      gap_pct=opposite_direction_gap_pct,
+                      profitable_sources=len(profitable_opposite))
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Entry Blocked: opposite-direction "
+                    f"transfer gap {opposite_direction_gap_pct:g}% not met "
+                    f"against {len(profitable_opposite)} profitable "
+                    f"opposite slot(s). Waiting for the slow-TP price.")
+                return
 
         # Sizing determination:
         # If strategy is reduced: probe 1x only (never scale in)
@@ -8274,13 +10629,27 @@ class V14MultiSlotPortfolioEngine:
         # Conviction routing still selects the slot, but the gate decides how
         # much leverage that slot may actually use.
         governor_owns_lev = bool(getattr(self, "_governor_owns_lev", False))
+        governor_base_lev = 0.0
+        governor_ceiling_lev = 0.0
         if governor_owns_lev:
-            # Governor owns leverage for live plugin entries. It has already
-            # set slot.max_lev to its cap; the legacy probe/full stage must
-            # not override it. Stage 2 = use the full (capped) slot ceiling.
-            effective_lev = min(slot.max_lev, gate_leverage or slot.max_lev)
-            stage_num = 2
-            stage_name = f"Governor ({effective_lev:.1f}x)"
+            # The Governor sets the base leverage. The approved phase/slot
+            # ceiling is stored on slot.max_lev so the vote may raise leverage
+            # within that ceiling without changing structural margin budget.
+            desired_entry_lev = float(
+                getattr(self, "_governor_entry_lev", 0.0) or 0.0)
+            if desired_entry_lev <= 0:
+                desired_entry_lev = 1.0
+            governor_base_lev = min(desired_entry_lev, slot.max_lev)
+            governor_ceiling_lev = min(
+                slot.max_lev,
+                max(governor_base_lev, float(getattr(
+                    self, "_governor_leverage_ceiling", slot.max_lev) or 0.0)),
+            )
+            effective_lev = self.vote_boosted_leverage(
+                direction, governor_base_lev, governor_ceiling_lev)
+            stage_num = 1
+            stage_name = (f"Stage 1 (Governor {governor_base_lev:.1f}x -> "
+                          f"vote {effective_lev:.1f}x; max {slot.max_lev:.0f}x)")
         elif gate_probe:
             consensus_leverage = 0.0
             effective_lev = min(ENTRY_GATE_PROBE_LEV, slot.max_lev)
@@ -8320,6 +10689,12 @@ class V14MultiSlotPortfolioEngine:
         # The gate ceiling is final: never let a legacy branch exceed it.
         if gate_leverage > 0:
             effective_lev = min(effective_lev, gate_leverage)
+            if governor_owns_lev:
+                governor_base_lev = min(governor_base_lev, gate_leverage)
+                governor_ceiling_lev = min(governor_ceiling_lev, gate_leverage)
+        if not governor_owns_lev:
+            governor_base_lev = float(effective_lev)
+            governor_ceiling_lev = float(slot.max_lev)
 
         # Per-level volume quality gate. A 1x probe only needs a healthy
         # liquidity floor; full leverage must show progressively stronger
@@ -8338,7 +10713,7 @@ class V14MultiSlotPortfolioEngine:
         self.volume_level_reason = (
             f"RVOL {volume_ratio:.2f} / min {volume_threshold:.2f} "
             f"for {volume_level}x")
-        if volume_ratio < volume_threshold:
+        if not traffic_owned and volume_ratio < volume_threshold:
             dash_logger.info(
                 f"🛑 [{strat_key}] Entry blocked: low relative volume "
                 f"({self.volume_level_reason}).")
@@ -8348,9 +10723,8 @@ class V14MultiSlotPortfolioEngine:
         # between entry and the strategy target. Use the strategy's own TP1
         # (the slot is only configured after the order), including the probe
         # half-target adjustment, so the gate measures the real target.
-        planned_tp1_r = float(strat.tp1_r)
-        if stage_num == 1 and PROBE_TP1_HALF:
-            planned_tp1_r *= 0.5
+        planned_tp1_r = effective_tp1_r(
+            _tp1_target_r(float(strat.tp1_r)), stage_num)
         if direction == "long":
             planned_tp1 = round(current_price + (planned_tp1_r * safe_sl_dist), 2)
         else:
@@ -8360,23 +10734,6 @@ class V14MultiSlotPortfolioEngine:
         if not tp_room["ok"]:
             dash_logger.info(
                 f"🗳️ [{strat_key}] TP ROOM adverse ({tp_room['reason']}); vote-only.")
-        tp_room_scale = (float(tp_room.get("scale", 1.0))
-                         * self.depth_vacuum_scale(direction)
-                         * self.depth_bias_scale(direction)
-                         * self.depth_btc_scale(direction)
-                         * self.vote_scale(direction)
-                         * self.vote_budget_scale(direction))
-        # Direction-priority size boost: scale up when filters read against the
-        # opposite side.
-        if direction == "short":
-            sp = self.short_priority_boost()
-        else:
-            sp = self.long_priority_boost()
-        if float(sp.get("size_mult", 1.0)) > 1.0:
-            tp_room_scale *= float(sp["size_mult"])
-            dash_logger.info(
-                f"⬆️ [{direction.upper()} PRIORITY BOOST: {strat_key}] aligned "
-                f"{sp.get('aligned')}; sizing x{float(sp['size_mult']):.2f}.")
 
         if slot.conviction_score <= 0:
             slot.conviction_score = float(
@@ -8384,13 +10741,38 @@ class V14MultiSlotPortfolioEngine:
                     strat, current_price, is_strict, not is_strict)
             )
 
+        usable_margin = (allocated_margin if self.dry_run
+                         else self.affordable_margin(allocated_margin))
+        # MAIN may reclaim margin from SUB when free margin caps its budget:
+        # close SUB sleeves (positive first, else worst loser) until the MAIN
+        # allocation is funded or no eligible sleeves remain. This must run
+        # before the $2 free-margin hard stop, since reclaim is exactly when
+        # free margin is tight.
+        if (not self.dry_run and governor_owns_lev
+                and usable_margin < allocated_margin - 1e-9):
+            freed_total = 0.0
+            for _attempt in range(12):
+                need = allocated_margin - usable_margin
+                if need <= 1e-9:
+                    break
+                try:
+                    freed = await self._maybe_free_sub_budget(round(need, 2))
+                except Exception:
+                    freed = 0.0
+                if freed <= 0:
+                    break
+                freed_total += float(freed)
+                usable_margin = self.affordable_margin(allocated_margin)
+            if freed_total > 0:
+                dash_logger.info(
+                    f"💰 [MAIN BUDGET] Reclaimed ${freed_total:.2f} from SUB; "
+                    f"usable margin ${usable_margin:.2f} "
+                    f"(allocated ${allocated_margin:.2f}).")
+
         # Available margin safety check: Never exceed real free margin on exchange
         if not self.dry_run and self.free_margin < 2.0:
             dash_logger.info(f"⏸️ [INSUFFICIENT FREE MARGIN] Free margin on exchange (${self.free_margin:.2f}) < $2.00 buffer. Holding [{strat_key}] for open trades to exit/TP.")
             return
-
-        usable_margin = (allocated_margin if self.dry_run
-                         else self.affordable_margin(allocated_margin))
         target_notional = round(usable_margin * effective_lev, 2)
 
         # Tier budget allocator. Each tier owns a fixed notional share, split
@@ -8398,44 +10780,19 @@ class V14MultiSlotPortfolioEngine:
         # one another, so only the tier total varies with leverage.
         alloc_tier = self.tier_rank(slot)
         tier_pool = 0.0
-        if TIER_BUDGET_ENABLED and consensus_leverage <= 0:
+        if (TIER_BUDGET_ENABLED and consensus_leverage <= 0
+                and not getattr(self, "_per_slot_budget", False)):
             tier_pool = min(self.tier_target_notional(alloc_tier)
                             * effective_lev / max(slot.max_lev, 1e-9),
                             max(0.0, self.portfolio_notional_limit() - self.long_entry_notional()))
-            # Apply Fear & Greed conviction/size multiplier to tier pool
-            # Short-biased book: greed amplifies shorts / throttles longs; fear does
-            # the reverse. Neutral zone returns 1.0 (no change).
-            fng_mult = self._fng_multiplier(self.fng_value or 50, direction)
-            tier_pool = round(tier_pool * fng_mult, 2)
             target_notional = round(
                 tier_pool * self.stage_notional_factor(slot, stage_num), 2)
-            # The gate's leverage pick is expressed against the slot's full
-            # leverage. In tier mode the tier pool already owns the base
-            # budget, so the vote BOOSTS it (never cuts below baseline): a
-            # strong read lifts size up to ``VOTE_TIER_BOOST_MAX``, a weak
-            # read leaves the tier allocation untouched.
-            if gate_leverage > 0 and slot.max_lev > 0:
-                vote_frac = min(1.0, gate_leverage / slot.max_lev)
-                tier_boost = 1.0 + vote_frac * max(0.0, VOTE_TIER_BOOST_MAX)
-                target_notional = round(target_notional * tier_boost, 2)
         if consensus_leverage > 0:
             available = max(0.0, self.portfolio_notional_limit() -
                             self.current_portfolio_notional(current_price))
             target_notional = min(self.consensus_notional_budget(consensus_leverage),
                                   available)
-        if vote_scale < 1.0:
-            target_notional = round(target_notional * vote_scale, 2)
-            dash_logger.info(
-                f"🗳️ [VOTE SCALE: {strat_key}] x{vote_scale:.2f} -> "
-                f"${target_notional:,.2f}.")
-        if abs(tp_room_scale - 1.0) > 1e-9:
-            original_notional = target_notional
-            target_notional = round(target_notional * tp_room_scale, 2)
-            dash_logger.info(
-                f"🛡️ [BOOK/VOTE SCALE: {strat_key}] "
-                f"${original_notional:,.2f} -> ${target_notional:,.2f} "
-                f"(x{tp_room_scale:.2f}; {tp_room['reason']})."
-            )
+        target_notional = round(max(0.0, target_notional), 2)
         target_qty = max(0.1, round(target_notional / (current_price + 1e-9), 1))
 
         if target_qty <= 0:
@@ -8486,7 +10843,9 @@ class V14MultiSlotPortfolioEngine:
 
         # Clamp to the slot's fixed tier share after the risk caps decide the
         # final size. Never trim another slot or borrow another tier.
-        if TIER_BUDGET_ENABLED and consensus_leverage <= 0 and tier_pool > 0:
+        if (TIER_BUDGET_ENABLED and consensus_leverage <= 0
+                and tier_pool > 0
+                and not getattr(self, "_per_slot_budget", False)):
             target_notional = round(target_qty * current_price, 2)
             same_used_after = sum(self.slot_entry_notional(s)
                                   for s in self.slots.values()
@@ -8567,8 +10926,10 @@ class V14MultiSlotPortfolioEngine:
         dash_logger.info(f"🚨 [ENTRY TRIGGERED: {stage_name}] >>> [SLOT-{slot.slot_no:02d} | T{slot.tier} {slot.max_lev:.0f}x] -> [{strat_key}] ({strat.name}) <<<")
         dash_logger.info(f"   Size: {target_qty} SOL (${target_notional:,.2f} Notional | ${margin_required:,.2f} Margin @ {effective_margin_lev:.0f}x Market Lev) | Entry: ${current_price:.2f}")
         dash_logger.info(f"   Slot Budget: {budget_share*100:.1f}% (${allocated_margin:,.2f}) | SL: ${sl_price:.2f} (-${safe_sl_dist:.2f})")
-        display_tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9) if (
-            stage_num == 1 and PROBE_TP1_HALF) else float(slot.tp1_r)
+        pending_tp1_r = (
+            _tp1_target_r(max(BROKER_CONSENSUS_TP1_R, 1e-9))
+            if consensus_leverage > 0 else _tp1_target_r(float(strat.tp1_r)))
+        display_tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
         dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{display_tp1_r:g}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************")
 
@@ -8580,6 +10941,62 @@ class V14MultiSlotPortfolioEngine:
                     "CONSENSUS" if consensus_leverage > 0 else "STRICT"):
                 return
 
+        # -----------------------------------------------------------
+        # LADDER ENTRY: multiple limit rungs from signal price to band
+        # Short: prices rise from lower band to upper band; Long: fall from upper band to lower band
+        # Each rung reserves fixed margin; pending rungs shrink available budget.
+        # No two rungs share a price (ladder property).
+        # -----------------------------------------------------------
+        if LADDER_ENTRY_ENABLED and LADDER_ENTRY_COUNT > 1:
+            # Strategy TP1/TP2 prices off current price (same geometry as single entry).
+            if direction == "long":
+                tp_price_l = round(current_price + (slot.tp1_r * safe_sl_dist), 2)
+                tp2_price_l = round(current_price + (slot.tp2_r * safe_sl_dist), 2)
+            else:
+                tp_price_l = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
+                tp2_price_l = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
+            tp1_r_eff = effective_tp1_r(slot.tp1_r, stage_num)
+            ladder_result = await self._place_ladder_entry(
+                slot, strat_key, direction, current_price, safe_sl_dist,
+                target_notional, target_qty, allocated_margin,
+                effective_lev, stage_num,
+                sl_price, tp_price_l, tp2_price_l, tp1_r_eff, slot.tp2_r, slot.be_r,
+                lookback_low=anchor_low, lookback_high=lookback_high,
+                governor_base_lev=governor_base_lev,
+                governor_ceiling_lev=governor_ceiling_lev)
+            if ladder_result is None:
+                return  # ladder blocked or failed
+            if transfer_source is not None and (
+                    not transfer_source.occupied or transfer_source.size <= 0):
+                transfer_source = None
+            if transfer_source is not None:
+                await self._cancel_ladder_rungs(int(transfer_source.slot_no))
+                transfer_source.transfer_target_slot_no = int(slot.slot_no)
+                transfer_source.transfer_mode = "source"
+                dash_logger.info(
+                    f"🔄 [OPPOSITE TRANSFER] SLOT-{slot.slot_no:02d} "
+                    f"{str(direction).upper()} ladder will slow-TP "
+                    f"SLOT-{transfer_source.slot_no:02d} "
+                    f"{str(transfer_source.direction).upper()} "
+                    f"({transfer_source.size:.4g} remaining).")
+            # Ladder armed: slot is occupied but entry/size update as rungs fill.
+            slot.order_id = f"ladder-{slot.slot_no}-{int(now * 1000)}"
+            # Skip the single-order path below; ladder rungs are managed separately.
+            applied_ladder_lev = float(
+                ladder_result.get("effective_leverage", 0.0) or 0.0)
+            self._run_ladder_post_entry(
+                slot, strat_key, direction, current_price,
+                safe_sl_dist, sl_price, tp_price_l, tp2_price_l,
+                stage_num, tp1_r_eff, slot.tp2_r, slot.be_r, now,
+                applied_ladder_lev, allocated_margin=allocated_margin,
+                governor_base_lev=governor_base_lev,
+                governor_ceiling_lev=governor_ceiling_lev)
+            if transfer_source is not None:
+                slot.transfer_source_slot_no = int(transfer_source.slot_no)
+                slot.transfer_mode = "target"
+                self.save_statistics()
+            return
+
         order_id = f"paper-{slot.slot_no}-{int(now * 1000)}"
         order_side = "buy" if direction == "long" else "sell"
         intent_key = f"{slot.slot_no}:{direction}:{strat_key}"
@@ -8589,11 +11006,22 @@ class V14MultiSlotPortfolioEngine:
         self._entry_intents[intent_key] = now + max(30.0, ENTRY_REJECT_BACKOFF_SECS / 10.0)
         if not self.dry_run:
             try:
+                # First step of every trade execution: fix the market at
+                # 5x isolated. Notional sizing carries the effective leverage
+                # (0.1x-5x) for this order.
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
                 order = await self.exchange.create_order(
                     self.market, "market", order_side, target_qty,
                     params={"reduceOnly": False,
                             "_copier_trade_id": f"slot:{slot.slot_no}"})
-                order_id = order.get("id")
+                if order_rejected(order):
+                    raise RuntimeError("exchange rejected market entry order")
+                order_id = str((order or {}).get("id") or "")
+                if not order_id:
+                    raise RuntimeError("exchange returned no order id")
             except Exception as e:
                 err_text = str(e).replace("\n", " ")[:160]
                 self._record_entry_rejection(slot, strat, err_text)
@@ -8624,11 +11052,9 @@ class V14MultiSlotPortfolioEngine:
         slot.mae = 0.0
         slot.sl_price = sl_price
         slot.sl_dist = safe_sl_dist
-        if stage_num == 1 and PROBE_TP1_HALF:
-            # Probe entries are cautious: take the first half of the
-            # strategy's TP1 distance so BE/trailing arm earlier. TP2 and
-            # the strategy's original TP1 remain unchanged in its metadata.
-            slot.tp1_r = max(float(slot.tp1_r) * 0.5, 1e-9)
+        # Probe entries may take a smaller first target, but never below 1R
+        # while the SL minimum floor is active (5% SL => at least 5% TP1).
+        slot.tp1_r = effective_tp1_r(slot.tp1_r, stage_num)
         if direction == "long":
             slot.tp1_price = round(current_price + (slot.tp1_r * safe_sl_dist), 2)
             slot.tp2_price = round(current_price + (slot.tp2_r * safe_sl_dist), 2)
@@ -8638,12 +11064,48 @@ class V14MultiSlotPortfolioEngine:
         slot.size = target_qty
         slot.entry_time = now
         slot.tp1_hit = False
+        slot.tp1_locked = False
+        slot.last_recheck_time = now
+        slot.last_flip_guard_time = now
         slot.be_active = False
         slot.scale_stage = stage_num
         # Store the leverage represented by the final, post-cap order size.
         # Risk, margin, and notional caps can reduce the requested sizing tier.
         slot.entry_lev = target_notional / max(allocated_margin, 1e-9)
+        slot.entry_cap = float(
+            governor_ceiling_lev or getattr(slot, "max_lev", 0.0) or 0.0)
+        slot.allocated_margin = round(float(allocated_margin), 4)
+        slot.governor_base_leverage = round(float(governor_base_lev), 4)
+        slot.vote_leverage_at_entry = round(float(slot.entry_lev), 4)
+        slot.vote_leverage_peak = round(float(slot.entry_lev), 4)
+        slot.vote_governor_leverage = round(float(governor_base_lev), 4)
+        slot.vote_base_notional = 0.0
+        slot.vote_budget_at_entry = 0.0
+        slot.vote_budget_peak = 0.0
+        slot.last_vote_resize_at = 0.0
         slot.order_id = order_id
+        # Entry-timing context (everything online at entry): VWAP distance,
+        # liquidation flow side, directional vote state and net. These let us
+        # correlate entry conditions with entry->win/loss and pick the timing
+        # threshold that raises WR.
+        try:
+            _vwap_dist_pct = ((current_price / self.rolling_vwap_24h - 1.0)
+                              * 100.0) if float(getattr(self, "rolling_vwap_24h", 0.0) or 0.0) > 0 else 0.0
+            _vote = self.directional_regime()
+            _liq_side = self.liquidation_flow_side()
+        except Exception:
+            _vwap_dist_pct = 0.0
+            _vote = {}
+            _liq_side = ""
+        trace("entry", strat=strat_key, slot=slot.slot_no, side=direction,
+              price=current_price, qty=target_qty, notional=target_notional,
+              lev=slot.entry_lev, sl_dist=safe_sl_dist, tp1=slot.tp1_price,
+              tp2=slot.tp2_price, tp1_r=slot.tp1_r, stage=stage_num,
+              time_stop_min=slot.time_stop_min,
+              vwap_dist_pct=_vwap_dist_pct, liq_side=_liq_side,
+              vote_state=_vote.get("state", ""),
+              vote_net=_vote.get("net", 0.0),
+              fng=float(getattr(self, "fng_value", 0.0) or 0.0))
         self.record_notional_peak(current_price)
 
         # Mark strategy as active in this slot
@@ -8657,6 +11119,1005 @@ class V14MultiSlotPortfolioEngine:
                 source_trade_id=f"slot:{slot.slot_no}")
             await self._mirror_paper_slot_protection(slot)
         self.save_statistics()
+
+    # ------------------------------------------------------------------
+    # LADDER ENTRY HELPERS
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _precision_to_step(value: Any, default: float = 0.0) -> float:
+        """Normalize a CCXT precision field to a positive quantity/price step."""
+        try:
+            raw = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(raw) or raw <= 0:
+            return default
+        if raw <= 1.0:
+            return raw
+        return 10.0 ** (-int(raw))
+
+    def _ladder_market_constraints(self, reference_price: float) -> dict:
+        """Read the picked pair's minimum order and price constraints."""
+        min_qty = max(float(MIN_ENTRY_QTY), 0.1)
+        qty_step = min_qty
+        price_tick = 0.0
+        min_notional = max(0.0, float(MIN_ENTRY_NOTIONAL or 0.0))
+        contract_size = 1.0
+        try:
+            exchange = getattr(self, "exchange", None)
+            spec = exchange.market(self.market) if exchange is not None else {}
+            spec = spec or {}
+            limits = spec.get("limits") or {}
+            amount_limits = limits.get("amount") or {}
+            cost_limits = limits.get("cost") or {}
+            limit_min = float(amount_limits.get("min") or 0.0)
+            if math.isfinite(limit_min) and limit_min > 0:
+                min_qty = max(min_qty, limit_min)
+            contract_size = float(spec.get("contractSize") or 1.0)
+            if not math.isfinite(contract_size) or contract_size <= 0:
+                contract_size = 1.0
+            precision = spec.get("precision") or {}
+            amount_step = self._precision_to_step(precision.get("amount"), 0.0)
+            price_tick = self._precision_to_step(precision.get("price"), 0.0)
+            qty_step = max(min_qty, amount_step or 0.0)
+            cost_min = float(cost_limits.get("min") or 0.0)
+            if math.isfinite(cost_min) and cost_min > 0:
+                min_notional = max(min_notional, cost_min)
+        except Exception:
+            pass
+        min_rung_lots = 1
+        unit_notional = max(
+            float(reference_price or 0.0) * contract_size * qty_step, 1e-9)
+        if min_notional > 0:
+            min_rung_lots = max(
+                1, int(math.ceil(min_notional / unit_notional - 1e-9)))
+        return {
+            "min_qty": min_qty,
+            "qty_step": qty_step,
+            "price_tick": price_tick,
+            "contract_size": contract_size,
+            "min_notional": min_notional,
+            "min_rung_lots": min_rung_lots,
+        }
+
+    def _ladder_max_chunks_for_budget(
+            self, allocated_margin: float, effective_leverage: float,
+            reference_price: float, lower_price: float = 0.0,
+            upper_price: float = 0.0,
+            preferred_count: Optional[int] = None,
+            filled_rungs: Optional[list[dict]] = None) -> int:
+        """Return the most pair-floor rungs the current notional can fund.
+
+        The denominator is deliberately independent of how many rungs happen
+        to be armed right now. It uses the exact fractional effective leverage
+        applied to the slot's fixed margin and the picked pair's minimum order
+        size, then caps the result by the user's preferred chunk count and the
+        number of distinct prices that fit inside the configured band.
+        """
+        try:
+            margin = float(allocated_margin or 0.0)
+            leverage = float(effective_leverage or 0.0)
+            price = float(reference_price or 0.0)
+        except (TypeError, ValueError):
+            return 0
+        if margin <= 0 or leverage <= 0 or price <= 0:
+            return 0
+        preferred = max(1, int(preferred_count or LADDER_ENTRY_COUNT))
+        constraints = self._ladder_market_constraints(price)
+        qty_step = float(constraints["qty_step"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = max(1, int(constraints["min_rung_lots"]))
+        unit_notional = max(price * contract_size * qty_step, 1e-9)
+        budget_notional = margin * leverage
+
+        filled_count = 0
+        filled_notional = 0.0
+        for rung in (filled_rungs or []):
+            if not isinstance(rung, dict) or not rung.get("filled", False):
+                continue
+            filled_count += 1
+            fill_size = float(
+                rung.get("filled_size", 0.0)
+                or rung.get("size", 0.0) or 0.0)
+            fill_price = float(
+                rung.get("filled_price", 0.0)
+                or rung.get("price", 0.0) or 0.0)
+            filled_notional += fill_size * fill_price * contract_size
+        remaining_lots = max(0, int(math.floor(
+            max(0.0, budget_notional - filled_notional)
+            / unit_notional + 1e-9)))
+        max_by_budget = filled_count + remaining_lots // min_rung_lots
+
+        max_by_price = preferred
+        lower = float(lower_price or 0.0)
+        upper = float(upper_price or 0.0)
+        if lower > 0 and upper > 0:
+            min_step_price = max(
+                price * LADDER_ENTRY_MIN_STEP_PCT / 100.0,
+                float(constraints["price_tick"] or 0.0),
+                1e-9,
+            )
+            band_width = abs(upper - lower)
+            max_by_price = max(
+                1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+
+        return max(0, min(preferred, max_by_budget, max_by_price))
+
+    def _ladder_rung_prices(self, current_price: float, direction: str,
+                            count: int, lower_band_pct: float, upper_band_pct: float,
+                            lookback_low: float, lookback_high: float,
+                            min_step_pct: float,
+                            price_tick: float = 0.0) -> tuple[list[float], float, float]:
+        """Return distinct rung prices plus the lower/upper band prices.
+
+        When lower_band_pct / upper_band_pct are 0, bands are derived from the
+        observed price reaction (lookback swing low/high). Short ladders ascend
+        from lower to upper band; long ladders descend from upper to lower.
+        """
+        side = str(direction or "short").lower()
+        min_step = min_step_pct / 100.0
+
+        def snap(value: float) -> float:
+            if price_tick and price_tick > 0:
+                return round(round(value / price_tick) * price_tick, 10)
+            return round(value, 8)
+
+        if lower_band_pct > 0:
+            lower_price = current_price * (1.0 - lower_band_pct / 100.0)
+        else:
+            lower_price = float(lookback_low or current_price)
+        if upper_band_pct > 0:
+            upper_price = current_price * (1.0 + upper_band_pct / 100.0)
+        else:
+            upper_price = float(lookback_high or current_price)
+
+        if lower_price > current_price:
+            lower_price = current_price
+        if upper_price < current_price:
+            upper_price = current_price
+
+        if count <= 1:
+            single = lower_price if side != "long" else upper_price
+            return [snap(single)], lower_price, upper_price
+
+        prices: list[float] = []
+        for i in range(count):
+            frac = i / max(count - 1, 1)
+            raw = lower_price + (upper_price - lower_price) * frac
+            prices.append(snap(raw))
+        if side == "long":
+            prices = list(reversed(prices))
+        for i in range(1, len(prices)):
+            prev = prices[i - 1]
+            if abs(prices[i] - prev) < max(current_price * min_step, 1e-9):
+                nudge = current_price * min_step
+                if side == "long":
+                    prices[i] = round(prev - nudge, 8)
+                else:
+                    prices[i] = round(prev + nudge, 8)
+        seen: set[float] = set()
+        out: list[float] = []
+        for price in prices:
+            if price not in seen:
+                seen.add(price)
+                out.append(price)
+        return out, lower_price, upper_price
+
+    def _pending_ladder_margin(self, slot_no: int) -> float:
+        """Sum of margin reserved by unfilled rungs for a slot."""
+        total = 0.0
+        for rung in self.ladder_rungs.get(slot_no, []):
+            if not rung.get("filled", False):
+                total += float(rung.get("margin", 0.0) or 0.0)
+        return total
+
+    def _ladder_has_price(self, slot_no: int, price: float) -> bool:
+        """True if any rung (filled or pending) already uses this price."""
+        for rung in self.ladder_rungs.get(slot_no, []):
+            if abs(float(rung.get("price", 0.0)) - price) < 1e-9:
+                return True
+        return False
+
+    def _profitable_opposite_slots(self, direction: str,
+                                   current_price: float) -> list[PhysicalSlot]:
+        """Occupied opposite-direction slots currently in profit."""
+        incoming = str(direction or "short").lower()
+        out = []
+        for source in self.slots.values():
+            if (not source.occupied or source.size <= 0
+                    or source.entry_price <= 0):
+                continue
+            source_side = str(getattr(source, "direction", "short")).lower()
+            if source_side == incoming or source_side not in ("long", "short"):
+                continue
+            sign = 1.0 if source_side == "long" else -1.0
+            if (current_price - source.entry_price) * sign > 0:
+                out.append(source)
+        return out
+
+    def _select_opposite_transfer_source(
+            self, direction: str, current_price: float,
+            gap_pct: float) -> Optional[PhysicalSlot]:
+        """Pick the most profitable opposite slot that clears the price gap."""
+        incoming = str(direction or "short").lower()
+        gap_pct = max(0.0, float(gap_pct or 0.0))
+        eligible = []
+        for source in self._profitable_opposite_slots(
+                incoming, current_price):
+            target_no = int(getattr(source, "transfer_target_slot_no", 0) or 0)
+            if target_no:
+                target = self.slots.get(target_no)
+                if target is not None and target.occupied:
+                    continue
+            entry = float(source.entry_price)
+            if gap_pct > 0:
+                if incoming == "long":
+                    limit = entry * (1.0 - gap_pct / 100.0)
+                    if current_price > limit:
+                        continue
+                else:
+                    limit = entry * (1.0 + gap_pct / 100.0)
+                    if current_price < limit:
+                        continue
+            sign = 1.0 if str(source.direction).lower() == "long" else -1.0
+            favorable_r = ((current_price - entry) * sign
+                           / max(float(source.sl_dist or 0.0), 1e-9))
+            eligible.append((favorable_r, -int(source.slot_no), source))
+        if not eligible:
+            return None
+        eligible.sort(reverse=True, key=lambda item: (item[0], item[1]))
+        return eligible[0][2]
+
+    async def _place_ladder_entry(
+        self, slot: Any, strat_key: str, direction: str, current_price: float,
+        safe_sl_dist: float, target_notional: float, target_qty: float,
+        allocated_margin: float, effective_lev: float, stage_num: int,
+        sl_price: float, tp_price: float, tp2_price: float, tp1_r: float,
+        tp2_r: float, be_r: float,
+        lookback_low: float = 0.0, lookback_high: float = 0.0,
+        governor_base_lev: float = 0.0,
+        governor_ceiling_lev: float = 0.0) -> Optional[dict]:
+        """Arm market-order ladder chunks across the configured entry range.
+
+        The slot's structural margin allocation and vote-boosted effective
+        leverage determine the planned quantity. Pair minimums, price range,
+        step size, risk and margin ceilings still decide the final executable
+        chunk count. Shorts use the configured below/above range directly;
+        longs mirror it so the adverse-side range is preserved.
+        """
+        if not LADDER_ENTRY_ENABLED:
+            return None
+
+        # A fresh entry owns the slot's entire ladder. Discard any residue from
+        # a prior close before sizing so stale pending margin cannot block entry.
+        stale = await self._cancel_ladder_rungs(int(slot.slot_no))
+        if stale:
+            dash_logger.info(
+                f"🧹 [{strat_key}] Cleared {stale} stale ladder rung(s) from "
+                f"SLOT-{slot.slot_no:02d} before re-arming.")
+
+        preferred_count = max(1, int(LADDER_ENTRY_COUNT))
+        lower_band_pct = LADDER_ENTRY_LOWER_BAND_PCT
+        upper_band_pct = LADDER_ENTRY_UPPER_BAND_PCT
+        if str(direction or "").lower() == "long":
+            lower_band_pct, upper_band_pct = upper_band_pct, lower_band_pct
+        min_step_pct = LADDER_ENTRY_MIN_STEP_PCT
+        fixed_margin_pct = LADDER_ENTRY_FIXED_MARGIN_PCT
+        base_leverage = max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0)
+        constraints = self._ladder_market_constraints(current_price)
+        min_qty = float(constraints["min_qty"])
+        qty_step = float(constraints["qty_step"])
+        price_tick = float(constraints["price_tick"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = int(constraints["min_rung_lots"])
+
+        # Resolve the price-reaction band first, then validate whether the
+        # user-preferred chunk count fits inside it at the pair's price step.
+        _, lower_price, upper_price = self._ladder_rung_prices(
+            current_price, direction, preferred_count, lower_band_pct,
+            upper_band_pct, lookback_low, lookback_high, min_step_pct,
+            price_tick=price_tick)
+        band_width = max(0.0, float(upper_price) - float(lower_price))
+        min_step_price = max(
+            current_price * (min_step_pct / 100.0), price_tick, 1e-9)
+        max_by_price = (
+            max(1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+            if band_width > 0 else 1
+        )
+
+        def _size_candidate(quantity: float) -> Optional[dict]:
+            candidate_qty = float(quantity)
+            if candidate_qty + 1e-9 < min_qty:
+                return None
+            raw_candidate_lots = max(
+                1, int(math.floor(candidate_qty / qty_step + 1e-9)))
+            candidate_lots = raw_candidate_lots
+            if allocated_margin > 0 and effective_lev > 0:
+                unit_notional = max(
+                    current_price * contract_size * qty_step, 1e-9)
+                budget_lots = max(0, int(math.floor(
+                    allocated_margin * float(effective_lev)
+                    / unit_notional + 1e-9)))
+                candidate_lots = min(candidate_lots, budget_lots)
+            if candidate_lots < 1:
+                return None
+            candidate_max_by_budget = candidate_lots // max(1, min_rung_lots)
+            if candidate_max_by_budget < 1:
+                return None
+            if fixed_margin_pct > 0:
+                fixed_margin_usd = (
+                    float(self.account_equity) * fixed_margin_pct / 100.0
+                )
+                fixed_notional = fixed_margin_usd * base_leverage
+                fixed_raw_qty = fixed_notional / (current_price + 1e-9)
+                requested_rung_lots = max(
+                    min_rung_lots, int(round(fixed_raw_qty / qty_step)))
+                candidate_count = min(
+                    preferred_count, max_by_price,
+                    max(1, candidate_lots // requested_rung_lots))
+                remaining = candidate_lots
+                slices = []
+                for _ in range(candidate_count):
+                    take = min(requested_rung_lots, remaining)
+                    if take < min_rung_lots:
+                        break
+                    slices.append(take)
+                    remaining -= take
+                candidate_count = len(slices)
+            else:
+                candidate_count = min(
+                    preferred_count, candidate_max_by_budget, max_by_price)
+                if candidate_count <= 0:
+                    return None
+                base_lots, extra = divmod(candidate_lots, candidate_count)
+                slices = [
+                    base_lots + (1 if idx < extra else 0)
+                    for idx in range(candidate_count)
+                ]
+            if candidate_count <= 0:
+                return None
+            return {
+                "total_qty": candidate_qty,
+                "total_lots": candidate_lots,
+                "max_by_budget": candidate_max_by_budget,
+                "active_count": candidate_count,
+                "lot_slices": slices,
+            }
+
+        total_qty = float(target_qty)
+        selected = _size_candidate(total_qty)
+
+        if selected is None:
+            if total_qty + 1e-9 < min_qty:
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Ladder blocked by pair minimum: order "
+                    f"{total_qty:g} contracts < exchange minimum {min_qty:g}.")
+            else:
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Ladder blocked by minimum notional: "
+                    f"${constraints['min_notional']:.2f} per rung exceeds the "
+                    f"${target_notional:.2f} planned order notional.")
+            return None
+
+        total_lots = int(selected["total_lots"])
+        max_by_budget = int(selected["max_by_budget"])
+        active_count = int(selected["active_count"])
+        feasible_max_chunks = max(
+            1, min(preferred_count, max_by_budget, max_by_price))
+        lot_slices = list(selected["lot_slices"])
+
+        if active_count <= 0:
+            dash_logger.info(
+                f"🛑 [{strat_key}] Ladder blocked: no acceptable chunk count "
+                f"for {self.market} at ${current_price:.4f}.")
+            return None
+        if active_count < preferred_count:
+            limits_hit = []
+            if preferred_count > max_by_budget:
+                limits_hit.append("budget/minimum order")
+            if preferred_count > max_by_price:
+                limits_hit.append("price-step/range")
+            dash_logger.info(
+                f"🪜 [{strat_key}] Minimum checker adjusted preferred "
+                f"{preferred_count} -> {active_count} chunks for {self.market} "
+                f"({', '.join(limits_hit) or 'capacity'}; range "
+                f"${lower_price:.4f}-${upper_price:.4f}, min step "
+                f"${min_step_price:.4f}).")
+
+        rung_prices, lower_price, upper_price = self._ladder_rung_prices(
+            current_price, direction, active_count, lower_band_pct,
+            upper_band_pct, lookback_low, lookback_high, min_step_pct,
+            price_tick=price_tick)
+        if len(rung_prices) < active_count:
+            active_count = len(rung_prices)
+            if active_count <= 0:
+                return None
+            if fixed_margin_pct <= 0:
+                base_lots, extra = divmod(total_lots, active_count)
+                lot_slices = [
+                    base_lots + (1 if idx < extra else 0)
+                    for idx in range(active_count)
+                ]
+            else:
+                lot_slices = lot_slices[:active_count]
+        if not rung_prices:
+            return None
+
+        slot.ladder_lower_band = float(lower_price)
+        slot.ladder_upper_band = float(upper_price)
+        slot.ladder_anchor_price = float(current_price)
+        slot.ladder_total_chunks = int(len(rung_prices))
+        slot.ladder_max_chunks = max(
+            int(len(rung_prices)), feasible_max_chunks)
+        slot.ladder_chunk_index = 1
+
+        placed_rungs: list[dict] = []
+        for idx, (r_price, rung_lots) in enumerate(zip(rung_prices, lot_slices)):
+            if self._ladder_has_price(slot.slot_no, r_price):
+                continue
+            rung_qty = round(rung_lots * qty_step, 10)
+            rung_notional = round(rung_qty * r_price * contract_size, 2)
+            rung_margin = round(rung_notional / base_leverage, 4)
+            rung = {
+                "idx": idx,
+                "price": r_price,
+                "size": rung_qty,
+                "notional": rung_notional,
+                "margin": rung_margin,
+                "order_id": None,
+                "mode": "market",
+                "filled": False,
+                "filled_at": 0.0,
+                "filled_price": 0.0,
+                "filled_size": 0.0,
+                "placed_at": time.time(),
+                "contract_size": contract_size,
+            }
+            self.ladder_rungs.setdefault(slot.slot_no, []).append(rung)
+            placed_rungs.append(rung)
+
+        if not placed_rungs:
+            dash_logger.info(
+                f"🛑 [{strat_key}] Market ladder: no rungs armed for "
+                f"slot {slot.slot_no}.")
+            return None
+
+        placed_notional = round(
+            sum(float(r.get("notional", 0.0) or 0.0) for r in placed_rungs),
+            2,
+        )
+        applied_leverage = (
+            placed_notional / allocated_margin
+            if allocated_margin > 0 else float(effective_lev or 0.0))
+
+        dash_logger.info(
+            f"🪜 [{strat_key}] Market ladder armed SLOT-{slot.slot_no:02d}: "
+            f"{len(placed_rungs)}/{preferred_count} preferred rungs, range "
+            f"${lower_price:.4f}-${upper_price:.4f}, total size "
+            f"{sum(r['size'] for r in placed_rungs):g} contracts, "
+            f"margin ${sum(r['margin'] for r in placed_rungs):.2f}, "
+            f"prices [{', '.join(f'${r['price']:.4f}' for r in placed_rungs)}]")
+        return {
+            "rungs": placed_rungs,
+            "mode": "market",
+            "requested_count": preferred_count,
+            "effective_count": active_count,
+            "max_chunks": int(slot.ladder_max_chunks),
+            "min_qty": min_qty,
+            "qty_step": qty_step,
+            "price_tick": price_tick,
+            "min_step_price": min_step_price,
+            "target_notional": placed_notional,
+            "allocated_margin": float(allocated_margin),
+            "governor_base_leverage": float(governor_base_lev),
+            "governor_ceiling_leverage": float(
+                governor_ceiling_lev
+                or getattr(slot, "entry_cap", 0.0)
+                or getattr(slot, "max_lev", 0.0)
+                or effective_lev),
+            "effective_leverage": float(applied_leverage),
+        }
+
+    def _run_ladder_post_entry(
+        self, slot: Any, strat_key: str, direction: str, current_price: float,
+        safe_sl_dist: float, sl_price: float, tp_price: float,
+        tp2_price: float, stage_num: int, tp1_r: float, tp2_r: float,
+        be_r: float, now: float, effective_lev: float = 0.0,
+        allocated_margin: float = 0.0, governor_base_lev: float = 0.0,
+        governor_ceiling_lev: float = 0.0) -> None:
+        """Initialize slot state for an armed ladder entry.
+
+        The slot is occupied immediately (budget reserved); entry_price/size
+        are updated as individual market rungs fill.
+        """
+        slot.occupied = True
+        slot.direction = "long" if direction == "long" else "short"
+        self._entry_counts[strat_key] = self._entry_counts.get(strat_key, 0) + 1
+        slot.active_strat_key = strat_key
+        strat = self.strategy_pool.get(strat_key)
+        if strat is not None:
+            strat.current_slot_no = slot.slot_no
+        slot.sl_price = sl_price
+        slot.sl_dist = safe_sl_dist
+        slot.tp1_r = tp1_r
+        slot.tp2_r = tp2_r
+        slot.be_r = be_r
+        slot.tp1_price = tp_price
+        slot.tp2_price = tp2_price
+        if float(getattr(slot, "ladder_anchor_price", 0.0) or 0.0) <= 0:
+            slot.ladder_anchor_price = float(current_price or 0.0)
+        slot.size = 0.0
+        slot.entry_price = 0.0
+        slot.entry_time = now
+        slot.tp1_hit = False
+        slot.tp1_locked = False
+        slot.last_recheck_time = now
+        slot.last_flip_guard_time = now
+        slot.be_active = False
+        slot.scale_stage = stage_num
+        slot.entry_lev = 0.0
+        ceiling = float(
+            governor_ceiling_lev
+            or getattr(slot, "entry_cap", 0.0)
+            or getattr(slot, "max_lev", 0.0) or 0.0)
+        base = float(governor_base_lev or min(ceiling, effective_lev) or 0.0)
+        slot.entry_cap = ceiling
+        slot.allocated_margin = round(max(0.0, float(allocated_margin or 0.0)), 4)
+        slot.governor_base_leverage = round(max(0.0, base), 4)
+        slot.vote_leverage_at_entry = round(max(0.0, float(effective_lev)), 4)
+        slot.vote_leverage_peak = round(max(0.0, float(effective_lev)), 4)
+        slot.vote_governor_leverage = round(max(0.0, base), 4)
+        slot.vote_base_notional = 0.0
+        slot.vote_budget_at_entry = 0.0
+        slot.vote_budget_peak = 0.0
+        slot.last_vote_resize_at = 0.0
+        self.save_statistics()
+
+    def _resolve_ladder_fill(self, slot_no: int, fill_price: float,
+                             fill_size: float, order_id: str) -> Optional[dict]:
+        """Mark a ladder rung as filled and update the slot's aggregated state.
+
+        Returns a dict with the updated slot fields, or None if the order_id
+        is not a known ladder rung.
+        """
+        rung_info = self.ladder_order_map.pop(order_id, None)
+        if rung_info is None:
+            return None
+        r_slot_no, r_price = rung_info
+        r_slot = self.slots.get(r_slot_no)
+        if r_slot is None:
+            return None
+
+        for rung in self.ladder_rungs.get(r_slot_no, []):
+            if abs(float(rung.get("price", 0.0)) - r_price) < 1e-9 and not rung.get("filled", False):
+                rung["filled"] = True
+                rung["filled_at"] = time.time()
+                rung["filled_price"] = fill_price
+                rung["filled_size"] = fill_size
+                break
+
+        # Recompute aggregated entry price / size from filled rungs.
+        filled_rungs = [r for r in self.ladder_rungs.get(r_slot_no, [])
+                        if r.get("filled", False)]
+        total_size = sum(float(r.get("filled_size", r.get("size", 0.0))) for r in filled_rungs)
+        if total_size > 0:
+            weighted_entry = sum(
+                float(r.get("filled_price", r.get("price", 0.0))) * float(r.get("filled_size", r.get("size", 0.0)))
+                for r in filled_rungs) / total_size
+        else:
+            weighted_entry = fill_price
+
+        r_slot.entry_price = round(weighted_entry, 8)
+        r_slot.size = round(total_size, 8)
+        total_margin = sum(float(r.get("margin", 0.0)) for r in filled_rungs)
+        filled_notional = sum(
+            float(r.get("filled_size", r.get("size", 0.0)))
+            * float(r.get("filled_price", r.get("price", 0.0)))
+            * float(r.get("contract_size", 1.0) or 1.0)
+            for r in filled_rungs)
+        allocated_margin = float(
+            getattr(r_slot, "allocated_margin", 0.0) or 0.0)
+        leverage_basis = allocated_margin if allocated_margin > 0 else max(
+            total_margin, 1e-9)
+        r_slot.entry_lev = round(filled_notional / leverage_basis, 4)
+        cap = float(getattr(r_slot, "entry_cap", 0.0) or 0.0)
+        applied_lev = r_slot.entry_lev
+        if cap > 0:
+            applied_lev = min(cap, applied_lev)
+        r_slot.vote_leverage_peak = max(
+            float(getattr(r_slot, "vote_leverage_peak", 0.0) or 0.0),
+            applied_lev,
+        )
+        r_slot.entry_time = time.time()
+        # Advance the chunk index: next chunk to fire (1-based) = filled + 1.
+        filled_count = len(filled_rungs)
+        total_chunks = int(getattr(r_slot, "ladder_total_chunks", 0) or 0)
+        if total_chunks > 0:
+            r_slot.ladder_chunk_index = (filled_count + 1) if filled_count < total_chunks else total_chunks
+        if int(getattr(r_slot, "transfer_source_slot_no", 0) or 0) > 0:
+            r_slot.transfer_pending_qty = round(
+                float(getattr(r_slot, "transfer_pending_qty", 0.0) or 0.0)
+                + float(fill_size or 0.0), 8)
+
+        # If all rungs filled, arm the protective stop.
+        all_filled = all(r.get("filled", False) for r in self.ladder_rungs.get(r_slot_no, []))
+        if all_filled:
+            # Clear pending order map entries for this slot.
+            for oid in list(self.ladder_order_map):
+                if self.ladder_order_map[oid][0] == r_slot_no:
+                    del self.ladder_order_map[oid]
+        self.save_statistics()
+
+        return {
+            "slot_no": r_slot_no,
+            "entry_price": r_slot.entry_price,
+            "size": r_slot.size,
+            "all_filled": all_filled,
+            "filled_rungs": len(filled_rungs),
+            "total_rungs": len(self.ladder_rungs.get(r_slot_no, [])),
+        }
+
+    async def _cancel_ladder_rungs(self, slot_no: int) -> int:
+        """Cancel all unfilled ladder rungs for a slot on both local state
+        and the exchange. Returns count cancelled."""
+        cancelled = 0
+        for rung in list(self.ladder_rungs.get(slot_no, [])):
+            if rung.get("filled", False):
+                continue
+            oid = rung.get("order_id")
+            if oid and oid in self.ladder_order_map:
+                del self.ladder_order_map[oid]
+            # Actually cancel the order on the exchange so residue limit
+            # orders don't sit open forever after the slot closes.
+            if oid:
+                try:
+                    if not self.dry_run:
+                        await self.exchange.cancel_order(oid, self.market)
+                    dash_logger.info(
+                        f"🪜 [LADDER CANCEL] SLOT-{slot_no:02d}: cancelled "
+                        f"rung {rung.get('idx')} at ${rung.get('price'):.4f} "
+                        f"(order {oid}).")
+                except Exception as e:
+                    dash_logger.info(
+                        f"🛑 [LADDER CANCEL] SLOT-{slot_no:02d}: failed to "
+                        f"cancel rung {rung.get('idx')} (order {oid}): {e}")
+            cancelled += 1
+        self.ladder_rungs.pop(slot_no, None)
+        for oid, info in list(self.ladder_order_map.items()):
+            if info and int(info[0]) == int(slot_no):
+                self.ladder_order_map.pop(oid, None)
+        return cancelled
+
+    async def _reconcile_ladder_fills(self, tick_price: float) -> None:
+        """Check exchange for filled ladder limit orders and update slot state.
+
+        Called each tick from manage_slot_exits. For each slot with pending
+        ladder rungs, fetches open orders and matches fills against known
+        rung order_ids. When a rung fills, updates aggregated entry price /
+        size; when all rungs fill, arms the protective stop.
+        """
+        if not self.ladder_rungs:
+            return
+        has_pending_limit = any(
+            not rung.get("filled", False) and rung.get("order_id")
+            for rungs in self.ladder_rungs.values()
+            for rung in rungs
+        )
+        if not has_pending_limit:
+            return
+        # Build set of live exchange order IDs for this market.
+        live_ids: set[str] = set()
+        try:
+            if not self.dry_run:
+                open_orders = await self.exchange.fetch_open_orders(self.market)
+                live_ids = {str(o.get("id")) for o in open_orders if o.get("id")}
+        except Exception:
+            return
+
+        for slot_no in list(self.ladder_rungs.keys()):
+            rungs = self.ladder_rungs.get(slot_no, [])
+            if not rungs:
+                continue
+            slot = self.slots.get(slot_no)
+            if slot is None:
+                continue
+            for rung in list(rungs):
+                if rung.get("filled", False):
+                    continue
+                oid = rung.get("order_id")
+                if not oid:
+                    continue
+                if oid not in live_ids:
+                    # Order is no longer open: assume filled (or cancelled).
+                    # In dry-run, simulate fills when price crosses the rung.
+                    if self.dry_run:
+                        r_price = float(rung.get("price", 0.0))
+                        side = str(getattr(slot, "direction", "short")).lower()
+                        hit = False
+                        if side == "short" and tick_price <= r_price:
+                            hit = True
+                        elif side == "long" and tick_price >= r_price:
+                            hit = True
+                        if not hit:
+                            continue
+                    fill_price = float(rung.get("price", 0.0))
+                    fill_size = float(rung.get("size", 0.0))
+                    result = self._resolve_ladder_fill(slot_no, fill_price, fill_size, oid)
+                    if result:
+                        # Re-arm the protective stop on every fill so it tracks
+                        # the changing weighted average entry price. If all
+                        # rungs are now filled, clear any pending order map
+                        # entries for this slot.
+                        if result["all_filled"]:
+                            for oid2 in list(self.ladder_order_map):
+                                if self.ladder_order_map[oid2][0] == slot_no:
+                                    del self.ladder_order_map[oid2]
+                        try:
+                            await self.arm_slot_exchange_stop(slot)
+                        except Exception as exc:
+                            dash_logger.info(
+                                f"🛑 [LADDER SLOT-{slot_no}] Stop arm failed after "
+                                f"fill ({result['filled_rungs']}/{result['total_rungs']}): {exc}")
+
+    async def _monitor_market_ladder(self, tick_price: float) -> None:
+        """Fire MARKET orders for pending ladder rungs as price reaches each level.
+
+        No limit orders sit on the exchange. Each rung is a chunk whose size /
+        margin was vote-adjusted at signal time. As price crosses a rung level,
+        the bot places a market order for that chunk, aggregates the entry
+        price/size, and re-arms the protective stop so it tracks the moving
+        average entry.
+        """
+        if not self.ladder_rungs:
+            return
+        for slot_no in list(self.ladder_rungs.keys()):
+            rungs = self.ladder_rungs.get(slot_no, [])
+            if not rungs:
+                continue
+            slot = self.slots.get(slot_no)
+            if slot is None or not slot.occupied:
+                continue
+            pending = [r for r in rungs if not r.get("filled") and not r.get("order_id")]
+            if not pending:
+                continue
+            # Only the next unfilled rung is eligible, in band order.
+            rung = pending[0]
+            if time.time() - float(rung.get("last_attempt_at", 0.0) or 0.0) < 5.0:
+                continue
+            r_price = float(rung.get("price", 0.0))
+            side = str(getattr(slot, "direction", "short")).lower()
+            hit = (side == "short" and tick_price >= r_price) or                   (side == "long" and tick_price <= r_price)
+            if not hit:
+                continue
+            await self._execute_market_ladder_rung(slot, rung, tick_price)
+
+    async def _execute_market_ladder_rung(self, slot: Any, rung: dict,
+                                          tick_price: float) -> None:
+        """Place one MARKET ladder chunk and aggregate it into slot state."""
+        slot_no = int(slot.slot_no)
+        rung_qty = float(rung.get("size", 0.0))
+        if rung_qty <= 0 or not slot.occupied:
+            return
+        rung["last_attempt_at"] = time.time()
+        order_side = ("buy"
+                      if str(getattr(slot, "direction", "short")).lower() == "long"
+                      else "sell")
+        order_id = ""
+        fill_price = float(tick_price)
+        filled_qty = rung_qty
+        try:
+            if not self.dry_run:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, self.market, 5, require_flat=False)
+                self.trade_setup_ready = True
+                order = await self.exchange.create_order(
+                    self.market, "market", order_side, rung_qty,
+                    params={"reduceOnly": False,
+                            "_copier_trade_id": f"slot:{slot_no}:market-ladder"})
+                if order_rejected(order):
+                    raise RuntimeError(
+                        f"exchange rejected order status="
+                        f"{str((order or {}).get('status') or '')!r}")
+                order_id = str((order or {}).get("id") or "")
+                if not order_id:
+                    raise RuntimeError("exchange returned no order id")
+                got = (order or {}).get("filled")
+                if got is not None:
+                    got_qty = float(got)
+                    if math.isfinite(got_qty) and got_qty > 0:
+                        filled_qty = got_qty
+                avg = ((order or {}).get("average")
+                       or (order or {}).get("price")
+                       or (order or {}).get("fill_price"))
+                if not avg:
+                    try:
+                        fetched = await self.exchange.fetch_order(
+                            order_id, self.market)
+                        avg = ((fetched or {}).get("average")
+                               or (fetched or {}).get("price")
+                               or (fetched or {}).get("fill_price"))
+                    except Exception:
+                        avg = None
+                if avg:
+                    fill_price = float(avg)
+            else:
+                order_id = f"paper-market-ladder-{slot_no}-{int(time.time()*1000)}"
+        except Exception as exc:
+            dash_logger.info(
+                f"🛑 [MARKET LADDER SLOT-{slot_no}] rung order failed: {exc}")
+            return
+
+        fill_price = float(fill_price)
+        filled_qty = float(filled_qty)
+        rung["filled"] = True
+        rung["filled_at"] = time.time()
+        rung["filled_price"] = fill_price
+        rung["filled_size"] = filled_qty
+        rung["margin"] = round(
+            filled_qty * fill_price / max(float(self.base_leverage or 5.0), 1.0),
+            4)
+        if order_id:
+            rung["order_id"] = order_id
+
+        filled_rungs = [r for r in self.ladder_rungs.get(slot_no, [])
+                        if r.get("filled")]
+        total_size = sum(float(r.get("filled_size", r.get("size", 0.0)))
+                         for r in filled_rungs)
+        if total_size > 0:
+            weighted_entry = sum(
+                float(r.get("filled_price", r.get("price", 0.0)))
+                * float(r.get("filled_size", r.get("size", 0.0)))
+                for r in filled_rungs) / total_size
+        else:
+            weighted_entry = fill_price
+        slot.entry_price = round(weighted_entry, 8)
+        slot.size = round(total_size, 8)
+        total_margin = sum(float(r.get("margin", 0.0)) for r in filled_rungs)
+        filled_notional = sum(
+            float(r.get("filled_size", r.get("size", 0.0)))
+            * float(r.get("filled_price", r.get("price", 0.0)))
+            * float(r.get("contract_size", 1.0) or 1.0)
+            for r in filled_rungs)
+        allocated_margin = float(
+            getattr(slot, "allocated_margin", 0.0) or 0.0)
+        leverage_basis = allocated_margin if allocated_margin > 0 else max(
+            total_margin, 1e-9)
+        slot.entry_lev = round(filled_notional / leverage_basis, 4)
+        cap = float(getattr(slot, "entry_cap", 0.0) or 0.0)
+        applied_lev = slot.entry_lev
+        if cap > 0:
+            applied_lev = min(cap, applied_lev)
+        slot.vote_leverage_peak = max(
+            float(getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+            applied_lev,
+        )
+        slot.entry_time = time.time()
+        filled_count = len(filled_rungs)
+        total_chunks = int(getattr(slot, "ladder_total_chunks", 0) or 0)
+        if total_chunks > 0:
+            slot.ladder_chunk_index = (
+                (filled_count + 1) if filled_count < total_chunks else total_chunks)
+        if int(getattr(slot, "transfer_source_slot_no", 0) or 0) > 0:
+            slot.transfer_pending_qty = round(
+                float(getattr(slot, "transfer_pending_qty", 0.0) or 0.0)
+                + filled_qty, 8)
+
+        all_filled = all(r.get("filled")
+                         for r in self.ladder_rungs.get(slot_no, []))
+        dash_logger.info(
+            f"🪜 [MARKET LADDER SLOT-{slot_no}] rung {rung.get('idx')+1} "
+            f"filled @${fill_price:.2f} size {filled_qty:.1f} -> entry "
+            f"${slot.entry_price:.2f} size {slot.size:.1f} "
+            f"({'ALL FILLED' if all_filled else ''})")
+        self.record_notional_peak(fill_price)
+        try:
+            await self.arm_slot_exchange_stop(slot)
+        except Exception as exc:
+            dash_logger.info(
+                f"🛑 [MARKET LADDER SLOT-{slot_no}] stop arm failed: {exc}")
+        await self._reconcile_transfer_closes(fill_price)
+        self.save_statistics()
+
+    async def _reconcile_all_market_orders(self) -> None:
+        """Periodically reconcile ALL open orders on the exchange against all
+        tracked order IDs (ladder rungs + slot stops + master/long stops).
+
+        Any order on the exchange that is not tracked by the bot is cancelled
+        so residue limit orders never accumulate. Also reconciles positions:
+        any position on Gate.io with no tracked slot is closed.
+        """
+        if self.dry_run:
+            return
+        now = time.time()
+        if not getattr(self, "_last_full_market_reconcile", 0.0) or                 (now - self._last_full_market_reconcile) < 30.0:
+            return
+        self._last_full_market_reconcile = now
+
+        # Build the complete set of tracked order IDs.
+        tracked = set(self._tracked_conditional_order_ids())
+        for oid in self.ladder_order_map:
+            if oid:
+                tracked.add(str(oid))
+        tracked.discard("")
+        tracked.discard("None")
+
+        cancelled = 0
+
+        # --- Regular open orders (ladder rungs, etc.) ---
+        try:
+            open_orders = await self.exchange.fetch_open_orders(self.market)
+            for o in open_orders or []:
+                oid = str(o.get("id") or "")
+                if not oid or oid in tracked:
+                    continue
+                try:
+                    await self.exchange.cancel_order(oid, self.market)
+                    cancelled += 1
+                    dash_logger.info(
+                        f"🧹 [MARKET ORDER CANCEL] Untracked regular order "
+                        f"{oid} side={o.get('side')} price={o.get('price')} "
+                        f"amount={o.get('amount')}.")
+                except Exception as e:
+                    dash_logger.info(
+                        f"🛑 [MARKET ORDER CANCEL] Failed to cancel {oid}: {e}")
+        except Exception as e:
+            logger.warning(f"Full market order reconcile (regular): {e}")
+
+        # --- Price / conditional orders (stops) ---
+        try:
+            price_orders = await self.list_price_orders()
+            for o in price_orders or []:
+                oid = str(o.get("id") or "")
+                if not oid or oid in tracked:
+                    continue
+                try:
+                    await self._rearm_or_cancel_untracked_price_order(oid)
+                    cancelled += 1
+                    dash_logger.info(
+                        f"🧹 [MARKET ORDER CANCEL] Untracked price order "
+                        f"{oid} reconciled (re-armed if owned by a slot, else cancelled).")
+                except Exception as e:
+                    dash_logger.info(
+                        f"🛑 [MARKET ORDER CANCEL] Failed to reconcile price order {oid}: {e}")
+        except Exception as e:
+            logger.warning(f"Full market order reconcile (price): {e}")
+
+        if cancelled:
+            dash_logger.info(f"🧹 [FULL MARKET RECONCILE] Cancelled {cancelled} untracked order(s).")
+
+        # --- Position reconciliation: close any exchange position with no slot ---
+        try:
+            positions = await self.exchange.fetch_positions([self.market])
+            tracked_slot_sides = {
+                s.slot_no: str(getattr(s, "direction", "short")).lower()
+                for s in self.slots.values()
+                if s.occupied and s.size > 0.1 and not self.is_long_slot(s)
+            }
+            for p in positions or []:
+                contracts = float(p.get("contracts") or 0)
+                if contracts <= 0.1:
+                    continue
+                side = str(p.get("side", "short")).lower()
+                # Check if any tracked slot owns this position
+                owned = any(
+                    s == side for s in tracked_slot_sides.values()
+                )
+                if not owned:
+                    dash_logger.info(
+                        f"🧹 [POSITION CANCEL] Untracked {side} position "
+                        f"{contracts} contracts at {p.get('entryPrice')} - closing.")
+                    try:
+                        close_side = "buy" if side == "short" else "sell"
+                        await self.exchange.create_order(
+                            self.market, "market", close_side, contracts,
+                            params={"reduceOnly": True})
+                    except Exception as e:
+                        dash_logger.info(
+                            f"🛑 [POSITION CANCEL] Failed to close untracked "
+                            f"{side} position: {e}")
+        except Exception as e:
+            logger.warning(f"Full market position reconcile: {e}")
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         """Handles incoming IPC control commands from cmd_close.py / tmux shortcuts."""
@@ -8740,10 +12201,15 @@ class V14MultiSlotPortfolioEngine:
                     "message": "conditional order cancelled" if ok else "cancel failed"}
 
         if action == "set_mode":
+            override = action_data.get("allow_existing_exposure", False)
+            allow_existing_exposure = (
+                override is True or str(override).strip().lower()
+                in ("1", "true", "yes", "on"))
             return await self.set_run_mode(
                 str(action_data.get("mode", "")).strip().lower(),
                 str(action_data.get("api_key", "")).strip(),
-                str(action_data.get("api_secret", "")).strip())
+                str(action_data.get("api_secret", "")).strip(),
+                allow_existing_exposure=allow_existing_exposure)
 
         if action == "close_long":
             if not self.long_bull_active:
@@ -8846,6 +12312,10 @@ class V14MultiSlotPortfolioEngine:
             if strat is None:
                 return {"status": "error", "message": f"Unknown strategy {key!r}"}
             enable = action in ("strategy_enable", "enable_strategy")
+            if key == "PRICE_REACTION" and not enable:
+                return {"status": "error",
+                        "message": "PRICE_REACTION is always active and "
+                                   "cannot be disabled"}
             if enable and not strat.enabled:
                 from live import strategy_pool as catalog
                 enabled_count = sum(1 for row in self.strategy_pool.values()
@@ -8932,12 +12402,15 @@ class V14MultiSlotPortfolioEngine:
         return await asyncio.to_thread(check)
 
     async def set_run_mode(self, mode: str, api_key: str = "",
-                           api_secret: str = "") -> dict:
+                           api_secret: str = "", *,
+                           allow_existing_exposure: bool = False) -> dict:
         """Switch DRY/LIVE, flattening paper positions before going live.
 
         A DRY->LIVE switch cannot leak simulated slots into production, so any
         dry-run exposure is closed automatically. LIVE->DRY still refuses to
         switch while real positions are open; those must be closed explicitly.
+        ``allow_existing_exposure`` is an explicit operator override for an
+        external Gate position/order; the bot never adopts or manages it.
         """
         if mode in ("dry", "dry_run", "paper", "paper_trading"):
             target_live = False
@@ -8961,6 +12434,11 @@ class V14MultiSlotPortfolioEngine:
             dash_logger.info(
                 "🟢 [MODE] Closed dry-run positions before switching to LIVE")
 
+        if was_dry_run and target_live and allow_existing_exposure:
+            dash_logger.info(
+                "⚠️ [MODE] Existing Gate exposure override enabled; "
+                "untracked positions and orders will not be adopted or managed by the bot.")
+
         if target_live:
             key = api_key or os.getenv("GATE_API_KEY", "") or getattr(
                 self.exchange, "apiKey", "") or ""
@@ -8980,21 +12458,33 @@ class V14MultiSlotPortfolioEngine:
                 self.exchange.secret = secret
                 from live.copier_trading import prepare_copier_account
                 await prepare_copier_account(
-                    self.exchange, self.market, 5)
+                    self.exchange, self.market, 5,
+                    require_flat=not bool(allow_existing_exposure))
                 self.trade_setup_ready = True
                 self.dry_run = False
                 await self.update_account_balance()
             except Exception as exc:
                 self.dry_run = True
                 self.trade_setup_ready = False
+                message = f"LIVE switch failed: {exc}"
+                detail = str(exc).lower()
+                if ("untracked open position" in detail
+                        or "untracked open orders" in detail):
+                    message += (
+                        ". To proceed with existing Gate exposure, enable the "
+                        "LIVE override checkbox and retry; that exposure will remain unmanaged.")
                 return {"status": "error",
-                        "message": f"LIVE switch failed: {exc}"}
+                        "message": message}
             os.environ["DRY_RUN"] = "false"
             os.environ["GATE_API_KEY"] = key
             os.environ["GATE_API_SECRET"] = secret
             self._persist_run_mode(True, key, secret)
             dash_logger.info("🔴 [MODE] Dashboard switched to LIVE production")
-            return {"status": "ok", "message": "LIVE mode enabled; credentials verified"}
+            message = "LIVE mode enabled; credentials verified"
+            if allow_existing_exposure:
+                message += (
+                    "; existing Gate exposure left untouched and is not managed by the bot")
+            return {"status": "ok", "message": message}
 
         try:
             await self.cleanup_all_exchange_triggers()
@@ -9160,8 +12650,10 @@ class V14MultiSlotPortfolioEngine:
                     for row in payload.get("bids", [])]
             asks = [(float(row["p"]), float(row["s"]))
                     for row in payload.get("asks", [])]
-            bid_usd = sum(b * s for b, s in bids)
-            ask_usd = sum(a * s for a, s in asks)
+            # Gate's order-book sizes are contracts, not BTC; convert to USD
+            # notional with the contract size (0.0001 BTC per contract).
+            bid_usd = sum(b * s for b, s in bids) * DEPTH_BTC_CONTRACT_SIZE
+            ask_usd = sum(a * s for a, s in asks) * DEPTH_BTC_CONTRACT_SIZE
             self.depth_btc_bid_ladder = [(int(b[0]), float(b[1]))
                                          for b in bids[:DEPTH_LADDER_ROWS]]
             self.depth_btc_ask_ladder = [(int(a[0]), float(a[1]))
@@ -9303,6 +12795,20 @@ class V14MultiSlotPortfolioEngine:
             except Exception:
                 return default
 
+        def live_vote_target(direction: str, base: float, ceiling: float) -> float:
+            base_value = number(base, 0.0)
+            if base_value <= 0:
+                return 0.0
+            ceiling_value = max(base_value, number(ceiling, base_value))
+            boost = getattr(self, "vote_boosted_leverage", None)
+            if not callable(boost):
+                return base_value
+            return number(
+                safe(lambda: boost(direction, base_value, ceiling_value),
+                     base_value),
+                base_value,
+            )
+
         now = time.time()
         price = number(getattr(self, "current_price", 0.0))
         equity = number(getattr(self, "account_equity", 0.0))
@@ -9312,6 +12818,58 @@ class V14MultiSlotPortfolioEngine:
         for slot_no in sorted(self.slots):
             slot = self.slots[slot_no]
             long_slot = self.is_long_slot(slot)
+            ladder_total = int(
+                getattr(slot, "ladder_total_chunks", 0) or 0)
+            ladder_index = int(
+                getattr(slot, "ladder_chunk_index", 0) or 0)
+            ladder_lower = number(
+                getattr(slot, "ladder_lower_band", 0.0), 0.0)
+            ladder_upper = number(
+                getattr(slot, "ladder_upper_band", 0.0), 0.0)
+            ladder_max = int(
+                getattr(slot, "ladder_max_chunks", 0) or 0)
+            if ladder_total > 0 or ladder_index > 0:
+                allocated = number(
+                    getattr(slot, "allocated_margin", 0.0), 0.0)
+                leverage = max(
+                    number(getattr(slot, "vote_leverage_peak", 0.0), 0.0),
+                    number(getattr(slot, "vote_leverage_at_entry", 0.0), 0.0),
+                    number(getattr(slot, "entry_lev", 0.0), 0.0),
+                    1.0,
+                )
+                anchor = (
+                    number(getattr(slot, "ladder_anchor_price", 0.0), 0.0)
+                    or number(getattr(slot, "entry_price", 0.0), 0.0)
+                    or price
+                )
+                rungs = (
+                    (getattr(self, "ladder_rungs", {}) or {}).get(slot_no, [])
+                    if slot_no in (getattr(self, "ladder_rungs", {}) or {})
+                    else []
+                )
+                computed_max = self._ladder_max_chunks_for_budget(
+                    allocated, leverage, anchor,
+                    ladder_lower, ladder_upper,
+                    preferred_count=LADDER_ENTRY_COUNT,
+                    filled_rungs=rungs,
+                )
+                ladder_max = max(ladder_max, computed_max)
+                if ladder_max <= 0:
+                    ladder_max = ladder_total
+                ladder_max = max(ladder_max, ladder_total)
+            slot_direction = (
+                "long" if long_slot
+                else str(getattr(slot, "direction", "short") or "short").lower()
+            )
+            slot_base_leverage = number(
+                getattr(slot, "governor_base_leverage", 0.0) or 0.0)
+            slot_ceiling_leverage = number(
+                getattr(slot, "entry_cap", 0.0) or slot.max_lev or 0.0)
+            slot_vote_target = (
+                live_vote_target(
+                    slot_direction, slot_base_leverage, slot_ceiling_leverage)
+                if slot.occupied else 0.0
+            )
             row = {
                 "slot_no": int(slot.slot_no), "tier": int(slot.tier),
                 "max_lev": number(slot.max_lev), "budget_pct": number(slot.budget_pct),
@@ -9322,9 +12880,20 @@ class V14MultiSlotPortfolioEngine:
                 "entry": number(slot.entry_price), "sl": number(slot.sl_price),
                 "sl_dist": number(slot.sl_dist), "tp1": number(slot.tp1_price),
                 "tp2": number(slot.tp2_price), "size": number(slot.size),
+                "notional": number(slot.size * slot.entry_price),
                 "entry_time": number(slot.entry_time), "tp1_hit": bool(slot.tp1_hit),
                 "be_active": bool(slot.be_active), "stage": int(slot.scale_stage),
                 "lev": number(getattr(slot, "entry_lev", 0.0) or 0.0),
+                "entry_cap": number(getattr(slot, "entry_cap", 0.0) or 0.0),
+                "allocated_margin": number(
+                    getattr(slot, "allocated_margin", 0.0) or 0.0),
+                "governor_base_leverage": number(
+                    getattr(slot, "governor_base_leverage", 0.0) or 0.0),
+                "vote_leverage_at_entry": number(
+                    getattr(slot, "vote_leverage_at_entry", 0.0) or 0.0),
+                "vote_leverage_peak": number(
+                    getattr(slot, "vote_leverage_peak", 0.0) or 0.0),
+                "vote_target_leverage": slot_vote_target,
                 "tp1_r": number(slot.tp1_r), "tp2_r": number(slot.tp2_r),
                 "be_r": number(slot.be_r), "time_stop_min": number(slot.time_stop_min),
                 "trailing_start_r": number(slot.trailing_start_r),
@@ -9332,14 +12901,56 @@ class V14MultiSlotPortfolioEngine:
                 "stop_armed_price": number(slot.stop_armed_price),
                 "stop_armed_size": number(slot.stop_armed_size),
                 "conviction_score": number(slot.conviction_score),
+                "vote_budget_at_entry": number(
+                    getattr(slot, "vote_budget_at_entry", 0.0), 0.0),
+                "vote_budget_peak": number(
+                    getattr(slot, "vote_budget_peak", 0.0), 0.0),
+                # Ladder ledger: progress against the affordable floor ceiling.
+                "ladder_total_chunks": ladder_total,
+                "ladder_max_chunks": ladder_max,
+                "ladder_chunk_index": ladder_index,
+                "ladder_lower_band": ladder_lower,
+                "ladder_upper_band": ladder_upper,
+                "transfer_mode": str(getattr(slot, "transfer_mode", "") or ""),
+                "transfer_source_slot_no": int(
+                    getattr(slot, "transfer_source_slot_no", 0) or 0),
+                "transfer_target_slot_no": int(
+                    getattr(slot, "transfer_target_slot_no", 0) or 0),
+                "transfer_pending_qty": number(
+                    getattr(slot, "transfer_pending_qty", 0.0), 0.0),
+                "transfer_closed_qty": number(
+                    getattr(slot, "transfer_closed_qty", 0.0), 0.0),
             }
             if long_slot and self.long_bull_active and self.long_bull_slot_no == slot.slot_no:
+                long_base = number(
+                    getattr(self, "long_bull_governor_base_leverage", 1.0),
+                    1.0,
+                )
+                long_cap = number(
+                    getattr(self, "long_bull_leverage", 0.0), long_base)
                 row.update({
                     "occupied": True, "strategy": "LONG_BULL",
                     "entry": number(self.long_bull_entry), "sl": number(self.long_bull_sl),
                     "tp1": number(self.long_bull_tp1), "tp": number(self.long_bull_tp),
                     "size": number(self.long_bull_size),
+                    "notional": number(self.long_bull_size * self.long_bull_entry),
+                    "lev": number(getattr(self, "long_bull_leverage", 0.0)),
+                    "entry_cap": number(
+                        getattr(self, "long_bull_leverage", 0.0)),
+                    "governor_base_leverage": number(
+                        getattr(self, "long_bull_governor_base_leverage", 1.0),
+                        1.0),
+                    "vote_leverage_at_entry": number(
+                        getattr(self, "long_bull_vote_leverage_at_entry", 0.0),
+                        0.0),
+                    "vote_leverage_peak": number(
+                        getattr(self, "long_bull_vote_leverage_peak", 0.0),
+                        0.0),
+                    "vote_target_leverage": live_vote_target(
+                        "long", long_base, long_cap),
                     "entry_time": number(self.long_bull_entry_time),
+                    "vote_budget_at_entry": 0.0,
+                    "vote_budget_peak": 0.0,
                     "tp1_hit": bool(self.long_bull_tp1_hit),
                     "be_active": bool(self.long_bull_be_active),
                     "trail_active": bool(self.long_bull_trail_active),
@@ -9423,10 +13034,7 @@ class V14MultiSlotPortfolioEngine:
             "long_upnl": number(broker_long), "short_upnl": number(broker_short),
             "slots": [int(row.get("slot_no") or 0) for row in open_slots],
             "conditional_orders": int(getattr(self, "conditional_order_count", 0)),
-            "tracked_stops": sum(
-                1 for s in self.slots.values() if getattr(s, "stop_order_id", None)
-            ) + (1 if getattr(self, "master_stop_order_id", None) else 0)
-            + (1 if getattr(self, "long_stop_order_id", None) else 0),
+            "tracked_stops": len(self._tracked_conditional_order_ids()),
             "conditional_order_details": sorted(
                 conditional_order_rows, key=lambda row: row["id"])[-100:],
         }
@@ -9435,11 +13043,18 @@ class V14MultiSlotPortfolioEngine:
         expected_protection = sum(
             1 for s in occupied if s.occupied and s.size > 0 and not self.is_long_slot(s)
         )
+        expected_protection += sum(
+            1 for slot in (getattr(self, "sub_market_slots", {}) or {}).values()
+            if isinstance(slot, dict) and slot.get("status") == "open"
+            and float(slot.get("size", 0.0) or 0.0) > 0
+            and not bool(slot.get("paper", False))
+        )
         if self.long_bull_active and self.long_bull_size >= 0.1:
             expected_protection += 1
         owned_active = sum(
             1 for row in active_conditional_rows
-            if str(row.get("owner", "")).startswith(("SLOT-", "LONG_BULL", "MASTER"))
+            if str(row.get("owner", "")).startswith(
+                ("SLOT-", "SUB-", "LONG_BULL", "MASTER"))
         )
         broker.update({
             "protection_expected": expected_protection,
@@ -9557,8 +13172,14 @@ class V14MultiSlotPortfolioEngine:
                              {"allowed": False, "mode": "block", "reason": "n/a"}),
                 "short": safe(lambda: self.entry_direction_gate("short", self.current_price or 0.0),
                               {"allowed": False, "mode": "block", "reason": "n/a"}),
-                "vote_budget_long": safe(lambda: round(self.vote_budget_scale("long"), 3), 1.0),
-                "vote_budget_short": safe(lambda: round(self.vote_budget_scale("short"), 3), 1.0),
+                "vote_leverage_long": safe(
+                    lambda: round(float(self.entry_direction_gate(
+                        "long", self.current_price or 0.0).get("leverage", 0.0)
+                        or 0.0), 3), 0.0),
+                "vote_leverage_short": safe(
+                    lambda: round(float(self.entry_direction_gate(
+                        "short", self.current_price or 0.0).get("leverage", 0.0)
+                        or 0.0), 3), 0.0),
             },
             "macro_reasons": macro_reasons, "safeguard_reasons": safeguard,
             "invalidation_reasons": invalidation,
@@ -9585,6 +13206,9 @@ class V14MultiSlotPortfolioEngine:
             "totals": {
                 "realized": number(getattr(self, "total_realized_pnl", 0.0)),
                 "daily": number(getattr(self, "daily_realized_pnl", 0.0)),
+                "daily_pct": (
+                    number(getattr(self, "daily_realized_pnl", 0.0)) /
+                    equity * 100.0 if equity > 0 else 0.0),
                 "upnl": number(short_upnl + long_upnl),
                 "closed_trades": int(getattr(self, "total_closed_trades", 0)),
                 "win_trades": int(getattr(self, "total_win_trades", 0)),

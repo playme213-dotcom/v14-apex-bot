@@ -1,0 +1,13 @@
+name = "planner_agent"
+description = "Annualises PnL and returns the next action plan or target verdict."
+model_reasoning_effort = "high"
+sandbox_mode = "read-only"
+nickname_candidates = ["Keynes", "Walras"]
+
+developer_instructions = """
+Planner agent for the V14 Apex Bot. Read AGENTS.md first. Annualise the latest
+full-year backtest, compare against the operator target (default 100% annual),
+and block the target when fee-inclusive PF is <=0. Return a short ordered plan
+and a clear TARGET MET / NOT MET verdict. Do not edit files. Never declare the
+target met from gross-only PF when fees erase net PnL.
+"""

@@ -21,8 +21,8 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
-from textual.widgets import (Button, DataTable, Header, Input, Static,
-                             Select, TabbedContent, TabPane)
+from textual.widgets import (Button, Checkbox, DataTable, Header, Input,
+                             Static, Select, TabbedContent, TabPane)
 
 from .client import DEFAULT_SOCKET, mode_request, request, snapshot
 
@@ -78,16 +78,90 @@ def _kv(label: str, value: str) -> str:
 
 
 def _sub_slot_label(slot_no: Any) -> str:
-    """Display the five sub sleeves as SUB-01..SUB-05.
+    """Display the compact sub sleeves by their locked category name.
 
-    Internally they stay at 11-15 so they never collide with the main slots
-    1-5; the board and logs show the operator-facing 1-5 numbering.
+    Internally they stay at 11-13 so they never collide with the main slots;
+    the board and logs show the category (metals / company / altcoins_memecoins)
+    so the operator sees which sleeve belongs to which category lock.
     """
     try:
         number = int(slot_no)
     except (TypeError, ValueError):
         return str(slot_no)
-    return f"SUB-{number - 10 if number >= 11 else number:02d}"
+    return {11: "metals", 12: "company", 13: "altcoins_memecoins"}.get(
+        number, f"SUB-{number - 10 if number >= 11 else number:02d}")
+
+
+def _slot_entry_notional(slot: dict[str, Any], occupied: bool = True) -> float:
+    """Return entry notional for a main or sub slot snapshot row."""
+    if not occupied:
+        return 0.0
+    explicit = _number(slot.get("notional"), 0.0)
+    if explicit > 0:
+        return explicit
+    entry = _number(slot.get("entry") or slot.get("entry_price"), 0.0)
+    size = _number(slot.get("size"), 0.0)
+    contract_size = _number(slot.get("contract_size"), 1.0) or 1.0
+    return max(0.0, entry * size * contract_size)
+
+
+def _slot_notional_text(slot: dict[str, Any], occupied: bool = True) -> str:
+    value = _slot_entry_notional(slot, occupied)
+    return _money(value, digits=0) if value > 0 else "—"
+
+
+def _slot_vote_text(slot: dict[str, Any], occupied: bool = True) -> str:
+    """Show Governor base, vote target, ladder plan, and filled leverage."""
+    if not occupied:
+        return "—"
+    base = _number(slot.get("governor_base_leverage"), 0.0)
+    target = _number(slot.get("vote_target_leverage"), 0.0)
+    entry = _number(slot.get("vote_leverage_at_entry"), 0.0)
+    effective = _number(slot.get("lev"), 0.0)
+    if effective <= 0:
+        effective = _number(
+            slot.get("entry_lev") or slot.get("leverage"), 0.0)
+    planned = max(entry, _number(slot.get("vote_leverage_peak"), 0.0))
+    if planned <= 0:
+        planned = effective
+    if base <= 0 and target <= 0 and planned <= 0 and effective <= 0:
+        return "—"
+
+    def fmt(value: float) -> str:
+        return f"{value:.2f}".rstrip("0").rstrip(".")
+
+    if base <= 0 and target <= 0 and planned == effective:
+        return f"{fmt(effective)}x"
+
+    parts = [fmt(value) for value in (base, target, planned, effective)
+             if value > 0]
+    return f"{'/'.join(parts)}x"
+
+
+def _slot_chunks_text(slot: dict[str, Any]) -> str:
+    """Show ladder progress against the affordable pair-floor ceiling."""
+    try:
+        index = int(float(slot.get("ladder_chunk_index", 0) or 0))
+        total = int(float(slot.get("ladder_total_chunks", 0) or 0))
+        affordable = int(float(slot.get("ladder_max_chunks", 0) or 0))
+    except (TypeError, ValueError):
+        return "—"
+    maximum = max(affordable, total)
+    return f"{index}/{maximum}" if maximum > 0 else "—"
+
+
+def _sub_slot_leverage_text(slot: dict[str, Any],
+                            occupied: bool = True) -> str:
+    """Show active SUB leverage and the GREEN scale cap when they differ."""
+    if not occupied:
+        return "—"
+    entry = _number(slot.get("entry_lev") or slot.get("leverage"), 0.0)
+    cap = _number(slot.get("entry_cap") or slot.get("governor_leverage"), 0.0)
+    if entry <= 0:
+        return "—"
+    if cap > entry + 0.05:
+        return f"{entry:g}/{cap:g}x"
+    return f"{entry:g}x"
 
 
 def _sub_training_line(sm: dict[str, Any]) -> str:
@@ -167,6 +241,171 @@ CHART_RED = "#ff5c5c"     # down candles = red
 STATUS_BLUE = "#5aa9ff"
 STATUS_WHITE = "#e6edf3"
 STATUS_RED = "#ef6b6b"
+STATUS_ORANGE = "#f0a020"
+STATUS_GREEN = "#58d68d"
+
+
+def _phase_light_line(light: str) -> str:
+    """Render the hard RED -> ORANGE -> GREEN entry/scale sequence."""
+    active = str(light or "RED").strip().upper()
+    palette = {
+        "RED": STATUS_RED,
+        "ORANGE": STATUS_ORANGE,
+        "GREEN": STATUS_GREEN,
+    }
+    if active not in palette:
+        active = "RED"
+    parts = []
+    for stage in ("RED", "ORANGE", "GREEN"):
+        if stage == active:
+            parts.append(f"[bold {palette[stage]}]● {stage}[/]")
+        else:
+            parts.append(f"[#738794]○ {stage}[/]")
+    return "  ".join(parts)
+
+
+def _phase_light_status(entry_allowed: bool = False,
+                        scale_allowed: bool = False,
+                        permission_allowed: bool | None = None) -> tuple[str, str]:
+    """Return the trading permission attached to the current lamp."""
+    permitted = entry_allowed if permission_allowed is None else bool(permission_allowed)
+    if permitted and scale_allowed:
+        return "ENTRY + SCALE", STATUS_GREEN
+    if scale_allowed:
+        return "SCALE-IN", STATUS_GREEN
+    if permitted and not entry_allowed:
+        return "ENTRY ALLOWED", STATUS_GREEN
+    if entry_allowed:
+        return "1x ENTRY", STATUS_ORANGE
+    return "NO TRADE", STATUS_RED
+
+
+def _phase_kdj_line(payload: dict[str, Any], prefix: str = "kdj_") -> str:
+    """Render causal KDJ evidence beside the phase traffic light."""
+    data = payload if isinstance(payload, dict) else {}
+    state = str(data.get(f"{prefix}state") or "NO_DATA").strip().upper()
+    j_raw = data.get(f"{prefix}j")
+    try:
+        j_value = float(j_raw)
+    except (TypeError, ValueError):
+        j_value = float("nan")
+    if j_value != j_value:
+        return "[#738794]KDJ[/] [white]NO DATA[/]"
+    try:
+        slope = float(data.get(f"{prefix}slope") or 0.0)
+    except (TypeError, ValueError):
+        slope = 0.0
+    direction = "FALLING" if slope < -0.25 else (
+        "RISING" if slope > 0.25 else "FLAT")
+    if bool(data.get(f"{prefix}exhaustion")) or state == "BEAR_EXHAUSTION":
+        verdict, color = "BEAR EXHAUSTION", STATUS_RED
+    elif bool(data.get(f"{prefix}continuation")):
+        verdict, color = "CONTINUATION", STATUS_GREEN
+    elif state == "BULL_PRESSURE":
+        verdict, color = "BULL PRESSURE", STATUS_RED
+    else:
+        verdict, color = "NO EDGE", STATUS_WHITE
+    return (f"[#738794]KDJ[/] J {j_value:.1f} {direction} "
+            f"[{color}]{verdict}[/]")
+
+
+def _phase_atr_spike_line(payload: dict[str, Any], prefix: str = "atr_") -> str:
+    """Render causal 15m ATR-spike evidence beside the phase traffic light.
+
+    Shows the spike direction as Up (long-biased price move) or Down
+    (short-biased price move) with magnitude vs the trailing ATR average.
+    """
+    data = payload if isinstance(payload, dict) else {}
+    state = str(data.get(f"{prefix}state") or "NO_DATA").strip().upper()
+    spiked = bool(data.get(f"{prefix}spike", False))
+    direction = str(data.get(f"{prefix}direction") or "neutral").strip().lower()
+    magnitude = data.get(f"{prefix}magnitude")
+    atr_pct = data.get(f"{prefix}atr_pct")
+
+    try:
+        mag = float(magnitude)
+    except (TypeError, ValueError):
+        mag = 0.0
+    try:
+        pct = float(atr_pct)
+    except (TypeError, ValueError):
+        pct = 0.0
+
+    slope_pct = data.get("atr_slope_pct")
+    slope_stiff = bool(data.get("atr_slope_stiff", False))
+    try:
+        slope = float(slope_pct)
+    except (TypeError, ValueError):
+        slope = 0.0
+    if state == "NO_DATA":
+        return "[#738794]ATR SPIKE[/] [white]NO DATA[/]"
+
+    if direction == "long":
+        arrow = "[#58d68d]▲[/]"
+        verdict = "UP"
+        color = STATUS_GREEN
+    elif direction == "short":
+        arrow = "[#ef6b6b]▼[/]"
+        verdict = "DOWN"
+        color = STATUS_RED
+    else:
+        arrow = "[#738794]─[/]"
+        verdict = "NEUTRAL"
+        color = STATUS_WHITE
+
+    tag = "SPIKE" if spiked else "watch"
+    stiff_tag = "stiff" if slope_stiff else "flat"
+    if state == "ATR_SPIKE":
+        tag_color = STATUS_RED if direction == "short" else STATUS_GREEN
+    elif state == "ATR_ELEVATED":
+        tag_color = STATUS_ORANGE
+    else:
+        tag_color = STATUS_WHITE
+
+    return (f"[#738794]ATR SPIKE[/] {arrow} [{color}]{verdict}[/] "
+            f"[{tag_color}]{tag}[/] "
+            f"({mag:.2f}x avg · {pct:.2f}% · slope {slope:+.2f}% {stiff_tag})")
+
+
+def _rotating_phase_view(sub_market: dict[str, Any], *,
+                         now: float | None = None) -> tuple[
+                             dict[str, Any] | None, int, int]:
+    """Select the active SUB phase view and rotate each configured interval."""
+    payload = sub_market if isinstance(sub_market, dict) else {}
+    views = [row for row in (payload.get("phase_views") or [])
+             if isinstance(row, dict)]
+    if not views:
+        return None, 0, 0
+    try:
+        interval = max(0.25, float(
+            payload.get("phase_view_interval_sec", 3.0) or 3.0))
+    except (TypeError, ValueError):
+        interval = 3.0
+    current = time.monotonic() if now is None else float(now)
+    index = int(current // interval) % len(views)
+    return views[index], index, len(views)
+
+
+def _sub_direction_summary(sub_market: dict[str, Any],
+                           view: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Return the configured SUB direction mode and the displayed side."""
+    payload = sub_market if isinstance(sub_market, dict) else {}
+    mode = str(payload.get("direction_mode") or "short").strip().lower()
+    if mode not in ("short", "long", "both"):
+        mode = "short"
+    mode_label = {"short": "SHORT ONLY", "long": "LONG ONLY",
+                  "both": "BOTH"}[mode]
+    if mode != "both":
+        return mode_label, mode.upper()
+    side = ""
+    if isinstance(view, dict):
+        side = str(view.get("side") or "").strip().lower()
+    if side not in ("short", "long"):
+        side = str(payload.get("picked_side") or "").strip().lower()
+    side_label = side.upper() if side in ("short", "long") else "AUTO"
+    if isinstance(view, dict) and view.get("active") and side_label != "AUTO":
+        side_label += " OPEN"
+    return mode_label, side_label
 
 
 def _chart_markup(rows: list[list[Any]]) -> str:
@@ -226,7 +465,10 @@ def _chart_plot(rows: list[list[Any]], height: int = 7,
     return lines
 
 
-def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16) -> list[str]:
+BOOK_DEPTH_LEVELS = 11
+
+
+def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 27) -> list[str]:
     """Render book ladder as labelled ASK (red) then BID (green) blocks."""
     rows = max(rows, 8)
     depth = data.get("depth") or {}
@@ -242,7 +484,61 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         return ["[#738794]waiting for book…[/]"]
     largest = max([s for _, s in asks] + [s for _, s in bids], default=0.0)
     bar_width = 6
-    half = max(1, (rows - 2) // 2)
+
+    # Summary item(s) at the top of each book-depth panel.
+    summary: list[str] = []
+    if market == "BTC":
+        imb_pct = float(depth.get("btc_imbalance_pct") or 0.0)
+        imb_col = "#5aa9ff" if imb_pct >= 0 else "#ef6b6b"
+        bias = str(depth.get("btc_bias_side") or "").strip().upper()
+        lead_txt = (f"[#738794] lead[/] {bias}" if bias
+                    else "[#738794] neutral[/]")
+        summary.append(
+            f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/]{lead_txt}")
+        btc_bid = float(depth.get("btc_bid_usd") or 0.0)
+        btc_ask = float(depth.get("btc_ask_usd") or 0.0)
+        if btc_bid > 0 or btc_ask > 0:
+            summary.append(
+                f"[#738794]BOOK[/] [#5aa9ff]B ${btc_bid/1e6:.1f}M[/]  "
+                f"[#ef6b6b]A ${btc_ask/1e6:.1f}M[/]")
+    else:
+        imb_pct = float(depth.get("imbalance") or 0.0) * 100.0
+        imb_col = "#5aa9ff" if imb_pct >= 0 else "#ef6b6b"
+        sg = depth.get("short_guard") or {}
+        guard_ok = bool(sg.get("ok", True)) if sg else True
+        guard_col = "#5aa9ff" if guard_ok else "#ef6b6b"
+        guard_txt = "SHORT OK" if guard_ok else "SHORT BLOCK"
+        summary.append(
+            f"[#738794]IMB[/] [{imb_col}]{imb_pct:+.0f}%[/] "
+            f"[{guard_col}]{guard_txt}[/]")
+        vacuum = str(depth.get("vacuum_side") or "").strip().upper()
+        thin = str(depth.get("thin_side") or "").strip().upper()
+        if vacuum:
+            struct_txt, struct_col = f"VACUUM {vacuum}", "#ef6b6b"
+        elif thin:
+            struct_txt, struct_col = f"THIN {thin}", "#ef6b6b"
+        else:
+            struct_txt, struct_col = "DEPTH OK", "#5aa9ff"
+        summary.append(
+            f"[#738794]BOOK[/] [{struct_col}]{struct_txt}[/]")
+        pc = data.get("phase_confirmation") or {}
+        atr_state = str(pc.get("atr_state") or "NO_DATA").strip().upper()
+        if atr_state != "NO_DATA":
+            atr_dir = str(pc.get("atr_direction") or "neutral").strip().lower()
+            atr_spiked = bool(pc.get("atr_spike", False))
+            try:
+                atr_mag = float(pc.get("atr_magnitude") or 0.0)
+            except (TypeError, ValueError):
+                atr_mag = 0.0
+            if atr_spiked and atr_dir == "long":
+                spike_txt = f"[#58d68d]\u25b2 UP {atr_mag:.2f}x[/]"
+            elif atr_spiked and atr_dir == "short":
+                spike_txt = f"[#ef6b6b]\u25bc DOWN {atr_mag:.2f}x[/]"
+            else:
+                spike_txt = f"[white]\u2500 {atr_mag:.2f}x[/]"
+            summary.append(f"[#738794]SPIKE[/] {spike_txt}")
+
+    half = min(BOOK_DEPTH_LEVELS, max(1, (rows - 2 - len(summary)) // 2))
 
     def fmt(price: float, size: float, color: str) -> str:
         filled = (max(1, int(round(size / largest * bar_width)))
@@ -251,10 +547,12 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
         label = f"{size/1000:.1f}k" if size >= 1000 else f"{size:.0f}"
         return f"[{color}]{price:>7.0f} {bar} {label:<5}[/]"
 
-    # Asks: highest at top down to best ask (nearest spread) at bottom.
-    asks_sorted = sorted(asks, key=lambda x: x[0], reverse=True)[:half]
+    # Asks: nearest `half` levels, highest at top down to best ask (nearest
+    # spread) at bottom. Bids: nearest `half` levels, highest first.
+    asks_sorted = sorted(asks, key=lambda x: x[0])[:half][::-1]
     bids_sorted = sorted(bids, key=lambda x: x[0], reverse=True)[:half]
-    lines = ["[#ef6b6b bold]── ASK ──[/]"]
+    lines = list(summary)
+    lines.append("[#ef6b6b bold]── ASK ──[/]")
     lines += [fmt(p, sz, "#ef6b6b") for p, sz in asks_sorted]
     lines.append("[#5aa9ff bold]── BID ──[/]")
     lines += [fmt(p, sz, "#5aa9ff") for p, sz in bids_sorted]
@@ -262,18 +560,20 @@ def _book_depth_lines(data: dict[str, Any], market: str = "SOL", rows: int = 16)
 
 
 SLOT_COLUMNS = (
-    ("SLOT", 8, "left"), ("PAIR", 22, "left"),
+    ("SLOT", 8, "left"), ("LEV G/V/P/E", 20, "right"), ("CHUNKS", 8, "right"),
+    ("RANGE", 20, "right"), ("PAIR", 22, "left"),
     ("CLASS", 9, "left"), ("BUDGET", 9, "right"),
-    ("STATE", 8, "center"),
+    ("PNL", 16, "right"),
     ("STRATEGY", 18, "left"), ("SIG", 9, "center"), ("SIZE", 8, "right"),
+    ("NOTIONAL", 10, "right"),
     ("ENTRY", 11, "right"),
-    ("PNL", 16, "right"), ("R", 7, "right"), ("SL", 11, "right"),
+    ("STATE", 8, "center"), ("R", 7, "right"), ("SL", 11, "right"),
     ("TP1", 11, "right"), ("TP2", 11, "right"), ("AGE", 6, "right"),
-    ("LEV", 7, "right"), ("BE", 4, "center"),
+    ("BE", 4, "center"),
 )
 
-COMPACT_SLOT_KEYS = ("SLOT", "STATE", "STRATEGY", "SIG", "SIZE", "ENTRY",
-                     "PNL", "R")
+COMPACT_SLOT_KEYS = ("SLOT", "LEV G/V/P/E", "CHUNKS", "RANGE", "PNL",
+                     "STRATEGY", "STATE")
 
 STRATEGY_COLUMNS = (
     ("ON", 3, "center"), ("KEY", 20, "left"), ("TIER", 4, "center"),
@@ -297,9 +597,9 @@ COMPACT_STRATEGY_COLUMNS = (
     ("R", 8, "center"), ("PROX", 7, "right"), ("STATE", 12, "center"),
 )
 COMPACT_SLOT_COLUMNS = (
-    ("SLOT", 7, "left"), ("PAIR", 17, "left"), ("STATE", 5, "center"),
-    ("STRATEGY", 10, "left"), ("SIG", 6, "center"), ("TP2", 8, "right"),
-    ("LEV", 5, "right"), ("BE", 4, "center"), ("PNL", 11, "right"),
+    ("SLOT", 7, "left"), ("LEV G/V/P/E", 20, "right"),
+    ("CHUNKS", 7, "right"), ("RANGE", 17, "right"), ("PNL", 11, "right"),
+    ("STRATEGY", 8, "left"), ("STATE", 5, "center"),
 )
 
 # Numeric strategy columns read best highest-first; text columns read A-Z.
@@ -326,6 +626,26 @@ def _proximity_value(row: dict[str, Any]) -> float | None:
     if number != number or number <= -100.0:
         return None
     return number
+
+
+def _is_signal_block_reason(reason: Any) -> bool:
+    """True only for traffic-red, operator, or operational blockers.
+
+    Funnel and strategy-trigger failures are timing waits, and legacy technical
+    labels (volume, RSI, desirability, S/R, direction) must never render as
+    permission blocks after traffic has allowed the entry.
+    """
+    text = _plain(reason).upper()
+    if not text or text in ("WAITING", "READY", "OPEN"):
+        return False
+    if text.startswith("WAIT") or "FUNNEL" in text or "TRIGGER" in text:
+        return False
+    markers = (
+        "TRAFFIC RED", "BLOCK TRAFFIC", "SAFETY", "HALT", "KILL",
+        "OPERATOR", "SETUP", "STALE", "ERROR", "REJECT", "MARGIN",
+        "SPREAD", "DISABLED", "NOT READY",
+    )
+    return any(marker in text for marker in markers)
 
 
 def _timeframe_minutes(value: Any) -> float:
@@ -359,8 +679,14 @@ def _strategy_status(row: dict[str, Any]) -> str:
         head = f"OPEN {side or '—'} {entry or '—'}"
     elif state == "TRIGGERED" or row.get("signal_available"):
         head = f"READY {side or '—'} {entry or '—'}"
+    elif reason.startswith("WAIT"):
+        head = " ".join(part for part in (reason, side, entry) if part)
+    elif _is_signal_block_reason(reason):
+        clean_reason = (reason[6:].strip()
+                        if reason.startswith("BLOCK ") else reason)
+        head = f"BLOCK {clean_reason}"
     elif reason not in ("WAITING", "READY", "OPEN"):
-        head = f"BLOCK {reason}"
+        head = " ".join(part for part in (f"WAIT {reason}", side, entry) if part)
     elif proximity is not None:
         head = f"WAIT {proximity:+.0f}% {side or '—'} {entry or '—'}"
     else:
@@ -480,16 +806,26 @@ def _strategy_state_compact(row: dict[str, Any]) -> str:
         return f"OPEN {side}"
     if state == "TRIGGERED" or row.get("signal_available"):
         return f"RDY {side}/{entry}"
-    if reason not in ("", "WAITING", "READY", "OPEN"):
+    if reason in ("TRAFFIC RED", "BLOCK TRAFFIC RED"):
+        return "BLK TRAFFIC"
+    if reason.startswith("WAIT"):
+        if "FUNNEL" in reason:
+            return "WAIT FUNNEL"
+        if "TRIGGER" in reason:
+            return "WAIT TRIG"
+        if "SCALE" in reason:
+            return "WAIT SCALE"
+        return f"WAIT {side}" if side != "—" else "WAIT"
+    if _is_signal_block_reason(reason):
         if reason.endswith(" BLOCK"):
             reason = reason[:-6]
         reason = {
-            "DIRECTION GATE": "DIR GATE",
-            "LOW DESIRABILITY": "LOW DES",
             "SAFETY HALT": "HALT",
-            "NO S/R": "NO S/R",
+            "SETUP NOT READY": "SETUP",
         }.get(reason, reason)
-        return f"{side}/{reason[:10]}"
+        return f"BLK {reason[:10]}"
+    if reason not in ("", "WAITING", "READY", "OPEN"):
+        return "WAIT TIMING"
     proximity = _proximity_value(row)
     if proximity is None:
         return f"WAIT {side}"
@@ -572,6 +908,32 @@ def _phase_context(data: dict[str, Any]) -> tuple[str, str]:
     if state == "short":
         return "BEAR", STATUS_BLUE
     return "CONSOLIDATION", STATUS_WHITE
+
+
+def _main_macro_panel_phase(data: dict[str, Any]) -> tuple[str, str, str]:
+    """Return the macro-owned MAIN phase shown by the Phase panel."""
+    payload = data if isinstance(data, dict) else {}
+    confirm = payload.get("phase_confirmation") or {}
+    sm = payload.get("sub_market") or {}
+    phase = str(confirm.get("raw_phase") or sm.get("main_phase") or "").strip().upper()
+    if phase == "WEAKBEAR":
+        phase = "WEAK BEAR"
+    if phase not in ("BEAR", "WEAK BEAR", "CONSOLIDATION", "BULL", "NEUTRAL"):
+        phase, _ = _phase_context(payload)
+    color = {
+        "BEAR": STATUS_BLUE,
+        "WEAK BEAR": STATUS_ORANGE,
+        "CONSOLIDATION": STATUS_WHITE,
+        "BULL": STATUS_BLUE,
+    }.get(phase, STATUS_WHITE)
+    detail = {
+        "BEAR": "Macro bear confirmed; GREEN controls scale-in.",
+        "WEAK BEAR": "Macro weak-bear transition; KDJ confirms the 3 -> 2 move.",
+        "CONSOLIDATION": "Macro range/consolidation; traffic light stays RED.",
+        "BULL": "Macro bullish; SHORT entries are blocked and the light is RED.",
+        "NEUTRAL": "Macro has no directional edge; traffic light stays RED.",
+    }.get(phase, "Macro phase unavailable.")
+    return phase, color, detail
 
 
 def _gov_evidence_level(row: dict[str, Any] | None,
@@ -860,18 +1222,19 @@ class StrategyTable(DataTable):
                 event.stop()
 
 
-class ModeScreen(ModalScreen[dict[str, str] | None]):
+class ModeScreen(ModalScreen[dict[str, Any] | None]):
     """Confirm a Live/Dry switch and collect credentials when needed."""
 
     CSS = """
     ModeScreen { align: center middle; background: #0b0f14 70%; }
     #mode-dialog {
-        width: 68; height: auto; max-height: 16;
+        width: 72; height: auto; max-height: 22;
         padding: 1 2; border: thick #2b6f92; background: #0e151c;
     }
     #mode-title { color: #8fd7ff; text-style: bold; }
     #mode-copy { color: #d6e2ea; height: auto; }
     #mode-dialog Input { margin: 1 0 0 0; }
+    #allow-existing { margin-top: 1; height: auto; }
     #mode-buttons { height: 3; margin-top: 1; }
     #mode-buttons Button { margin-right: 1; min-width: 10; }
     """
@@ -890,12 +1253,16 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
                       if self.target else "")
             yield Static(
                 f"Current: {self.current_mode}. {prompt}Switching is refused "
-                "while a position is open. LIVE requires valid Gate credentials.",
+                "while a bot-tracked position is open. LIVE normally requires a flat Gate "
+                "account; the override allows existing Gate exposure to stay unmanaged.",
                 id="mode-copy", markup=False)
             yield Input(placeholder="Gate API key (blank = use saved .env)",
                         id="api-key")
             yield Input(placeholder="Gate API secret (blank = use saved .env)",
                         id="api-secret", password=True)
+            yield Checkbox(
+                "LIVE override: allow existing Gate exposure (not managed by the bot)",
+                id="allow-existing")
             with Horizontal(id="mode-buttons"):
                 yield Button("LIVE", id="live", variant="error")
                 yield Button("DRY RUN", id="dry")
@@ -916,6 +1283,8 @@ class ModeScreen(ModalScreen[dict[str, str] | None]):
             "mode": "live" if event.button.id == "live" else "dry",
             "api_key": self.query_one("#api-key", Input).value.strip(),
             "api_secret": self.query_one("#api-secret", Input).value.strip(),
+            "allow_existing_exposure": bool(
+                self.query_one("#allow-existing", Checkbox).value),
         })
 
     def action_cancel(self) -> None:
@@ -1053,8 +1422,73 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Static("BOT MARKET · shared by every active copier")
             yield Select(choices, value=self.current_market or choices[0][0],
                          allow_blank=False, id="market-select")
+            direction_value = str(
+                self.config.get("direction_mode", "short") or "short").lower()
+            if direction_value not in ("short", "long", "both"):
+                direction_value = "short"
+            yield Static("MAIN TRADE DIRECTION · SHORT ONLY / LONG ONLY / BOTH")
+            yield Select(
+                [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
+                value=direction_value, allow_blank=False,
+                id="direction-mode-select")
+            yield Static("EXECUTION · SL/TP1 FLOOR · DIRECTIONAL ENTRY GAPS")
+            with Horizontal(classes="gov-row"):
+                yield Static("SL/TP1 MIN %")
+                yield Input(value=str(self.config.get("entry_min_sl_pct", 5.0)),
+                            id="entry-min-sl-pct", placeholder="5.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("GRID × 4H ATR")
+                yield Input(value=str(self.config.get("entry_spacing_atr", 2.0)),
+                            id="entry-spacing-atr", placeholder="2.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("SAME DIR GAP %")
+                yield Input(
+                    value=str(self.config.get(
+                        "entry_same_direction_gap_pct", 1.5)),
+                    id="entry-same-gap-pct", placeholder="1.5")
+            with Horizontal(classes="gov-row"):
+                yield Static("OPPOSITE GAP %")
+                yield Input(
+                    value=str(self.config.get(
+                        "entry_opposite_direction_gap_pct", 1.5)),
+                    id="entry-opposite-gap-pct", placeholder="1.5")
+            yield Static(
+                "MAIN + SUB LADDER ENTRY · CHUNKS · RANGE FROM FIRST ENTRY "
+                "(SHORT BELOW/ABOVE; LONG MIRRORS)")
+            with Horizontal(classes="gov-row"):
+                yield Static("CHUNKS")
+                yield Input(
+                    value=str(self.config.get("ladder_entry_count", 30)),
+                    id="ladder-entry-count", placeholder="30")
+            with Horizontal(classes="gov-row"):
+                yield Static("BELOW %")
+                yield Input(
+                    value=str(self.config.get("ladder_lower_band_pct", 1.0)),
+                    id="ladder-lower-pct", placeholder="1.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("ABOVE %")
+                yield Input(
+                    value=str(self.config.get("ladder_upper_band_pct", 4.0)),
+                    id="ladder-upper-pct", placeholder="4.0")
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
+            sub_direction_value = str(
+                self.sub_market_config.get(
+                    "direction_mode", self.sub_market_config.get(
+                        "sub_market_direction_mode", "short")) or "short").lower()
+            if sub_direction_value == "long_only":
+                sub_direction_value = "long"
+            elif sub_direction_value == "short_only":
+                sub_direction_value = "short"
+            elif sub_direction_value == "both_sides":
+                sub_direction_value = "both"
+            if sub_direction_value not in ("short", "long", "both"):
+                sub_direction_value = "short"
+            yield Static("SUB TRADE DIRECTION · SHORT ONLY / LONG ONLY / BOTH")
+            yield Select(
+                [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
+                value=sub_direction_value, allow_blank=False,
+                id="sub-direction-mode-select")
             with Horizontal(classes="gov-row"):
                 yield Static("AUTO-SNIPE")
                 yield Select([("OFF", "0"), ("ON", "1")],
@@ -1207,6 +1641,39 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                     raise ValueError(f"L{level} samples must be at least 1")
                 levels[str(level)] = {"min_wr": round(wr, 2),
                                       "min_trades": trades}
+            entry_min_sl_pct = float(
+                self.query_one("#entry-min-sl-pct", Input).value.strip() or 5.0)
+            entry_spacing_atr = float(
+                self.query_one("#entry-spacing-atr", Input).value.strip() or 2.0)
+            entry_same_gap_pct = float(
+                self.query_one("#entry-same-gap-pct", Input).value.strip() or 1.5)
+            entry_opposite_gap_pct = float(
+                self.query_one("#entry-opposite-gap-pct", Input).value.strip()
+                or 1.5)
+            ladder_entry_count = int(float(
+                self.query_one("#ladder-entry-count", Input).value.strip() or 30))
+            ladder_lower_pct = float(
+                self.query_one("#ladder-lower-pct", Input).value.strip() or 1.0)
+            ladder_upper_pct = float(
+                self.query_one("#ladder-upper-pct", Input).value.strip() or 4.0)
+            if not 0.1 <= entry_min_sl_pct <= 25.0:
+                raise ValueError("SL/TP1 minimum must be between 0.1 and 25%")
+            if not 0.0 <= entry_spacing_atr <= 20.0:
+                raise ValueError("Grid gap must be between 0 and 20× 4H ATR")
+            if not 0.0 <= entry_same_gap_pct <= 50.0:
+                raise ValueError("Same-direction gap must be between 0 and 50%")
+            if not 0.0 <= entry_opposite_gap_pct <= 50.0:
+                raise ValueError("Opposite-direction gap must be between 0 and 50%")
+            if not 1 <= ladder_entry_count <= 100:
+                raise ValueError("Ladder chunks must be between 1 and 100")
+            if not 0.0 <= ladder_lower_pct <= 50.0:
+                raise ValueError("Ladder below-entry range must be between 0 and 50%")
+            if not 0.0 <= ladder_upper_pct <= 50.0:
+                raise ValueError("Ladder above-entry range must be between 0 and 50%")
+            direction_mode = str(
+                self.query_one("#direction-mode-select", Select).value)
+            if direction_mode not in ("short", "long", "both"):
+                direction_mode = "short"
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
             return
@@ -1214,6 +1681,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
         try:
             sub_config["enabled"] = str(
                 self.query_one("#sub-snipe-enable", Select).value) == "1"
+            sub_config["direction_mode"] = str(
+                self.query_one("#sub-direction-mode-select", Select).value)
+            if sub_config["direction_mode"] not in ("short", "long", "both"):
+                sub_config["direction_mode"] = "short"
             sub_config["exit_probe"] = str(
                 self.query_one("#sub-exit-probe", Select).value) == "1"
             sub_config["entry_timing"] = str(
@@ -1310,6 +1781,15 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             return
         self.dismiss({"schema": "vultr.governor.config.v1",
                       "tolerance": float(self.config.get("tolerance", 1.5)),
+                      "direction_mode": direction_mode,
+                      "entry_min_sl_pct": round(entry_min_sl_pct, 2),
+                      "entry_spacing_atr": round(entry_spacing_atr, 2),
+                      "entry_same_direction_gap_pct": round(entry_same_gap_pct, 2),
+                      "entry_opposite_direction_gap_pct": round(
+                          entry_opposite_gap_pct, 2),
+                      "ladder_entry_count": ladder_entry_count,
+                      "ladder_lower_band_pct": round(ladder_lower_pct, 2),
+                      "ladder_upper_band_pct": round(ladder_upper_pct, 2),
                       "levels": levels,
                       "market": str(self.query_one("#market-select", Select).value),
                       "sub_market": sub_config})
@@ -1387,6 +1867,17 @@ class ParametersButton(Static):
 
     def on_click(self, event: events.Click) -> None:
         self.app.action_open_parameters()
+        event.stop()
+
+
+class StrategyDeskButton(Static):
+    'Toggle the Strategy Desk panel; kept beside Parameters to free board space.'
+
+    def __init__(self) -> None:
+        super().__init__(" DESK ", id="strategy-desk-toggle")
+
+    def on_click(self, event: events.Click) -> None:
+        self.app.action_toggle_strategy_desk()
         event.stop()
 
 
@@ -1482,7 +1973,9 @@ class Board(App):
         self.last_snapshot: dict[str, Any] = {}
         self.last_error = "connecting to engine"
         self.compact = False
-        self.layout_mode = "compact"
+        # Consolidated (grid) is the full dashboard: it owns the desk tabs
+        # (Params | Strategy Desk | Watch Zones) and the price-reaction row.
+        self.layout_mode = "grid"
         self.narrow = False
         self.strategy_sort = "default"
         self.strategy_sort_reverse = False
@@ -1493,6 +1986,7 @@ class Board(App):
             yield ControlBar()
             yield ClearStatsButton()
             yield ParametersButton()
+            yield StrategyDeskButton()
         yield Header(show_clock=True)
         yield GateStrip("", id="gate-strip")
         with VerticalScroll(id="board"):
@@ -1507,25 +2001,34 @@ class Board(App):
                     yield Panel("▶ BROKER", id="broker")
                 with Horizontal(id="book-row"):
                     with Vertical(id="book-left"):
-                        with Horizontal(id="ledger"):
-                            yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
-                        with Horizontal(id="strategies-row"):
-                            yield Panel("◉ STRATEGY DESK", id="strategies")
+                        yield Panel("▤ SLOT LEDGER", id="slots", classes="slots")
+                    with Vertical(id="book-center"):
+                        with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
+                            yield Static("", id="book-depth-btc-text")
                     with Vertical(id="book-right"):
-                        with Horizontal(id="depth-row"):
-                            with Panel("◫ BOOK DEPTH SOL", id="book-depth"):
-                                yield Static("", id="book-depth-text")
-                            with Panel("◫ BOOK DEPTH BTC", id="book-depth-btc"):
-                                yield Static("", id="book-depth-btc-text")
-                        with Vertical(id="phase-stack"):
-                            yield Panel("◈ MAIN PHASE", id="phase")
-                            yield Panel("◈ SUB PHASE", id="phase-sub")
+                        with Panel("⚡ PRICE REACTION", id="price-reaction"):
+                            yield Static("", id="price-reaction-text")
+                with Horizontal(id="phase-row"):
+                    with Panel("◈ MAIN PHASE", id="phase", classes="phase-panel"):
+                        yield VerticalScroll(id="phase-scroll")
+                    with Panel("◈ SUB PHASE", id="phase-sub", classes="phase-panel"):
+                        yield VerticalScroll(id="phase-sub-scroll")
+                with TabbedContent(id="desk-tabs", initial="tab-params"):
+                    with TabPane("⚙ PARAMS", id="tab-params"):
+                        with Panel("⚙ GOVERNOR PARAMETERS", id="params-panel"):
+                            yield Static("", id="params-text")
+                    with TabPane("◉ STRATEGY DESK", id="tab-desk"):
+                        yield Panel("◉ STRATEGY DESK", id="strategies")
+                    with TabPane("⚡ WATCH ZONES", id="tab-watch"):
+                        with Panel("⚡ PRICE REACTION WATCH ZONES", id="watch-panel"):
+                            yield Static("", id="watch-text")
             with Vertical(id="compact-view"):
                 with Panel("◈ SYSTEM OVERVIEW", id="overview"):
                     with Horizontal(id="overview-cols"):
                         yield Static("", id="overview-market-text", classes="summary-cell")
                         yield Static("", id="overview-capital-text", classes="summary-cell")
                         yield Static("", id="overview-status-text", classes="summary-cell")
+                        yield Static("", id="overview-atr_spike-text", classes="summary-cell")
                 with Panel("▶ BROKER SUMMARY", id="overview-broker"):
                     yield Static("", id="overview-broker-text", classes="summary-row")
                 with Panel("🧠 GOVERNOR — POOLED SIGNAL TYPE", id="governor-compact"):
@@ -1586,6 +2089,12 @@ class Board(App):
         if headers:
             headers.first().display = not compact_chrome
         self.compact = compact
+        try:
+            # The DESK control opens the Strategy Desk tab (grid view) from
+            # either layout, so it must stay visible in compact mode too.
+            self.query_one("#strategy-desk-toggle").display = True
+        except Exception:
+            pass
         self._size_strategy_desk()
         self._apply_layout_mode()
 
@@ -1609,10 +2118,13 @@ class Board(App):
 
     def _build_tables(self) -> None:
         for panel_id in ("market", "capital", "gates", "status", "chart",
-                         "chart-compact", "broker", "broker-compact",
-                         "phase", "phase-sub"):
+                         "chart-compact", "broker", "broker-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
+        self.query_one("#phase-scroll", VerticalScroll).mount(
+            Static("", id="phase-text"))
+        self.query_one("#phase-sub-scroll", VerticalScroll).mount(
+            Static("", id="phase-sub-text"))
         for panel_id in ("gates-compact", "status-compact", "events-compact"):
             self.query_one(f"#{panel_id}", Panel).mount(
                 Static("", id=f"{panel_id}-text"))
@@ -1774,7 +2286,7 @@ class Board(App):
 
     def _query_text(self, widget_id: str, value: Any) -> None:
         targets = [widget_id]
-        if widget_id in ("market", "capital", "status"):
+        if widget_id in ("market", "capital", "status", "atr_spike"):
             targets.append(f"overview-{widget_id}")
         if widget_id in ("gates", "events"):
             targets.append(f"{widget_id}-compact")
@@ -1794,14 +2306,17 @@ class Board(App):
 
     def refresh_snapshot(self) -> None:
         data = snapshot(self.sock_path)
-        # Retry a few times before declaring the engine link lost, so brief
-        # socket blips don't flicker the whole board offline.
+        # Retry several times before declaring the engine link lost, so brief
+        # socket blips (engine restart, drift check) don't flicker the whole
+        # board offline.
         attempts = 0
-        while data.get("status") != "ok" and attempts < 3:
+        max_attempts = int(os.getenv("V14_BOARD_RECONNECT_ATTEMPTS", "10"))
+        retry_delay = float(os.getenv("V14_BOARD_RECONNECT_DELAY", "0.5"))
+        while data.get("status") != "ok" and attempts < max_attempts:
             attempts += 1
             self._query_text("footerbar", Text.from_markup(
-                f"[#e6edf3]reconnecting to engine ({attempts}/3)...[/]"))
-            time.sleep(0.25)
+                f"[#e6edf3]reconnecting to engine ({attempts}/{max_attempts})...[/]"))
+            time.sleep(retry_delay)
             data = snapshot(self.sock_path)
         if data.get("status") != "ok":
             self.last_error = str(data.get("message", "engine unavailable"))
@@ -1831,6 +2346,7 @@ class Board(App):
         self.last_snapshot = data
         self.sub_title = f"{data.get('market', '?')} | {data.get('engine_version', '?')}"
         self._render_market(data)
+        self._render_atr_spike(data)
         self._render_chart(data)
         self._render_capital(data)
         self._render_status(data)
@@ -1838,7 +2354,10 @@ class Board(App):
         self._render_gates(data)
         self._render_slots(data)
         self._render_book_depth(data)
+        self._render_price_reaction(data)
         self._render_phase(data)
+        self._render_params(data)
+        self._render_watch_zones(data)
         self._render_governor(data)
         self._render_gate_strip(data)
         self._render_strategies(data)
@@ -1846,6 +2365,55 @@ class Board(App):
         if self.compact:
             self._render_compact_events(data)
         self._render_footer(data)
+
+    def _render_atr_spike(self, data: dict[str, Any]) -> None:
+        """Render the 15m ATR spike monitor into SYSTEM OVERVIEW."""
+        phase_confirmation = data.get("phase_confirmation") or {}
+        line = _phase_atr_spike_line(phase_confirmation)
+        try:
+            self._query_text("atr_spike", Text.from_markup(line))
+        except Exception:
+            pass
+
+    def _atr_spike_kv(self, data: dict[str, Any]) -> str:
+        """ATR spike key-value for the grid MARKET panel."""
+        phase_confirmation = data.get("phase_confirmation") or {}
+        state = str(phase_confirmation.get("atr_state") or "NO_DATA").strip().upper()
+        spiked = bool(phase_confirmation.get("atr_spike", False))
+        direction = str(phase_confirmation.get("atr_direction") or "neutral").strip().lower()
+        magnitude = phase_confirmation.get("atr_magnitude")
+        atr_pct = phase_confirmation.get("atr_atr_pct")
+        try:
+            mag = float(magnitude)
+        except (TypeError, ValueError):
+            mag = 0.0
+        try:
+            pct = float(atr_pct)
+        except (TypeError, ValueError):
+            pct = 0.0
+        slope_pct = phase_confirmation.get("atr_slope_pct")
+        slope_stiff = bool(phase_confirmation.get("atr_slope_stiff", False))
+        try:
+            slope = float(slope_pct)
+        except (TypeError, ValueError):
+            slope = 0.0
+        if state == "NO_DATA":
+            return "[#738794]NO DATA[/]"
+        if direction == "long":
+            arrow = "[#58d68d]▲[/]"
+            col = STATUS_GREEN
+        elif direction == "short":
+            arrow = "[#ef6b6b]▼[/]"
+            col = STATUS_RED
+        else:
+            arrow = "[#738794]─[/]"
+            col = STATUS_WHITE
+        tag = "SPIKE" if spiked else "watch"
+        tag_col = (STATUS_RED if direction == "short" else STATUS_GREEN)             if state == "ATR_SPIKE" else (
+                STATUS_ORANGE if state == "ATR_ELEVATED" else STATUS_WHITE)
+        stiff_tag = "stiff" if slope_stiff else "flat"
+        return (f"{arrow} [{col}]{tag}[/] "
+                f"[{tag_col}]{mag:.2f}x · {pct:.2f}% · slope {slope:+.2f}% ({stiff_tag})[/]")
 
     def _render_market(self, data: dict[str, Any]) -> None:
         price = float(data.get("price") or 0.0)
@@ -1882,27 +2450,34 @@ class Board(App):
             _kv("MODE", "DRY" if data.get('dry_run') else "LIVE"),
             _kv("RSI", f"[#8fd7ff]{_markup(data.get('rsi_mode')) or 'normal'}[/] "
                        f"{_markup(data.get('rsi_reason')) or 'no override'}"),
+            _kv("ATR SPIKE", self._atr_spike_kv(data)) + "  " +
             _kv("BUILD", _markup(data.get('build_date')) or "—"),
         ]
         sm = data.get("sub_market") or {}
         if sm:
             active = str(sm.get("active_market") or data.get("market") or "?")
             main = str(sm.get("main_market") or "—")
+            active_sub = str(sm.get("active_sub_market")
+                             or sm.get("picked_market") or "—")
             snipe = "ON" if sm.get("auto_snipe") else "OFF"
             snipe_col = "#5aa9ff" if sm.get("auto_snipe") else "#738794"
             mode = str(sm.get("mode") or "auto")
+            sub_direction, _sub_side = _sub_direction_summary(sm)
             lines.append(
                 f"[#738794]MAIN ACTIVE[/] [{price_col}]{active}[/]   "
-                f"[#738794]SUB MAIN[/] {main}   "
+                f"[#738794]SUB ACTIVE[/] {active_sub}   "
+                f"[#738794]SUB DIR[/] {sub_direction}   "
+                f"[#738794]MAIN BOOK[/] {main}   "
                 f"[#738794]SNIPE[/] [{snipe_col}]{snipe}[/] [#738794]{_markup(mode)}[/]"
             )
             top = list((sm.get("scan") or {}).items())[:3]
             if top:
                 top_str = "  ".join(
+                    f"{str(info.get('side') or '').upper()[:1]} "
                     f"{sym}:{info.get('score', 0):.0f}"
                     f"{'!' if info.get('exhausted') else ''}"
                     for sym, info in top if isinstance(info, dict))
-                lines.append(f"[#738794]TOP BEARISH[/] {top_str}")
+                lines.append(f"[#738794]TOP RANKED[/] {top_str}")
             sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
             roll_id = str(sm.get("active_roll_id") or "—")
             sub_market = str(sm.get("active_sub_market") or sm.get("picked_market") or "waiting")
@@ -1933,7 +2508,7 @@ class Board(App):
                         f"[{pnl_col}]{pnl:+.2f}[/]")
                 lines.append("[#738794]SUB SLOTS[/] " + "  ".join(slot_lines))
             elif sm.get("slots_open_count", 0) == 0 and sm.get("slots"):
-                lines.append("[#738794]SUB SLOTS[/] all empty (SUB-01..SUB-05)")
+                lines.append("[#738794]SUB SLOTS[/] all empty (SUB-01..SUB-03)")
         lines.extend(self._chart_lines(data))
         self._query_text("market", Text.from_markup("\n".join(lines)))
 
@@ -2055,10 +2630,23 @@ class Board(App):
 
     def _render_capital(self, data: dict[str, Any]) -> None:
         totals = data.get("totals") or {}
+        broker = data.get("broker") or {}
         equity = float(data.get("equity") or 0.0)
         realized = float(totals.get("realized") or 0.0)
         daily = float(totals.get("daily") or 0.0)
         upnl = float(totals.get("upnl") or 0.0)
+        sub_upnl = float(broker.get("sub_upnl") or 0.0)
+        sub_notional = float(broker.get("sub_notional") or 0.0)
+        sub_margin = float(broker.get("sub_margin") or 0.0)
+        sub_open = (int(broker.get("sub_short_open") or 0)
+                    + int(broker.get("sub_long_open") or 0))
+        net_upnl = float(broker.get("upnl")
+                         if broker.get("upnl") is not None else upnl)
+        net_upnl_pct = (net_upnl / equity * 100.0 if equity > 0 else
+                        float(broker.get("upnl_pct") or 0.0))
+        daily_pct = float(totals.get("daily_pct") or 0.0)
+        if "daily_pct" not in totals:
+            daily_pct = daily / equity * 100.0 if equity > 0 else 0.0
         closed = int(totals.get("closed_trades") or 0)
         wins = int(totals.get("win_trades") or 0)
         wr = wins / closed * 100.0 if closed else 0.0
@@ -2083,23 +2671,66 @@ class Board(App):
                 f"[#738794]FREE[/] {_money(data.get('free_margin'), digits=0)}",
                 f"[#738794]RPNL[/] [{col(rpnl)}]{float(rpnl):+,.0f}[/] "
                 f"[#738794]({_pct(rpnl_pct)})[/] "
-                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f}[/] "
-                f"[#738794]W[/] {wr:.0f}%",
+                f"[#738794]DAY[/] [{col(daily)}]{float(daily):+,.0f} ({_pct(daily_pct)})[/] "
+                f"[#738794]NET UPNL[/] [{col(net_upnl)}]{float(net_upnl):+,.0f} ({_pct(net_upnl_pct)})[/] "
+                f"[#738794]W[/] {wr:.0f}%"
+                f"{f'  [#738794]SUB[/] [{col(sub_upnl)}]{float(sub_upnl):+,.0f}[/]' if sub_open else ''}",
             ]
             self._query_text("capital", Text.from_markup("\n".join(lines)))
             return
+        upnl_break = _kv("NET UPNL", f"[{col(net_upnl)}]{_money(net_upnl, True)} ({_pct(net_upnl_pct)})[/]") + "  " + \
+            _kv("MAIN", f"[{col(upnl)}]{_money(upnl, True)}[/]")
+        if sub_open:
+            upnl_break += "  " + _kv("SUB", f"[{col(sub_upnl)}]{_money(sub_upnl, True)}[/]")
+        total_notional = notional + sub_notional
+        total_util = (total_notional / max_notional * 100.0
+                      if max_notional > 0 else util)
+        used_total = float(totals.get('margin') or 0.0) + sub_margin
         lines = [
             f"[bold #8fd7ff]{_money(equity)}[/]  [#738794]free[/] {_money(data.get('free_margin'))}",
             _kv("RPNL", f"[{col(rpnl)}]{_money(rpnl, True)} ({_pct(rpnl_pct)})[/]"),
-            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)}[/]") + "  " +
-            _kv("UPNL", f"[{col(upnl)}]{_money(upnl, True)}[/]"),
+            _kv("TODAY", f"[{col(daily)}]{_money(daily, True)} ({_pct(daily_pct)})[/]") + "  " +
             _kv("WIN", f"{wr:.1f}% ({wins}/{closed})"),
-            _kv("START", _money(start)),
-            _kv("MARGIN", _money(start_margin)) if start_margin else "",
-            _kv("NOTION", f"{_money(notional)}/{_money(max_notional)} {util:.0f}%"),
-            _kv("USED", _money(totals.get('margin'))),
+            upnl_break,
+            _kv("START", _money(start)) + "  " + _kv("USED", _money(used_total)),
+            _kv("NOTION", f"{_money(total_notional)}/{_money(max_notional)} {total_util:.0f}%"),
         ]
         self._query_text("capital", Text.from_markup("\n".join(lines)))
+
+    @staticmethod
+    def _price_reaction_line(data: dict[str, Any]) -> str:
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            return "[#738794]⚡ REACTION[/] [#888888]off[/]"
+        price = float(data.get("price") or 0.0)
+        zone = float(pr.get("zone_center") or 0.0)
+        bias = str(pr.get("bias") or "NEUTRAL")
+        approach = str(pr.get("approach_dir") or "FLAT")
+        in_zone = bool(pr.get("in_zone"))
+        confirm = float(pr.get("confirmation_score") or 0.0)
+        source = str(pr.get("source") or "LEARNED")
+        bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
+        dist = ((price - zone) / zone * 100.0) if (price > 0 and zone > 0) else 0.0
+        state = "IN" if in_zone else "out"
+        confirms = bool(pr.get("current_confirms_learned"))
+        conf_tag = "\u2713" if confirms else "\u2717"
+        conf_col = "#54d18c" if confirms else "#ef6b6b"
+        next_text = ""
+        next_center = pr.get("next_lower_center")
+        if next_center is not None:
+            try:
+                next_center = float(next_center)
+                reach = pr.get("next_lower_reach_probability")
+                reach_text = (f"{float(reach) * 100:.0f}%"
+                              if reach is not None else "n/a")
+                next_text = f" [#738794]↓{next_center:.2f} R{reach_text}[/]"
+            except (TypeError, ValueError):
+                next_text = ""
+        return (f"[#738794]⚡ REACTION[/] [{bias_col}]{bias[:4]}[/] {zone:.2f} "
+                f"[#738794]{source[:4]}[/] "
+                f"[{conf_col}]cur{conf_tag}[/] "
+                f"[#738794]{state} {dist:+.1f}%[/] "
+                f"[#738794]conf[/] {confirm:.2f} {approach}{next_text}")
 
     def _render_status(self, data: dict[str, Any]) -> None:
         funnel = data.get("funnel") or {}
@@ -2128,6 +2759,7 @@ class Board(App):
                 (lambda sh: f"[#738794]SHADOW[/] L={int(sh.get('long') or 0)} "
                  f"S={int(sh.get('short') or 0)} Total={int(sh.get('active') or 0)}"
                  f"/{int(sh.get('max') or 0)}")(data.get("shadow") or {}),
+                self._price_reaction_line(data),
             ]
             text = Text.from_markup("\n".join(lines))
             self._query_text("status", text)
@@ -2184,6 +2816,9 @@ class Board(App):
         mode_color = "#e6edf3" if mode == "DRY" else "#ef6b6b"
         cond_orders = int(broker.get("conditional_orders") or 0)
         tracked = int(broker.get("tracked_stops") or 0)
+        sub_short_open = int(broker.get("sub_short_open") or 0)
+        sub_notional = float(broker.get("sub_notional") or 0.0)
+        sub_upnl = float(broker.get("sub_upnl") or 0.0)
         # Risk colour: green if at/below the tracked stops (healthy), yellow if
         # slightly over, red if heavily stacked (the 100-order incident).
         if cond_orders <= max(tracked, 1) + 1:
@@ -2198,7 +2833,8 @@ class Board(App):
             lines = [
                 f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/] "
                 f"[#738794]LONG[/] {long_open} [#738794]SHORT[/] {short_open} "
-                f"[#738794]QTY[/] {contracts:.2f}",
+                f"[#738794]QTY[/] {contracts:.2f}"
+                f"{f'  [#738794]SUB[/] {sub_short_open}' if sub_short_open else ''}",
                 f"[#738794]NOTIONAL[/] {_money(notional, digits=0)} "
                 f"[#738794]MARGIN[/] {_money(margin, digits=0)} "
                 f"[#738794]FREE[/] {_money(free, digits=0)}",
@@ -2216,13 +2852,15 @@ class Board(App):
         lines = [
             f"[{mode_color}]{mode}[/] [bold]{_markup(market)}[/]  "
             f"[#738794]LONG[/] {long_open}  [#738794]SHORT[/] {short_open}  "
-            f"[#738794]CONTRACTS[/] {contracts:.2f}",
+            f"[#738794]CONTRACTS[/] {contracts:.2f}"
+            f"{f'  [#738794]SUB SHORT[/] {sub_short_open}' if sub_short_open else ''}",
             f"[#738794]NOTIONAL[/] {_money(notional)}  "
             f"[#738794]MARGIN[/] {_money(margin)}  "
             f"[#738794]FREE[/] {_money(free)}",
             f"[#738794]UPNL[/] [{color}]{_money(upnl, True)}[/]  "
             f"[#738794]LONG[/] {_money(broker.get('long_upnl'), True)}  "
-            f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}",
+            f"[#738794]SHORT[/] {_money(broker.get('short_upnl'), True)}"
+            f"{f'  [#738794]SUB NOTIONAL[/] {_money(sub_notional, digits=0)}  [#738794]SUB UPNL[/] {_money(sub_upnl, True)}' if sub_short_open else ''}",
             f"[#738794]CONDITIONAL ORDERS[/] {cond_text}",
             f"[#738794]OPEN SLOTS[/] {_markup(slots) or 'none'}  "
             "[#738794]double-click EXECUTION to flatten all[/]",
@@ -2322,7 +2960,7 @@ class Board(App):
         for table in tables:
             slots_columns = (SLOT_COLUMNS if table.id == "slot-table"
                              else COMPACT_SLOT_COLUMNS)
-            table.add_row(*(_cell(values[key], width, align)
+            table.add_row(*(_cell(values.get(key, "—"), width, align)
                             for key, width, align in slots_columns),
                           key=str(slot_no))
             try:
@@ -2389,10 +3027,19 @@ class Board(App):
                 "SLOT": f"MAIN-{int(slot.get('slot_no') or 0):02d}",
                 "PAIR": _plain(data.get("market")) or "—",
                 "CLASS": class_name, "BUDGET": budget_text,
+                "LEV G/V/P/E": _slot_vote_text(slot, occupied),
+                # Ladder ledger: chunk position within total chunks, and price band range.
+                "CHUNKS": _slot_chunks_text(slot),
+                "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
+                          f"{_money(slot.get('ladder_upper_band'))}"
+                          if float(slot.get('ladder_lower_band', 0) or 0) > 0
+                          and float(slot.get('ladder_upper_band', 0) or 0) > 0
+                          else "—"),
                 "STATE": state, "STRATEGY": strategy, "SIG": signal_type,
                 "SIZE": f"{float(slot.get('size') or 0):.2f}", "ENTRY": entry,
+                "NOTIONAL": _slot_notional_text(slot, occupied),
                 "PNL": pnl_text, "R": r_text, "SL": sl, "TP1": tp1,
-                "TP2": tp2, "AGE": age, "LEV": stage, "BE": be,
+                "TP2": tp2, "AGE": age, "BE": be,
                 "T1": "YES" if slot.get("tp1_hit") else "no",
             }
             self._write_slot_row(tables, values,
@@ -2400,8 +3047,8 @@ class Board(App):
                                  float(slot.get("pnl_pct") or 0.0),
                                  state, pnl_text)
 
-        # The ledger shows the full book: five trained MAIN sleeves plus the
-        # five shared-margin SUB sleeves (SUB-01..SUB-05) that the sniper manages.
+        # The ledger shows the full book: the compact three-slot MAIN book plus
+        # the three shared-margin SUB sleeves (SUB-01..SUB-03) the sniper manages.
         sm = data.get("sub_market") or {}
         auto_snipe = bool(sm.get("auto_snipe"))
         now = time.time()
@@ -2414,7 +3061,7 @@ class Board(App):
             occupied = status == "open"
             state = ("OPEN" if occupied else
                      "CLOSING" if status == "closing" else "LIQUID")
-            notional = float(slot.get("notional") or 0.0)
+            notional = _slot_entry_notional(slot, occupied)
             pnl_usd = float(slot.get("unrealized_pnl") or 0.0)
             pnl_pct = (pnl_usd / notional * 100.0) if notional > 0 else 0.0
             if occupied:
@@ -2422,10 +3069,7 @@ class Board(App):
                 sl = _money(slot.get("sl_price"))
                 tp1 = _money(slot.get("tp_price"))
                 tp2 = _money(slot.get("tp2_price")) if slot.get("tp2_price") else "—"
-                lev = float(slot.get("leverage") or 0.0)
-                gov_level = int(slot.get("governor_level") or 0)
-                lev_text = ((f"{lev:.0f}xG{gov_level}" if gov_level else
-                             f"{lev:.0f}x") if lev > 0 else "—")
+                lev_text = _sub_slot_leverage_text(slot, True)
                 be = "YES" if slot.get("be_active") else "no"
                 pnl_text = f"{_pct(pnl_pct)} {_money(pnl_usd, True)}"
                 opened = float(slot.get("opened_at") or 0.0)
@@ -2436,27 +3080,265 @@ class Board(App):
             values = {
                 "SLOT": _sub_slot_label(slot_no),
                 "PAIR": _plain(slot.get("market")) or "—",
-                "CLASS": "SHORT" if occupied else "—",
-                "BUDGET": "shared", "STATE": state,
+                "CLASS": (str(slot.get("side") or "").upper()
+                          if occupied else "—") or "—",
+                "BUDGET": "shared",
+                "LEV G/V/P/E": _slot_vote_text(slot, occupied), "STATE": state,
+                "CHUNKS": _slot_chunks_text(slot),
+                "RANGE": (f"{_money(slot.get('ladder_lower_band'))}-"
+                          f"{_money(slot.get('ladder_upper_band'))}"
+                          if float(slot.get('ladder_lower_band', 0) or 0) > 0
+                          and float(slot.get('ladder_upper_band', 0) or 0) > 0
+                          else "—"),
                 "STRATEGY": (_plain(slot.get("strategy")) or "SNIPER") if occupied else "—",
                 "SIG": ((_plain(slot.get("entry_type")) or
                          ("AUTO" if auto_snipe else "MANUAL")) if occupied else "—"),
                 "SIZE": f"{float(slot.get('size') or 0):.2f}",
+                "NOTIONAL": _slot_notional_text(slot, occupied),
                 "ENTRY": entry, "PNL": pnl_text, "R": "—", "SL": sl,
-                "TP1": tp1, "TP2": tp2, "AGE": age, "LEV": lev_text,
-                "BE": be, "T1": "no",
+                "TP1": tp1, "TP2": tp2, "AGE": age, "BE": be, "T1": "no",
             }
             self._write_slot_row(tables, values, slot_no, occupied,
                                  pnl_pct, state, pnl_text)
         for table in tables:
             _restore_table_view(table, views.get(table.id))
 
+    def _render_params(self, data: dict[str, Any]) -> None:
+        "Read-only governor parameter summary (no data changes)."
+        gov = data.get("governor") or {}
+        levels = gov.get("levels") or {}
+        by_cell = _gov_cell_map(data)
+        filled = sum(1 for cell in GOV_CELL_ORDER if by_cell.get(cell))
+        l1 = levels.get("1") or {}
+        tol = _number(gov.get("tol"), 0.0)
+        phase, phase_col = _phase_context(data)
+        direction = str(gov.get("direction_mode", "short") or "short").lower()
+        direction_label = {"short": "Short only", "long": "Long only",
+                           "both": "Both"}.get(direction, direction)
+        direction_col = {"short": "#ef6b6b", "long": "#54d18c",
+                         "both": "#61c7ff"}.get(direction, "#e2b34b")
+        ladder_chunks = int(_number(gov.get("ladder_entry_count"), 30))
+        ladder_below = _number(gov.get("ladder_lower_band_pct"), 1.0)
+        ladder_above = _number(gov.get("ladder_upper_band_pct"), 4.0)
+        same_gap = _number(gov.get("entry_same_direction_gap_pct"), 1.5)
+        opposite_gap = _number(
+            gov.get("entry_opposite_direction_gap_pct"), 1.5)
+        lines = [
+            "[bold #8fd7ff]GOVERNOR PARAMETERS[/] (read-only)",
+            f"[#738794]POOL[/] cells [{filled}/10]  "
+            f"[#738794]phase[/] [{phase_col}]{phase}[/]  "
+            f"[#738794]L1[/] {int(_number(l1.get('trades'), 0))}"
+            f"@{_number(l1.get('wr')):.0f}%  "
+            f"[#738794]tol[/] ±{tol:.1f}",
+            f"[#738794]DIRECTION[/] [{direction_col}]{direction_label}[/]  "
+            f"[#738794]MAIN min 1x · ORANGE 1-2x · GREEN 1-5x[/]",
+            f"[#738794]MAIN+SUB LADDER[/] {ladder_chunks} chunks · short "
+            f"-{ladder_below:g}% / +{ladder_above:g}% · long mirrored",
+            f"[#738794]ENTRY GAPS[/] same {same_gap:g}% · opposite "
+            f"{opposite_gap:g}% · profitable opposite transfers slowly",
+            "[#738794]Use PARAMS button to edit thresholds.[/]",
+        ]
+        try:
+            self.query_one("#params-text", Static).update(
+                Text.from_markup("\n".join(lines)))
+        except Exception:
+            pass
+
+    def _render_watch_zones(self, data: dict[str, Any]) -> None:
+        "Read-only price-reaction watch zones (no data changes)."
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            text = Text.from_markup(
+                "[#738794]PRICE REACTION WATCH ZONES[/]\n"
+                "[#888888]tracker disabled[/]")
+        else:
+            price = float(data.get("price") or 0.0)
+            zone = float(pr.get("zone_center") or 0.0)
+            bias = str(pr.get("bias") or "NEUTRAL")
+            approach = str(pr.get("approach_dir") or "FLAT")
+            in_zone = bool(pr.get("in_zone"))
+            confirm = float(pr.get("confirmation_score") or 0.0)
+            size_mult = float(pr.get("size_multiplier") or 1.0)
+            reversal = float(pr.get("reversal_rate") or 0.0)
+            touches = int(pr.get("touches") or 0)
+            live_zones = int(pr.get("live_zone_count", 0) or 0)
+            breakout = bool(pr.get("breakout_risk", False))
+            bias_col = ("#54d18c" if bias == "SUPPORT"
+                        else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b")
+            zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
+            lines = [
+                "[bold #8fd7ff]PRICE REACTION WATCH ZONES[/] (read-only)",
+                f"[#738794]PRICE[/] {price:.4f}  {zone_state}  "
+                f"[#738794]ZONES[/] {live_zones} live",
+                f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
+                f"[#738794]APPROACH {approach}[/]  "
+                f"[#738794]CONF {confirm:.2f}  SIZE x{size_mult:.2f}[/]",
+                f"[#738794]REVERSAL {reversal*100:.0f}%  TOUCHES {touches}[/]  "
+                f"[#738794]{'BREAKOUT RISK' if breakout else 'no breakout'}[/]",
+            ]
+            if price > 0 and zone > 0:
+                dist_pct = (price - zone) / zone * 100.0
+                lines.append(f"[#738794]DIST[/] {dist_pct:+.2f}% from zone")
+                try:
+                    prox_val = float(pr.get("proximity_pct"))
+                except (TypeError, ValueError):
+                    prox_val = -100.0
+                if prox_val > -100.0:
+                    lines.append(
+                        f"[#738794]PROX[/] [{bias_col}]{prox_val:.0f}%[/] readiness")
+            text = Text.from_markup("\n".join(lines))
+        try:
+            self.query_one("#watch-text", Static).update(text)
+        except Exception:
+            pass
+
     def _render_book_depth(self, data: dict[str, Any]) -> None:
-        """Fill the right-side book ladder beside ledger and desk."""
-        sol_text = Text.from_markup("\n".join(_book_depth_lines(data, "SOL", rows=16)))
-        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows=16)))
-        self._query_text("book-depth", sol_text)
-        self._query_text("book-depth-btc", btc_text)
+        """Center the BTC book-depth ladder."""
+        rows = 27
+        try:
+            widget = self.query_one("#book-depth-btc-text", Static)
+            measured = int(getattr(widget.size, "height", 0) or 0)
+            if measured > 0:
+                rows = max(8, measured)
+        except Exception:
+            pass
+        btc_text = Text.from_markup("\n".join(_book_depth_lines(data, "BTC", rows)))
+        try:
+            self.query_one("#book-depth-btc-text", Static).update(btc_text)
+        except Exception:
+            pass
+
+    def _render_price_reaction(self, data: dict[str, Any]) -> None:
+        """Show current price vs the nearest price-reaction zone level.
+
+        Independent panel (own row/widget) -- price reaction is a separate
+        confirmation/sizing layer, not part of phase/traffic.
+        """
+        pr = data.get("price_reaction") or {}
+        if not pr or not pr.get("enabled"):
+            self._query_text("price-reaction-text", Text.from_markup(
+                "[#738794]PRICE REACTION[/]\n[#888888]tracker disabled[/]"))
+            return
+        price = float(data.get("price") or 0.0)
+        zone = float(pr.get("zone_center") or 0.0)
+        bias = str(pr.get("bias") or "NEUTRAL")
+        approach = str(pr.get("approach_dir") or "FLAT")
+        in_zone = bool(pr.get("in_zone"))
+        confirm = float(pr.get("confirmation_score") or 0.0)
+        rev_conf = float(pr.get("reversal_confidence", confirm) or confirm)
+        reversal = float(pr.get("reversal_rate") or 0.0)
+        touches = int(pr.get("touches") or 0)
+        size_mult = float(pr.get("size_multiplier") or 1.0)
+        # delta / volume / TPO aggregates
+        avg_vol = float(pr.get("avg_volume_ratio", 0.0) or 0.0)
+        avg_spd = float(pr.get("avg_approach_speed", 0.0) or 0.0)
+        sweep_rate = float(pr.get("sweep_rate", 0.0) or 0.0)
+        breakout = bool(pr.get("breakout_risk", False))
+        tpo_count = int(pr.get("tpo_count", 0) or 0)
+        tpo_density = float(pr.get("tpo_density", 0.0) or 0.0)
+        tpo_accepted = bool(pr.get("tpo_accepted", False))
+        source = str(pr.get("source") or "LEARNED")
+        live_score = float(pr.get("live_score", 0.0) or 0.0)
+        delta_balance = float(pr.get("delta_balance", 0.0) or 0.0)
+        live_zones = int(pr.get("live_zone_count", 0) or 0)
+        try:
+            prox_pct = float(pr.get("proximity_pct"))
+        except (TypeError, ValueError):
+            prox_pct = -100.0
+        source_tag = str(pr.get("source") or "").upper()
+        if (prox_pct <= -100.0 and price > 0 and zone > 0
+                and source_tag != "NONE"):
+            lo = float(pr.get("zone_lo") or 0.0)
+            hi = float(pr.get("zone_hi") or 0.0)
+            if lo > 0 and hi > 0:
+                edge = price if lo <= price <= hi else (lo if price < lo else hi)
+            else:
+                edge = zone
+            band_dist_pct = abs(price - edge) / price * 100.0
+            prox_pct = max(0.0, min(
+                99.0, (1.0 - band_dist_pct / 2.5) * 99.0))
+        prox_text = ("—" if prox_pct <= -100.0
+                     else f"{prox_pct:.0f}%")
+
+        bias_col = "#54d18c" if bias == "SUPPORT" else "#ef6b6b" if bias == "RESISTANCE" else "#e2b34b"
+        zone_state = "[#54d18c]IN ZONE[/]" if in_zone else "[#888888]outside[/]"
+        appr_col = "#54d18c" if approach == "UP" else "#ef6b6b" if approach == "DOWN" else "#e2b34b"
+        br_col = "#ef6b6b" if breakout else "#54d18c"
+
+        if price > 0 and zone > 0:
+            dist_pct = (price - zone) / zone * 100.0
+            dist_str = f"{dist_pct:+.2f}%"
+            dist_col = "#ef6b6b" if abs(dist_pct) < 0.1 else "#54d18c"
+        else:
+            dist_str = "n/a"
+            dist_col = "#888888"
+
+        lines = [
+            f"[bold #8fd7ff]PRICE[/] {price:.4f}  {zone_state}  "
+            f"[#738794]SRC[/] {source} ({live_zones} live)",
+            f"[{bias_col}]ZONE {bias}[/] {zone:.4f}",
+            f"[{appr_col}]APPROACH {approach}[/]  [{dist_col}]{dist_str}[/]  "
+            f"[#738794]PROX[/] {prox_text}",
+            f"[#738794]REVERSAL {reversal*100:.0f}% TOUCH {touches}[/]",
+            f"[#738794]CONF {confirm:.2f}  REV_CONF {rev_conf:.2f}  SIZE x{size_mult:.2f}[/]",
+            f"[#738794]VOL {avg_vol:.1f}x  DELTA {delta_balance:+.2f}  "
+            f"LIVE Q {live_score:.2f}[/]",
+            f"[#738794]SPD {avg_spd:.1f}xATR  SWEEP {sweep_rate*100:.0f}%[/]",
+            f"[{br_col}]BREAKOUT {'RISK' if breakout else 'clean'}[/]  "
+            f"[#738794]TPO {tpo_count}h x{tpo_density:.1f} {'ACC' if tpo_accepted else ''}[/]",
+        ]
+
+        next_center = pr.get("next_lower_center")
+        if next_center is not None:
+            try:
+                next_center = float(next_center)
+                next_dist = pr.get("next_lower_distance_pct")
+                if next_dist is None and price > 0:
+                    next_dist = (next_center - price) / price * 100.0
+                next_dist = float(next_dist or 0.0)
+                reach = pr.get("next_lower_reach_probability")
+                attempts = int(pr.get("next_lower_reach_attempts") or 0)
+                reached = int(pr.get("next_lower_reached") or 0)
+                if reach is None:
+                    reach_text = "[#e2b34b]n/a[/]"
+                else:
+                    reach_text = f"{float(reach) * 100:.0f}%"
+                    if attempts:
+                        reach_text += f" ({reached}/{attempts})"
+                horizon = int(pr.get("next_lower_reach_horizon_bars") or 0)
+                horizon_text = f" {horizon / 60:.0f}h" if horizon else ""
+                next_rev = pr.get("next_lower_reversal_rate")
+                next_meta = ""
+                if next_rev is not None:
+                    next_meta = (f"  [#738794]REV {float(next_rev) * 100:.0f}%"
+                                 f" TOUCH {int(pr.get('next_lower_touches') or 0)}[/]")
+                next_col = "#ef6b6b" if (reach is not None and float(reach) >= 0.5) else "#54d18c"
+                lines.extend([
+                    f"[#738794]NEXT LOW[/] {next_center:.4f}  [{next_col}]{next_dist:+.2f}%[/]",
+                    f"[#738794]REACH{horizon_text}[/] [{next_col}]{reach_text}[/]{next_meta}",
+                ])
+            except (TypeError, ValueError):
+                pass
+
+        if bool(pr.get("bottom_candidate")):
+            bottom_conf = float(pr.get("bottom_confidence") or 0.0)
+            lines.append(
+                f"[#54d18c]BOTTOM CANDIDATE[/] [#738794]CONF[/] {bottom_conf * 100:.0f}%")
+        else:
+            lines.append("[#738794]BOTTOM[/] [#888888]no support reaction[/]")
+
+
+        # Learned vs current-data comparison: current data is source of truth.
+        confirms = bool(pr.get("current_confirms_learned"))
+        conf_col = "#54d18c" if confirms else "#ef6b6b"
+        live_bias = str(pr.get("live_zone_bias") or "NEUTRAL")
+        learned_bias = str(pr.get("learned_zone_bias") or "NEUTRAL")
+        lines.append(
+            f"[#738794]LIVE vs LEARNED[/] [{conf_col}]"
+            f"{'CONFIRMS' if confirms else 'DIFFERS'}[/] "
+            f"live {live_bias[:4]} / learned {learned_bias[:4]}")
+
+        self._query_text("price-reaction-text", Text.from_markup("\n".join(lines)))
 
     def _render_phase(self, data: dict[str, Any]) -> None:
         """Current trading phase derived from all gates and filters.
@@ -2465,29 +3347,56 @@ class Board(App):
         decision for the trained main market, plus a separate phase read for
         the currently picked/open sub-market sleeve.
         """
-        ticker = data.get("ticker") or {}
-        text = str(ticker.get("text", "") or "")
-        kind = str(ticker.get("kind", "resting"))
-        color = {
-            "short_ready": STATUS_BLUE, "short_probe": STATUS_WHITE,
-            "long_ready": STATUS_BLUE, "long_probe": STATUS_WHITE,
-            "in_position": "#d68cff", "waiting": STATUS_WHITE,
-            "consolidation": "#e0b84c", "resting": STATUS_WHITE,
-        }.get(kind, STATUS_WHITE)
-        # Headline = phase name; rest of the ticker is the explanation.
-        head, _, tail = text.partition(" - ")
-        for sep in (" — ", " ("):
-            if not tail and sep in text:
-                head, _, tail = text.partition(sep)
-                tail = sep.strip() + tail if sep == "(" else tail
-                break
-        body = (f"\n[#738794]{tail.strip()}[/]" if tail.strip() else "")
+        main_confirm = data.get("phase_confirmation") or {}
+        main_phase, macro_color, macro_detail = _main_macro_panel_phase(data)
         sm = data.get("sub_market") or {}
         main_market = str(sm.get("main_market") or data.get("market") or "—")
-        main_phase = str(sm.get("main_phase") or _phase_context(data)[0])
         main_score = float(sm.get("main_score", 0.0) or 0.0)
         main_line = (f"[#738794]MAIN[/] {main_market}  "
-                     f"[#738794]SCAN[/] {main_phase} {main_score:.0f}")
+                     f"[#738794]MACRO[/] {main_phase}  "
+                     f"[#738794]SCAN SCORE[/] {main_score:.0f}")
+        main_light = str(main_confirm.get("light") or "RED")
+        main_permission = bool(main_confirm.get(
+            "permission_allowed", main_confirm.get("entry_allowed", False)))
+        main_action, main_action_col = _phase_light_status(
+            bool(main_confirm.get("entry_allowed", False)),
+            bool(main_confirm.get("scale_allowed", False)),
+            main_permission)
+        main_reason = _markup(main_confirm.get("reason") or "")
+        main_kdj = _phase_kdj_line(main_confirm)
+        main_traffic = (
+            f"[#738794]TRAFFIC[/] {_phase_light_line(main_light)}  "
+            f"[{main_action_col}]{main_action}[/]")
+        # Dedicated 15m ATR SPIKE monitor line (direction + magnitude + slope)
+        atr_state = str(main_confirm.get("atr_state") or "NO_DATA").strip().upper()
+        main_spike = ""
+        if atr_state != "NO_DATA":
+            atr_direction = str(main_confirm.get("atr_direction") or "neutral").strip().lower()
+            atr_spike = bool(main_confirm.get("atr_spike", False))
+            try:
+                slope = float(main_confirm.get("atr_slope_pct") or 0.0)
+            except (TypeError, ValueError):
+                slope = 0.0
+            try:
+                mag = float(main_confirm.get("atr_magnitude") or 0.0)
+            except (TypeError, ValueError):
+                mag = 0.0
+            if atr_spike and atr_direction == "long":
+                main_spike = (f"[#738794]SPIKE[/] [#58d68d]\u25b2 UP {mag:.2f}x[/] "
+                              f"[#738794]slope {slope:+.2f}%[/]")
+            elif atr_spike and atr_direction == "short":
+                main_spike = (f"[#738794]SPIKE[/] [#ef6b6b]\u25bc DOWN {mag:.2f}x[/] "
+                              f"[#738794]slope {slope:+.2f}%[/]")
+            else:
+                main_spike = (f"[#738794]SPIKE[/] [white]\u2500 neutral {mag:.2f}x[/] "
+                              f"[#738794]slope {slope:+.2f}%[/]")
+        main_line += f"\n{main_traffic}"
+        if main_spike:
+            main_line += f"\n{main_spike}"
+        if main_kdj:
+            main_line += f"\n{main_kdj}"
+        if main_reason:
+            main_line += f"\n[#738794]{main_reason}[/]"
         setup = data.get("account_setup") or {}
         setup_line = ""
         if setup:
@@ -2498,43 +3407,174 @@ class Board(App):
                 f"\n[#738794]ACCOUNT[/] HEDGE · "
                 f"{float(setup.get('leverage', 5) or 5):.0f}x · ISOLATED · "
                 f"[{setup_col}]{setup_state}[/]")
-        self._query_text("phase", Text.from_markup(
-            f"[bold {color}]{head.strip()}[/]{body}\n{main_line}{setup_line}"))
+        self._query_text("phase-text", Text.from_markup(
+            f"[bold {macro_color}]{main_phase}[/]\n"
+            f"[#738794]{macro_detail}[/]\n{main_line}{setup_line}"))
 
-        picked = str(sm.get("picked_market") or "")
-        sub_phase = str(sm.get("picked_phase") or "NEUTRAL")
-        sub_score = float(sm.get("picked_score", 0.0) or 0.0)
+        view, view_index, view_count = _rotating_phase_view(sm)
+        view_label = ""
+        info: dict[str, Any] = {}
+        if view is not None:
+            view_label = str(view.get("label") or view.get("type") or "SUB")
+            picked = str(view.get("market") or "")
+            sub_phase = str(view.get("phase") or "NEUTRAL")
+            sub_score = float(view.get("score", 0.0) or 0.0)
+            picked_light = str(view.get("light") or "RED")
+            entry_allowed = bool(view.get("entry_allowed", False))
+            scale_allowed = bool(view.get("scale_allowed", False))
+            permission_allowed = bool(view.get(
+                "permission_allowed", entry_allowed))
+            sub_reason = _markup(view.get("reason") or "")
+            sub_kdj = _phase_kdj_line(view)
+            info = view
+            signal = str(view.get("strategy") or "WAIT")[:18]
+            sub_id = str(view.get("slot_id") or "—")
+            roll_id = (str(sm.get("active_roll_id") or "—")
+                       if view.get("active") else "—")
+            exh = float(view.get("exhaustion", 0.0) or 0.0)
+            exhausted = bool(view.get("exhausted", False))
+            exh_reasons = ", ".join(
+                str(item) for item in (view.get("exhaust_reasons") or []))
+        else:
+            picked = str(sm.get("picked_market") or "")
+            sub_phase = str(sm.get("picked_phase") or "NEUTRAL")
+            sub_score = float(sm.get("picked_score", 0.0) or 0.0)
+            picked_light = str(sm.get("picked_light") or "RED")
+            entry_allowed = bool(sm.get("picked_entry_allowed", False))
+            scale_allowed = bool(sm.get("picked_scale_allowed", False))
+            permission_allowed = bool(sm.get(
+                "picked_permission_allowed", entry_allowed))
+            sub_reason = _markup(sm.get("picked_light_reason") or "")
+            sub_kdj = _phase_kdj_line(sm, prefix="picked_kdj_")
+            if picked:
+                info = ((sm.get("scan") or {}).get(picked) or {})
+                info = info if isinstance(info, dict) else {}
+            signal = str(sm.get("picked_strategy") or "WAIT")[:18]
+            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
+            roll_id = str(sm.get("active_roll_id") or "—")
+            exh = float(sm.get("picked_exhaustion", 0.0) or 0.0)
+            exhausted = bool(sm.get("picked_exhausted"))
+            exh_reasons = ", ".join(
+                str(item) for item in (sm.get("picked_exhaust_reasons") or []))
+        sub_direction, sub_side = _sub_direction_summary(sm, view)
         sub_color = {"BEAR": STATUS_BLUE, "WEAK BEAR": STATUS_WHITE,
                      "BULL": STATUS_RED}.get(sub_phase, STATUS_WHITE)
+        sub_action, sub_action_col = _phase_light_status(
+            entry_allowed, scale_allowed, permission_allowed)
+        sub_light_line = (f"[#738794]TRAFFIC[/] "
+                          f"{_phase_light_line(picked_light)}  "
+                          f"[{sub_action_col}]{sub_action}[/]")
+        view_prefix = (
+            f"[#738794]VIEW[/] {view_index + 1}/{view_count}  "
+            f"[bold]{_markup(view_label)}[/]\n" if view is not None else "")
         if not picked:
-            sub_text = (f"[bold {STATUS_WHITE}]WAITING[/]\n"
-                        "[#738794]No sub-market picked yet.[/]\n"
-                        "[#738794]AUTO-SNIPE waits for a bearish SHORT signal.[/]")
+            empty_line = ("[#738794]No scanned market in this SUB view.[/]\n"
+                          if view is not None else
+                          "[#738794]No sub-market picked yet.[/]\n")
+            _atr_src_wait = view if view is not None else sm
+            if not isinstance(_atr_src_wait, dict):
+                _atr_src_wait = sm
+
+            def _wait_atr(key: str):
+                value = _atr_src_wait.get(key)
+                return sm.get(key) if value is None else value
+
+            sub_atr_state_wait = str(
+                _wait_atr("atr_state") or "NO_DATA").strip().upper()
+            sub_atr_line_wait = (
+                "\n[#738794]SPIKE[/] [white]\u2500 no data[/]")
+            if sub_atr_state_wait != "NO_DATA":
+                sub_atr_direction_wait = str(_wait_atr("atr_direction") or "neutral").strip().lower()
+                sub_atr_spike_wait = bool(_wait_atr("atr_spike") or False)
+                sub_atr_mag_wait = _wait_atr("atr_magnitude")
+                sub_atr_pct_wait = _wait_atr("atr_atr_pct")
+                sub_atr_slope_wait = _wait_atr("atr_slope_pct")
+                sub_atr_stiff_wait = bool(_wait_atr("atr_slope_stiff") or False)
+                try:
+                    sub_mag_wait = float(sub_atr_mag_wait)
+                except (TypeError, ValueError):
+                    sub_mag_wait = 0.0
+                try:
+                    sub_pct_wait = float(sub_atr_pct_wait)
+                except (TypeError, ValueError):
+                    sub_pct_wait = 0.0
+                try:
+                    sub_slope_wait = float(sub_atr_slope_wait)
+                except (TypeError, ValueError):
+                    sub_slope_wait = 0.0
+                sub_stiff_wait = "stiff" if sub_atr_stiff_wait else "flat"
+                if sub_atr_spike_wait:
+                    sub_arrow_wait = "\u25b2" if sub_atr_direction_wait == "long" else "\u25bc"
+                    sub_atr_col_wait = STATUS_GREEN if sub_atr_direction_wait == "long" else STATUS_RED
+                    verdict_wait = "UP" if sub_atr_direction_wait == "long" else "DOWN"
+                    sub_atr_line_wait = (f"\n[#738794]SPIKE[/] [{sub_atr_col_wait}]{sub_arrow_wait} {verdict_wait} "
+                                         f"{sub_mag_wait:.2f}x[/] [#738794]slope {sub_slope_wait:+.2f}%[/]")
+                else:
+                    sub_atr_line_wait = (f"\n[#738794]SPIKE[/] [white]\u2500 neutral {sub_mag_wait:.2f}x[/] "
+                                         f"[#738794]slope {sub_slope_wait:+.2f}%[/]")
+
+            sub_text = (f"{view_prefix}[bold {STATUS_WHITE}]WAITING[/]\n"
+                        f"{empty_line}"
+                        f"[#738794]AUTO-SNIPE DIRECTION[/] {sub_direction} · "
+                        f"[#738794]SIDE[/] {sub_side}\n"
+                        f"{sub_light_line}\n{sub_kdj}{sub_atr_line_wait}")
         else:
-            info = ((sm.get("scan") or {}).get(picked) or {})
-            info = info if isinstance(info, dict) else {}
             rsi = float(info.get("rsi", 0.0) or 0.0)
             st = int(float(info.get("supertrend", 0) or 0))
             adx = float(info.get("adx", 0.0) or 0.0)
             drop = float(info.get("drop_pct", 0.0) or 0.0)
             snipe = "AUTO" if sm.get("auto_snipe") else "MANUAL"
-            signal = str(sm.get("picked_strategy") or "WAIT")[:18]
-            sub_id = str(sm.get("active_sub_id") or sm.get("picked_sub_id") or "—")
-            roll_id = str(sm.get("active_roll_id") or "—")
-            exh = float(sm.get("picked_exhaustion", info.get("exhaustion", 0.0)) or 0.0)
-            exhausted = bool(sm.get("picked_exhausted") or info.get("exhausted"))
+            if view is None:
+                exh = float(sm.get(
+                    "picked_exhaustion", info.get("exhaustion", 0.0)) or 0.0)
+                exhausted = bool(sm.get("picked_exhausted")
+                                 or info.get("exhausted"))
             exh_col = STATUS_RED if exhausted else STATUS_WHITE
-            exh_reasons = ", ".join(str(x) for x in (sm.get("picked_exhaust_reasons") or []))
             used_margin = float(sm.get("margin_used", 0.0) or 0.0)
             margin_budget = float(sm.get("margin_budget", 0.0) or 0.0)
+            # Sub market ATR spike info (15m)
+            sub_atr_state = str(view.get("atr_state") or sm.get("atr_state") or "NO_DATA").strip().upper()
+            sub_atr_line = "\n[#738794]SPIKE[/] [white]\u2500 no data[/]"
+            if sub_atr_state != "NO_DATA":
+                sub_atr_direction = str(view.get("atr_direction") or sm.get("atr_direction") or "neutral").strip().lower()
+                sub_atr_spike = bool(view.get("atr_spike") or sm.get("atr_spike", False))
+                sub_atr_magnitude = view.get("atr_magnitude") or sm.get("atr_magnitude")
+                sub_atr_pct = view.get("atr_atr_pct") or sm.get("atr_atr_pct")
+                sub_atr_slope = view.get("atr_slope_pct") or sm.get("atr_slope_pct")
+                sub_atr_stiff = bool(view.get("atr_slope_stiff") or sm.get("atr_slope_stiff", False))
+                try:
+                    sub_mag = float(sub_atr_magnitude)
+                except (TypeError, ValueError):
+                    sub_mag = 0.0
+                try:
+                    sub_pct = float(sub_atr_pct)
+                except (TypeError, ValueError):
+                    sub_pct = 0.0
+                try:
+                    sub_slope = float(sub_atr_slope)
+                except (TypeError, ValueError):
+                    sub_slope = 0.0
+                sub_stiff = "stiff" if sub_atr_stiff else "flat"
+                if sub_atr_spike:
+                    sub_arrow = "\u25b2" if sub_atr_direction == "long" else "\u25bc"
+                    sub_atr_col = STATUS_GREEN if sub_atr_direction == "long" else STATUS_RED
+                    verdict = "UP" if sub_atr_direction == "long" else "DOWN"
+                    sub_atr_line = (f"\n[#738794]SPIKE[/] [{sub_atr_col}]{sub_arrow} {verdict} "
+                                    f"{sub_mag:.2f}x[/] [#738794]slope {sub_slope:+.2f}%[/]")
+                else:
+                    sub_atr_line = (f"\n[#738794]SPIKE[/] [white]\u2500 neutral {sub_mag:.2f}x[/] "
+                                    f"[#738794]slope {sub_slope:+.2f}%[/]")
+
             sub_text = (
-                f"[bold {sub_color}]{sub_phase}[/]  "
+                f"{view_prefix}[bold {sub_color}]{sub_phase}[/]  "
                 f"[#738794]score[/] {sub_score:.1f}\n"
+                f"{sub_light_line}\n"
+                f"{sub_kdj}{sub_atr_line}\n"
                 f"[#738794]SLOT[/] {sub_id} {roll_id}  "
-                f"[#738794]PICKED[/] {picked}\n"
+                f"[#738794]PICKED[/] {_markup(picked)}\n"
                 f"[#738794]EXH[/] [{exh_col}]{exh:.0f}"
                 f"{' ⚠' if exhausted else ''}[/]"
-                f"{(' ' + exh_reasons) if exh_reasons else ''}\n"
+                f"{(' ' + _markup(exh_reasons)) if exh_reasons else ''}\n"
                 f"[#738794]RSI[/] {rsi:.0f}  "
                 f"[#738794]ST[/] {st:+d}  "
                 f"[#738794]ADX[/] {adx:.0f}  "
@@ -2544,13 +3584,16 @@ class Board(App):
                 f"[#738794]SLOT CAP[/] {float(sm.get('slot_margin_pct', 0)):.0f}%\n"
                 f"[#738794]MODE[/] {snipe}  "
                 f"[#738794]MIN[/] {float(sm.get('min_score', 0.0) or 0):.0f}  "
-                f"[#738794]LOCK[/] SHORT ONLY  "
+                f"[#738794]DIR[/] {sub_direction}  "
+                f"[#738794]SIDE[/] {sub_side}  "
                 f"[#738794]SIG[/] {signal}"
             )
             train_line = _sub_training_line(sm)
             if train_line:
                 sub_text += "\n" + train_line
-        self._query_text("phase-sub", Text.from_markup(sub_text))
+        if sub_reason:
+            sub_text += f"\n[#738794]{sub_reason}[/]"
+        self._query_text("phase-sub-text", Text.from_markup(sub_text))
 
     def _render_governor(self, data: dict[str, Any]) -> None:
         """Read-only summary of the pooled signal-type cells.
@@ -2622,7 +3665,7 @@ class Board(App):
                 f"[#8fd7ff]{', '.join(aligned)}[/]")
 
     def _vote_gate_line(self, data: dict[str, Any]) -> str:
-        """Show the VWAP-edge + liquidity execute gate and its vote sizing."""
+        """Show the VWAP-edge + liquidity execute gate and vote leverage."""
         gate = data.get("entry_gate") or {}
         if not gate.get("enabled", False):
             return "[#738794]VOTE GATE[/] disabled"
@@ -2630,19 +3673,19 @@ class Board(App):
         short_g = gate.get("short") or {}
         side = str(gate.get("vwap_side") or "?")
         hollow = str(gate.get("hollow_side") or "")
-        lb = float(gate.get("vote_budget_long") or 1.0)
-        sb = float(gate.get("vote_budget_short") or 1.0)
-        def part(name: str, g: dict[str, Any], budget: float) -> str:
+        ll = float(gate.get("vote_leverage_long") or 0.0)
+        sl = float(gate.get("vote_leverage_short") or 0.0)
+        def part(name: str, g: dict[str, Any], vote_lev: float) -> str:
             if g.get("allowed"):
                 mode = str(g.get("mode") or "normal")
-                lev = float(g.get("leverage") or 0.0)
+                lev = float(g.get("leverage") or vote_lev or 0.0)
                 tag = "probe" if mode == "probe" else "GO"
-                return (f"[{STATUS_BLUE}]{name} {tag} {lev:.0f}x[/] "
-                        f"[#738794]x{budget:.2f} budget[/]")
+                return f"[{STATUS_BLUE}]{name} {tag} {lev:.1f}x[/]"
             return f"[{STATUS_RED}]{name} BLOCK[/]"
         hollow_txt = f" hollow:{hollow}" if hollow else ""
         return (f"[#738794]VOTE GATE[/] price:{side}{hollow_txt}  "
-                f"{part('LONG', long_g, lb)}  {part('SHORT', short_g, sb)}")
+                f"{part('LONG', long_g, ll)}  "
+                f"{part('SHORT', short_g, sl)}")
 
     def _long_priority_line(self, data: dict[str, Any]) -> str:
         """Show which filters currently boost long conviction/size."""
@@ -2693,6 +3736,25 @@ class Board(App):
         else:
             items.append(("CONSOL", G, f"ADX{adx_1h:.0f}"))
 
+        # ATR SPIKE (15m): always-visible direction + magnitude monitor
+        pc = data.get("phase_confirmation") or {}
+        atr_state = str(pc.get("atr_state") or "NO_DATA").strip().upper()
+        if atr_state == "NO_DATA":
+            items.append(("SPIKE", W, "no data"))
+        else:
+            atr_dir = str(pc.get("atr_direction") or "neutral").strip().lower()
+            atr_spiked = bool(pc.get("atr_spike", False))
+            try:
+                atr_mag = float(pc.get("atr_magnitude") or 0.0)
+            except (TypeError, ValueError):
+                atr_mag = 0.0
+            if atr_spiked and atr_dir == "long":
+                items.append(("SPIKE\u2191", G, f"UP {atr_mag:.1f}x"))
+            elif atr_spiked and atr_dir == "short":
+                items.append(("SPIKE\u2193", R, f"DOWN {atr_mag:.1f}x"))
+            else:
+                items.append(("SPIKE", W, f"{atr_mag:.1f}x"))
+
         # RSI regime
         rsi = float(data.get("rsi_1h") or 0)
         items.append(("RSI", G if 30 < rsi < 70 else R, f"{rsi:.0f}"))
@@ -2705,6 +3767,29 @@ class Board(App):
         else:
             fg_val = int(fg_val)
             items.append(("FNG", G if 25 <= fg_val < 75 else R, str(fg_val)))
+
+        # PRICE REACTION: learned zone proximity, always visible.
+        pr = data.get("price_reaction") or {}
+        if not pr.get("enabled"):
+            items.append(("⚡PR", W, ""))
+        else:
+            pr_bias = str(pr.get("bias") or "NEUTRAL")
+            pr_zone = float(pr.get("zone_center") or 0.0)
+            pr_in = bool(pr.get("in_zone"))
+            pr_conf = float(pr.get("confirmation_score") or 0.0)
+            pr_price = float(data.get("price") or 0.0)
+            pr_dist = ((pr_price - pr_zone) / pr_zone * 100.0
+                       if (pr_price > 0 and pr_zone > 0) else 0.0)
+            pr_col = G if pr_in else W
+            pr_short = pr_bias[:4]
+            pr_value = f"{pr_short} {pr_zone:.2f} {pr_dist:+.1f}% c{pr_conf:.2f}"
+            pr_next = pr.get("next_lower_center")
+            if pr_next is not None:
+                pr_reach = pr.get("next_lower_reach_probability")
+                pr_reach_text = (f"{float(pr_reach) * 100:.0f}%"
+                                 if pr_reach is not None else "n/a")
+                pr_value += f" ↓{float(pr_next):.2f} R{pr_reach_text}"
+            items.append(("⚡PR", pr_col, pr_value))
 
         # Directional regime: 3-way state + the L/N/S score shares on the dot.
         regime = data.get("directional") or {}
@@ -3071,15 +4156,17 @@ class Board(App):
         current = "LIVE" if not self.last_snapshot.get("dry_run") else "DRY RUN"
         self.push_screen(ModeScreen(current, target), self._mode_selected)
 
-    def _mode_selected(self, result: dict[str, str] | None) -> None:
+    def _mode_selected(self, result: dict[str, Any] | None) -> None:
         if result:
             self.run_worker(self._apply_mode(result), exclusive=True)
 
-    async def _apply_mode(self, result: dict[str, str]) -> None:
+    async def _apply_mode(self, result: dict[str, Any]) -> None:
         target = result.get("mode", "dry")
         response = await asyncio.to_thread(
             mode_request, target, self.sock_path,
-            result.get("api_key", ""), result.get("api_secret", ""))
+            result.get("api_key", ""), result.get("api_secret", ""),
+            allow_existing_exposure=bool(
+                result.get("allow_existing_exposure", False)))
         message = str(response.get("message", response.get("status", "")))
         self.notify(message, severity="warning" if response.get("status") != "ok"
                     else "information")
@@ -3177,6 +4264,39 @@ class Board(App):
                        for level, wr in zip(range(1, 6), (50, 55, 60, 65, 70))},
         }
 
+    def action_toggle_strategy_desk(self) -> None:
+        "Show the Strategy Desk tab (Params | Desk | Watch Zones)."
+        try:
+            # The desk tabs live in the Consolidated (grid) view. If the board
+            # is currently in Cell (compact) view, switch to grid first so the
+            # tab strip is actually on-screen and force the desk tab open
+            # (only toggle Params<->Desk when already in grid).
+            was_compact = self._resolved_layout() != "grid"
+            if was_compact:
+                self.layout_mode = "grid"
+                self._sync_layout()
+            tabs = self.query_one("#desk-tabs", TabbedContent)
+            if was_compact:
+                tabs.active = "tab-desk"
+            else:
+                tabs.active = ("tab-params" if tabs.active == "tab-desk"
+                               else "tab-desk")
+            if tabs.active == "tab-desk":
+                self.call_after_refresh(self._scroll_desk_into_view)
+            if self.last_snapshot:
+                self.call_after_refresh(self._repaint)
+        except Exception:
+            pass
+        self.notify("Strategy Desk tab opened", severity="information")
+
+    def _scroll_desk_into_view(self) -> None:
+        "Keep the Strategy Desk tab visible in the scrollable board."
+        try:
+            self.query_one("#board").scroll_to_widget(
+                self.query_one("#strategies"), animate=False)
+        except Exception:
+            pass
+
     def action_open_parameters(self) -> None:
         self.run_worker(self._open_parameters(), exclusive=True)
 
@@ -3265,7 +4385,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V14 Textual trading board")
     parser.add_argument("--socket", default=DEFAULT_SOCKET)
     parser.add_argument("--interval", type=float, default=1.0)
-    parser.add_argument("--layout", choices=("compact", "grid"), default="compact")
+    parser.add_argument("--layout", choices=("compact", "grid"), default="grid")
     args = parser.parse_args(argv)
     board = Board(sock_path=args.socket, interval=args.interval)
     board.layout_mode = "grid" if args.layout == "grid" else "compact"

@@ -448,17 +448,20 @@ class SimulatedExchange:
             with self._event_log.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(safe, default=str) + "\n")
 
-    def _apply_fill(self, side: str, qty: float, price: float, reduce_only: bool, reason: str) -> None:
+    def _apply_fill(self, side: str, qty: float, price: float, reduce_only: bool, reason: str,
+                    entry_is_maker: bool = False) -> None:
         qty = round(float(qty), 1)
         if qty < 0.1:
             self.rejected_orders += 1
             return
         slip = self.slippage_bps / 10000.0
         price = price * (1.0 + slip) if side == "buy" else price * (1.0 - slip)
-        # Gate fee model: entries are charged the maker fee (0.02%), exits the
-        # taker fee (0.05%). self.fee is the taker rate; self.maker_fee is the
-        # entry rate. reduce_only fills (exits) are handled separately below.
-        entry_fee = abs(qty * price) * self.maker_fee
+        # Gate fee model. self.fee is the taker rate; self.maker_fee is the
+        # maker rate. Entry pays the maker fee ONLY when the order is a real
+        # resting limit (post-only). A market entry is a taker fill and pays
+        # the taker fee, exactly like the live order path. Exits always pay the
+        # taker fee.
+        entry_fee = abs(qty * price) * (self.maker_fee if entry_is_maker else self.fee)
         fee = abs(qty * price) * self.fee
         self.fees_paid += fee
         self.cash -= fee
@@ -468,7 +471,7 @@ class SimulatedExchange:
         if not reduce_only:
             self._trade_seq += 1
             trade_id = f"t{self._trade_seq}"
-            # Entry pays the maker fee, not the taker fee.
+            # Entry pays entry_fee (maker for a limit entry, taker for market).
             self.fees_paid += (entry_fee - fee)
             self.cash += (fee - entry_fee)
             fee = entry_fee
@@ -626,7 +629,11 @@ class SimulatedExchange:
             self.rejected_orders += 1
             return order.__dict__
         fill_reason = self.pending_exit_reason if side == "buy" else "market"
-        self._apply_fill(side, qty, px, bool(params.get("reduceOnly", False)), fill_reason or "market")
+        # Only an explicit limit/post-only entry is a maker fill; market (and
+        # anything else) is a taker entry, matching the live order path.
+        entry_is_maker = str(order_type).lower() in ("limit", "post_only", "postonly")
+        self._apply_fill(side, qty, px, bool(params.get("reduceOnly", False)), fill_reason or "market",
+                         entry_is_maker=entry_is_maker)
         order.status = "closed"
         order.filled = qty
         return order.__dict__

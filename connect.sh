@@ -80,6 +80,8 @@ SERVER="root@$SERVER_IP"
 APP_DIR="/root/v14-bot"
 DEPLOY_PATHS=(
     "VERSION"
+    "connect.sh"
+    "BOT_OVERVIEW.md"
     "start_bot.py"
     "slot_engine.py"
     "bot.py"
@@ -91,14 +93,24 @@ DEPLOY_PATHS=(
     "sim/replay_market.py"
     "v14_board.py"
     "requirements-tui.txt"
+    "requirements-rust.txt"
+    "rust"
+    "scripts"
     "live"
 )
 
-# Live state that must survive a hot update. These are deployed around, never
-# over: the server keeps whatever pool the user configured on that machine.
+# Live state that must survive a hot update. Learned price-reaction data is
+# excluded from the tar stream below so a stale local checkpoint can never
+# replace newer Vultr learning.
 PRESERVE_PATHS=(
     "bot_statistics.json"
     ".env"
+    "live/trade_data.csv"
+    "live/strategy_pool/selection.json"
+    "live/strategy_pool/governor_config.json"
+    "live/strategy_pool/governor_state.json"
+    "live/strategy_pool/sub_market_config.json"
+    "live/learning_data/live_reactions.jsonl"
 )
 
 REMOTE_PACKAGE_CHECK='
@@ -107,6 +119,11 @@ cd /root/v14-bot
 ./venv/bin/python - <<PYCHECK
 import os
 os.environ["V14_LIVE_BUNDLE"] = "1"
+import v14_core
+from live.rust_accel import RUST_ACTIVE, RUST_KDJ_ACTIVE
+if not (RUST_ACTIVE and RUST_KDJ_ACTIVE):
+    raise SystemExit(
+        f"Rust accelerator incomplete: market={RUST_ACTIVE} kdj={RUST_KDJ_ACTIVE}")
 from live.paths import data_root
 from live.strategy_loader import discover_strategies
 from pathlib import Path
@@ -127,12 +144,12 @@ if not ok:
     raise SystemExit("; ".join(errors))
 engine = plugin_engine.PluginSlotEngine()
 slots = list(engine.slots.values())
-expected = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+expected = {1: 1, 2: 1, 5: 1}
 expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}
 counts = {}
 for slot in slots:
     counts[slot.tier] = counts.get(slot.tier, 0) + 1
-if len(slots) != 5 or counts != expected:
+if len(slots) != 3 or counts != expected:
     raise SystemExit(
         f"slot book mismatch: slots={len(slots)} tiers={counts} "
         f"expected={expected}")
@@ -145,9 +162,9 @@ if budgets != expected_budgets:
     raise SystemExit(
         f"tier budget mismatch: budgets={budgets} expected={expected_budgets}")
 slot_budgets = {round(float(s.budget_pct), 3) for s in slots}
-if slot_budgets != {0.2}:
+if slot_budgets != {0.333}:
     raise SystemExit(
-        f"per-slot budget must be 1/5 of the 5x book (0.2), found {slot_budgets}")
+        f"per-slot budget must be 1/3 of the compact 3-slot book (0.333), found {slot_budgets}")
 equity = float(engine.account_equity)
 slot_cap = float(engine.slot_notional_limit())
 portfolio_cap = float(engine.portfolio_notional_limit())
@@ -158,13 +175,50 @@ if abs(portfolio_cap - equity * 5.0) > 0.01:
     raise SystemExit(
         f"portfolio notional cap must be 5x equity, found ${portfolio_cap:,.2f}")
 print(f"Slot book: {len(slots)} shared slots (tiers {counts})")
-print(f"Per-slot budget: {sorted(slot_budgets)} (1/5 of 5x notional)")
+print(f"Per-slot budget: {sorted(slot_budgets)} (1/3 of the compact 3-slot book)")
 print(f"Notional caps: slot ${slot_cap:,.2f} | portfolio ${portfolio_cap:,.2f}")
 print(f"Tier budgets: {budgets}")
 print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
+print("Rust accelerator: ACTIVE", v14_core.__file__)
 print("Strategy folder and slot checks: PASSED")
 PYCHECK
 '
+
+build_remote_rust_core() {
+    echo "   🦀 Building Rust acceleration kernel on $SERVER..."
+    ssh -i "$KEY_PATH" "$SERVER" bash -s <<'REMOTE_RUST'
+        set -euo pipefail
+        cd /root/v14-bot
+        export PATH="$HOME/.cargo/bin:$PATH"
+        export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+        if [ -f "$HOME/.cargo/env" ]; then
+            # shellcheck disable=SC1091
+            . "$HOME/.cargo/env"
+        fi
+        if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+            echo "   Installing minimal Rust toolchain..."
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal
+            # shellcheck disable=SC1091
+            . "$HOME/.cargo/env"
+        fi
+        if [ ! -f requirements-rust.txt ] || [ ! -f scripts/build_rust_core.sh ]; then
+            echo "Rust build files are missing from /root/v14-bot" >&2
+            exit 1
+        fi
+        chmod +x scripts/build_rust_core.sh
+        ./venv/bin/python -m pip install -qq -r requirements-rust.txt
+        PYTHON=/root/v14-bot/venv/bin/python ./scripts/build_rust_core.sh
+        ./venv/bin/python - <<'PY'
+import v14_core
+from live.rust_accel import RUST_ACTIVE, RUST_KDJ_ACTIVE
+if not (RUST_ACTIVE and RUST_KDJ_ACTIVE):
+    raise SystemExit(
+        f"Rust kernel built but incomplete: market={RUST_ACTIVE} kdj={RUST_KDJ_ACTIVE}")
+print("   ✅ Rust accelerator ready:", v14_core.__file__)
+PY
+REMOTE_RUST
+}
 
 # Function to fetch remote server version
 get_remote_version() {
@@ -177,19 +231,22 @@ get_remote_version() {
 # exchange state are deliberately excluded from this stream.
 deploy_local_files() {
     echo "   🚀 Synchronizing complete live bundle to $SERVER:$APP_DIR/..."
-    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs' '$APP_DIR/.deploy_stage'"
+    ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$APP_DIR/logs' '$APP_DIR/.deploy_stage' '$APP_DIR/live/learning_data'"
     # Snapshot the live pool & stats BEFORE any code swap, so the restart keeps
     # the same strategies and win/loss history.
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
         if [ -f \"\$f\" ]; then mkdir -p \".deploy_stage/\$(dirname \$f)\"; \
         cp -a \"\$f\" \".deploy_stage/\$f\"; fi; done; echo '   📦 preserved live selection & stats'"
     tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' \
-        --exclude='bot_statistics.json' --exclude='.env' \
+        --exclude='bot_statistics.json' --exclude='.env' --exclude='price_reaction_map.json' \
+        --exclude='live/learning_data' --exclude='live/learning_data/*' \
+        --exclude='rust/v14_core/target' --exclude='*.whl' \
         -czf - "${DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
     ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && for f in ${PRESERVE_PATHS[*]}; do \
         if [ -f \".deploy_stage/\$f\" ]; then cp -a \".deploy_stage/\$f\" \"\$f\"; fi; done; rm -rf .deploy_stage; echo '   ♻️  restored live selection & stats'"
-    ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py '$APP_DIR'/live/start.py '$APP_DIR'/live/start_bot.py 2>/dev/null || true"
+    ssh -i "$KEY_PATH" "$SERVER" "chmod +x '$APP_DIR'/start_bot.py '$APP_DIR'/slot_engine.py '$APP_DIR'/bot.py '$APP_DIR'/live/start.py '$APP_DIR'/live/start_bot.py '$APP_DIR'/scripts/build_rust_core.sh 2>/dev/null || true"
+    build_remote_rust_core
     echo "   🔎 Validating deployed strategy pool..."
     ssh -i "$KEY_PATH" "$SERVER" "$REMOTE_PACKAGE_CHECK"
 }
@@ -199,6 +256,9 @@ deploy_local_files() {
 # Use when hot updates have drifted or the remote tree is unknown.
 CLEAN_DEPLOY_PATHS=(
     "VERSION"
+    "connect.sh"
+    "BOT_OVERVIEW.md"
+    "live/learning_data"
     ".tmux.conf"
     "bot.py"
     "cmd_close.py"
@@ -207,10 +267,13 @@ CLEAN_DEPLOY_PATHS=(
     "start_bot.py"
     "v14_board.py"
     "requirements-tui.txt"
+    "requirements-rust.txt"
     "for_improvement/slot_engine.py"
     "strategy_pool"
     "sim/feature_cache.py"
     "sim/replay_market.py"
+    "rust"
+    "scripts"
     "live"
 )
 
@@ -235,8 +298,11 @@ clean_deploy_live() {
     ssh -i "$KEY_PATH" "$SERVER" "mkdir -p '$backup' && cd '$APP_DIR' && \
         cp -a .env bot_statistics.json '$backup'/ 2>/dev/null || true; \
         cp -a live/strategy_pool/selection.json '$backup'/selection.json 2>/dev/null || true; \
+        cp -a live/strategy_pool/governor_config.json '$backup'/governor_config.json 2>/dev/null || true; \
         cp -a live/strategy_pool/governor_state.json '$backup'/governor_state.json 2>/dev/null || true; \
+        cp -a live/strategy_pool/sub_market_config.json '$backup'/sub_market_config.json 2>/dev/null || true; \
         cp -a live/trade_data.csv '$backup'/trade_data.csv 2>/dev/null || true; \
+        if [ -d live/learning_data ]; then cp -a live/learning_data '$backup'/learning_data; fi; \
         echo '      backup ready'"
     echo "   2/6 stopping engine and board..."
     ssh -i "$KEY_PATH" "$SERVER" "tmux kill-session -t v14engine 2>/dev/null || true; \
@@ -248,15 +314,54 @@ clean_deploy_live() {
     echo "   4/6 streaming local live/ package..."
     tar -C "$DIR" --exclude='__pycache__' --exclude='*.pyc' --exclude='*.log' \
         --exclude='.env' --exclude='bot_statistics.json' \
+        --exclude='rust/v14_core/target' --exclude='*.whl' \
         -czf - "${CLEAN_DEPLOY_PATHS[@]}" \
         | ssh -i "$KEY_PATH" "$SERVER" "tar -xzf - -C '$APP_DIR'"
-    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && chmod +x live/start.py live/start_bot.py live/slot_engine.py 2>/dev/null || true"
+    ssh -i "$KEY_PATH" "$SERVER" "cd '$APP_DIR' && chmod +x live/start.py live/start_bot.py live/slot_engine.py scripts/build_rust_core.sh 2>/dev/null || true"
     echo "   4b/6 restoring runtime learning data..."
     ssh -i "$KEY_PATH" "$SERVER" "if [ -f '$backup'/trade_data.csv ]; then cp -a '$backup'/trade_data.csv '$APP_DIR'/live/trade_data.csv; fi; \
+        if [ -d '$backup'/learning_data ]; then rm -rf '$APP_DIR'/live/learning_data; cp -a '$backup'/learning_data '$APP_DIR'/live/learning_data; fi; \
+        if [ -f '$backup'/governor_config.json ]; then cp -a '$backup'/governor_config.json '$APP_DIR'/live/strategy_pool/governor_config.json; fi; \
         if [ -f '$backup'/governor_state.json ]; then cp -a '$backup'/governor_state.json '$APP_DIR'/live/strategy_pool/governor_state.json; fi; \
-        if [ -f '$backup'/selection.json ]; then cp -a '$backup'/selection.json '$APP_DIR'/live/strategy_pool/selection.json; fi; \
+        if [ -f '$backup'/sub_market_config.json ]; then cp -a '$backup'/sub_market_config.json '$APP_DIR'/live/strategy_pool/sub_market_config.json; fi; \
         echo '      runtime data restored'"
+    # Keep the previous operator selection only when every key still exists in
+    # the freshly deployed strategy folder; otherwise keep the bundled one.
+    ssh -i "$KEY_PATH" "$SERVER" bash -s "$backup" <<'REMOTE_SELECTION'
+        set -euo pipefail
+        cd /root/v14-bot
+        ./venv/bin/python - "$1" <<'PY'
+import json
+import sys
+from pathlib import Path
+from live import strategy_pool
+
+backup = Path(sys.argv[1])
+candidate_file = backup / "selection.json"
+selection_file = Path("live/strategy_pool/selection.json")
+if not candidate_file.is_file():
+    print("      no previous selection; using bundled selection")
+    raise SystemExit(0)
+try:
+    payload = json.loads(candidate_file.read_text(encoding="utf-8"))
+    enabled = payload.get("enabled") or payload.get("strategies") or []
+except Exception as exc:
+    print(f"      previous selection unreadable ({exc}); using bundled selection")
+    raise SystemExit(0)
+if not enabled:
+    print("      previous selection is empty; using bundled selection")
+    raise SystemExit(0)
+ok, _keys, errors = strategy_pool.validate_selection(enabled)
+if ok:
+    selection_file.write_text(candidate_file.read_text(encoding="utf-8"), encoding="utf-8")
+    print("      kept previous operator selection")
+else:
+    print("      previous selection invalid for this build; using bundled selection")
+    print("      " + "; ".join(errors))
+PY
+REMOTE_SELECTION
     echo "   5/6 validating deployed package..."
+    build_remote_rust_core
     ssh -i "$KEY_PATH" "$SERVER" "$REMOTE_PACKAGE_CHECK"
     echo "   6/6 restarting engine and Textual Board..."
     restart_remote_bot
@@ -283,14 +388,20 @@ restart_remote_bot() {
         tmux kill-session -t v14engine 2>/dev/null || true
         tmux kill-session -t v14bot 2>/dev/null || true
         sleep 1
-        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec env V14_HEADLESS=1 /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
-        tmux new-session -d -s v14bot 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/v14_board.py'
-        sleep 2
-        if tmux has-session -t v14engine 2>/dev/null && tmux has-session -t v14bot 2>/dev/null; then
-            echo "   ✅ v14engine + Textual v14bot restarted."
+        tmux new-session -d -s v14engine 'cd /root/v14-bot && exec /root/v14-bot/venv/bin/python /root/v14-bot/live/start.py'
+        sleep 3
+        if tmux has-session -t v14engine 2>/dev/null; then
+            echo "   ✅ v14engine (supervisor: engine + telegram + https) restarted."
         else
-            echo "   ❌ Sessions failed to start; check logs/start.log and logs/supervisor.log"
+            echo "   ❌ v14engine session failed to start; check logs/start.log"
             exit 1
+        fi
+        # The supervisor brings up the Textual Board in its own tmux session.
+        sleep 2
+        if tmux has-session -t v14bot 2>/dev/null; then
+            echo "   ✅ Textual v14bot session is up."
+        else
+            echo "   ⚠️  v14bot not yet up; it may start on the next supervisor cycle."
         fi
 RESTART_BOT
 }
@@ -303,7 +414,7 @@ echo "==========================================================================
 echo " 📌 Local Version: $CURRENT_VERSION | Remote Server Version: $REMOTE_VER"
 echo " 📖 QUICK-START GUIDE FOR NEW SERVERS:"
 echo "   1) Enter new server IP:   Select Option [7] to save your Vultr IP"
-echo "   2) Build Environment:     Select Option [4] (Installs Python, CCXT, venv)"
+echo "   2) Build Environment:     Select Option [4] (Installs Python, Rust, CCXT, venv)"
 echo "   3) Pull Latest Git:       Select Option [3] (Fetches latest commit/version)"
 echo "   4) Launch 24/7 Bot:       Select Option [5] (Auto-syncs & runs with auto-updater)"
 echo "   5) Check Live Dashboard:  Select Option [6] (Attach to Textual Board)"
@@ -368,6 +479,7 @@ case "$ACTION" in
             mkdir -p /root/v14-bot/logs
             KEEP_ROOT_SEL=""
             KEEP_BUNDLE_SEL=""
+            KEEP_GOV_CFG=""
             if [ -f /root/v14-bot/strategy_pool/selection.json ]; then
                 KEEP_ROOT_SEL=\$(mktemp)
                 cp -a /root/v14-bot/strategy_pool/selection.json "\$KEEP_ROOT_SEL"
@@ -376,10 +488,15 @@ case "$ACTION" in
                 KEEP_BUNDLE_SEL=\$(mktemp)
                 cp -a /root/v14-bot/live/strategy_pool/selection.json "\$KEEP_BUNDLE_SEL"
             fi
-            for item in VERSION start_bot.py slot_engine.py bot.py for_improvement live strategies strategy_pool pool sim; do
+            if [ -f /root/v14-bot/live/strategy_pool/governor_config.json ]; then
+                KEEP_GOV_CFG=\$(mktemp)
+                cp -a /root/v14-bot/live/strategy_pool/governor_config.json "\$KEEP_GOV_CFG"
+            fi
+            for item in VERSION start_bot.py slot_engine.py bot.py for_improvement live strategies strategy_pool pool sim rust scripts requirements-rust.txt; do
                 if [ -e "/root/v14-apex-bot/\$item" ]; then
                     tar -C /root/v14-apex-bot --exclude='strategy_pool/selection.json' \
                         --exclude='live/strategy_pool/selection.json' \
+                        --exclude='live/strategy_pool/governor_config.json' \
                         -cf - "\$item" | tar -C /root/v14-bot -xf -
                 fi
             done
@@ -393,32 +510,58 @@ case "$ACTION" in
                 cp -a "\$KEEP_BUNDLE_SEL" /root/v14-bot/live/strategy_pool/selection.json
                 rm -f "\$KEEP_BUNDLE_SEL"
             fi
+            if [ -n "\$KEEP_GOV_CFG" ]; then
+                mkdir -p /root/v14-bot/live/strategy_pool
+                cp -a "\$KEEP_GOV_CFG" /root/v14-bot/live/strategy_pool/governor_config.json
+                rm -f "\$KEEP_GOV_CFG"
+            fi
             chmod +x /root/v14-bot/start_bot.py /root/v14-bot/slot_engine.py /root/v14-bot/bot.py /root/v14-bot/live/start.py /root/v14-bot/live/start_bot.py 2>/dev/null || true
             cd /root/v14-bot
             ./venv/bin/python -m py_compile start_bot.py slot_engine.py bot.py for_improvement/slot_engine.py sim/feature_cache.py sim/replay_market.py live/*.py live/strategies/*.py
             echo "GitHub Sync Complete! Active Server Version: \$(cat /root/v14-bot/VERSION 2>/dev/null || echo 'Unknown')"
 REMOTE_GIT
+        build_remote_rust_core
         ;;
     4)
         echo "Preparing/Verifying environment on $SERVER..."
         ssh -i "$KEY_PATH" "$SERVER" bash -s << 'REMOTE_SETUP'
             set -e
-            echo "[1/3] Checking system packages (python3, pip, venv, tmux, curl)..."
+            echo "[1/4] Checking system packages (python3, pip, venv, tmux, curl, build tools)..."
             apt-get update -qq
-            apt-get install -y -qq python3-pip python3-venv tmux curl git > /dev/null
+            apt-get install -y -qq python3-pip python3-venv tmux curl git build-essential > /dev/null
             
-            echo "[2/3] Setting up Python virtual environment (/root/v14-bot/venv)..."
+            echo "[2/4] Setting up Python virtual environment (/root/v14-bot/venv)..."
             mkdir -p /root/v14-bot/logs
             if [ ! -d "/root/v14-bot/venv" ]; then
                 python3 -m venv /root/v14-bot/venv
             fi
             
-            echo "[3/3] Installing/upgrading trading and Board libraries..."
+            echo "[3/4] Installing/upgrading trading, Board, and Rust build libraries..."
             /root/v14-bot/venv/bin/pip install --upgrade pip -qq
             /root/v14-bot/venv/bin/pip install -qq ccxt pandas numpy python-dotenv websockets wcwidth rich 'textual>=1.0,<9'
+
+            if [ -f /root/v14-bot/requirements-rust.txt ]; then
+                /root/v14-bot/venv/bin/pip install -qq -r /root/v14-bot/requirements-rust.txt
+            else
+                /root/v14-bot/venv/bin/pip install -qq 'maturin>=1.7,<2'
+            fi
+
+            echo "[4/4] Ensuring minimal Rust toolchain..."
+            export PATH="$HOME/.cargo/bin:$PATH"
+            if [ -f "$HOME/.cargo/env" ]; then
+                # shellcheck disable=SC1091
+                . "$HOME/.cargo/env"
+            fi
+            if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+                    | sh -s -- -y --profile minimal
+                # shellcheck disable=SC1091
+                . "$HOME/.cargo/env"
+            fi
             
             echo "Environment verification complete!"
-            /root/v14-bot/venv/bin/python -c 'import ccxt, pandas, numpy, websockets, dotenv, wcwidth, rich, textual; print("ALL DEPENDENCIES READY OK!")'
+            /root/v14-bot/venv/bin/python -c 'import ccxt, pandas, numpy, websockets, dotenv, wcwidth, rich, textual, maturin; print("ALL PYTHON DEPENDENCIES READY OK!")'
+            cargo --version; rustc --version
 REMOTE_SETUP
         ;;
     5)

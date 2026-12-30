@@ -1,3 +1,1127 @@
+## v14.10.237 — traffic light orange-or-green entry gate; governor/vote set leverage
+
+- Traffic light gate: entry and permission now allowed on both `ORANGE` and `GREEN`
+  lights (previously only `ORANGE` in a `WEAK BEAR` phase), so phase no longer sets the
+  max leverage — the governor and vote control leverage instead.
+- Removed the per-side sub-market leverage caps (LONG 2x cap and SHORT floor) so the
+  governor base leverage + vote-approved leverage apply to both long and short.
+- Loosened SUB funnel defaults: `SUB_MARKET_MAX_CHASE_ATR` 1.8→6.0, min score 3→2,
+  core flags `candle,volume,trend`→`candle`, min volume 10M→2M USDT — prioritizing
+  multi-chunk execution over vote budget where acceptable.
+
+## v14.10.234 — align SUB metal selection with confirmed side
+
+- SUB auto-pick now ranks actionable setup quality before the weak-phase
+  preference, so stronger metals such as XAU/XAG/PAXG are not skipped in
+  favour of a lower-scoring `WEAK BULL`/`WEAK BEAR` symbol such as XAUT.
+- In `direction_mode=both`, strategy results must match the side whose context
+  was evaluated, and a confirmed long/short phase narrows evaluation to that
+  aligned side. This stops a SHORT strategy from firing inside a BULL metal
+  context and removes misleading SHORT timing failures on bullish metals.
+
+## v14.10.233 — PNL moves ahead of STATE on the slot ledger
+
+- Swapped the `STATE` and `PNL` positions in the slot ledger so profit/loss
+  sits beside `BUDGET` in the wide table and ahead of `STRATEGY` in the
+  80-column compact table, while `STATE` moves to the tail.
+- Kept the compact ledger at its 75-column total width and preserved the
+  existing `PNL` colour treatment and `STATE` emphasis.
+
+## v14.10.232 — adopt legacy SUB positions into the ladder
+
+- Open SUB sleeves saved before ladder metadata now backfill a filled entry
+  chunk, the configured entry-relative band, and an anchor on load, so the
+  Board shows `CHUNKS` and `RANGE` (for example `1/1`) instead of `—`.
+- When directional votes raise the approved leverage, the adopted position
+  ratchets into pending bot-managed market chunks at unique prices instead of
+  jumping straight to a single market resize.
+- The `sub_market_slots_get` control payload now includes ladder fields, and
+  the paper SUB open path records the same ladder metadata.
+
+## v14.10.231 — track SUB stops across all contracts
+
+- Gate requires a contract id on every price-orders query. Conditional order
+  listing now fans out across MAIN and every active/tracked SUB market,
+  deduplicates the results, and records each order's market in the tracker.
+- This lets the conditional ledger and safety sweep see SUB stops on pairs such
+  as ZEC and BTC, so valid stops remain tracked instead of being repeatedly
+  re-armed every reconciliation cycle.
+
+## v14.10.230 — verify and repair SUB broker stops
+
+- The 15-second conditional-order safety sweep now verifies every open live
+  SUB sleeve against the exchange price-order book, not only the local saved
+  stop ID.
+- Missing or stale SUB stop IDs are automatically re-armed and classified as
+  `SUB-*` in the conditional tracker, preventing an existing sleeve from
+  remaining unprotected across a restart or manual order change.
+
+## v14.10.229 — MAIN and SUB laddered market-order entries
+
+- SUB sleeves now share the MAIN ladder controls: the first eligible rung is
+  entered immediately, and remaining chunks are bot-managed market orders at
+  unique prices across the configured lower-to-upper band.
+- Ladder sizing respects each SUB pair's minimum order floor, price tick, and
+  minimum notional; the preferred chunk count is reduced automatically when the
+  approved notional cannot fund that many rungs.
+- Vote leverage growth expands and resizes pending SUB chunks without changing
+  already-filled rungs, while each fill recalculates aggregate VWAP, size, TP,
+  and a single conditional stop.
+- The SLOT LEDGER now shows `CHUNKS` and `RANGE` for SUB sleeves, and shared
+  stop reconciliation preserves SUB conditional orders across restarts and
+  periodic hygiene sweeps.
+
+## v14.10.228 — keep effective leverage visible at 80 columns
+
+- Folded the leverage ledger into one always-visible `LEV G/V/P/E` column:
+  Governor base / current vote target / risk-capped plan / filled effective.
+- The live SOL slot now renders values such as `2/4.03/1.05/0.26x` in the
+  first screen instead of hiding effective leverage at the far right.
+
+## v14.10.227 — separate Governor, vote, plan, and filled leverage
+
+- The Board now labels the leverage column `GOV/VOTE/PLAN` and renders
+  `base/current-vote-target/risk-capped-plan`, such as `2/4.03/1.051x`.
+- The actual filled exposure is shown separately as `EFF LEV`, so a partially
+  filled ladder is no longer misreported as the planned ladder leverage.
+- Dashboard snapshots now expose the current vote-boosted target while
+  preserving the Governor base and the risk-capped ladder plan.
+
+## v14.10.226 — budget-aware fractional ladder max chunks
+
+- The SLOT LEDGER `MAX CHUNKS` denominator now shows how many chunks the
+  current slot notional budget can fund at the selected pair's minimum order
+  size, capped by the configured chunk preference and price-step capacity.
+- The ceiling uses the exact fractional effective leverage, including values
+  such as `1.24x`, and increases as vote leverage ratchets toward `5x`.
+- Ladder sizing and vote-driven expansion now respect the same budget ceiling,
+  while already-filled chunks consume their actual notional when calculating
+  remaining capacity.
+
+## v14.10.225 — configured ladder max in slot ledger
+
+- The Board SLOT LEDGER now displays ladder progress against the configured
+  maximum chunk count, so an adjusted rung plan appears as `4/30` or `6/30`
+  instead of `4/5` or `6/7`.
+- Legacy snapshots without ladder max metadata keep their stored total.
+- Bundles the v14.10.224 fixed-margin, vote-boosted leverage sizing release.
+
+## v14.10.224 — fixed-margin leverage scaling
+
+- Notional is now `fixed structural margin × vote-boosted effective leverage`
+  for MAIN entries, ladder rungs, scale-ins, and vote increases.
+- The Governor remains the leverage floor. An aligned directional vote raises
+  effective leverage from the Governor base toward the approved ceiling; a
+  weaker or opposed vote never shrinks an open trade.
+- SUB sleeves use the same fixed-margin leverage model for entries, scale-ins,
+  and vote ratchets.
+- Gate.io market setup remains 5x isolated hedge. Effective exposure is still
+  controlled by order notional rather than by changing exchange leverage.
+- The Board VOTE column now shows Governor base leverage and the peak applied
+  leverage, for example `2→4x`.
+
+## v14.10.223 — vote growth expands active ladder chunks
+
+- MAIN vote ratchets now compare against the full planned ladder, including
+  unfilled rungs, instead of only the already-filled position size.
+- When the vote rises, the ladder is expanded into additional distinct pending
+  chunks and the unfilled allocation is redistributed across them. Shorts add
+  rungs above the current price; longs add rungs below it.
+- Vote growth no longer bypasses ladder execution with one oversized market
+  order. Filled chunks stay unchanged, chunk prices remain unique, and all
+  risk, margin, notional, pair-step, and preferred-count limits still apply.
+- Ladder vote growth now also works before the first rung fills, with the
+  original signal anchor persisted for restart-safe budget calculations.
+
+## v14.10.222 — prioritize multi-chunk ladder execution over vote sizing
+
+- Ladder entry sizing now compares the vote-sized allocation with the unvoted
+  slot allocation at the same Governor leverage and selects the candidate that
+  executes the most chunks.
+- More executable chunks always win; when both candidates execute the same
+  count, the larger unvoted allocation is used and the effective vote budget
+  is recorded as 100% for that ladder.
+- Pair minimums, price range, step size, risk limits, margin ceilings, and
+  notional caps remain unchanged and still bound the final ladder.
+
+## v14.10.221 — directional entry gaps and opposite-signal slow TP
+
+- PARAMS now exposes separate same-direction and opposite-direction entry gaps,
+  both defaulting to 1.5% of the prior entry and reloading live from
+  `governor_config.json`.
+- A new opposite-direction ladder can only arm against a currently profitable
+  opposite slot after price clears the opposite gap. The old slot stops adding
+  ladder exposure and becomes the transfer source.
+- Each filled destination rung queues the matching quantity as a market
+  reduce-only partial close on the old slot. Realized PnL is booked per chunk,
+  the remaining source size is re-protected with its conditional stop, and the
+  source is only finalized and freed when the last chunk transfers.
+- Transfer links, pending quantities, closed quantities, and realized transfer
+  PnL persist across restarts. Failed reduce-only closes keep their pending
+  quantity for retry instead of losing accounting.
+- Legacy TP/recheck/flip exits no longer race an active slow-TP source, and the
+  overwhelming-side close skips the active transfer target.
+
+## v14.10.220 — ladder range visible across all Vultr board paths
+
+- The ANSI dashboard now prints `CH` (filled/total chunks) and `RNG`
+  (lower/upper entry band) directly in every active slot row.
+- The duplicate Textual board and narrow-screen CSS were synchronized with the
+  primary Board so `CHUNKS` and `RANGE` cannot disappear on another entrypoint.
+- Legacy open positions now backfill their entry-relative range from the active
+  ladder settings without creating any additional orders or exposure.
+
+## v14.10.219 — full-width ledger on narrow Vultr consoles
+
+- The consolidated book row now stacks vertically below 120 columns, giving
+  the SLOT LEDGER full width so `CHUNKS` and `RANGE` are readable on the
+  standard 80-column Vultr board.
+- `RANGE` now sits directly after `CHUNKS` in the wide ledger too.
+- Legacy open positions without saved ladder metadata report `1/1` instead of
+  a blank chunk cell; new ladders retain their real `filled/total` state.
+
+## v14.10.218 — compact ladder ledger and restart-safe chunk memory
+
+- The compact 80-column Vultr SLOT LEDGER now shows `CHUNKS` and `RANGE`
+  directly beside `SLOT` and `VOTE` instead of hiding them in the wide view.
+- Ladder metadata (`chunk index`, `total chunks`, lower/upper bands) now
+  persists with each active slot and restores after a restart.
+- Pending ladder rung state now persists too, so an engine restart no longer
+  forgets unfilled chunks for an active market-order ladder.
+
+## v14.10.217 — configurable ladder chunks and entry-relative range
+
+- Ladder range now anchors to the first entry price: 1% below and 4% above
+  by default instead of using the price-reaction lookback swing.
+- Long ladders mirror the range and fill order relative to shorts, preserving
+  the configured adverse-side reach in both directions.
+- PARAMS now exposes ladder chunk count plus below-entry and above-entry range
+  percentages; saved values reload directly into the live engine.
+- The PARAMS summary and Governor snapshot report the active ladder settings.
+
+## v14.10.216 — VOTE visible in CONSOLIDATED view too
+
+- Moved `VOTE` directly after `SLOT` in the full CONSOLIDATED slot table as
+  well as the compact view, so active `entry→peak` vote budgets are visible in
+  the default narrow Vultr Board without horizontal scrolling.
+
+## v14.10.215 — keep VOTE visible on narrow Boards
+
+- Moved the compact ledger's `VOTE` column directly after `SLOT`, so the
+  `entry→peak` vote budget remains visible in the live 80×24 Board instead of
+  sitting behind horizontally scrolled columns.
+
+## v14.10.214 — Board vote budget visibility
+
+- MAIN and SUB ledger rows now include a compact `VOTE` column showing each
+  active trade's entry budget and highest ratcheted budget (`0.79→0.79`).
+- Vote continues to control only the 10%–100% slot budget allocation; Governor
+  leverage and gate behavior are unchanged.
+- SUB ledger rows now show the stored trade side (`LONG` or `SHORT`) instead of
+  always displaying `SHORT`.
+
+## v14.10.213 — independent SUB LONG/SHORT phases in BOTH mode
+
+- SUB `direction_mode=both` now keeps separate long and short score, trend,
+  RSI, and confirmed-phase rows for every scanned market. Ranking uses the
+  operator's configured mode instead of silently falling back to SHORT-only.
+- SUB phase views and auto-pick can therefore select a LONG phase where it is
+  stronger while the other pools remain SHORT, without mixing trend fields
+  between sides.
+- The SUB panel now displays the real `DIR` and `SIDE` (`SHORT ONLY`,
+  `LONG ONLY`, or `BOTH` / `SHORT|LONG|AUTO`) instead of the stale hard-coded
+  `LOCK SHORT ONLY` label.
+
+## v14.10.212 — vote budget ratchet + reaction proximity (MAIN + SUB)
+
+- Vote sets each MAIN/SUB trade's initial budget and may only increase it while
+  the trade is open (10%–100% of the slot allocation). An active position is
+  never reduced by a lower vote.
+- Budget growth is frozen when the trade's strategy proximity is above 100%
+  (strategy has left its reaction range). Applied identically to MAIN and SUB.
+- Price Reaction and SL Cluster Opportunity now report live idle proximity
+  (0–99) even without a trigger, so the Strategy Desk PROX column and the
+  vote-range gate work continuously.
+- Price Reaction panels display the proximity reading; SUB vote resizing
+  evaluates the opening strategy's live proximity before adding size.
+
+## v14.10.211 — SUB direction mode and side-aware training/sizing
+
+- Added `direction_mode` for dedicated SUB-market sleeves (Short only / Long
+  only / Both), persisted in `sub_market_config.json` and editable from PARAMS.
+- Made SUB scan, strategy routing, traffic-light scope, entries, stops, targets,
+  exits, scaling, and Governor learning side-aware.
+- Added mirrored LONG paper training with side-completion tracking so BOTH mode
+  cannot trade an untrained side; existing trained sides remain available while
+  the missing side trains. Sides that produce zero paper trades stay untrained,
+  and a run with no trades fails instead of unlocking the direction gate.
+- SUB entries reject minimum-order rounding above the vote-sized target, and
+  live vote resizing now re-arms protection or flattens on stop failure and
+  closes cleanly when target quantity reaches zero.
+- Added direction, LONG entry, vote-floor sizing, resize safety, and dual-side
+  training tests; full suite 384 passed, 3 skipped.
+
+## v14.10.210 — UPNL percentage uses current account equity
+
+- NET UPNL percentage now divides fee-adjusted UPNL by total current account
+  equity instead of entry notional.
+- Applied consistently to the engine snapshot, terminal dashboard, Textual
+  capital panel, ANSI capital panel, and follower remote monitor.
+- Updated `tests/test_pnl_metrics.py` to lock the equity-based denominator.
+
+## v14.10.209 — fixed 5% SL; disable live time-based early exits
+
+- Live MAIN and SUB entries now use an exact 5% stop-loss distance instead of
+  the legacy 10x-ATR MAIN stop that could widen beyond 5%.
+- LIVE time stops and SUB `MAX_HOLD` exits are disabled, so open trades wait for
+  SL, TP, BE, or trailing protection instead of being cut at 240 minutes.
+- Startup/tick repair tightens pre-existing wider stops to 5% and re-arms the
+  broker stop; already-protected BE/trailing stops are never loosened.
+- Added `tests/test_fixed_sl_no_time_exits.py`.
+
+## v14.10.208 — MAIN direction mode parameter (Short only / Long only / Both)
+
+- Added `direction_mode` to `governor_config.json` and the PARAMS modal:
+  - `short` (default) — preserves the historical short-only MAIN book.
+  - `long` — blocks shorts, allows LONG entries in a bullish regime (1x-2x).
+  - `both` — shorts use the bear traffic light; longs use the bull regime.
+- PARAMS read-only tab now shows the active DIRECTION (Short only / Long only /
+  Both) next to the MAIN leverage ladder.
+- Engine enforcement (defense in depth): `_plugin_triggers`, `allocate_and_enter`
+  and `_refresh_plugin_signal_state` all filter by `_side_allowed`, so a side
+  that PARAMS disallows never reaches the book or shows READY.
+- Long entries use the bullish funnel mirror + `long_permission_allowed`
+  (BULL phase or long directional vote); long leverage is capped at 2x.
+- Operator saves apply live via `governor_config_save` -> `_reload_governor_config`.
+- Added `tests/test_direction_mode.py`; full suite 360 passed, 3 skipped.
+
+## v14.10.207 — Textual board display fix (desk tab + scroll-safe layout)
+
+- Root cause: `live/tui/board.tcss` (the stylesheet Textual actually loads for
+  `live/tui/app.py`) was stale and missing rules for current widget IDs
+  (`#desk-tabs`, `#book-center`, `#book-depth-btc`, `#phase-scroll`). Earlier
+  display fixes had been applied to the unused root `live/board.tcss`.
+- Rewrote `live/tui/board.tcss` to match the current compose: fixed heights for
+  top/mid/book-row/phase-row/desk-tabs, `#grid-view`/`#compact-view` height auto
+  so `#board` scrolls instead of clipping everything below the fold.
+- STRATEGY DESK tab (Params | Strategy Desk | Watch Zones) now renders at 18
+  rows with its panel filling the tab; DESK button stays visible in both CELL
+  and CONSOLIDATED views and switches to grid before opening the desk tab.
+- Price reaction and centered BTC book depth are no longer hidden on narrow
+  consoles; compact detail tabs stack full-width under the strategy desk.
+- `v14_board.py` / `Board` now default to the CONSOLIDATED (grid) view.
+
+## v14.10.206 — daily profit guard (<=1% daily PNL rest rule)
+
+- Added `DAILY_PNL_STOP_PCT` param (default 1.0) of current equity.
+- Any closed win <= 1% of equity flags `daily_pnl_rest`: remaining main +
+  SUB trades close after the current bar, rest for remaining UTC hours,
+  resume next day (UTC-day reset).
+- New entries (incl. `PRICE_REACTION`) are blocked via `short_entry_gate_status`
+  while resting; the `PRICE_REACTION` independent signal is not otherwise
+  suppressed.
+- Logs `daily_pnl_rest` reason to the decision trace and dashboard; exposes
+  `daily_pnl_rest` in `dashboard_snapshot()` totals.
+- Local only; live mode on Vultr untouched.
+
+## v14.10.205 — daily PNL% + fee-adjusted net UPNL%
+
+- DAILY realized PnL now displays its percentage against current account
+  equity in the compact dashboard, Textual capital panel, legacy board, and
+  remote monitor.
+- NET UPNL now displays a percentage of total main + SUB entry notional and
+  consistently deducts both entry maker and exit taker fees.
+- SUB slots persist gross PnL, maker/taker fees, net PnL, and mark price so the
+  board total matches the engine snapshot.
+- Dashboard snapshots expose `daily_pct`, `upnl_pct`, gross PnL, entry/exit
+  fees, and total fees for consistent display across clients.
+
+## v14.10.204 — live four-factor price-reaction S/R detector
+
+- Added an independent live S/R detector for `PRICE_REACTION` using recent
+  completed 1m candles only: delta proxy, relative volume, hourly TPO
+  acceptance, and candle reaction/rejection.
+- Live zones now own current support/resistance detection. Learned historical
+  zones remain fallback levels and aligned confirmation support instead of
+  overriding the current market read.
+- Added noise controls: volatility-scaled zones, minimum revisited touches and
+  TPO buckets, touch-gap filtering, forming-candle exclusion, and invalid OHLCV
+  row rejection.
+- Wired the same immutable live detector into SUB price-reaction trackers with
+  deduplicated price history and directional approach tracking.
+- Board price-reaction panel now shows source, live-zone count, delta balance,
+  and live score. High-volume breakout-risk zones are neutralized and blocked
+  from independent triggering.
+- Added 13 focused live S/R tests. Bump VERSION v14.10.204.
+
+## v14.10.201 — leverage-first execution + notional-driven SUB leverage
+
+- Every live entry / scale-in (main book, long overlay, swing, SUB) now sets
+  the market to 5x isolated first via
+  `await exchange.set_leverage(5, market, {"marginMode": "isolated"})` before
+  submitting the actual order (through `prepare_copier_account`).
+- SUB exchange leverage is always 5x isolated; effective leverage is driven by
+  notional against the slot's allocated margin (fractional 0.1x-5x), scaling
+  toward the Governor cap on GREEN.
+- SUB `entry_margin` now anchors to the allocated slot margin and
+  `entry_lev = filled_notional / allocated_margin`.
+- Live SUB budget now re-reads the fresh exchange balance before sizing.
+- Bump VERSION v14.10.201.
+
+## v14.10.200 — Book depth 11 ASK + 11 BID rows
+
+- BOOK DEPTH SOL/BTC panels now show 11 ASK rows and 11 BID rows (still
+  height-adaptive in compact layouts).
+- Bump VERSION v14.10.200.
+
+## v14.10.199 — Book depth 8 ASK + 8 BID rows
+
+- BOOK DEPTH SOL/BTC panels now show 8 ASK rows and 8 BID rows (adaptive in
+  compact layouts).
+- Fixed ask slice to show the nearest 8 ask levels (highest at top down to
+  best ask) instead of the farthest levels of the ladder.
+- Bump VERSION v14.10.199.
+
+## v14.10.198 — SUB phase spike monitor fix + depth book items
+
+- Root cause: SUB `_phase_sequence` calls advanced the traffic light without
+  the 15m ATR context, and `_traffic_info_fields` overwrote the scan row with
+  `NO_DATA` defaults on every autopilot/candidate pass.
+- Added `_traffic_atr_spike_from_info` and pass ATTR context into every SUB
+  traffic advance (scan, phase views, autopilot, candidate, scale, entry,
+  dashboard snapshot). ATR fields now round-trip through the traffic light.
+- 15m ATR context is computed BEFORE the scan traffic advance so the light
+  and board see the same spike evidence; open slots keep the last ATR snapshot
+  so phase views survive scan gaps.
+- Board SUB PHASE waits read the active VIEW's ATR fields (fallback to
+  sub_market) and always render the SPIKE item (`─ no data` until populated).
+- BOOK DEPTH SOL adds a BOOK structure item (DEPTH OK / THIN / VACUUM);
+  BOOK DEPTH BTC adds a BOOK notional balance item (Gate BTC contracts
+  converted with 0.0001 BTC contract size; previously 10,000x too large).
+- Regression test: SUB traffic advance preserves ATR context from scan rows.
+- Bump VERSION v14.10.198.
+
+## v14.10.197 — SUB phase spike monitor + book depth items
+
+- SUB market scan now computes a causal 15m ATR-spike context per symbol
+  (slope-gated, same as MAIN) and exposes it on each rotating phase view and
+  the sub_market snapshot.
+- SUB PHASE panel renders the same SPIKE line as MAIN PHASE:
+  `SPIKE ▲ UP Xx slope +Y%` / `SPIKE ▼ DOWN` / `SPIKE ─ neutral`.
+- BOOK DEPTH SOL/BTC panels show summary items at the top: imbalance %,
+  SHORT guard verdict (SOL), BTC lead bias, and the 15m SPIKE state.
+- Updated stale board test to the `phase-sub-text` widget id.
+- Bump VERSION v14.10.197.
+## v14.10.196 — Phase row below strategy desk
+
+- Moved MAIN/SUB PHASE row out of the 60-col book-right column to a full-width
+  row below #book-row (under the strategy desk + book depth).
+- Book depth now fills the right column (1fr, no 20-line cap); phase row is a
+  fixed 14-line horizontal row.
+- Bump VERSION v14.10.196.
+## v14.10.195 — Always-visible ATR spike monitor
+
+- MAIN PHASE panel shows a dedicated SPIKE line (direction, magnitude, slope).
+- Gate strip shows an always-visible SPIKE indicator (UP/DOWN/neutral + mag)
+  so the 15m ATR monitor is never scrolled off at small terminal sizes.
+- Bump VERSION v14.10.195.
+## v14.10.194 — Narrower slot ledger / strategy desk
+
+- book-left (SLOT LEDGER + STRATEGY DESK) narrowed to 0.5fr
+- book-right (BOOK DEPTH + phase panels) widened to 1.5fr
+- Bump VERSION v14.10.194.
+## v14.10.193 — Increased phase panel height to 40 lines
+
+- book-row/book-right/book-depth increased from 29 to 40 lines
+- phase-row/phase-panel increased from 29 to 40 lines
+- MAIN/SUB phase panels show more detail without cramping
+- Bump VERSION v14.10.193.
+## v14.10.192 — Expanded MAIN/SUB phase panels side-by-side
+
+- Phase panels now side-by-side (Horizontal phase-row) instead of stacked vertically
+- Each panel gets 29 lines height, full width — much more visible
+- MAIN PHASE shows ATR spike details: direction ▲/▼, magnitude, ATR%, slope %, stiff/flat tag
+- SUB PHASE shows ATR spike info + expanded market data (RSI, ST, ADX, drop, budget, slot cap)
+- Bump VERSION v14.10.192.
+## v14.10.191 — ATR spike compacted into phase panel TRAFFIC line
+
+- Combined ATR spike state/direction/slope into the TRAFFIC line on MAIN
+  PHASE / SUB PHASE panels instead of a separate line (phase panel too small
+  for extra rows).
+- Shows: `▲/▼ SPIKE +X.XX%` when spiking, `─ ATR watch` when neutral.
+- SYSTEM OVERVIEW compact cell retains full ATR spike details (magnitude,
+  ATR%, slope, stiff/flat tag).
+- Bump VERSION v14.10.191.
+## v14.10.190 — Grid view crash fix + ATR spike monitor on phase panel
+
+- Fixed `NameError: name '_atr_spike_kv' is not defined` in grid MARKET panel
+  (`self._atr_spike_kv(data)` instead of bare `_atr_spike_kv(data)`), which
+  crashed the board when switching to grid view.
+- Removed duplicate `Static` children from MAIN PHASE / SUB PHASE panels in
+  compose — `_build_tables()` already mounts them, preventing `DuplicateIds`.
+- ATR spike monitor (15m) displays on MAIN PHASE panel beside TRAFFIC line,
+  showing direction, magnitude, slope, and stiff/flat tag.
+## v14.10.188 — ATR spike on consolidation/phase panel
+
+- Fixed phase panel rendering: MAIN PHASE / SUB PHASE panels now target
+  `phase-text` / `phase-sub-text` Static children (previously `_query_text`
+  silently failed because the panels were bare `Panel` containers with no
+  Static body widget).
+- ATR spike monitor (15m) now renders on the consolidation/phase panel
+  beside the MAIN phase TRAFFIC line, showing direction, magnitude, slope,
+  and stiff/flat tag — visible in grid view.
+- Bump VERSION v14.10.188.
+
+## v14.10.187 — ATR spike slope gate + board slope display
+
+- **ATR spike now requires stiff slope**: `traffic_atr_spike_context()` declares an
+  ATR spike only when BOTH volatility expansion (`ATR >= spike_mult * trailing ATR avg`)
+  AND a stiff directional slope (`|slope_pct| >= slope_threshold`) hold over the
+  15m lookback window. Without a stiff slope, elevated ATR is treated as chop and the
+  spike stays neutral — no fast-flip up the traffic light.
+- **New fields**: `atr_slope_pct` (window-slope % change) and `atr_slope_stiff`
+  (boolean) added to the ATR context, traffic-light fields, and the engine socket
+  snapshot under `phase_confirmation`.
+- **Board slope display**: both the grid MARKET panel KV cell and the compact
+  SYSTEM OVERVIEW ATR SPIKE cell now show `slope +X.XX% (stiff|flat)` alongside
+  magnitude and ATR%.
+
+## v14.10.183 — SUB leverage steering + 1:1 SL/TP1 floor
+
+- **Rotating SUB phase panel**: the Textual board now receives three engine
+  phase views (`METALS`, `COMPANY`, `ALT / MEMES`) and cycles the SUB PHASE
+  panel every 3 seconds, including active market, traffic light, KDJ, strategy,
+  exhaustion, and slot information.
+- **Explicit LIVE override**: the DRY -> LIVE dialog can explicitly allow an
+  existing untracked Gate position/order to remain unmanaged, instead of
+  blocking the mode switch.
+- **HTTPS copier services**: added a QR-based TRX top-up page with on-site hash
+  confirmation and a read-only remote monitor for copier-facing HTTPS access.
+- **Real leverage follows the traffic light**: SUB entries still open on a
+  real `1x` isolated probe. Once GREEN confirms the bear continuation, the
+  scale-in step now calls Gate `set_leverage` up to the Governor-approved cap
+  before adding size; a failed leverage change or scale order leaves the probe
+  and stop intact.
+- **Visible leverage plan**: SUB slot rows show `entry/cap` leverage during the
+  probe (for example `1/5x`) and collapse to the active multiple after scaling.
+  `market_leverage` is persisted with the slot for restart/audit clarity.
+- **TP1 aligned with the stop floor**: with the 5% minimum movement active,
+  SUB TP1 is now at least 5% and never closer than SL, so the current `2%/4%`
+  config no longer turns a 5% stop into a 10% TP1. TP2 remains the runner.
+- **SHORT-only confirmation**: SUB discovery, strategy evaluation, entry,
+  restored state, and scale-in all reject non-SHORT signals; the sleeve
+  actively scans only markets eligible for a bearish SHORT setup.
+- **Validation**: full maintained suite passes **282 tests**.
+
+## v14.10.182 — macro-owned MAIN phase
+
+- **Single phase owner**: MAIN phase now comes only from the 1D/4H/1H macro
+  gates. KDJ never creates or replaces the macro phase; it only confirms or
+  rejects `3 -> 2` and `3 -> 2 -> 3` traffic-light transitions.
+- **Phase panel consistency**: the MAIN Phase panel now displays the macro
+  phase and keeps the 1H bearish scan score as a separate diagnostic. A macro
+  `BULL` phase therefore displays RED instead of an unexplained yellow lamp.
+- **SUB de-correlation**: automatic SUB selection now uses the same macro-owned
+  MAIN phase/bias as the traffic light instead of the scanner's 1H label.
+- **Regression coverage**: added tests proving KDJ cannot change the raw macro
+  phase and that snapshot/scanner labels cannot override the Phase panel.
+
+## v14.10.181 — KDJ live dependency + traffic-light phase gates
+
+- **Hard phase traffic light**: MAIN and SUB markets now require the ordered
+  `RED -> ORANGE -> GREEN` sequence. `ORANGE` permits only a `1x` SHORT probe;
+  `GREEN` permits scaling that probe; `RED` blocks new risk.
+- **KDJ transition decisions**: `3 -> 2` degrades are accepted as ORANGE only
+  when causal closed-bar KDJ shows bearish continuation, otherwise they reset
+  to RED for bear exhaustion or no edge. `3 -> 2 -> 3` reclaims GREEN only
+  with the same KDJ continuation support; unconfirmed reclaims stay RED.
+- **Phase panel visibility**: the Textual Phase and SUB Phase panels show the
+  active RED/ORANGE/GREEN lamp, trading permission, transition reason, and KDJ
+  J/slope verdict. Repeated scan/candidate calls are idempotent.
+- **Tests**: full maintained suite now passes **259 tests**.
+
+- **KDJ live error fixed**: moved causal bucket/alignment helpers into
+  `live/timeframe_features.py`. `KDJ_PEAK_EXHAUSTION` and `ALT_REJECT_SHORT` no
+  longer import the undeployed research module `sim.gold_features`, eliminating
+  the live `ModuleNotFoundError` that showed `ERROR` and `-100%` proximity.
+- **Early-bear timing**: KDJ now requires RSI(14) above `60` on the completed
+  30m setup before a SHORT trigger can arm.
+- **No-chase guard**: KDJ rejects triggers when price is already more than
+  `1.8 × ATR(14)` below the recent 20-bar high. Blocked raw triggers are capped
+  below strike proximity so the Strategy Desk no longer overstates readiness.
+- **Regression coverage**: added tests for the missing-module deployment path,
+  the RSI >60 gate, and chase rejection.
+
+## v14.10.180 — shadow book cap 500
+
+- Raised the rule-free shadow book default from `50` to `500` concurrent
+  positions (`SHADOW_MAX_POSITIONS=500`; environment overrides still win).
+- The board continues to display `active/max`, for example `Total=12/500`.
+- Added a regression test for the 500-position default. Full V14 suite:
+  **230 passed**.
+
+## v14.10.179 — hard-cap SUB book to 3 + slot notional
+
+- **Exactly three SUB sleeves**: retired the old swing allocation (`16-20`) so
+  the active sub-market book is only `SUB-01..SUB-03` (internal `11-13`).
+  Persisted `swing_enabled=true` is forced off and stale `16-20` rows are not
+  restored or offered for new entries.
+- **Notional in slot info**: main and SUB slot snapshots now carry entry
+  notional, and the board adds a `NOTIONAL` column to both the full and compact
+  slot ledgers (using `size × entry × contract_size` as a fallback).
+- **Board clarity**: the empty SUB summary remains `SUB-01..SUB-03`; the
+  misleading `SUB-06..SUB-10` rows are gone.
+- **Tests**: 229 V14 tests, 9 Textual board tests, sub-market focused tests,
+  and Rust/updater checks remain green.
+
+## v14.10.178 — KDJ peak-exhaustion strategy + paper-trade build
+
+- **KDJ Peak Exhaustion (`KDJ_PEAK_EXHAUSTION`)**: new 30m plugin
+  (`live/strategies/kdj_peak_exhaustion.py`). It shorts a KDJ(9,3,3) roll-over
+  that stays within 5% of the exhaustion peak while the 4H EMA20/EMA50 trend is
+  bearish. One trigger per episode; re-arms only after J resets below 70.
+- **Rust/Python parity**: the KDJ loop uses the Rust `kdj_peak_exhaustion`
+  kernel when available; both paths now share the same bearish episode state
+  machine, so triggers and proximity are identical with or without `v14_core`.
+- **Isolated 3-month SOL replay** (`kdj_peak_3m_v2`, 131,040 bars): 8 closed
+  trades, WR **62.5%**, PF **4.11**, max DD **0.63%**, fees **$0.38**, net
+  **+1.45%** (32 trades/yr pace). Registered in the master catalog and promoted
+  to **paper-trade probation**; full-year walk-forward still required for live.
+- **Paper deployment**: Vultr deploy now installs the minimal Rust toolchain,
+  `requirements-rust.txt`, and `scripts/build_rust_core.sh`, builds/installs
+  `v14_core` into the bot venv, and validates the Rust accelerator before
+  restart.
+- **Tests**: 229 V14 tests, 8 Textual board tests, and 23 updater tests pass.
+
+## v14.10.177 — hybrid Rust scanner kernel + fill-confirmation safety
+
+- **Rust feature kernel**: added `rust/v14_core` (PyO3) and
+  `live/rust_accel.py`. The sub-market bearish scanner now computes RSI(14),
+  ATR(14), Supertrend(14, 3.0), EMA(20), and ADX(14) in Rust, with an automatic
+  Python fallback when the extension is not installed.
+- **Measured acceleration**: the 120-bar scanner path is about `3.25x` faster;
+  the full-year-sized feature arrays are about `25x` faster (`0.104s` vs
+  `2.65s`) with lower peak memory (`~89 MB` vs `~160 MB` in isolation).
+- **Final compact SUB book**: three SHORT-only slots (`SUB-01..SUB-03`,
+  internal `11-13`) with the shared remaining-margin budget. Long-side metadata
+  is now rejected at the entry boundary as defense in depth.
+- **Fill-confirmation safety**: live closes, TP1 partials, and stage-2
+  scale-ins now book PnL/state only after an accepted exchange order. Rejected
+  or failed orders keep the existing slot state intact.
+- **Direction-aware scale-in**: shared long slots now submit `buy` and compute
+  long-side TP prices; short slots continue to submit `sell` with short-side
+  targets. Governor evidence is recorded only after a confirmed close.
+- **Tests**: 219 V14 tests and 8 Textual board tests pass.
+
+## v14.10.176 — regime-aware time stop (trend extension)
+
+- **Trending time-stop extension**: `TREND_TIME_STOP_MULT` (default `2.0`)
+  extends a slot's time stop only when `market_state == 1` (ADX-confirmed
+  trend). Consolidation (`market_state == 2`) and unknown (`0`) keep the base
+  360/480-minute cutoff. With the 5% SL/TP1 floor, 6h was exiting 100/114
+  trades in Q1 and 102/115 in Q4, often before a 1:1 target could mature.
+- **Tunable progress-aware stop** (disabled by default):
+  `TIME_STOP_MIN_PROGRESS_R` (`-1` = legacy close at cutoff) and
+  `TIME_STOP_HARD_MULT` (default `2.0`) let a trade with favorable progress
+  run to the hard cap while stagnant trades close at the base cutoff.
+- **Consensus consistency**: `_configure_consensus_slot` now applies
+  `TIME_STOP_MULT` instead of ignoring it.
+- **3-month sweep (compact3, `--engine live --equity 10000`, 2x 4H ATR, 5% floor)**:
+  - Q1: baseline `+4.34% / DD 3.26% / PF 1.557` (114 trades) vs trend-2x
+    `+4.46% / DD 5.32% / PF 1.434` (150 trades).
+  - Q4: baseline `+1.66% / DD 2.65% / PF 1.354` (115 trades) vs trend-2x
+    `+7.28% / DD 2.67% / PF 1.913` (138 trades).
+  - Fixed multipliers for reference: Q1 2x `+2.56% / DD 5.40%`, Q4 3x
+    `+9.47% / DD 3.34%`; progress-aware alone underperformed both windows.
+- **Tests**: added time-stop decision, consensus multiplier, and trend-only
+  extension tests.
+
+## v14.10.175 — compact-book correctness fixes
+
+- **Priority tiers in the compact book**: `tier_rank()` now honours each
+  physical slot's declared tier (1-5) before falling back to leverage. In
+  `governor3` all three slots carry the same 5x ceiling, so the old
+  leverage-derived rank collapsed them to rank 1 and blocked tier-2+ strategies
+  from ever preempting. Compact3 now ranks `[1, 2, 5]`; legacy layouts keep
+  their leverage-derived ranks.
+- **Governor5 per-slot budgets**: the equal 20% per-slot budgets are now
+  actually binding for `SLOT_LAYOUT=governor5` instead of being overwritten by
+  the tier allocator.
+- **Legacy SUB sleeve drain**: persisted open rows on the retired SUB 14-15
+  sleeves are restored and managed SHORT-only until they close, but are never
+  offered for new entries. Empty legacy rows are dropped; new SUB entries stay
+  in 11-13 only.
+- **Probe slot isolation**: in legacy layouts a 1x probe whose physical 1x slot
+  is occupied now waits instead of borrowing a 4x/5x slot. Governor layouts
+  (no physical 1x slot) still lease a shared 5x-ceiling slot at 1x sizing.
+- **Tests**: added compact priority-tier, conviction-routing, governor5 budget
+  and legacy SUB drain coverage; full suite **206 passed**
+  (`test_board_status.py` excluded as before).
+
+## v14.10.174 — compact 3-slot main book + 4H spacing sweep
+
+- **Compact main book (`SLOT_LAYOUT=governor3`, now the default when
+  `CONVICTION_ROUTING=true`)**: three shared main slots, each carrying an
+  equal **1/3 margin budget** (100% total) and the Governor ceiling (5x).
+  The tier-budget allocator is bypassed for this layout so the three budgets
+  are spent directly instead of being re-split by leverage tier. Legacy
+  `conviction`, `governor5`, and `10` layouts remain selectable via
+  `SLOT_LAYOUT` for A/B replays. The live hedge book still dissolves the
+  dedicated LONG_ONLY slot.
+- **Compact SUB book**: sub-market sleeves are compressed from 5 to 3
+  (`SUB_MARKET_SLOT_NOS=(11,12,13)`, displayed SUB-01..SUB-03). The shared
+  60% margin budget and 20% per-slot cap already fill at three sleeves, and
+  `SUB_MARKET_MAX_MARKETS` defaults to 3, so the extra two slots were spare
+  concurrency. Swing sleeves keep their 16-20 range. Legacy 14-15 persisted
+  rows are ignored on restore.
+- **Release validator**: `validate_release_rules` now checks the compact
+  3-slot Governor book (default `governor3`, HIGH/NORMAL/RISKY slots, equal
+  1/3 budgets) instead of the retired 5-slot regex, so updater hot-swaps
+  validate the book that actually ships.
+- **Why**: 4H-ATR entry spacing already limits the main book to roughly three
+  concurrent rungs. In the old 7-slot conviction layout, most signals were
+  routed to the low-conviction 1x/5–8% slots; moving to three equal 1/3 slots
+  lets the same signals size at the Governor's awarded leverage while the
+  per-trade (2.25%) and combined (6.5%) stop-risk caps remain in force.
+- **Validation (5% SL/TP1 floor, 2.0x 4H ATR spacing, current strategy pool)**:
+  Q1 old 7-slot `+1.48% / WR 49.12% / PF 1.750 / DD 0.81%` vs compact3
+  `+4.34% / WR 49.12% / PF 1.557 / DD 3.26%`; Q4 old 7-slot
+  `+0.70% / WR 43.48% / PF 1.514 / DD 0.58%` vs compact3
+  `+1.66% / WR 43.48% / PF 1.354 / DD 2.65%`. Trade count, fills and win
+  rate are unchanged between layouts; only sizing changed. Both quarters stay
+  far inside the 15% max-DD law.
+- **4H spacing sweep (8-strategy pool, 5% floor)**: Q1 1.0x gave the best
+  return/WR (`+1.60% / 51.16%`) but DD was 1.06% vs 0.81% at 2.0x; Q4 ranked
+  1.0x highest on return (`+0.77%`) with DD 0.73% vs 0.58% at 2.0x. 2.5x is
+  identical to 2.0x in both quarters, so `ENTRY_MIN_SPACING_ATR=2.0` is kept
+  as the low-DD knee.
+- **Slot-usage reporting fix**: replay summaries now classify fills by the
+  post-Governor leverage cap (`PhysicalSlot.entry_cap`) rather than the
+  realized size ratio, so `X1..X5`, `LongX1/LongX2`, and `slot_usage` report
+  the leverage the Governor actually awarded. `slot_usage` now keys by integer
+  slot number.
+- **Tests**: `test_safety_contract.py` asserts the three-slot book, equal
+  1/3 budgets, 5x ceilings and budget sum of 1.0; full suite **201 passed**
+  (`test_board_status.py` excluded as before).
+
+## v14.10.173 — 4H-ATR smart grid + 5% SL/TP1 floor
+
+- **Smart-grid entry spacing**: `ENTRY_MIN_SPACING_ATR=2.0` (env-overridable)
+  and `ENTRY_SPACING_MODE=trend` by default. SHORT rungs must be at least
+  2× completed **4H ATR** below the lowest open short; LONG rungs must be at
+  least 2× 4H ATR above the highest open long. `classic` reverses the
+  staircase, `both` keeps the absolute ±2× 4H ATR guard, and `0` disables
+  spacing. The live replay now populates `macro_atr_4h` from the shared cache
+  so offline results test the same reference as production.
+- **Minimum stop room**: `ENTRY_MIN_SL_PCT=0.05` (5% of entry price) now
+  applies to the exact ATR-override live/replay stop path as well as the fallback
+  stop path, sub-market entries, and the TP-room check. TP1 is floored at 1R
+  while this minimum is active, so probe/consolidation logic cannot shrink
+  TP1 below the SL distance or below 5%. This gives the trade room to survive
+  normal wicks until the trend matures.
+- **Execution controls**: Parameters now exposes `SL/TP1 MIN %` and
+  `GRID × 4H ATR`; values persist to `governor_config.json` and reload live.
+- **Strategy selection**: restored `CARTER_SQZ`, `CVD_ACCEL_SNIPER`,
+  `PROP_VWAS`, and `TAKER_DELTA_BURST`; `HILBERT_CREST` moves to shadow-only
+  after negative results in both 3-month replay windows.
+- **3-month 20-strategy A/B (5% SL/TP1 floor)**: 2× 4H ATR spacing was
+  +1.94%, WR 52.94%, PF 1.963, DD 0.85% in Q1 vs +7.46%, WR 48.80%,
+  PF 1.548, DD 6.71% with spacing off. Q4 was +1.52%, WR 47.90%, PF 1.898,
+  DD 0.50% vs +9.36%, WR 52.74%, PF 2.043, DD 5.31% off. The grid is a
+  risk-control default; the `GRID × 4H ATR` parameter can be relaxed when
+  higher trade frequency is preferred.
+
+## v14.10.172 — decision trace + metrics, fee-honest sim, exit ladder, entry spacing
+
+- **Decision trace** (`trace()` / `trace_metrics()` in `for_improvement/slot_engine.py`):
+  every gate/exit decision writes one JSON line to `$V14_TRACE_LOG`
+  (default `$LOG_DIR/decision_trace.jsonl`, `V14_TRACE=0` disables). Events:
+  `entry`, `fee_gate_reject`, `entry_spacing_reject`, `tp1_hit`,
+  `tp1_full_clean`, `post_tp1_lock`, `tp2_hit`, `stop_loss`, `time_stop`.
+  Each replay writes `sim/results/decision_trace_<run_id>.jsonl` and embeds
+  `trace_metrics` + `trace_log` in the summary; `python3 sim/trace_report.py`
+  prints counts, per-strategy breakdown and field means.
+- **Fee-honest sim** (`simulator.py`): market entries now pay the taker fee
+  (limit/post-only still pay maker). The previous replay charged maker on every
+  entry regardless of order type. True fee-honest baseline (legacy exits):
+  **+17.54%, PF 1.351, DD 16.31%, fees $1,870** (was +25.59% maker-entry).
+- **Fee-fighting exit ladder**: `TP1_1TO1` (TP1 = 1.0R), on TP1 the stop goes to
+  BE, a delay (`POST_TP1_BE_LOCK_DELAY_MIN=30`) runs while a tightening trail
+  (0.8R->0.25R) follows price above entry, then the stop locks the TP1 price
+  and the runner continues to TP2. `TIME_STOP_MULT` (env, default 1.0) lets the
+  1:1 TP1 reach; probe mult=4 -> payoff 1.63 vs 0.88.
+- **Entry spacing**: `ENTRY_MIN_SPACING_ATR=5.0` (0.5x the 10xATR stop) rejects
+  a same-side entry within k*ATR of an open entry; probe 0/2/5/10 ->
+  -1.76/-1.26/-0.81/-0.84%.
+- Full-year ladder5 (honest + TP1 1:1 + spacing 5): **+5.76%, PF 1.401,
+  DD 5.49%, 623 trades, fees $469** (vs honest baseline +17.54%, DD 16.31%):
+  more efficient, far lower DD, but the 5-ATR spacing gate blocked 110,757
+  entries (4.4x fewer trades) -> less absolute return.
+- **Full-year ladder_nosp (honest + TP1 1:1 ladder, spacing 0)**: **+22.53%,
+  PF 1.41, DD 14.53%, WR 53.1%, 2,812 trades, fees $1,860**. The exit ladder
+  alone beats the honest baseline (+17.54%, PF 1.351, DD 16.31%) on every
+  axis: +$488 gross on the same fee base. Best measured book so far. The
+  spacing gate is a DD/return trade-off (5 ATR -> DD 5.5%, return 5.8%)
+  not a free win.
+- **2-hourly trade re-check** (`RECHECK_EVERY_MIN`, default **0 = off**):
+  every N minutes an open slot asks whether the trade is still good and
+  closes it (`RECHECK_EXIT`) when the gate no longer allows the side or the
+  vote is opposed (and favorable_r <= `RECHECK_MIN_R`). Traced (`recheck`,
+  `recheck_exit`). **Probes say it hurts**: re-check exits average ~-$1.5 and
+  the 30k-bar window goes -0.81% -> -1.34% (vote) / -1.99% (gate) because the
+  vote flips ~50% of the time and the trades recover. Shipped off by default;
+  set `RECHECK_EVERY_MIN=120` to enable.
+- **4H flip guard (profit protector)** (`FLIP_GUARD_EVERY_MIN`, default **0 = off**):
+  every N minutes, for an open slot in profit (`fav >= FLIP_GUARD_MIN_R=0.5R`),
+  close it (`FLIP_GUARD_EXIT`) if the 4H bearish bias broke
+  (`h4_valid` False: 4H EMA20 back above EMA50 / slope positive) or the vote
+  flipped against the side. Traced (`flip_guard_ok`, `flip_guard_exit`).
+  **Tested full-year: rejected.** flipguard120 = +7.15%, PF 1.244, DD 15.46%
+  vs ladder_nosp +22.53%, PF 1.41, DD 14.53% — closing winners early kills
+  the runner that carries the book. Shipped off by default;
+  set `FLIP_GUARD_EVERY_MIN=120` only if you want profit-protection over
+  runner upside.
+- `TP1_R_OVERRIDE` (env, >0) for TP1-distance sweeps (0.5R probe was worse:
+  -4.03% vs -0.81%). `post_tp1_lock` trace now fires once (`tp1_locked`).
+- AGENTS.md: added the "Decision trace / metrics (non-negotiable)" rule and
+  a Monitoring pointer to `sim/trace_report.py`.
+- `VERSION` -> v14.10.172; updater FILES + MANIFEST refreshed (82 verify).
+
+## v14.10.171 — honest live fee model + fee-aware entry gate + grid study
+
+- **Honest live fees**: the live order path (Swing + sub-market entry/TP1/
+  close) submits `market` orders, so entry is a taker fill. `live/slot_engine.py`
+  now charges `TAKER_FEE_PCT` on entry (`ENGINE.MAKER_FEE_PCT = TAKER_FEE_PCT`)
+  unless `LIVE_MAKER_ENTRY=true`. The base engine's maker-entry assumption
+  understated every PnL/CAPITAL/BROKER number.
+- **Fee-aware entry gate** (`for_improvement/slot_engine.py`): new
+  `FEE_STOP_GATE_FRAC` (default 0.10, env-overridable, 0 disables). Rejects an
+  entry when `(MAKER+TAKER) / stop_distance_pct` exceeds the threshold, i.e.
+  when round-trip fees are >10% of 1R. Cheap anti-churn fix.
+- Full-year 9-strategy honest-fee replay (`honest_takerentry`): **+26.51%**,
+  PF 1.394, DD 12.64%, 2,730 trades, fees $1,332 — beats the old maker-entry
+  baseline (+25.59%, PF 1.371, DD 13.59%) because the gate removes fee-heavy
+  tight-stop trades. Baseline `offline_summary_live9_10x.json` is superseded.
+- **Grid study** (`sim/grid_study.py`, `sim/priority_grid.py`,
+  `docs/GRID_STUDY.md`): an infinite grid on SOL's −48% year is a **snowball**
+  and is not profitable at any depth/fee/gap tested. Naive long-infinite grid
+  +6,697 realized but 48 lots open → −1.75%, 65% DD. Priority ATR-adaptive grid
+  (75/25 short/long, one-sided, fixed size, ATR gap + per-rung TP, wide SL,
+  liquidation-safe SL clamp, margin maintenance): −1.5% to −22% depending on
+  depth; 0 exchange liquidations. Short-only grid is the only positive one
+  (+4.1%, 0.9% DD). Do not ship a grid as the primary book.
+- `VERSION` → v14.10.171; `live/updater.py` FILES + `live/MANIFEST.sha256`
+  refreshed for `live/slot_engine.py`, `for_improvement/slot_engine.py`, and
+  `VERSION`.
+
+## v14.10.170 — 10x ATR short stop + Governor conviction ladder + selection fix
+
+- Full-year 9-strategy replay (`SOL_USDT`, $10k, Governor): widening the short
+  stop from 8x to **10x ATR** improves every axis — return **+22.39% -> +25.59%**,
+  PF **1.327 -> 1.371**, max DD **15.48% -> 13.59%**, trades 2,908 -> 2,727,
+  fees $1,449 -> $1,353. `BETA_SL_ATR_MULT` default is now 10x (env-overridable).
+- A 1h re-entry cooldown was tested and **rejected**: +8.75%, PF 1.20, DD 22.16%.
+  The 15m cooldown stays.
+- Fixed a production/config defect: `live/strategy_pool/selection.json` and
+  `strategy_pool/selection.json` enabled only 7 strategies. `FT_STOCH` and
+  `HILBERT_CREST` (the two validated additions, +$1,139 gross combined) were
+  silently dropped in production. Both selections now list the 9-strategy set
+  the replay actually validates.
+- Fixed `slot_engine_offline_testing.py` summary metadata: it hard-coded
+  `engine=beta/slot_engine.py` even under `--engine live`; it now reports the
+  engine path it actually loaded.
+- Governor conviction ladder: L6-L10 added (12/20/30/40/50 trades with rising
+  WR floors). Above 5x a cell must clear the FULL L5 indicator set *and* the
+  higher evidence bar. Inert unless `GOVERNOR_MAX_LEVEL` is raised (default 5).
+  Phase caps and the conviction slot ceiling follow the same env.
+- New focused test `tests/test_governor_conviction.py`; full suite 190 passed.
+
+## v14.10.169 — trade_data management CLI
+
+- Added `scripts/manage_trade_data.py`: `stats` (rows/dupes/modes/schema),
+  `dedupe` (mode|strategy|entry_ts|slot_no), `prune-low` (drop low-|R| shadow
+  noise, live rows protected) and `compact` (canonical order + atomic rewrite
+  with `.bak`). Never touches live dispatch.
+- Audit: `beta/trade_data.csv` 9,746 rows / 12 dupes (9,186 shadow, 560 live);
+  `live/trade_data.csv` 9,722 / 0 dupes; legacy root `trade_data.csv` 188 rows
+  / 59 dupes / 24-col schema -> use `compact` then `dedupe` when migrating.
+- Focused test added. Engine cap/eviction (MAX_TRADE_DATA_ROWS) unchanged.
+
+## v14.10.168 — rebuild: SR shadow trainers, filtered live, shared Governor
+
+- Moved all 15 SR plugins + helpers to `live/shadow_strategies/`. The engine
+  discovers both folders; SR profiles exist for signals but never dispatch.
+- `live/strategies/` now holds only the filtered live picks (6 pool) plus the
+  alt plugin. Selection: `enabled` = filtered picks, `shadow_only` = 15 SR.
+- Shadow closes no longer write Governor cells. The Governor is strictly shared
+  by `SIDE|ENTRY_TYPE`; live strategies train it from their own live closes,
+  SR shadow only seeds the universal priors. This is the overfitting guard.
+- Main Governor now loads the universal SR priors
+  (`sub_market_priors.json`) instead of only the legacy embedded set.
+- Added `live/universal_training.py` + `scripts/build_universal_sr_scenario.py`
+  to pool multiple SR journals into one scenario (171k shadow rows, shared
+  entry-type behaviour only).
+- Added `training_agent` and documented the training/live split in AGENTS.md.
+- Full suite: 200 passed.
+
+## v14.10.167 — promote top old-pool strategies (v14.19/live/pool)
+
+- Audited the 25 old strategies in `v14.19/live/pool/strategies`; they are
+  byte-identical to `pool/strategies`, and 12 already hold eligible full-year
+  isolated metrics (WR >= 60%, PF >= 1.30, DD <= 15%, > 0 return).
+- Installed the top 6 by risk-adjusted return (return / max DD) into
+  `live/strategies` and enabled them in `live/strategy_pool/selection.json`:
+  `PROP_VWAS` +26.66% (PF 2.61, DD 4.07), `OBI_ROUND_1` +18.15% (PF 1.78,
+  DD 5.42), `TREND_KST` +23.15% (PF 2.02, DD 7.12), `CVD_ACCEL_SNIPER` +10.96%
+  (PF 1.96, DD 4.55), `MOM_PPO` +20.38% (PF 1.61, DD 10.05), `CARTER_SQZ`
+  +12.75% (PF 1.73, DD 8.12).
+- Live book is now 8 strategies: those six plus `SR_BOLL_4H` / `SR_SWING_4H`
+  (short-only). All load and validate (`validate_selection=True`).
+- Registered the six plugin files in `live/updater.py` FILES so deploys fetch
+  them, refreshed MANIFEST/hashes.
+- Note: these pool strategies are lower-TF (1m/5m/15m) specialists; their full
+  year WR/PF justifies the frame. Full suite: 200 passed.
+
+## v14.10.166 — promote SR_BOLL_4H (best SR) into the live set
+
+- Ran isolated full-year short replays for every SR candidate on the same SOL
+  1m CSV (2025-11-26 -> 2026-11-24):
+  `SR_BOLL_4H` +$8.22 (+3.73%, 420 trades, WR 47.1%, PF 1.25, DD 1.88%)
+  beat `SR_SWING_4H` (+$5.65, +2.57%, PF 1.17, DD 2.88%).
+  `SR_EMA_4H` +0.12%; `SR_BOLL_1H` -4.20%; `SR_VWAP_1H` -0.22%;
+  `SR_DONCHIAN_1H` -1.23%.
+- Added `SR_BOLL_4H` to `live/strategy_pool/selection.json` (now BOLL_4H +
+  SWING_4H, both 4h shorts) and to the new-strategy seed
+  `strategy_pool/selection.json`.
+- `SR_BOLL_4H` long side is -$7.48 over the year, confirming the short-only
+  default (`SR_LONG_SIDE_ENABLED=false`).
+- Timing diagnosis: 93/137 `SR_SWING_4H` stop-outs never reached +0.5R
+  (median MFE 0.34R) while winners had MAE 0.18R — entries are directionally
+  fine but need a follow-through confirmation, not a lower timeframe.
+- Higher TF is the right call: 4h shorts are positive; 1h BOLL loses -4.2% and
+  lower frames bleed fees. Full suite: 200 passed.
+
+## v14.10.165 — short-bear priority + 100% target feasibility
+
+- Full-year isolated replay of the only live strategy `SR_SWING_4H` (rule-free
+  shadow book): short 322 trades +$5.65 (+2.57%, WR 41.9%, PF 1.17, DD 2.9%);
+  long 292 trades -$3.77; all +$1.88. SOL itself fell 48% over the year.
+- Added `SR_LONG_SIDE_ENABLED` (default false): SR long setups are logged and
+  skipped, matching the bot's short/bear doctrine and removing the long drag.
+  Set `SR_LONG_SIDE_ENABLED=true` to re-enable. Engine long overlay untouched.
+- Verified `SR_VWAP_1H` and `SR_DONCHIAN_1H` full-year shorts are negative
+  (-0.48, -2.71) despite positive mid-window scans, so they stay disabled.
+- Documented the 100%/yr math in `docs/PROFIT_TARGET_100.md`: ~38.9x scaling
+  implies ~113% DD, so 100% is unreachable without ruin-level risk. Realistic
+  band at 5x conviction is ~12-18%/yr with a 15-20% DD budget.
+- Focused SR-long tests: 3 passed. Full suite: 200 passed.
+
+## v14.10.164 — remove legacy Python orchestrator package
+
+- Deleted `agents/` (`python3 -m agents`, `agents.monitor`, OpenRouter coder,
+  vendored tool backends) now that all orchestration/coding runs through
+  Codex-native subagents in `.codex/agents/*.toml`.
+- Removed the three agent tests that imported the deleted package
+  (`test_agents.py`, `test_experiment_agent.py`, `test_llm_code_agent.py`).
+- Updated `AGENTS.md` orchestration section: no resident Python loop,
+  `v14orchestrator`/`v14monitor` retired; main Codex session is the orchestrator.
+- Updater manifest did not track `agents/`, so no deploy coupling.
+- Full suite: 197 passed (31 removed agent tests).
+
+## v14.10.163 — evidence-based strategy ledger + probe-proof study
+
+- Added `strategy_ledger()` to `agents/strategy_agent.py`: aggregates realised
+  per-strategy net PnL, fees, win rate, losing trades and max drawdown from
+  `beta/trade_data.csv`, pinned to a specific `run_id` (newest by default) and
+  sorted worst-first so cuts/promotions are evidence-driven.
+- Strategy + Planner studies now ignore ad-hoc `offline_summary_codex_*.json`
+  probes; the study pins the summary run_id and reports `ledger_strategies`.
+- Investigated the proposal to cut `SR_SWING_4H` on a claimed full-year -$6.87.
+  That figure does not reproduce: the ledger shows it net-positive in every
+  loop (+1.43, +0.67, +0.89, +2.78) and the newest run at +2.78 / 24 trades /
+  PF 1.42 / DD 0.70. Decision: KEEP `SR_SWING_4H`; reject the unsupported cut.
+- Focused agent tests: 10 passed. Full suite: 228 passed.
+
+## v14.10.162 — Codex-native subagent roster + guide
+
+- Mirrored every Python orchestrator agent as a project-scoped Codex subagent
+  in `.codex/agents/`: test, fix, telegram, main/sub market, copy, client,
+  implement, optimize, strategy, experiment, planner, deploy, openrouter,
+  orchestrator planning, monitor, plus the read-only reviewer.
+- Added `.codex/config.toml` (`max_threads=4`, `max_depth=1`) so the main
+  session remains the sole orchestrator.
+- Documented the TOML subagent guide, roster, disjoint-write-set rule, and
+  explicit spawn/inspect workflow in AGENTS.md.
+- Full suite: 223 passed.
+
+## v14.10.161 — remove all net-losing SR strategies
+
+- Removed the remaining live strategies with negative net PnL and material
+  drawdown: `SR_EMA_15M` (-5.10, DD 7.05), `SR_ORDERBLOCK_4H` (-1.29),
+  `SR_VWAP_1H` (-0.46), measured on the completed SR `loop04` ledger.
+- Live SR selection now contains only `SR_SWING_4H` (+2.78, DD 0.70).
+- This is deliberately aggressive churn reduction; promote replacements only
+  after an isolated full-year replay clears the eligibility law.
+- Full suite: 223 passed. Not deployed.
+
+## v14.10.160 — disable SR_PIVOT_15M (worst SR contributor)
+
+- Reviewed the completed SR `loop04_1796970732` trade ledger. Inside the live
+  SR selection, `SR_PIVOT_15M` was the biggest loser: -13.08 USDT across 1,724
+  trades and 14.13 in fees; only `SR_SWING_4H` was positive (+2.78).
+- Removed `SR_PIVOT_15M` from `live/strategy_pool/selection.json` to cut the
+  dominant churn/fee drag. This is the first isolated cut, not a full re-test.
+- Reverted the unrelated LLM edit to the non-live plugin `CYCLE_DPO` pool.
+- Full suite: 223 passed. Codex-owned change; not deployed.
+
+## v14.10.159 — token-wise coding jobs
+
+- Gated the LLM job: it runs only for an operator task, failing tests, or a
+  planner action; otherwise it logs `LLM job skipped` and costs nothing.
+- Jobs are action-first and capped at two inspection steps before one minimal
+  edit + verification; `FINAL: no change` is the explicit escape.
+- Added gate/job regression tests; full suite green.
+
+## v14.10.158 — coding loop survives empty tool output
+
+- Fixed an IndexError in the OpenRouter tool loop when a tool returned an empty
+  string (`git diff` on a clean tree); logs `(no output)` instead.
+- Added regression test; restarted the resident coding loop.
+
+## v14.10.157 — active model on monitor
+
+- HTML monitor and `/api/status` now show `llm_enabled` and `active_model`
+  (e.g. `@preset/free-to-paid`), parsed from the orchestrator banner/session log.
+- Monitor restarted; full suite green.
+
+## v14.10.156 — shared toolbox for all agents
+
+- Added `ToolBox` (`context["toolbox"]`) so every orchestrator agent can call
+  the same guarded repo tools.
+- The LLM coding job now fires on cycle 1, then every `--llm-every N` cycles.
+- Added toolbox coverage; full suite 220 passed.
+
+## v14.10.155 — vendored agent tool backend
+
+- Copied `agent_tools.py` and `advanced_tools.py` into `agents/`; the coding
+  agent now imports the local backend first and no longer depends on the
+  colibri install path. `V14_AGENT_TOOLS_DIR` remains an optional fallback.
+- Vendored backend defaults its workspace to this repository.
+- Added runtime shims to `.gitignore`; full suite still green (219 passed).
+
+## v14.10.154 — full coding-tool backend for OpenRouterAgent
+
+- Imported the colibri `agent_tools` backend when available (env
+  `V14_AGENT_TOOLS_DIR`), pinned to the repo root.
+- Added atomic patch/line-edit, grep/find, AST check, project checks, pytest, and
+  guarded shell tools; `execute_terminal` never auto-confirms destructive
+  commands and secret-target commands are rejected.
+- Kept repo backups and rollback-on-failed-verification for all edit tools.
+- Analysis-only FINAL jobs now report success with no changes instead of a
+  failure. Added colibri integration tests; full suite green.
+
+## v14.10.153 — OpenRouter coding agent wired into the orchestrator
+
+- Added `OpenRouterAgent` to the orchestrator with repo-scoped tools
+  (`list_files`, `read_file`, `search_text`, `replace_in_file`, `write_file`,
+  `compile_files`, `run_tests`, `git_diff_stat`, `git_diff`, `git_status`).
+- Operator controls: `--llm-code`, `--llm-model`, `--llm-max-steps`,
+  `--llm-task`, `--llm-every`; default is off and free.
+- Default model preset is `@preset/free-to-paid` (verified live). Secret paths
+  are denied; changes are backed up and rolled back on failed verification.
+- Added `tests/test_llm_code_agent.py`; full suite green.
+
+## v14.10.152 — subagent orchestration doctrine
+
+- Documented the main-orchestrator + built-in-subagent workflow in AGENTS.md:
+  disjoint write sets, direct edits, focused tests, full-suite review, manifest
+  refresh, commit/push rules, and resident `v14orchestrator` restart.
+- Documented the unbounded target loop, `--experiments` opt-in, and HTML monitor.
+- Updater manifest hashes refreshed.
+
+## v14.10.151 — ExperimentAgent + fee-inclusive profitability
+
+- Added ExperimentAgent (built by coding subagent): opt-in controlled offline
+  replays per selected strategy with timeout, summary parsing, fee-inclusive PF,
+  recommendations, and `sim/results/experiment_latest.json`. Enable with
+  `python3 -m agents --experiments` (off by default; real replays are ~7-8 min).
+- StrategyAgent now exposes both the reported PF and a fee-inclusive metric
+  (`net_pnl = gross_pnl - fees_paid`) without overwriting the reported number.
+- PlannerAgent records the fee-inclusive metric and blocks the target when fees
+  erase gross profit, adding a fee-drag action to the plan.
+- Added focused mocked tests (`tests/test_experiment_agent.py` + agent tests).
+- Main orchestrator integrated coding-subagent patches; suite 207 passed.
+- Updater manifest hashes refreshed.
+
+## v14.10.150 — HTML orchestrator monitor
+
+- Added `python3 -m agents.monitor --host 0.0.0.0 --port 8787`: zero-dependency
+  dark HTML dashboard with 5s auto-refresh. Shows live orchestrator state,
+  cycle, current step, annual return vs the 100% target, PnL estimate,
+  backtest metrics, planner actions, positive governor cells, strategy
+  concentration, and the last 60 orchestrator log lines.
+- JSON snapshot at `/api/status`; read-only, no trading controls.
+- Resident tmux session `v14monitor` served on port 8787.
+- Updater manifest hashes refreshed.
+
+## v14.10.149 — CopyAgent + ClientAgent (TG human copier flow)
+
+- Added CopyAgent: audits the client copier mirror path — rental/billing gate,
+  flat-account preflight, margin-ratio reuse, side mapping, idempotent duplicate
+  orders, protective-order verification, ledger updates, and main-market-only
+  mirror scope. Runs copier trading/exit/wallet tests.
+- Added ClientAgent: acts like a human client through the real Telegram router —
+  /start, admin approval, /menu, rent-without-setup, wallet, Top up prompt,
+  help, and admin broadcast. Uses an isolated temp wallet/vault.
+- Orchestrator order: Suite → Telegram → MainMarket → SubMarket → Copy →
+  Client → Implement → Optimize → Strategy → Planner; deploy gates include both.
+- Updater manifest hashes refreshed.
+
+## v14.10.148 — MainMarketAgent + SubMarketAgent
+
+- Added MainMarketAgent: audits the trained main market, main/auto selector,
+  active-market serialization, main bearish priority, and strategy selection.
+- Added SubMarketAgent: audits slots 11-15 SHORT-only restore/entries, swing
+  16-20 dual-side, training gate, auto/custom selector, and active SUB display;
+  runs `tests/test_sub_market_sleeves.py` and summarises SUB debug-tail counts.
+- Orchestrator order is now Suite → Telegram → MainMarket → SubMarket →
+  Implement → Optimize → Strategy → Planner; deploy requires both market gates.
+- Updater manifest hashes refreshed.
+
+## v14.10.147 — PlannerAgent + 100% annual target loop
+
+- Added PlannerAgent: compounds the latest backtest to an annual return/PnL
+  estimate, compares it to the operator target (default 100% annual PnL), and
+  writes `sim/results/planner_plan_latest.json`.
+- Orchestrator no longer stops when tests are green. It now keeps cycling
+  Telegram → Implement → Optimize → Strategy → Planner until the target is met
+  (`--max-cycles 0` = unbounded; `--max-cycles N` bounds it).
+- Paper-mode profit pruning: active strategy selection cut to the five
+  net-positive 91-day names (`SR_EMA_15M`, `SR_SWING_4H`, `SR_ORDERBLOCK_4H`,
+  `SR_PIVOT_15M`, `SR_VWAP_1H`) to cut fee drag. Full-year isolated validation
+  is still required before this becomes a live-risk claim.
+- Added `tests/test_agents.py` for the Planner target semantics.
+- Updater manifest hashes refreshed.
+
+## v14.10.146 — multi-agent orchestrator + TG hardening
+
+- Added job-named agents (`agents/`): TestAgent, FixAgent, ImplementAgent,
+  OptimizeAgent, StrategyAgent, TelegramAgent, DeployAgent, Orchestrator.
+  `python3 -m agents` loops Test -> Fix until green, then audits TG/features,
+  studies strategy profitability, and optionally deploys.
+- StrategyAgent reads the newest offline summaries + governor priors, applies
+  the active-pool eligibility law, and writes `sim/results/strategy_study_latest.json`
+  with concentration and profitability advice.
+- SUB scalper slots 11-15 are SHORT-only again; swing sleeves 16-20 keep the
+  dual-side book via `allow_long=True`.
+- Strong bearish main market now releases SUB sleeves (`MAIN_BEARISH_PRIORITY`)
+  and pauses new SUB entries.
+- Restored conservative SUB defaults: `max_atr_pct=2.5`, `max_chase_atr=1.8`.
+- Telegram bot: honest broadcast delivery counts, inline "Top up (TRX)" button
+  with a `/deposit HASH` prompt. Tron hash verification unchanged and covered
+  by `tests/test_tron_payments.py`.
+- Updater manifest hashes refreshed.
+
 ## v14.10.144 — swing sleeve pool (slots 16-20, HTF close-of-candle)
 
 - Add swing sleeve engine alongside sub-market scalper: 5 dedicated swing
@@ -1881,3 +3005,68 @@ engine, active strategies, catalog, and pool mirror. Tester-only
 - Added debug logging at candidate_for entry point to trace where sub-market
   candidates are filtered (score, phase, RSI, exhaustion, ATR).
 - Helps diagnose why no new sub-market entries fire despite volatile mode.
+
+## v14.10.183 — ATR spike traffic-light gate + board-engine link fix
+
+- Added causal 15m ATR spike detector (`traffic_atr_spike_context` in
+  `live/timeframe_features.py`): ATR(14) vs trailing average (2x mult),
+  with direction (long/short/neutral) and magnitude.
+- Wired ATR spike into the RED->ORANGE->GREEN traffic light: a bearish ATR
+  spike can confirm the 2->3 reclaim to GREEN; a bullish ATR spike forces a
+  full 3->2 RED reset (bear momentum broken).
+- Surfaces `atr_state`, `atr_spike`, `atr_direction`, `atr_magnitude`,
+  `atr_atr_pct` on the traffic-light snapshot so the board shows upward vs
+  downward 15m spike.
+- Fixed `AttributeError: 'PluginSlotEngine' has no attribute
+  '_traffic_atr_spike_fields'` that caused empty engine replies and broke
+  the Textual board socket link.
+
+## v14.10.185 — ATR spike fast-flipper transitions
+
+ATR spike is now the fast flipper on the RED->ORANGE->GREEN traffic light:
+
+- Bearish 15m ATR spike flips UP: RED->ORANGE (1->2) and ORANGE->GREEN (2->3)
+  without waiting for KDJ confirmation.
+- Bullish ATR spike (against trend) forces safety reset DOWN to RED:
+  ORANGE->RED (2->1) and GREEN->RED (3->1).
+- ATR spike evaluated before KDJ in WEAK BEAR and BEAR phases.
+- Snapshots carry `atr_state`, `atr_spike`, `atr_direction`, `atr_magnitude`,
+  `atr_atr_pct`.
+
+## v14.10.186 — Textual ATR spike monitor on SYSTEM OVERVIEW
+
+Added an ATR SPIKE cell (15m) to the board SYSTEM OVERVIEW showing:
+  ▲/▼ Up/Down price direction from the 15m ATR spike
+  SPIKE/watch tag with magnitude vs trailing average and ATR%
+Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
+
+## v14.10.235 — SUB ladder anchor guard + exchange pre-flight
+
+- Ladder rung hit guard: a SUB ladder chunk now fires only once live price has
+  moved from the anchor entry to the rung (below-anchor short / above-anchor
+  long rungs no longer fill at the entry price). Fixes repeated same-price
+  ladder fills. Falls back to the previous comparison when the anchor is not
+  set.
+- SUB entry pre-flight: before the first market chunk, the engine queries the
+  exchange for open positions on the market (skips entry if an exposure
+  already exists) and cancels stale open orders, so untracked exchange exposure
+  cannot be stacked on or left orphaned. Guarded so exchanges without these
+  endpoints (paper/test) still enter normally.
+
+## v14.10.236 — strict confirmed-phase preference in SUB auto-pick
+
+- `_sub_market_quality_score` now scores confirmed phases higher than weak
+  phases: `BULL`/`BEAR` = 14 points, `WEAK BULL`/`WEAK BEAR` = 8 points
+  (previously inverted: weak outranked confirmed). A weaker setup can no
+  longer win a close auto-pick race over a confirmed-phase metal.
+
+## v14.10.237 — traffic light gate opens on orange or green; phase no longer caps leverage
+
+- Traffic light entry gate now permits entry on ORANGE (WEAK BEAR) or GREEN (BEAR)
+  instead of GREEN-only; ORANGE = first probe, GREEN = entry + scale-in.
+- Removed phase/side leverage caps (sub_market_long_max_leverage 2x) from SUB entry,
+  governor verdict, and slot cap resolution. Phase answers "am I allowed to enter?",
+  governor sets base leverage, vote can increase it for remaining chunks.
+- Loosened SUB entry gates so orange/green setups fill more often: funnel min_score
+  3 -> 2, funnel core flags reduced to candle only, max_chase_atr 1.8 -> 6.0,
+  min volume $10M -> $2M.

@@ -22,9 +22,13 @@ the engine is a bug.
 - **1H volume profile**: a bearish POC/VAH profile may override an ADX block,
   but only as a cautious 1x continuation probe. VWAP and market-state blocks
   still apply.
-- **Slots, tiers and budget** (the 7-slot short book + dedicated slot 8 long):
-  5x=30%, 4x=25%, 3x=20%, 2x=15% split across two slots, and 1x=10% split
-  across two slots. The long slot is separate at 20% notional, 40% at 2x flex.
+- **Slots, tiers and budget** (compact `governor3` main book): three shared
+  main slots, each with a 1/3 margin budget (100% total) and a 5x Governor
+  ceiling. 4H-ATR entry spacing plus the per-trade/combined risk caps decide
+  the real concurrency and size; the legacy `conviction`/`governor5`/`10`
+  layouts stay available via `SLOT_LAYOUT` for reproducible A/B replays. The
+  legacy dedicated long slot is dissolved in the live hedge book (20% budget,
+  40% at 2x flex when that slot is re-enabled in a base engine).
 - **Leverage and sizing** (stage-1 probe / stage-2 full, risk caps). Probe
   entries halve the strategy's recommended TP1 (`PROBE_TP1_HALF`) so BE and
   trailing arm early; TP2 remains the strategy's recommendation.
@@ -138,7 +142,7 @@ All signal math is evaluated on the last **closed** candle (`iloc[-2]` /
 
 ## Sub-Market Curated List (1–3 markets, live behavior)
 
-Instead of auto-scanning 61 markets, the sub-market book trades a **curated list of 1–3 specific markets**. This avoids idle capital being spread across low-probability setups and concentrates the 35% sub-notional cap on the best candidates.
+Instead of auto-scanning 61 markets, the sub-market book trades a **curated list of 1–3 specific markets**. This avoids idle capital being spread across low-probability setups and concentrates the shared sub-market margin budget on the best candidates.
 
 ### Ownership & caps (v14.10.127+)
 - **Short-only.** No sub-market longs.
@@ -149,8 +153,8 @@ Instead of auto-scanning 61 markets, the sub-market book trades a **curated list
     - altcoins_memecoins: `DOGE/USDT` ($215M), `PEPE/USDT` ($61M)
   - **Manual override:** set `sub_market_auto_pick=false` and list explicit `sub_markets`; the bot then trades exactly those (still 10M-barrier + volume-validated). Auto-pick and manual share the same slot pool and rules.
   - All candidates verified `swap=True, settle=USDT, active=True` on Gate and above the 10M USDT barrier. SHIB ($2.9M) and PEOPLE ($49K) fail the barrier.
-- **Shared slot pool:** All curated sub-markets compete for the **same 5 slots (11–15)** and the **same 35% notional cap**. There is no per-market slot reservation — the sniper assigns the next free slot to whichever curated market has the best bearish score + confirmed signal + fresh 4/4 funnel.
-- **35% notional cap** across all sub-market sleeves (`portfolio_cap * 0.35`).
+- **Shared slot pool:** All curated sub-markets compete for the **same 3 slots (11–13)** and the **same 60% margin budget** (20% per-slot margin cap). There is no per-market slot reservation — the sniper assigns the next free slot to whichever curated market has the best bearish score + confirmed signal + fresh funnel.
+- The former 5-slot swing allocation (`16–20`) is retired and must not be initialized or offered for new entries.
 - **Volume universe:** 24h quote volume ≥ **10,000,000 USDT** gate; markets below are skipped. When a user selects sub-markets, `_validate_sub_market_volume()` logs eligible vs. below-barrier markets each scan (`[SUB VOLUME] eligible ...` / `[SUB VOLUME] sub-markets below $10M ...`) so ineligible picks are flagged immediately instead of silently dropped.
 - **Scan interval:** 60s, but only the 1–3 curated markets are scanned (not 61).
 - **Leverage/sizing:** engine-owned (default 5x, 2% SL, 4% TP). Governor cells still apply per market once trained.
@@ -353,17 +357,11 @@ Entry now needs `3/4` with mandatory core `candle,volume,trend`; the sweep
 alone can complete 4/4 but cannot rescue a missing core flag. Freshness is
 measured against the 3/4 threshold (prior closed bar must be below it).
 
-### Swing sleeve pool (v14.10.144)
+### Swing sleeve pool retired
 
-- 5 swing slots (16-20), separate budget from sub-market scalper (slots 11-15).
-- Swing entries: HTF close-of-candle (1h default), SR strategy trigger,
-  ATR-multiplied SL/TP (2x SL / 4x TP default), LONG leverage capped at 2x.
-- Swing exits: max hold 48h default, SL/TP hits, HTF trend fade after 3 scans.
-- Swing budget: 30% of free margin default, 10% per-slot cap.
-- Swing auto-pick shares candidate pools with sub-market auto-pick.
-- Config keys: swing_enabled, swing_tf, swing_hold_hours, swing_sl_atr_mult,
-  swing_tp_atr_mult, swing_risk_pct, swing_min_score, swing_auto_pick,
-  swing_budget_pct, swing_slot_margin_pct, swing_leverage,
-  swing_long_max_leverage, swing_pool_limit, swing_max_sl_pct,
-  swing_max_slippage_pct.
+- The former swing pool (slots 16-20) is no longer initialized or allocatable.
+- `swing_enabled` is forced off at runtime even if an older persisted config
+  still says true. The active sub-market book is exactly slots 11-13.
+- Keep the legacy keys readable only for backward compatibility; do not use
+  them to open new positions or display extra SUB rows.
 

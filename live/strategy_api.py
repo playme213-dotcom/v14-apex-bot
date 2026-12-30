@@ -81,7 +81,12 @@ def require_columns(df: pd.DataFrame, names: Sequence[str]) -> None:
 
 
 def clip_proximity(value: float) -> float:
-    return float(np.clip(value, -100.0, 120.0))
+    if value is None:
+        return -100.0
+    value = float(value)
+    if not np.isfinite(value) or value == -100.0:
+        return -100.0
+    return float(np.clip(value, -99.0, 120.0))
 
 
 def latest_short_proximity(values: np.ndarray) -> float:

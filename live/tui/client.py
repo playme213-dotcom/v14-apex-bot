@@ -63,7 +63,9 @@ def snapshot(sock_path: str = DEFAULT_SOCKET) -> dict:
 
 def mode_request(mode: str, sock_path: str = DEFAULT_SOCKET,
                  api_key: str = "", api_secret: str = "",
-                 timeout: float = 20.0) -> dict:
+                 timeout: float = 20.0,
+                 allow_existing_exposure: bool = False) -> dict:
     """Ask the engine to switch modes. Credential checks can take a few seconds."""
     return request("set_mode", sock_path=sock_path, timeout=timeout, mode=mode,
-                   api_key=api_key, api_secret=api_secret)
+                   api_key=api_key, api_secret=api_secret,
+                   allow_existing_exposure=bool(allow_existing_exposure))
