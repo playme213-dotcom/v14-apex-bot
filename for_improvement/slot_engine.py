@@ -7398,6 +7398,11 @@ class V14MultiSlotPortfolioEngine:
                           if s.occupied and not self.is_long_slot(s)
                           and s.active_strat_key != "LONG_BULL"]
         if not occupied_slots:
+            # Even with no occupied slots, an orphaned exchange position can
+            # remain after a partial SL/TP close or manual interference. Run
+            # the untracked-position reconciliation so it is closed instead
+            # of lingering unmanaged while the UI shows no open trade.
+            await self._reconcile_all_market_orders()
             return
         # Reconcile ladder limit-order fills: any rung that filled on the
         # exchange updates the slot's aggregated entry price/size. When all
@@ -8132,7 +8137,14 @@ class V14MultiSlotPortfolioEngine:
                     if not str(reason).startswith("EXCHANGE_"):
                         exec_qty = 0.0
                 else:
-                    exec_qty = round(min(exec_qty, live_side_qty), 1)
+                    # When this is the last standing slot for the side, close
+                    # the entire exchange-side quantity so a tracked-size drift
+                    # (e.g. ladder fills not yet reconciled into slot.size)
+                    # cannot leave an orphaned residual position behind.
+                    if is_last_standing:
+                        exec_qty = round(live_side_qty, 1)
+                    else:
+                        exec_qty = round(min(exec_qty, live_side_qty), 1)
                     close_order_qty = exec_qty
             except Exception:
                 pass
@@ -11886,6 +11898,11 @@ class V14MultiSlotPortfolioEngine:
                 continue
             r_price = float(rung.get("price", 0.0))
             side = str(getattr(slot, "direction", "short")).lower()
+            # Do not add to a position whose stop is already breached.
+            sl_price = float(getattr(slot, "sl_price", 0.0) or 0.0)
+            if sl_price > 0 and ((side == "long" and tick_price <= sl_price)
+                                 or (side != "long" and tick_price >= sl_price)):
+                continue
             hit = (side == "short" and tick_price >= r_price) or                   (side == "long" and tick_price <= r_price)
             if not hit:
                 continue

@@ -3096,3 +3096,16 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - Added to `traffic_kdj_context` (timeframe_features.py) and the long path in
   `_phase_sequence_for_side` (slot_engine.py). This unblocks SUB shorts where
   J was falling but under the old J>=50 floor (e.g. NVDA J=26.3, XAG J=35.0).
+
+## v14.10.241 — fix orphaned SOL position left after SL close
+
+- `manage_slot_exits` now runs `_reconcile_all_market_orders()` even when there
+  are no occupied slots. Previously it returned early, so an orphaned exchange
+  position (e.g. residual after a partial SL/TP close) was never closed while
+  the UI showed no open trade.
+- `_monitor_market_ladder` skips rungs once the slot's stop is already breached,
+  so the bot no longer adds size after price crosses the SL (which deepened the
+  SOL short and caused slot.size vs exchange-size drift).
+- `close_slot` closes the FULL exchange-side quantity when the slot is the last
+  standing slot for its side, preventing residual orphan contracts when tracked
+  `slot.size` drifted below the real exchange position.
