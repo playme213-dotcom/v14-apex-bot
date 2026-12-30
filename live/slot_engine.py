@@ -41,8 +41,21 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from live.paths import REPO_ROOT, find_base_engine
 
+try:
+    from live.price_reaction_tracker import PriceReactionTracker
+except Exception:  # pragma: no cover - optional module
+    PriceReactionTracker = None  # type: ignore
+
 ROOT = REPO_ROOT
 PKG_DIR = Path(__file__).resolve().parent
+SHADOW_STRATEGY_DIR = PKG_DIR / "shadow_strategies"
+try:
+    from dotenv import load_dotenv
+    load_dotenv(ROOT / ".env", override=False)
+    if PKG_DIR != ROOT:
+        load_dotenv(PKG_DIR / ".env", override=False)
+except Exception:
+    pass
 # Sub-market debug log: honours LOG_DIR so local testing works outside Vultr.
 SUB_DEBUG_LOG = Path(os.getenv("LOG_DIR", str(ROOT / "logs"))) / "sub_debug.log"
 BASE_ENGINE = find_base_engine()
@@ -54,6 +67,51 @@ SUB_MARKET_GOVERNOR_DIR = PKG_DIR / "strategy_pool" / "sub_market_governors"
 SUB_MARKET_TRAINING_FILE = PKG_DIR / "strategy_pool" / "sub_market_training.json"
 SUB_MARKET_PRIORS_FILE = PKG_DIR / "strategy_pool" / "sub_market_priors.json"
 SUB_MARKET_SIDE = "short"
+SHORT_ENTRY_RSI_FLOOR = 60.0
+SUB_MARKET_MAX_LEVERAGE = 5.0
+# MAIN book minimum leverage (ORANGE without KDJ support is the 1x exception).
+MAIN_MIN_LEVERAGE = 2.0
+SUB_PHASE_VIEW_TYPES = (
+    ("metals", "METALS"),
+    ("company", "COMPANY"),
+    ("altcoins_memecoins", "ALT / MEMES"),
+)
+# Compact SUB sleeve book: 3 short-only slots (SUB-01..SUB-03). The shared
+# 60% margin budget and 20% per-slot cap already fill at three sleeves. The
+# retired swing allocation is intentionally not initialized so the operator
+# sees and can trade exactly three SUB sleeves.
+SUB_MARKET_SLOT_NOS = (11, 12, 13)
+
+# Category lock for SUB sleeves: each sleeve is bound to one market category.
+# Other categories can never use a locked sleeve. Order maps to SUB-01..SUB-03.
+SUB_MARKET_CATEGORIES = {11: "metals", 12: "company", 13: "altcoins_memecoins"}
+# Canonical symbol -> category map derived from the typed candidate pools so the
+# engine can route a market to its locked sleeve.
+_SUB_MARKET_CATEGORY_FOR_SYMBOL: dict[str, str] = {}
+for _cat, _syms in {
+    "metals": ["XAU/USDT:USDT", "XAG/USDT:USDT", "XAUT/USDT:USDT", "PAXG/USDT:USDT"],
+    "company": ["SOXL/USDT:USDT", "SNDK/USDT:USDT", "SKHYNIX/USDT:USDT", "MU/USDT:USDT",
+                "QQQ/USDT:USDT", "NVDA/USDT:USDT", "SOXS/USDT:USDT", "SKHY/USDT:USDT",
+                "EWY/USDT:USDT", "OPENAI/USDT:USDT", "SPCX/USDT:USDT", "SPY/USDT:USDT",
+                "INTC/USDT:USDT", "DRAM/USDT:USDT", "SAMSUNG/USDT:USDT", "CRCL/USDT:USDT",
+                "ORCL/USDT:USDT", "AVGO/USDT:USDT", "MSTR/USDT:USDT", "COIN/USDT:USDT",
+                "TSLA/USDT:USDT"],
+    "altcoins_memecoins": ["ZEC/USDT:USDT", "XRP/USDT:USDT", "DOGE/USDT:USDT", "HYPE/USDT:USDT",
+                           "NEAR/USDT:USDT", "ANT/USDT:USDT", "SUI/USDT:USDT", "EDEN/USDT:USDT",
+                           "LINK/USDT:USDT", "LTC/USDT:USDT", "BNB/USDT:USDT", "PEPE/USDT:USDT",
+                           "UNI/USDT:USDT", "BZ/USDT:USDT", "AAVE/USDT:USDT", "WLD/USDT:USDT",
+                           "SNXX/USDT:USDT", "PUMP/USDT:USDT", "AVAX/USDT:USDT", "BCH/USDT:USDT",
+                           "INJ/USDT:USDT", "O/USDT:USDT", "TRUMP/USDT:USDT", "ONDO/USDT:USDT",
+                           "PIEVERSE/USDT:USDT", "XLM/USDT:USDT", "BTW/USDT:USDT", "TAO/USDT:USDT",
+                           "TRX/USDT:USDT", "ADA/USDT:USDT", "BR/USDT:USDT", "INIT/USDT:USDT",
+                           "ETC/USDT:USDT", "CL/USDT:USDT", "TIA/USDT:USDT", "WLFI/USDT:USDT",
+                           "STRK/USDT:USDT"],
+}.items():
+    for _sym in _syms:
+        _SUB_MARKET_CATEGORY_FOR_SYMBOL[str(_sym).strip().upper()] = _cat
+# Pre-compaction sleeves. No new entry may lease these; an already-open row is
+# restored so it can finish or be closed instead of being orphaned.
+LEGACY_SUB_SLOT_NOS = (14, 15)
 if not os.getenv("MARKET") and MARKET_SETTINGS_FILE.is_file():
     try:
         saved_market = str(json.loads(MARKET_SETTINGS_FILE.read_text(
@@ -78,6 +136,50 @@ def _display_mode_default() -> str:
 
 DISPLAY_MODE = _display_mode_default()
 
+
+def _canonical_sub_market_type(value: Any) -> str:
+    """Normalize configured SUB market type names, including legacy aliases."""
+    key = re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower())
+    key = key.strip("_")
+    return {
+        "metal": "metals",
+        "metals": "metals",
+        "company": "company",
+        "companies": "company",
+        "altcoin": "altcoins_memecoins",
+        "altcoins": "altcoins_memecoins",
+        "altcoin_memes": "altcoins_memecoins",
+        "altcoins_memes": "altcoins_memecoins",
+        "altcoin_memecoins": "altcoins_memecoins",
+        "altcoins_memecoin": "altcoins_memecoins",
+        "altcoins_memecoins": "altcoins_memecoins",
+    }.get(key, key)
+
+
+def _sub_market_pool_symbols(value: Any) -> list[str]:
+    """Extract unique upper-case symbols from a pool or typed config value."""
+    raw: list[Any] = []
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, (list, tuple, set)):
+        raw = list(value)
+    elif isinstance(value, dict):
+        for key in ("market", "symbol"):
+            if value.get(key):
+                raw.append(value[key])
+        for key in ("markets", "symbols"):
+            extra = value.get(key)
+            if isinstance(extra, (list, tuple, set)):
+                raw.extend(extra)
+            elif isinstance(extra, str) and extra.strip():
+                raw.append(extra)
+    out: list[str] = []
+    for symbol in raw:
+        clean = str(symbol or "").strip().upper()
+        if clean and clean not in out:
+            out.append(clean)
+    return out
+
 # Full-year replay through this plugin engine validated this hold, risk and
 # exit geometry against the canonical four-strategy core:
 #   +213.72% return, 73.09% WR, 3.428 PF, 9.72% max drawdown.
@@ -98,6 +200,19 @@ for _name, _value in SLOT_ENGINE_DEFAULTS.items():
 # Governor cell's average, so cap the ratio at a sane multiple.
 VOLUME_RATIO_CAP = max(0.0, float(os.getenv("VOLUME_RATIO_CAP", "5.0") or 5.0))
 
+# The bot's doctrine is short/bear priority. Full-year SOL replay shows the
+# SR short book is the edge while the long half is a net drag, so SR long
+# setups are skipped unless the operator explicitly opts in.
+SR_LONG_SIDE_ENABLED = os.getenv("SR_LONG_SIDE_ENABLED", "false").lower() in (
+    "1", "true", "yes", "on")
+
+
+def sr_long_side_blocked(strat_key: str, direction: str) -> bool:
+    """True when an SR-family long setup must be skipped."""
+    return (str(direction or "").lower() == "long"
+            and not SR_LONG_SIDE_ENABLED
+            and str(strat_key or "").upper().startswith("SR_"))
+
 
 def _load_base_module():
     os.environ.setdefault("LOG_DIR", str(ROOT / "sim" / "logs"))
@@ -114,11 +229,85 @@ ENGINE = _load_base_module()
 logger = ENGINE.logger
 dash_logger = ENGINE.dash_logger
 
+
+def _minimum_entry_sl_pct() -> float:
+    """Return the configured minimum SL/TP1 movement as a percentage."""
+    return max(
+        0.0,
+        float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.05) or 0.0) * 100.0,
+    )
+
+
+def _enforced_sl_tp_pct(sl_pct: float, tp_pct: float,
+                        *, max_sl_pct: float | None = None) -> tuple[float, float]:
+    """Apply the 5% SL floor and the never-worse-than-1:1 TP1 floor."""
+    floor = _minimum_entry_sl_pct()
+    sl = max(float(sl_pct or 0.0), floor)
+    if max_sl_pct is not None:
+        ceiling = max(floor, float(max_sl_pct or 0.0))
+        sl = min(ceiling, sl)
+    tp = max(float(tp_pct or 0.0), sl, floor)
+    return sl, tp
+
+
+def _sub_market_geometry(cfg: Mapping[str, Any], *,
+                         base_sl_pct: float | None = None,
+                         base_tp_pct: float | None = None,
+                         atr_pct: float = 0.0) -> tuple[float, float]:
+    """Resolve the canonical SUB SL/TP1 percentages for the live and paper paths."""
+    cfg = cfg if isinstance(cfg, Mapping) else {}
+    base_sl = float(cfg.get("sl_pct", 2.0) if base_sl_pct is None
+                    else base_sl_pct) or 2.0
+    base_tp = float(cfg.get("tp_pct", 4.0) if base_tp_pct is None
+                    else base_tp_pct) or 4.0
+    floor = _minimum_entry_sl_pct()
+    sl = max(0.01, base_sl)
+    vol_guard = str(cfg.get("volatility_guard", True)).strip().lower() not in (
+        "0", "false", "no", "off", "")
+    if vol_guard and atr_pct > 0:
+        sl = max(sl, atr_pct * float(
+            cfg.get("atr_sl_mult", 1.5) or 1.5) * 100.0)
+    sl = min(max(floor, float(cfg.get("max_sl_pct", 6.0) or 6.0)),
+             max(sl, floor))
+    if floor > 0:
+        tp = max(base_tp, floor, sl)
+    else:
+        tp = max(sl, sl * base_tp / max(base_sl, 1e-9))
+    return sl, tp
+
+
+def _sub_market_leverage_cap(cfg: Mapping[str, Any]) -> int:
+    """Hard-cap the SUB short leverage ceiling at 5x."""
+    cfg = cfg if isinstance(cfg, Mapping) else {}
+    try:
+        requested = int(float(cfg.get("leverage", 5) or 5))
+    except (TypeError, ValueError):
+        requested = 5
+    return max(1, min(int(SUB_MARKET_MAX_LEVERAGE), requested))
+
+# --- Honest live fee model -------------------------------------------------
+# The base engine assumes a maker (limit) entry at MAKER_FEE_PCT and a taker
+# exit. Every live order path here (Swing entry/TP1/close, sub-market
+# entry/TP1/close) submits ``create_order(..., "market", ...)``, so the real
+# entry is a TAKER fill. Charging the maker rate on entry understates cost and
+# inflates every PnL, CAPITAL and BROKER number the board shows.
+# Default: market entries pay the taker rate. Set LIVE_MAKER_ENTRY=true only if
+# post-only/limit entries are actually implemented on the live order path.
+LIVE_MAKER_ENTRY = os.getenv("LIVE_MAKER_ENTRY", "false").lower() in (
+    "1", "true", "yes", "on")
+if not LIVE_MAKER_ENTRY:
+    ENGINE.MAKER_FEE_PCT = float(ENGINE.TAKER_FEE_PCT)
+    logger.info("live fee model: market entry, charging taker on entry "
+                "(maker=taker=%.5f)", ENGINE.TAKER_FEE_PCT)
+
 from live.strategy_api import Signal, StrategyMeta  # noqa: E402
 from live.strategy_loader import discover_strategies  # noqa: E402
+from live import bottom_detector  # noqa: E402
 from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live import sub_market_training as sub_training  # noqa: E402
+from live.rust_accel import market_features as _market_features  # noqa: E402
+from live.timeframe_features import traffic_kdj_context, traffic_atr_spike_context  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
                            rebuild_governor, journal_path_for,
                            fair_sample_rows)
@@ -166,10 +355,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # The v14.10 beta treats the directional vote/gate as the only hard entry
     # rule, so the replay harness must not pre-filter on the macro flag.
     VOTE_ONLY_ENTRIES = True
+    # Live permission is owned solely by the phase traffic light. Inherited
+    # RSI/macro/Supertrend/VWAP/RVOL/conviction rules stay advisory here.
+    traffic_gate_owned = True
 
     def __init__(self, plugin_dir: Optional[str] = None):
         self.plugin_dir = Path(plugin_dir).resolve() if plugin_dir else None
         self.plugin_strategies = discover_strategies(plugin_dir)
+        # SR trainers live in a separate shadow folder; they feed the shadow
+        # book but are never dispatched live.
+        for key, plugin in discover_strategies(SHADOW_STRATEGY_DIR).items():
+            self.plugin_strategies.setdefault(key, plugin)
         if not self.plugin_strategies:
             raise RuntimeError("no strategy plugins discovered")
         super().__init__()
@@ -183,7 +379,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.stats_file = stats_path
             self.load_statistics()
             self._enforce_launch_selection()
+            self._force_price_reaction_active()
         self._enforce_strategy_cap()
+        self._force_price_reaction_active()
         self._init_governor()
         self._init_slot_switches()
         self._init_shared_slots()
@@ -202,11 +400,55 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_scan_ts: float = 0.0
         self.sub_market_last_exit: dict[str, float] = {}
         self.sub_market_phase_state: dict[str, str] = {}
+        self._phase_sequence_state_file = Path(
+            os.getenv("V14_PHASE_SEQUENCE_STATE_PATH")
+            or (self._market_data_dir / "phase_sequences.json")
+        )
+        self._phase_sequences = self._load_phase_sequences()
         self._sub_market_governors: dict[str, Governor] = {}
+        # Price reaction tracking for realtime entry confirmation/filter.
+        self._price_reaction: Optional[PriceReactionTracker] = None
+        if PriceReactionTracker is not None:
+            self._price_reaction = PriceReactionTracker()
+        # Per-SUB-market price-reaction trackers (lazy, market-keyed). Each
+        # loads a market-specific map; SUB markets without a map stay neutral
+        # (SOL zones are never reused for unrelated SUB prices).
+        self._sub_price_reaction_trackers: dict[str, PriceReactionTracker] = {}
+        self._last_price_ts: float = 0.0
+        # Daily PnL stop: once realized PnL for the UTC day hits the target
+        # (pct of account equity), block NEW entries for the rest of the day.
+        # Open positions can still be managed/closed. Resets at UTC day change.
+        self.daily_pnl_date: str = ""
+        self.daily_realized_pnl: float = 0.0
+        try:
+            self.daily_pnl_target_pct = float(
+                os.getenv("DAILY_PNL_TARGET_PCT", "1.0") or 1.0)
+        except ValueError:
+            self.daily_pnl_target_pct = 1.0
+        self.daily_pnl_stop_enabled = os.getenv(
+            "DAILY_PNL_STOP_ENABLED", "1").lower() in ("1", "true", "yes", "on")
+        # Once set, prevents re-closing all positions multiple times in one day.
+        self.daily_pnl_stop_active: bool = False
+        try:
+            self.daily_pnl_trail_pct = float(
+                os.getenv("DAILY_PNL_TRAIL_PCT", "0.5") or 0.5)
+        except ValueError:
+            self.daily_pnl_trail_pct = 0.5
+        # Daily profit guard (Phase 1): once any closed trade that day is a win
+        # <= DAILY_PNL_STOP_PCT of current equity, flag daily_rest and close the
+        # remaining main + sub trades after the current bar; rest for the
+        # remaining UTC hours and resume next day.
+        try:
+            self.daily_pnl_stop_pct = float(
+                os.getenv("DAILY_PNL_STOP_PCT", "1.0") or 1.0)
+        except ValueError:
+            self.daily_pnl_stop_pct = 1.0
+        self.daily_pnl_rest: bool = False
+        self.daily_pnl_rest_date: str = ""
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
-        # Sub-market dedicated slots (5 slots, shared remaining margin with main).
+        # Sub-market dedicated slots (3 slots, shared remaining margin with main).
         self.sub_market_slots: dict[int, dict] = {}
         self.sub_market_roll_seq = 0
         self._init_sub_market_slots()
@@ -217,24 +459,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
 
     # ------------------------------------------------------------------
-    # Sub-market dedicated slots (5 slots, shared remaining margin)
+    # Sub-market dedicated slots (3 slots, shared remaining margin)
     # ------------------------------------------------------------------
     @staticmethod
     def _sub_slot_name(slot_no: int) -> str:
-        """Operator-facing sleeve name: internal 11-15 -> SUB-01..SUB-05."""
-        number = int(slot_no)
-        return f"SUB-{number - 10 if number >= 11 else number:02d}"
+        """Operator-facing sleeve name: internal 11-13 -> category name.
+
+        SUB-01..SUB-03 are retired; each sleeve now shows its locked category
+        (metals / company / altcoins_memecoins) so the operator knows which
+        sleeve belongs to which category lock.
+        """
+        return str(SUB_MARKET_CATEGORIES.get(int(slot_no), f"SUB-{int(slot_no) - 10}"))
 
     def _init_sub_market_slots(self) -> None:
-        for slot_no in range(11, 16):
+        for slot_no in SUB_MARKET_SLOT_NOS:
             self.sub_market_slots[slot_no] = {
-                'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
+                'slot_no': slot_no, 'market': '', 'category': '', 'side': SUB_MARKET_SIDE,
                 'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
                 'unrealized_pnl': 0.0, 'status': 'empty',
                 'opened_at': 0.0, 'sl_price': 0.0,
                 'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
+                'entry_lev': 0.0, 'entry_cap': 0.0, 'market_leverage': 0.0,
+                'scale_stage': 0,
+                'phase': '', 'bias': '',
                 'be_price': 0.0, 'be_active': False,
-                'order_id': None, 'stop_order_id': None,
+                'order_id': None, 'stop_order_id': None, 'tp_order_id': None,
                 'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
                 'strategy': '', 'signal': '', 'entry_type': '',
                 'signal_proximity': 0.0,
@@ -248,33 +497,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'governor_leverage': 0, 'governor_size_mult': 1.0,
                 'governor_wr': 0.0, 'governor_trades': 0,
                 'governor_source': '', 'governor_market': '',
+                'governor_base_leverage': 0.0,
+                'vote_leverage_at_entry': 0.0,
+                'vote_leverage_peak': 0.0,
+                'vote_base_notional': 0.0,
+                'vote_governor_leverage': 0.0,
+                'vote_budget_at_entry': 0.0,
+                'vote_budget_peak': 0.0,
+                'last_vote_resize_at': 0.0,
+                'tp_pct': 0.0, 'tp2_pct': 0.0,
+                'ladder_rungs': [], 'ladder_total_chunks': 0,
+                'ladder_max_chunks': 0, 'ladder_chunk_index': 0,
+                'ladder_lower_band': 0.0, 'ladder_upper_band': 0.0,
+                'ladder_anchor_price': 0.0,
                 'paper': False, 'exit_reason': '', 'roll_id': '',
-            }
-        # Swing sleeves (slots 16-20): HTF close-of-candle, wider stops.
-        for slot_no in range(16, 21):
-            self.sub_market_slots[slot_no] = {
-                'slot_no': slot_no, 'market': '', 'side': SUB_MARKET_SIDE,
-                'entry_price': 0.0, 'size': 0.0, 'notional': 0.0,
-                'unrealized_pnl': 0.0, 'status': 'empty',
-                'opened_at': 0.0, 'sl_price': 0.0,
-                'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
-                'be_price': 0.0, 'be_active': False,
-                'order_id': None, 'stop_order_id': None,
-                'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
-                'strategy': '', 'signal': '', 'entry_type': '',
-                'signal_proximity': 0.0,
-                'entry_timing': '', 'timing_reason': '',
-                'initial_sl_price': 0.0, 'risk_per_unit': 0.0,
-                'entry_margin': 0.0, 'budget_pct': 0.0,
-                'slot_margin_pct': 0.0,
-                'entry_atr_pct': 0.0, 'entry_rsi': 0.0,
-                'entry_supertrend': 0.0, 'entry_volume_ratio': 0.0,
-                'governor_cell': '', 'governor_level': 0,
-                'governor_leverage': 0, 'governor_size_mult': 1.0,
-                'governor_wr': 0.0, 'governor_trades': 0,
-                'governor_source': '', 'governor_market': '',
-                'paper': False, 'exit_reason': '', 'roll_id': '',
-                'type': 'swing', 'tf': '1h',
             }
         self._load_sub_market_slots()
 
@@ -287,19 +523,62 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slots = saved.get("slots") if isinstance(saved, dict) else None
             if not isinstance(slots, dict):
                 return
+            adopted = False
             for key, row in slots.items():
                 try:
                     slot_no = int(key)
                 except (TypeError, ValueError):
                     continue
                 slot = self.sub_market_slots.get(slot_no)
-                if not isinstance(slot, dict) or not isinstance(row, dict):
+                if not isinstance(row, dict):
                     continue
+                if not isinstance(slot, dict):
+                    if (slot_no not in LEGACY_SUB_SLOT_NOS
+                            or str(row.get("status") or "") != "open"):
+                        continue
+                    slot = dict(self.sub_market_slots[SUB_MARKET_SLOT_NOS[0]])
+                    slot["slot_no"] = slot_no
+                    self.sub_market_slots[slot_no] = slot
                 slot.update({k: row.get(k, slot.get(k)) for k in slot})
-                # Preserve the persisted side (dual-side book); only repair
-                # invalid values back to the SHORT default.
                 _side = str(slot.get('side') or SUB_MARKET_SIDE).strip().lower()
                 slot['side'] = _side if _side in ('long', 'short') else SUB_MARKET_SIDE
+                if not isinstance(slot.get("ladder_rungs"), list):
+                    slot["ladder_rungs"] = []
+                if slot.get('status') == 'open':
+                    actual_lev = float(
+                        slot.get('entry_lev') or slot.get('leverage') or 1.0)
+                    if not math.isfinite(actual_lev) or actual_lev <= 0:
+                        actual_lev = 1.0
+                    saved_stage = int(slot.get('scale_stage') or 0)
+                    slot['entry_lev'] = round(actual_lev, 4)
+                    saved_cap = float(
+                        slot.get('entry_cap') or slot.get('governor_leverage')
+                        or actual_lev)
+                    if actual_lev > SUB_MARKET_MAX_LEVERAGE + 1e-9:
+                        # Never enlarge a legacy over-cap position. Freeze it
+                        # at its recorded size and prevent further scaling.
+                        saved_stage = 2
+                        slot['entry_cap'] = round(actual_lev, 4)
+                    else:
+                        slot['entry_cap'] = round(max(
+                            actual_lev,
+                            min(SUB_MARKET_MAX_LEVERAGE, saved_cap)), 4)
+                    slot['market_leverage'] = round(float(
+                        slot.get('market_leverage') or actual_lev or 1.0), 4)
+                    # Legacy rows predate the 1x probe and must never be scaled
+                    # a second time after a restart.
+                    if saved_stage == 1 and actual_lev > 1.0 + 1e-9:
+                        saved_stage = 2
+                    slot['scale_stage'] = saved_stage if saved_stage in (1, 2) else 2
+                    if self._adopt_legacy_sub_ladder_state(slot):
+                        adopted = True
+                elif slot.get('status') == 'empty':
+                    slot['entry_lev'] = 0.0
+                    slot['entry_cap'] = 0.0
+                    slot['market_leverage'] = 0.0
+                    slot['scale_stage'] = 0
+            if adopted:
+                self._save_sub_market_slots()
             highest = 0
             for slot in self.sub_market_slots.values():
                 roll_id = str(slot.get("roll_id") or "")
@@ -324,11 +603,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except OSError:
             pass
 
-    def sub_market_slot_available(self):
-        for slot_no in range(11, 16):
+    def sub_market_category_for_market(self, market: str) -> str:
+        """Return the locked category for a market, or '' if uncategorized."""
+        key = str(market or "").strip().upper()
+        return _SUB_MARKET_CATEGORY_FOR_SYMBOL.get(key, "")
+
+    def sub_market_slot_available(self, market: str | None = None):
+        """Return an empty SUB slot, honoring the category lock.
+
+        When ``market`` is given, only the sleeve locked to that market's
+        category is eligible, so other categories can never use it.
+        Without a market, any empty sleeve is returned (display/repair use).
+        """
+        wanted_category = ""
+        if market:
+            wanted_category = self.sub_market_category_for_market(market)
+        for slot_no in SUB_MARKET_SLOT_NOS:
             slot = self.sub_market_slots.get(slot_no, {})
-            if slot.get('status') == 'empty':
-                return slot_no
+            if slot.get('status') != 'empty':
+                continue
+            if wanted_category:
+                slot_category = str(SUB_MARKET_CATEGORIES.get(slot_no, ""))
+                if slot_category != wanted_category:
+                    continue
+            return slot_no
         return None
 
     def swing_slot_available(self):
@@ -391,6 +689,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         slot = self.sub_market_slots.get(slot_no)
         if not slot or slot.get('status') != 'empty':
             return False
+        # Category lock: a sleeve only accepts markets from its locked category.
+        locked_category = str(SUB_MARKET_CATEGORIES.get(int(slot_no), ""))
+        if locked_category:
+            market_category = self.sub_market_category_for_market(market)
+            if market_category and market_category != locked_category:
+                return False
         contract_size = float(contract_size or 1.0)
         slot['market'] = str(market).upper()
         slot['side'] = str(side or SUB_MARKET_SIDE).strip().lower()
@@ -405,7 +709,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_roll_seq = int(getattr(self, "sub_market_roll_seq", 0) or 0) + 1
         slot['sl_price'] = float(sl_price)
         slot['tp2_price'] = float(tp2_price or 0.0)
-        slot['leverage'] = int(leverage or 0)
+        slot['leverage'] = float(leverage or 0.0)
+        slot['entry_lev'] = float(leverage or 0.0)
+        slot['entry_cap'] = float(leverage or 0.0)
+        slot['market_leverage'] = float(leverage or 0.0)
+        slot['scale_stage'] = 2 if int(leverage or 0) > 1 else 1
         slot['be_price'] = float(be_price or entry_price)
         slot['be_active'] = False
         slot['exit_reason'] = ''
@@ -466,14 +774,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                          'size': 0.0, 'notional': 0.0, 'unrealized_pnl': 0.0,
                          'status': 'empty', 'opened_at': 0.0, 'sl_price': 0.0,
                          'tp_price': 0.0, 'tp2_price': 0.0, 'leverage': 0,
+                         'entry_lev': 0.0, 'entry_cap': 0.0, 'scale_stage': 0,
+                         'phase': '', 'bias': '',
                          'be_price': 0.0, 'be_active': False,
                          'order_id': None, 'stop_order_id': None,
+                         'tp_order_id': None,
                          'contract_size': 1.0, 'sl_pct': 0.0, 'last_score': 0.0,
                          'strategy': '', 'signal': '', 'entry_type': '',
                          'signal_proximity': 0.0,
                          'entry_timing': '', 'timing_reason': '',
+                         'initial_sl_price': 0.0, 'risk_per_unit': 0.0,
                          'entry_margin': 0.0, 'budget_pct': 0.0,
                          'slot_margin_pct': 0.0,
+                         'governor_base_leverage': 0.0,
+                         'vote_leverage_at_entry': 0.0,
+                         'vote_leverage_peak': 0.0,
+                         'vote_base_notional': 0.0,
+                         'vote_governor_leverage': 0.0,
+                         'vote_budget_at_entry': 0.0,
+                         'vote_budget_peak': 0.0,
+                         'last_vote_resize_at': 0.0,
+                         'tp_pct': 0.0, 'tp2_pct': 0.0,
+                         'ladder_rungs': [], 'ladder_total_chunks': 0,
+                         'ladder_max_chunks': 0, 'ladder_chunk_index': 0,
+                         'ladder_lower_band': 0.0, 'ladder_upper_band': 0.0,
+                         'ladder_anchor_price': 0.0,
                          'paper': False, 'exit_reason': '', 'roll_id': '',
                          'type': slot.get('type', 'sub'), 'tf': slot.get('tf', '1m')})
             self._save_sub_market_slots()
@@ -527,9 +852,168 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "leverage": lev,
         }
 
+    async def _maybe_free_sub_budget(self, need_usd: float) -> float:
+        """Free SUB sleeve margin for a MAIN entry when free margin is short.
+
+        Decision: close a PROFITABLE (positive-PnL) SUB sleeve first to bank the
+        profit and release margin; if none is in profit, close the WORST
+        (most negative) losing sleeve to cut the bleed. Swing sleeves are never
+        touched. Returns the margin reclaimed (USD). Live-only; the MAIN entry
+        path calls this from allocate_and_enter.
+        """
+        need = float(need_usd or 0.0)
+        if need <= 0:
+            return 0.0
+        base_lev = max(float(getattr(self, "base_leverage", 5.0) or 5.0), 1.0)
+        candidates = []
+        for slot_no, slot in list((self.sub_market_slots or {}).items()):
+            try:
+                if slot.get("status") != "open":
+                    continue
+                if bool(slot.get("paper", False)):
+                    continue
+                if str(slot.get("type", "sub") or "sub") == "swing":
+                    continue
+                notional = float(slot.get("notional", 0.0) or 0.0)
+                budget_margin = float(slot.get("entry_margin", 0.0) or 0.0)
+                if budget_margin <= 0 and notional > 0:
+                    lev = max(1.0, float(slot.get("leverage", 1) or 1.0))
+                    budget_margin = notional / lev
+                # Exchange posts at base_leverage isolated, so that is the
+                # collateral actually returned to free margin on close.
+                exchange_margin = (notional / base_lev
+                                   if notional > 0 else budget_margin)
+                if exchange_margin <= 0 and budget_margin <= 0:
+                    continue
+                pnl = float(slot.get("unrealized_pnl", 0.0) or 0.0)
+                candidates.append(
+                    (int(slot_no), exchange_margin, budget_margin, pnl))
+            except (TypeError, ValueError):
+                continue
+        if not candidates:
+            return 0.0
+        winners = [c for c in candidates if c[3] > 0.0]
+        if winners:
+            slot_no, exchange_margin, budget_margin, pnl = max(
+                winners, key=lambda c: c[3])
+            decision = "POSITIVE"
+        else:
+            slot_no, exchange_margin, budget_margin, pnl = min(
+                candidates, key=lambda c: c[3])
+            decision = "NEGATIVE"
+        # _close_sub_market_slot clears the live dictionary entry in place, so
+        # retain an immutable snapshot for the fallback accounting path.
+        slot = dict(self.sub_market_slots.get(slot_no) or {})
+        market = str(slot.get("market", "") or "")
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        exit_price = entry
+        try:
+            if self.exchange is not None and market:
+                ticker = await self.exchange.fetch_ticker(market)
+                exit_price = float(
+                    (ticker or {}).get("last")
+                    or (ticker or {}).get("close") or entry)
+        except Exception:
+            exit_price = entry
+        before_free = float(getattr(self, "free_margin", 0.0) or 0.0)
+        try:
+            closed = await self._close_sub_market_slot(
+                slot_no, f"MAIN_BUDGET_{decision}", exit_price)
+        except Exception as exc:
+            ENGINE.logger.debug("MAIN budget SUB release failed: %s", exc)
+            return 0.0
+        if not closed:
+            return 0.0
+
+        # The exchange balance is authoritative after the real close. Fall back
+        # to collateral + realized PnL - round-trip fees only if refresh fails.
+        refreshed = None
+        try:
+            balance = await self.exchange.fetch_balance({"settle": self.settle})
+            account = balance.get(str(self.settle).upper()) or {}
+            refreshed = float(account.get("free"))
+        except Exception:
+            refreshed = None
+        if refreshed is not None and math.isfinite(refreshed):
+            self.free_margin = max(0.0, refreshed)
+            balance_delta = self.free_margin - before_free
+            freed = max(0.0, balance_delta)
+        else:
+            size = float(slot.get("size", 0.0) or 0.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).lower()
+            gross = ((entry - exit_price) if side == "short"
+                     else (exit_price - entry)) * size * contract_size
+            fees = (entry * size * contract_size * float(ENGINE.MAKER_FEE_PCT)
+                    + exit_price * size * contract_size
+                    * float(ENGINE.TAKER_FEE_PCT))
+            # Preserve signed net balance movement. A losing close can release
+            # less than the collateral it returns, and must not overstate cash.
+            balance_delta = float(exchange_margin) + gross - fees
+            self.free_margin = max(0.0, before_free + balance_delta)
+            freed = max(0.0, balance_delta)
+        dash_logger.info(
+            "[MAIN BUDGET] closed SUB-%02d %s (%s pnl $%+.2f) -> "
+            "reclaimed $%.2f free margin (budget $%.2f)",
+            slot_no, market, decision, pnl, freed, budget_margin)
+        return float(freed)
+
     def sub_market_open_count(self):
         return sum(1 for s in self.sub_market_slots.values()
                    if s.get('status') == 'open')
+
+    @staticmethod
+    def _sub_direction_mode(cfg: dict | None = None) -> str:
+        """Return the operator's SUB direction mode: short, long, or both."""
+        value = str((cfg or {}).get("direction_mode", "short") or "short")
+        return governor_mod.normalize_direction_mode(value, "short")
+
+    @classmethod
+    def _sub_allowed_sides(cls, cfg: dict | None = None) -> tuple[str, ...]:
+        mode = cls._sub_direction_mode(cfg)
+        if mode == "long":
+            return ("long",)
+        if mode == "both":
+            return ("short", "long")
+        return ("short",)
+
+    @classmethod
+    def _sub_side_allowed(cls, cfg: dict | None, side: str) -> bool:
+        return str(side or "").strip().lower() in cls._sub_allowed_sides(cfg)
+
+    @classmethod
+    def _sub_side_info(cls, info: dict | None, side: str,
+                       min_score: float = 45.0) -> dict:
+        row = dict(info or {})
+        side = str(side or SUB_MARKET_SIDE).strip().lower()
+        if side not in ("long", "short"):
+            side = SUB_MARKET_SIDE
+        side_views = row.get("side_views")
+        if isinstance(side_views, dict) and isinstance(side_views.get(side), dict):
+            for key in tuple(k for k in row if str(k).startswith("traffic_")):
+                row.pop(key, None)
+            row.update(dict(side_views[side]))
+        row["side"] = side
+        directional_score = row.get(
+            "long_score" if side == "long" else "short_score")
+        if directional_score is not None:
+            row["score"] = float(directional_score or 0.0)
+        phase = str(row.get("phase") or "").strip().upper()
+        bias = str(row.get("bias") or "").strip().upper()
+        want_bias = "BULLISH" if side == "long" else "BEARISH"
+        wanted_phases = (("BULL", "WEAK BULL") if side == "long"
+                         else ("BEAR", "WEAK BEAR"))
+        phase_matches = phase in wanted_phases or (
+            side == "long" and phase == "BULLISH") or (
+            side == "short" and phase == "BEARISH")
+        if not phase_matches or (bias and bias != want_bias):
+            phase, bias = cls._scan_phase_for_side(row, min_score, side)
+        else:
+            phase, bias = phase, want_bias
+        row["phase"] = phase
+        row["bias"] = bias
+        return row
 
     # ------------------------------------------------------------------
     # Sub-market scanner / bearish-trend sniper
@@ -545,66 +1029,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         h = d["high"].astype(float)
         l = d["low"].astype(float)
         n = len(c)
-        # RSI(14)
-        delta = c.diff()
-        gain = delta.clip(lower=0.0)
-        loss = (-delta).clip(lower=0.0)
-        avg_gain = gain.rolling(14, min_periods=14).mean()
-        avg_loss = loss.rolling(14, min_periods=14).mean()
-        rs = avg_gain / avg_loss.replace(0, np.nan)
-        rsi = 100 - (100 / (1 + rs))
-        rsi_val = float(rsi.iloc[-1]) if n >= 15 and pd.notna(rsi.iloc[-1]) else 50.0
+        rsi_val, st_dir, ema_val, adx_val, _atr_val = _market_features(
+            h.to_numpy(dtype=np.float64, copy=False),
+            l.to_numpy(dtype=np.float64, copy=False),
+            c.to_numpy(dtype=np.float64, copy=False))
         breakdown["rsi"] = round(rsi_val, 2)
         rsi_score = 0.0
         if rsi_val < 50:
             rsi_score = (50 - rsi_val) / 50 * 30
-        # Supertrend direction
-        hl2 = (h + l) / 2.0
-        tr = pd.Series(np.maximum(np.maximum(h - l,
-                            np.abs(h - np.r_[np.nan, c[:-1]])),
-                            np.abs(l - np.r_[np.nan, c[:-1]])), index=d.index)
-        atr_s = tr.rolling(14, min_periods=14).mean()
-        mult = 3.0
-        basic_upper = hl2 + mult * atr_s
-        basic_lower = hl2 - mult * atr_s
-        fu = pd.Series(np.nan, index=d.index)
-        fl = pd.Series(np.nan, index=d.index)
-        direction = pd.Series(1, index=d.index, dtype=float)
-        for i in range(14, n):
-            prev_fu = fu.iloc[i - 1] if pd.notna(fu.iloc[i - 1]) else basic_upper.iloc[i - 1]
-            prev_fl = fl.iloc[i - 1] if pd.notna(fl.iloc[i - 1]) else basic_lower.iloc[i - 1]
-            prev_c = c.iloc[i - 1]
-            if basic_upper.iloc[i] < prev_fu or prev_c > prev_fu:
-                fu.iloc[i] = basic_upper.iloc[i]
-            else:
-                fu.iloc[i] = prev_fu
-            if basic_lower.iloc[i] > prev_fl or prev_c < prev_fl:
-                fl.iloc[i] = basic_lower.iloc[i]
-            else:
-                fl.iloc[i] = prev_fl
-            if direction.iloc[i - 1] == 1:
-                direction.iloc[i] = -1 if c.iloc[i] < fl.iloc[i] else 1
-            else:
-                direction.iloc[i] = 1 if c.iloc[i] > fu.iloc[i] else -1
-        st_dir = float(direction.iloc[-1]) if n > 14 else 1.0
         breakdown["st"] = int(st_dir)
         st_score = 25.0 if st_dir < 0 else 0.0
-        # EMA(20) trend
-        ema = c.ewm(span=20, adjust=False).mean()
-        ema_val = float(ema.iloc[-1]) if n >= 20 and pd.notna(ema.iloc[-1]) else float(c.iloc[-1])
         breakdown["ema"] = 1 if float(c.iloc[-1]) < ema_val else 0
         ema_score = 15.0 if float(c.iloc[-1]) < ema_val else 0.0
-        # ADX(14) trend strength
-        up = h.diff()
-        down = l.diff().abs()
-        plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=d.index)
-        minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=d.index)
-        tr14 = tr.rolling(14, min_periods=14).sum()
-        plus_di = 100 * (plus_dm.rolling(14, min_periods=14).sum() / tr14.replace(0, np.nan))
-        minus_di = 100 * (minus_dm.rolling(14, min_periods=14).sum() / tr14.replace(0, np.nan))
-        dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan))
-        adx = dx.rolling(14, min_periods=14).mean()
-        adx_val = float(adx.iloc[-1]) if n >= 28 and pd.notna(adx.iloc[-1]) else 0.0
         breakdown["adx"] = round(adx_val, 2)
         adx_score = min(adx_val, 30.0) if adx_val >= 20 else 0.0
         # Recent close-to-close drop (10 bars)
@@ -637,6 +1073,73 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         score = rsi_score + st_score + ema_score + adx_score + drop_score + peak_score
         return round(min(score, 100.0), 2), breakdown
+
+    @staticmethod
+    def _bullish_score(df: pd.DataFrame) -> tuple[float, dict]:
+        """Bullish mirror of ``_bearish_score`` for dual-side SUB routing."""
+        breakdown: dict = {
+            "rsi": 0.0, "st": 0, "ema_bullish": False, "adx": 0.0,
+            "rise_pct": 0.0, "breakout": False,
+        }
+        if df is None or len(df) < 30:
+            return 0.0, breakdown
+        d = df.iloc[:-1]
+        o = d["open"].astype(float)
+        h = d["high"].astype(float)
+        l = d["low"].astype(float)
+        c = d["close"].astype(float)
+        n = len(c)
+        rsi_val, st_dir, ema_val, adx_val, _atr_val = _market_features(
+            h.to_numpy(dtype=np.float64, copy=False),
+            l.to_numpy(dtype=np.float64, copy=False),
+            c.to_numpy(dtype=np.float64, copy=False))
+        breakdown["rsi"] = round(float(rsi_val), 2)
+        rsi_score = ((rsi_val - 50.0) / 50.0 * 30.0
+                     if rsi_val > 50.0 else 0.0)
+        breakdown["st"] = int(st_dir)
+        st_score = 25.0 if st_dir > 0 else 0.0
+        ema_bullish = float(c.iloc[-1]) > ema_val
+        breakdown["ema_bullish"] = bool(ema_bullish)
+        ema_score = 15.0 if ema_bullish else 0.0
+        breakdown["adx"] = round(float(adx_val), 2)
+        adx_score = min(float(adx_val), 30.0) if adx_val >= 20.0 else 0.0
+        rise_pct = 0.0
+        if n >= 11:
+            base = float(c.iloc[-11])
+            rise_pct = ((float(c.iloc[-1]) - base) / base * 100.0
+                        if base > 0 else 0.0)
+        breakdown["rise_pct"] = round(rise_pct, 3)
+        rise_score = min(max(rise_pct, 0.0), 10.0)
+        breakout_score = 0.0
+        if n >= 20:
+            recent_high = float(h.tail(20).max())
+            prior_high = float(h.iloc[-21:-1].max())
+            if (float(c.iloc[-1]) >= prior_high and recent_high > 0
+                    and float(c.iloc[-1]) > float(o.iloc[-1])):
+                breakdown["breakout"] = True
+                breakout_score = 15.0
+        score = rsi_score + st_score + ema_score + adx_score + rise_score + breakout_score
+        return round(min(score, 100.0), 2), breakdown
+
+    @classmethod
+    def _scan_phase_for_side(cls, info: dict | None, min_score: float,
+                             side: str = "short") -> tuple[str, str]:
+        """Classify a SUB scan row for the requested trade side."""
+        if str(side or "short").lower() != "long":
+            return cls._scan_phase(info, min_score)
+        info = info if isinstance(info, dict) else {}
+        score = float(info.get("score", 0.0) or 0.0)
+        st = int(float(info.get("supertrend", 0) or 0))
+        ema_bullish = bool(info.get("ema_bullish", False))
+        rsi = float(info.get("rsi", 50.0) or 50.0)
+        rise = float(info.get("rise_pct", 0.0) or 0.0)
+        strong_floor = max(float(min_score), 70.0)
+        if (score >= strong_floor and (st > 0 or ema_bullish)
+                and rsi >= 50.0 and rise >= 0.0):
+            return "BULL", "BULLISH"
+        if score >= float(min_score) and (st > 0 or ema_bullish):
+            return "WEAK BULL", "BULLISH"
+        return "NEUTRAL", "NEUTRAL"
 
     @staticmethod
     def _bear_exhaustion(df: pd.DataFrame, breakdown: dict | None = None) -> dict:
@@ -765,16 +1268,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return "BULL", "BULLISH"
         return "NEUTRAL", "NEUTRAL"
 
-    @staticmethod
-    def _sub_market_quality_score(info: dict, cfg: dict | None = None) -> float:
-        """Rank actionable bearish setups, not just the most oversold market.
+    @classmethod
+    def _sub_market_quality_score(cls, info: dict,
+                                  cfg: dict | None = None) -> float:
+        """Rank actionable setups for the configured SUB direction.
 
-        Raw bearish score can peak at the end of a move. This priority favors
-        confirmed bearish trend/ADX while heavily demoting exhaustion-vetoed
-        candidates so they cannot consume the limited strategy-check budget.
+        Shorts prefer confirmed bearish trend/ADX while demoting exhausted
+        moves. Longs use the bullish mirror so long-only rotation is not
+        penalized as if it were a bearish scan.
         """
         info = info if isinstance(info, dict) else {}
         cfg = cfg or {}
+        mode = cls._sub_direction_mode(cfg)
+        side = str(info.get("side") or "").strip().lower()
+        if side not in ("long", "short"):
+            side = "long" if mode == "long" else "short"
+        if mode != "both" and not cls._sub_side_allowed(cfg, side):
+            side = "long" if mode == "long" else "short"
+        info = cls._sub_side_info(
+            info, side, float(cfg.get("min_score", 45.0) or 45.0))
         score = float(info.get("score", 0.0) or 0.0)
         phase = str(info.get("phase", "NEUTRAL") or "NEUTRAL").upper()
         bias = str(info.get("bias", "NEUTRAL") or "NEUTRAL").upper()
@@ -782,18 +1294,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         exhaustion = max(0.0, float(info.get("exhaustion", 0.0) or 0.0))
         veto = max(0.0, float(cfg.get("exhaustion_score", 60.0) or 60.0))
         priority = score
-        priority += {"BEAR": 12.0, "WEAK BEAR": 4.0}.get(phase, -12.0)
-        if bias != "BEARISH":
-            priority -= 10.0
-        priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) < 0 else -5.0
-        priority += 3.0 if bool(info.get("ema_bearish", False)) else -3.0
+        if side == "long":
+            priority += {"WEAK BULL": 8.0, "BULL": 14.0}.get(phase, -14.0)
+            if bias != "BULLISH":
+                priority -= 10.0
+            priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) > 0 else -5.0
+            priority += 3.0 if bool(info.get("ema_bullish", False)) else -3.0
+        else:
+            priority += {"WEAK BEAR": 8.0, "BEAR": 14.0}.get(phase, -14.0)
+            if bias != "BEARISH":
+                priority -= 10.0
+            priority += 5.0 if float(info.get("supertrend", 0.0) or 0.0) < 0 else -5.0
+            priority += 3.0 if bool(info.get("ema_bearish", False)) else -3.0
         priority += min(adx, 40.0) * 0.20
-        # Reward volatility: higher ATR% means more price movement to reach TP/SL
         atr_pct = max(0.0, float(info.get("atr_pct", 0.0) or 0.0))
-        priority += min(atr_pct, 10.0) * 0.50  # up to +5.0 for 10%+ ATR
-        if exhaustion >= veto:
+        priority += min(atr_pct, 10.0) * 0.50
+        if side == "short" and exhaustion >= veto:
             priority -= 1000.0 + exhaustion
-        elif exhaustion > max(0.0, veto - 25.0):
+        elif side == "short" and exhaustion > max(0.0, veto - 25.0):
             priority -= (exhaustion - max(0.0, veto - 25.0)) * 1.5
         return round(priority, 2)
 
@@ -821,12 +1339,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         phase = str(phase or "").strip().upper()
         if phase in ("BEAR", "WEAK BEAR"):
             return "BEARISH"
-        if phase == "BULL":
+        if phase in ("BULL", "WEAK BULL"):
             return "BULLISH"
         return "NEUTRAL"
 
     def _phase_confirm(self, sym: str, df: pd.DataFrame, info: dict,
-                       min_score: float, phase_cfg: dict) -> tuple[str, str]:
+                       min_score: float, phase_cfg: dict,
+                       side: str = "short") -> tuple[str, str]:
         """Confirm a phase change against the last 3/6 closed bars.
 
         A phase only changes when the new label appears in at least 2 of the 3
@@ -834,10 +1353,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         signal and suppresses one-bar noise; until confirmed, the previously
         accepted phase is held.
         """
-        proposed, prop_bias = self._scan_phase(info, min_score)
+        side = str(side or "short").strip().lower()
+        if side not in ("long", "short"):
+            side = "short"
+        state_key = str(sym) if side == "short" else f"{sym}:{side}"
+        proposed, prop_bias = self._scan_phase_for_side(
+            info, min_score, side)
         cfg = phase_cfg or {}
         if not bool(cfg.get("sub_market_phase_confirm_enabled", True)):
-            self.sub_market_phase_state[str(sym)] = proposed
+            self.sub_market_phase_state[state_key] = proposed
             return proposed, prop_bias
         short_n = max(2, int(cfg.get("sub_market_phase_confirm_bars", 3) or 3))
         short_need = max(1, min(short_n,
@@ -851,17 +1375,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if len(sub) < 31:
                 break
             try:
-                score, bd = self._bearish_score(sub)
+                if side == "long":
+                    score, bd = self._bullish_score(sub)
+                else:
+                    score, bd = self._bearish_score(sub)
             except Exception:
                 break
             row = {
                 "score": score,
                 "supertrend": int(bd.get("st", 0) or 0),
-                "ema_bearish": bool(bd.get("ema", False)),
                 "rsi": float(bd.get("rsi", 50.0) or 50.0),
-                "drop_pct": float(bd.get("drop", 0.0) or 0.0),
             }
-            bar_phase, _ = self._scan_phase(row, min_score)
+            if side == "long":
+                row["ema_bullish"] = bool(bd.get("ema_bullish", False))
+                row["rise_pct"] = float(bd.get("rise_pct", 0.0) or 0.0)
+            else:
+                row["ema_bearish"] = bool(bd.get("ema", False))
+                row["drop_pct"] = float(bd.get("drop", 0.0) or 0.0)
+            bar_phase, _ = self._scan_phase_for_side(
+                row, min_score, side)
             history.append(bar_phase)
 
         def confirmed(window: int, need: int) -> bool:
@@ -869,14 +1401,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return (len(sample) >= window
                     and sum(1 for item in sample if item == proposed) >= need)
 
-        prev = self.sub_market_phase_state.get(str(sym))
+        prev = self.sub_market_phase_state.get(state_key)
         if proposed == prev:
             accepted = proposed
         elif confirmed(short_n, short_need) or confirmed(long_n, long_need):
             accepted = proposed
         else:
             accepted = prev or "NEUTRAL"
-        self.sub_market_phase_state[str(sym)] = accepted
+        self.sub_market_phase_state[state_key] = accepted
         return accepted, self._phase_bias(accepted)
 
     async def _scan_all_markets(self, max_markets: int = 40,
@@ -888,19 +1420,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         When ``symbols`` is provided, only those markets are scanned. Markets in
         ``must_include`` are always scanned even when the scan list is capped."""
         if phase_cfg is None:
-            phase_cfg = {
-                "sub_market_phase_confirm_enabled": os.getenv(
-                    "SUB_PHASE_CONFIRM", "1").strip().lower()
-                    in ("1", "true", "yes", "on"),
-                "sub_market_phase_confirm_bars": int(
-                    os.getenv("SUB_PHASE_CONFIRM_BARS", "3") or 3),
-                "sub_market_phase_confirm_min": int(
-                    os.getenv("SUB_PHASE_CONFIRM_MIN", "2") or 2),
-                "sub_market_phase_confirm_long_bars": int(
-                    os.getenv("SUB_PHASE_CONFIRM_LONG_BARS", "6") or 6),
-                "sub_market_phase_confirm_long_min": int(
-                    os.getenv("SUB_PHASE_CONFIRM_LONG_MIN", "4") or 4),
-            }
+            phase_cfg = self._sub_market_config()
         markets = getattr(self.exchange, "markets", {}) or {}
         if symbols is not None:
             symbols = [str(s) for s in symbols]
@@ -955,7 +1475,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     df = pd.DataFrame(
                         rows, columns=["ts", "open", "high", "low", "close", "volume"])
                     df = df.drop_duplicates(subset="ts").sort_values("ts")
-                    score, breakdown = self._bearish_score(df)
+                    sub_mode = self._sub_direction_mode(phase_cfg)
+                    short_score, short_bd = self._bearish_score(df)
+                    long_score, long_bd = self._bullish_score(df)
                     price = float(df["close"].astype(float).iloc[-1])
                     closes = df["close"].astype(float).iloc[-24:]
                     vols = df["volume"].astype(float).iloc[-24:]
@@ -971,29 +1493,102 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                    np.abs(lows_arr - prev_close)))
                     atr_14 = float(np.mean(trs[-14:])) if len(trs) >= 14 else float(np.mean(trs)) if len(trs) else 0.0
                     atr_pct = (atr_14 / price * 100.0) if price > 0 else 0.0
-                    exhaustion = self._bear_exhaustion(df, breakdown)
-                    info = {
-                        "score": score,
-                        "price": round(price, 6),
-                        "volume_usdt": round(volume_usdt, 2),
-                        "rsi": breakdown["rsi"],
-                        "supertrend": breakdown["st"],
-                        "ema_bearish": bool(breakdown["ema"]),
-                        "adx": breakdown["adx"],
-                        "drop_pct": breakdown["drop"],
-                        "peak_reject": bool(breakdown.get("peak_reject", False)),
-                        "peak_dist_pct": float(breakdown.get("peak_dist_pct", 0.0) or 0.0),
-                        "bars_since_high": int(breakdown.get("bars_since_high", 999) or 999),
-                        "exhaustion": exhaustion["score"],
-                        "exhausted": bool(exhaustion["exhausted"]),
-                        "exhaust_reasons": list(exhaustion["reasons"]),
-                        "exhaust_stretch_pct": exhaustion["stretch_pct"],
-                        "exhaust_adx_delta": exhaustion["adx_delta"],
-                        "exhaust_vol_ratio": exhaustion["vol_ratio"],
-                        "atr_pct": round(atr_pct, 4),
+
+                    def _side_row(side_name: str) -> dict:
+                        breakdown = long_bd if side_name == "long" else short_bd
+                        score = long_score if side_name == "long" else short_score
+                        exhaustion = (
+                            self._bear_exhaustion(df, short_bd)
+                            if side_name == "short" else
+                            {"score": 0.0, "exhausted": False,
+                             "reasons": [], "stretch_pct": 0.0,
+                             "adx_delta": 0.0, "vol_ratio": 0.0})
+                        row = {
+                            "side": side_name,
+                            "direction_mode": sub_mode,
+                            "score": score,
+                            "short_score": short_score,
+                            "long_score": long_score,
+                            "price": round(price, 6),
+                            "volume_usdt": round(volume_usdt, 2),
+                            "rsi": float(breakdown.get("rsi", 50.0) or 50.0),
+                            "supertrend": breakdown["st"],
+                            "ema_bearish": bool(short_bd.get("ema", False)),
+                            "ema_bullish": bool(
+                                long_bd.get("ema_bullish", False)),
+                            "adx": breakdown["adx"],
+                            "drop_pct": float(
+                                breakdown.get(
+                                    "drop", breakdown.get("rise_pct", 0.0))
+                                or 0.0),
+                            "rise_pct": float(
+                                breakdown.get("rise_pct", 0.0) or 0.0),
+                            "peak_reject": bool(
+                                breakdown.get("peak_reject", False)),
+                            "peak_dist_pct": float(
+                                breakdown.get("peak_dist_pct", 0.0) or 0.0),
+                            "bars_since_high": int(
+                                breakdown.get("bars_since_high", 999) or 999),
+                            "exhaustion": exhaustion["score"],
+                            "exhausted": bool(exhaustion["exhausted"]),
+                            "exhaust_reasons": list(exhaustion["reasons"]),
+                            "exhaust_stretch_pct": exhaustion["stretch_pct"],
+                            "exhaust_adx_delta": exhaustion["adx_delta"],
+                            "exhaust_vol_ratio": exhaustion["vol_ratio"],
+                            "atr_pct": round(atr_pct, 4),
+                        }
+                        row["phase"], row["bias"] = self._phase_confirm(
+                            sym, df, row, min_score, phase_cfg,
+                            side=side_name)
+                        return row
+
+                    side_rows = {
+                        side_name: _side_row(side_name)
+                        for side_name in self._sub_allowed_sides(phase_cfg)
                     }
-                    info["phase"], info["bias"] = self._phase_confirm(
-                        sym, df, info, min_score, phase_cfg)
+                    if sub_mode == "both":
+                        side = max(
+                            side_rows,
+                            key=lambda item: self._sub_market_quality_score(
+                                side_rows[item], phase_cfg))
+                    else:
+                        side = sub_mode
+                    kdj_context = traffic_kdj_context(df)
+                    # Causal 15m ATR-spike monitor so the SUB phase shows a
+                    # SPIKE line just like the MAIN phase (slope-gated). It is
+                    # computed BEFORE the traffic sequence so the light sees
+                    # the same spike evidence the board displays.
+                    atr_context = None
+                    try:
+                        rows15 = await self.exchange.fetch_ohlcv(
+                            sym, timeframe="15m", limit=120)
+                        if rows15 and len(rows15) >= 20:
+                            df15 = pd.DataFrame(
+                                rows15,
+                                columns=["ts", "open", "high", "low",
+                                         "close", "volume"])
+                            df15 = df15.drop_duplicates(
+                                subset="ts").sort_values("ts")
+                            atr_context = traffic_atr_spike_context(df15)
+                    except Exception:
+                        atr_context = None
+                    raw_evidence = {
+                        **self._traffic_kdj_fields(kdj_context),
+                        **self._traffic_atr_spike_fields(atr_context),
+                    }
+                    for row in side_rows.values():
+                        row.update(raw_evidence)
+                    info = dict(side_rows[side])
+                    info["side_views"] = {
+                        key: dict(row) for key, row in side_rows.items()}
+                    traffic_scope = (f"SUB:{sym}" if side == "short"
+                                     else f"SUB_LONG:{sym}")
+                    traffic = self._phase_sequence_for_side(
+                        traffic_scope, info["phase"], side, advance=True,
+                        kdj=kdj_context, atr_spike=atr_context)
+                    traffic_fields = self._traffic_info_fields(traffic)
+                    info.update(traffic_fields)
+                    info["side_views"][side].update(traffic_fields)
                     results[sym] = info
                 except Exception as exc:
                     scan_errors[str(sym)] = f"{type(exc).__name__}: {exc}"
@@ -1010,7 +1605,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except OSError:
             pass
         for info in results.values():
-            info["rank_score"] = self._sub_market_quality_score(info)
+            info["rank_score"] = self._sub_market_quality_score(
+                info, phase_cfg)
         ranked = dict(sorted(
             results.items(),
             key=lambda kv: (bool(kv[1].get("exhausted", False)),
@@ -1022,10 +1618,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             info = results.get(str(slot.get("market", "")))
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
-            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
             if info and entry > 0 and size > 0:
-                slot["unrealized_pnl"] = round(
-                    (entry - float(info.get("price", 0.0))) * size * contract_size, 4)
+                self._refresh_sub_slot_upnl(
+                    slot, float(info.get("price", 0.0)))
         self.sub_market_scan = ranked
         self.sub_market_scan_ts = time.time()
         return ranked
@@ -1099,26 +1694,37 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         price = float(info.get("price", 0.0) or 0.0)
         if price <= 0:
             price = float(df_1m["close"].iloc[-1])
+        side = str(info.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        if side not in ("long", "short"):
+            side = SUB_MARKET_SIDE
+        is_long = side == "long"
         phase, bias = self._effective_phase(info, float(info.get("min_score", 45.0) or 45.0))
         lookback_high = float(df_1m["high"].tail(60).max())
+        phase_correct = bias == ("BULLISH" if is_long else "BEARISH")
         return {
             "price": price,
             "lookback_high": lookback_high,
             "strict": True,
             "relaxed": True,
             "macro_pass": True,
-            "bull_regime": bias != "BEARISH",
-            "market_state": 4 if bias == "BEARISH" else 0,
+            "side": side,
+            "bull_regime": True if is_long else bias != "BEARISH",
+            "market_state": (1 if is_long and phase_correct else
+                             4 if not is_long and phase_correct else 0),
             "phase": phase,
             "phase_caps": {
                 "phase": phase,
                 "bias": bias,
-                "short_max": 5 if bias == "BEARISH" else 1,
-                "long_max": 0,
+                "short_max": 0 if is_long else (5 if phase_correct else 1),
+                "long_max": (5 if phase_correct else 1) if is_long else 0,
             },
             "builtin_triggers": set(),
             "feature_cache": cache,
             "tf_sr": {},
+            "price_reaction": self._sub_price_reaction_context(
+                str(info.get("market", "")), price, side,
+                df_1m=df_1m),
             "frames": {
                 "5m": frames.get("5m"),
                 "15m": frames.get("15m"),
@@ -1171,16 +1777,49 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }
 
     def _evaluate_sub_market_strategy_frames(
-            self, frames: dict[str, pd.DataFrame], info: dict) -> dict | None:
+            self, frames: dict[str, pd.DataFrame], info: dict,
+            allow_long: bool = False,
+            allowed_sides: tuple[str, ...] | None = None) -> dict | None:
         """Run the enabled strategy pool and return the best trigger.
 
-        The sub-market book is dual-side: it accepts both SHORT and LONG
-        signals (same rule set as the main market). Each strategy's side is
-        preserved on the candidate so entry, funnel, timing, SL/TP and exit
-        management can adapt per side.
+        SUB scalper sleeves honor the configured short/long/both mode. Swing
+        callers can keep the legacy ``allow_long=True`` dual-side behavior.
+        Each accepted strategy's side is preserved on the candidate so entry,
+        timing, SL/TP and exits adapt per side.
         """
-        ctx = self._sub_market_strategy_context(frames, info)
-        if ctx is None:
+        if allowed_sides is None:
+            allowed_sides = (("short", "long") if allow_long
+                             else self._sub_allowed_sides(info))
+        sides = tuple(dict.fromkeys(
+            str(side).strip().lower() for side in allowed_sides
+            if str(side).strip().lower() in ("short", "long")))
+        if not sides:
+            sides = ("short",)
+        if len(sides) > 1:
+            min_score = float((info or {}).get("min_score", 45.0) or 45.0)
+            aligned: list[str] = []
+            for side in sides:
+                row = self._sub_side_info(info, side, min_score)
+                phase = self._normalized_phase(row.get("phase") or "")
+                bias = str(row.get("bias") or "").strip().upper()
+                if side == "long":
+                    ready = (phase in ("BULL", "WEAK BULL")
+                             and bias == "BULLISH")
+                else:
+                    ready = (phase in ("BEAR", "WEAK BEAR")
+                             and bias == "BEARISH")
+                if ready:
+                    aligned.append(side)
+            if aligned:
+                sides = tuple(aligned)
+        contexts: dict[str, dict] = {}
+        min_score = float((info or {}).get("min_score", 45.0) or 45.0)
+        for side in sides:
+            side_info = self._sub_side_info(info, side, min_score)
+            ctx = self._sub_market_strategy_context(frames, side_info)
+            if ctx is not None:
+                contexts[side] = ctx
+        if not contexts:
             dash_logger.info("[SUB STRATEGY] %s context is None", info.get("market", "?"))
             return None
         df_1m = frames.get("1m")
@@ -1188,58 +1827,68 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         df_15m = frames.get("15m")
         matches: list[dict] = []
         nearest: list[tuple] = []
+        seen_matches: set[tuple[str, str]] = set()
         try:
             plugins = list(self._enabled_plugins())
         except Exception:
             return None
-        for key, plugin in plugins:
-            try:
-                evaluator = (getattr(plugin, "evaluate_sr", None)
-                             or getattr(plugin, "evaluate", None))
-                if evaluator is None:
+        for desired_side in sides:
+            ctx = contexts.get(desired_side)
+            if ctx is None:
+                continue
+            for key, plugin in plugins:
+                try:
+                    evaluator = (getattr(plugin, "evaluate_sr", None)
+                                 or getattr(plugin, "evaluate", None))
+                    if evaluator is None:
+                        continue
+                    signal = evaluator(df_1m, df_5m, df_15m, ctx)
+                except Exception as exc:
+                    logger.debug(
+                        "Sub-market strategy %s failed for %s: %s",
+                        key, info.get("market", "?"), exc)
                     continue
-                signal = evaluator(df_1m, df_5m, df_15m, ctx)
-            except Exception as exc:
-                logger.debug(
-                    "Sub-market strategy %s failed for %s: %s",
-                    key, info.get("market", "?"), exc)
-                continue
-            side = str(getattr(signal, "side", SUB_MARKET_SIDE)
-                       or SUB_MARKET_SIDE).lower()
-            # Track the closest candidate for diagnostics even when it does
-            # not trigger, so we can see real strategy proximity per plugin.
-            if side in ("long", "short"):
-                nearest.append((float(getattr(signal, "proximity_pct", -100.0) or -100.0),
-                                str(key),
-                                bool(getattr(signal, "trigger", False)),
-                                float(getattr(signal, "desirability", 0.0) or 0.0)))
-            if not bool(getattr(signal, "trigger", False)):
-                continue
-            if side not in ("long", "short"):
-                continue
-            desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
-            if desirability <= 0.0:
-                continue
-            profile = self.strategy_pool.get(key)
-            matches.append({
-                "strategy": str(key),
-                "side": side,
-                "entry_type": str(getattr(signal, "entry_type", "") or ""),
-                "sr_level": str(getattr(signal, "sr_level", "") or ""),
-                "desirability": desirability,
-                "signal_proximity": float(
-                    getattr(signal, "proximity_pct", 0.0) or 0.0),
-                "weight": int(getattr(profile, "weight", 0) or 0),
-                "tier": int(getattr(profile, "tier", 5) or 5),
-            })
+                side = str(getattr(signal, "side", SUB_MARKET_SIDE)
+                           or SUB_MARKET_SIDE).lower()
+                if side != desired_side or side not in sides:
+                    continue
+                if side in ("long", "short"):
+                    nearest.append((float(getattr(signal, "proximity_pct", -100.0) or -100.0),
+                                    str(key),
+                                    bool(getattr(signal, "trigger", False)),
+                                    float(getattr(signal, "desirability", 0.0) or 0.0)))
+                if not bool(getattr(signal, "trigger", False)):
+                    continue
+                desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
+                if desirability <= 0.0:
+                    continue
+                match_key = (str(key), side)
+                if match_key in seen_matches:
+                    continue
+                seen_matches.add(match_key)
+                profile = self.strategy_pool.get(key)
+                matches.append({
+                    "strategy": str(key),
+                    "side": side,
+                    "entry_type": str(getattr(signal, "entry_type", "") or ""),
+                    "sr_level": str(getattr(signal, "sr_level", "") or ""),
+                    "desirability": desirability,
+                    "signal_proximity": float(
+                        getattr(signal, "proximity_pct", 0.0) or 0.0),
+                    "weight": int(getattr(profile, "weight", 0) or 0),
+                    "tier": int(getattr(profile, "tier", 5) or 5),
+                })
         if not matches:
             nearest.sort(reverse=True)
             preview = ", ".join(
                 f"{k}(trig={t},des={d:.1f},prox={px:.0f})"
                 for px, k, t, d in nearest[:3])
             dash_logger.info(
-                "[SUB STRATEGY] %s no strategy matched (long/short) (%d plugins checked) nearest=[%s]",
-                info.get("market", "?"), len(plugins), preview)
+                "[SUB STRATEGY] %s no strategy matched sides=%s (%d plugins checked) nearest=[%s]",
+                info.get("market", "?"), ",".join(sides), len(plugins), preview)
+            _mk = str(info.get("market", "?"))
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_NO_MATCH {_mk} plugins={len(plugins)} nearest=[{preview}]\n")
             return None
         return max(matches, key=lambda row: (
             row["desirability"], row["signal_proximity"],
@@ -1268,10 +1917,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         side = str((signal or {}).get("side", SUB_MARKET_SIDE)
                     or SUB_MARKET_SIDE).strip().lower()
         is_long = side == "long"
-        timing_enabled = str(cfg.get("entry_timing", True)).strip().lower() not in (
-            "0", "false", "no", "off", "")
-        if not timing_enabled:
-            return {"ok": True, "reason": "entry timing off", "meta": {}}
+                # Grid mode: bypass entry timing - bounce entries allowed
+        return {"ok": True, "reason": "entry timing off (grid mode)", "meta": {}}
         frames = frames if isinstance(frames, dict) else {}
         df_1m = frames.get("1m")
         df_5m = frames.get("5m")
@@ -1438,7 +2085,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Chase guard: don't enter when price already ran far in the trade's
         # direction. SHORT measures drop from the recent high; LONG measures
         # the run-up from the recent low.
-        max_chase = float(cfg.get("max_chase_atr", 10.0) or 10.0)
+        max_chase = float(cfg.get("max_chase_atr", 1.8) or 1.8)
         if is_long:
             recent_low = float(l1.tail(20).min())
             chase = max(0.0, last_close - recent_low)
@@ -1811,8 +2458,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return None
         profile = (getattr(self, "strategy_pool", {}) or {}).get(strategy_key)
         timeframe = str(getattr(profile, "timeframe", "") or "1h")
-        cap = max(1.0, min(5.0, float(cfg.get("leverage", 3) or 3)))
+        cap = float(_sub_market_leverage_cap(cfg))
         payload = signal or {}
+        gov_side = str(payload.get("side", SUB_MARKET_SIDE)
+                        or SUB_MARKET_SIDE).strip().lower()
+        if gov_side not in ("long", "short"):
+            gov_side = SUB_MARKET_SIDE
+        cap = float(_sub_market_leverage_cap(cfg))
         kwargs: dict[str, float] = {}
         atr_pct = float(payload.get("atr_pct", 0.0) or 0.0)
         rsi = float(payload.get("rsi", 0.0) or 0.0)
@@ -1826,10 +2478,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             kwargs["supertrend"] = supertrend
         if volume > 0:
             kwargs["volume"] = volume
-        gov_side = str(payload.get("side", SUB_MARKET_SIDE)
-                        or SUB_MARKET_SIDE).strip().lower()
-        if gov_side not in ("long", "short"):
-            gov_side = SUB_MARKET_SIDE
         verdict = governor.evaluate(
             gov_side, timeframe, str(entry_type or ""),
             max_leverage=cap, **kwargs)
@@ -1945,6 +2593,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 row = store.market(key)
                 statuses[key] = {
                     "status": str(row.get("status") or "untrained"),
+                    "trained_sides": list(store.trained_sides(key)),
                     "days": int(row.get("days", 0) or 0),
                     "bars": int(row.get("bars", 0) or 0),
                     "trades": int(row.get("trades", 0) or 0),
@@ -1975,8 +2624,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return store
 
     def _sub_market_training_gate(self, market: str,
-                                  cfg: dict | None) -> tuple[bool, str]:
-        """Return whether a SUB market may open a sleeve yet."""
+                                  cfg: dict | None,
+                                  side: str | None = None) -> tuple[bool, str]:
+        """Return whether a SUB market is trained for the requested side(s)."""
         cfg = cfg or {}
         if not bool(cfg.get("train_enabled", False)):
             return True, "disabled"
@@ -1987,8 +2637,19 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except Exception:
             return True, "store-unavailable"
         key = str(market or "").upper()
-        if store.is_trained(key):
+        if side is not None:
+            sides = (str(side).strip().lower(),)
+            if store.is_trained_for(key, sides):
+                return True, "trained"
+            return False, store.status(key)
+        else:
+            sides = self._sub_allowed_sides(cfg)
+        if store.is_trained_for(key, sides):
             return True, "trained"
+        trained = store.trained_sides(key)
+        if any(item in trained for item in sides):
+            missing = [item for item in sides if item not in trained]
+            return True, f"partial:{','.join(missing)}"
         return False, store.status(key)
 
     def _sub_market_training_status(self, market: str) -> dict:
@@ -2031,7 +2692,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             store = self._sub_market_training()
         except Exception:
             return False
-        if store.is_trained(key):
+        if store.is_trained_for(key, self._sub_allowed_sides(cfg)):
             return False
         loop = store.next_loop()
         store.mark_training(key, int(cfg.get("train_days", 31) or 31), loop)
@@ -2067,7 +2728,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             pass
         dash_logger.info(
             f"✅ [SUB TRAIN] {market} loop {loop}: "
-            f"{summary.get('trades', 0)} paper shorts, "
+            f"{summary.get('trades', 0)} paper trades, "
             f"WR {summary.get('wr', 0.0):.1f}%, "
             f"avgR {summary.get('avg_r', 0.0):+.2f}")
 
@@ -2099,19 +2760,56 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         from sim.feature_cache import build_feature_cache
         work = df.reset_index(drop=True)
         cache = await asyncio.to_thread(build_feature_cache, work)
-        records = await asyncio.to_thread(
-            sub_training.simulate_short_training, work, dict(cfg), plugins, cache)
+        allowed_sides = self._sub_allowed_sides(cfg)
+        records_by_side: dict[str, list[dict]] = {}
+        for side in allowed_sides:
+            simulator = (sub_training.simulate_long_training
+                         if side == "long" else
+                         sub_training.simulate_short_training)
+            records_by_side[side] = await asyncio.to_thread(
+                simulator, work, dict(cfg), plugins, cache)
+        records = [record for side in allowed_sides
+                   for record in records_by_side.get(side, [])]
         governor = self._sub_market_governor(key)
         if governor is None:
             raise RuntimeError("market Governor unavailable")
         wins = 0
         reward_sum = 0.0
         by_strategy: dict[str, int] = {}
+        side_summaries: dict[str, dict] = {}
+        for rec_side in allowed_sides:
+            side_records = records_by_side.get(rec_side, [])
+            side_wins = 0
+            side_reward = 0.0
+            side_strategies: dict[str, int] = {}
+            for rec in side_records:
+                reward = float(rec.get("reward_r", 0.0) or 0.0)
+                side_wins += 1 if reward > 0 else 0
+                side_reward += reward
+                strategy = str(rec.get("strategy", "") or "")
+                side_strategies[strategy] = side_strategies.get(strategy, 0) + 1
+            side_count = len(side_records)
+            side_summaries[rec_side] = {
+                "trades": side_count,
+                "wins": side_wins,
+                "wr": round(100.0 * side_wins / side_count, 2) if side_count else 0.0,
+                "avg_r": round(side_reward / side_count, 4) if side_count else 0.0,
+                "strategies": dict(sorted(side_strategies.items())),
+            }
+        completed_sides = [
+            side for side in allowed_sides
+            if side_summaries.get(side, {}).get("trades", 0) > 0
+        ]
+        if not completed_sides:
+            raise RuntimeError(
+                "SUB training produced no paper trades for configured side(s): "
+                + ",".join(allowed_sides))
         for rec in records:
             entry = float(rec.get("price", 0.0) or 0.0)
             atr_pct = float(rec.get("atr_pct", 0.0) or 0.0)
             governor.record(
-                SUB_MARKET_SIDE, str(rec.get("timeframe", "1h") or "1h"),
+                str(rec.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE),
+                str(rec.get("timeframe", "1h") or "1h"),
                 str(rec.get("entry_type", "") or ""),
                 float(rec.get("reward_r", 0.0) or 0.0),
                 atr=atr_pct * entry if entry > 0 else 0.0,
@@ -2137,6 +2835,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "wr": round(100.0 * wins / trades, 2) if trades else 0.0,
             "avg_r": round(reward_sum / trades, 4) if trades else 0.0,
             "strategies": dict(sorted(by_strategy.items())),
+            "trained_sides": completed_sides,
+            "side_summaries": side_summaries,
         }
 
     def _sub_market_training_targets(self, ranked: dict[str, dict],
@@ -2159,14 +2859,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 key = str(sym).upper()
                 if not key or key == main or not isinstance(info, dict):
                     continue
-                if float(info.get("score", 0.0) or 0.0) < float(cfg.get("min_score", 45)):
-                    continue
-                phase, _bias = self._effective_phase(info, float(cfg.get("min_score", 45)))
-                if phase not in ("BEAR", "WEAK BEAR"):
-                    continue
-                if (bool(cfg.get("exhaustion_guard", True))
-                        and float(info.get("exhaustion", 0.0) or 0.0)
-                        >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
+                min_score = float(cfg.get("min_score", 45.0) or 45.0)
+                eligible = False
+                for side in self._sub_allowed_sides(cfg):
+                    row = self._sub_side_info(info, side, min_score)
+                    if float(row.get("score", 0.0) or 0.0) < min_score:
+                        continue
+                    phase = str(row.get("phase") or "")
+                    wanted = (("BULL", "WEAK BULL") if side == "long"
+                              else ("BEAR", "WEAK BEAR"))
+                    if phase not in wanted:
+                        continue
+                    if (side == "short"
+                            and bool(cfg.get("exhaustion_guard", True))
+                            and float(row.get("exhaustion", 0.0) or 0.0)
+                            >= float(cfg.get("exhaustion_score", 60.0) or 60.0)):
+                        continue
+                    eligible = True
+                    break
+                if not eligible:
                     continue
                 targets.append(key)
         try:
@@ -2176,7 +2887,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         active = set(self._sub_market_training_active())
         out: list[str] = []
         for key in targets:
-            if key in active or store.is_trained(key):
+            if key in active or store.is_trained_for(
+                    key, self._sub_allowed_sides(cfg)):
                 continue
             if key not in out:
                 out.append(key)
@@ -2184,17 +2896,41 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     async def _sub_market_short_strategy_signal(
             self, market: str, info: dict, cfg: dict | None = None) -> dict | None:
-        """Fetch sub-market frames and require a fresh, well-timed SHORT."""
+        """Fetch SUB frames and require a fresh signal on an allowed side."""
+        cfg = cfg or {}
         allowed, _status = self._sub_market_training_gate(market, cfg)
         if not allowed:
             logger.debug("Sub-market %s waiting for training (%s)",
                          market, _status)
             return None
         frames = await self._fetch_sub_market_frames(market)
+        if not frames:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_FRAMES_EMPTY {market} timeframes={list(self._sub_market_strategy_timeframes())}\n")
+            logger.debug("Sub-market %s no frames fetched", market)
+            return None
         candidate = dict(info or {})
         candidate["market"] = market
-        signal = self._evaluate_sub_market_strategy_frames(frames, candidate)
+        candidate["direction_mode"] = self._sub_direction_mode(cfg)
+        allowed_sides = self._sub_allowed_sides(cfg)
+        signal = self._evaluate_sub_market_strategy_frames(
+            frames, candidate, allowed_sides=allowed_sides)
         if not signal:
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _n1 = len(frames.get("1m")) if frames.get("1m") is not None else -1
+                _n5 = len(frames.get("5m")) if frames.get("5m") is not None else -1
+                _n15 = len(frames.get("15m")) if frames.get("15m") is not None else -1
+                _df.write(f"[DEBUG {time.time()}] SUB_NO_STRATEGY {market} 1m={_n1} 5m={_n5} 15m={_n15}\n")
+            logger.debug("Sub-market %s no strategy signal", market)
+            return None
+        signal_side = str(signal.get("side", SUB_MARKET_SIDE)
+                          or SUB_MARKET_SIDE).strip().lower()
+        side_trained, training_status = self._sub_market_training_gate(
+            market, cfg, side=signal_side)
+        if not side_trained:
+            self._schedule_sub_market_training(market, cfg)
+            logger.debug("Sub-market %s %s side waiting for training (%s)",
+                         market, signal_side, training_status)
             return None
         timing = self._sub_market_entry_timing(frames, candidate, signal, cfg)
         if not timing.get("ok"):
@@ -2241,17 +2977,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         signal["funnel_reason"] = str(funnel.get("reason") or "")
         snapshot = self._sub_market_indicator_snapshot(frames, candidate)
         signal.update(snapshot)
-        cfg = cfg or {}
-        if (bool(cfg.get("volatility_guard", True))
-                and float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0
-                > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
-            with open(str(SUB_DEBUG_LOG), "a") as _df:
-                _df.write(f"[DEBUG {time.time()}] VOL_GUARD_FAIL {market} atr={float(snapshot.get('atr_pct', 0.0) or 0.0) * 100.0:.2f}%\n")
-            logger.info(
-                "Sub-market %s skipped: 1m ATR %.2f%% > %.2f%%",
-                market, float(snapshot.get("atr_pct", 0.0) or 0.0) * 100.0,
-                float(cfg.get("max_atr_pct", 2.5) or 2.5))
+        if not self._sub_side_allowed(cfg, signal_side):
+            logger.debug("Sub-market %s rejected disallowed strategy side %s",
+                         market, signal_side)
             return None
+        # RSI and ATR are timing/volatility context, not permission gates.
+        # Traffic permission plus the timing/funnel checks above own entry.
         verdict = self._sub_market_governor_verdict(
             market, str(signal.get("strategy", "") or ""),
             str(signal.get("entry_type", "") or ""), cfg, signal)
@@ -2275,11 +3006,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ------------------------------------------------------------------
     def _sub_market_config(self) -> dict:
         """Read auto-sniper configuration: persisted JSON overrides env."""
-        config_schema = "vultr.sub-market-config.v2"
+        config_schema = "vultr.sub-market-config.v3"
         cfg = {
             "schema": config_schema,
             "enabled": os.getenv("SUB_MARKET_AUTO_SNIPE", "0").strip().lower()
                        in ("1", "true", "yes", "on"),
+            "direction_mode": os.getenv(
+                "SUB_MARKET_DIRECTION_MODE", "short"),
             "main_market": os.getenv("SUB_MARKET_MAIN", DEFAULT_MARKET),
             "sub_market_auto_pick": os.getenv("SUB_MARKET_AUTO_PICK", "1").strip().lower()
                                     in ("1", "true", "yes", "on"),
@@ -2301,7 +3034,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "budget_pct": float(os.getenv("SUB_MARKET_BUDGET_PCT", "60") or 60),
             "slot_margin_pct": float(
                 os.getenv("SUB_MARKET_SLOT_MARGIN_PCT", "20") or 20),
-            "sl_pct": float(os.getenv("SUB_MARKET_SL_PCT", "2.0") or 2.0),
+            "sl_pct": float(os.getenv("SUB_MARKET_SL_PCT", "5.0") or 5.0),
             "tp_pct": float(os.getenv("SUB_MARKET_TP_PCT", "4.0") or 4.0),
             "exit_score": float(os.getenv("SUB_MARKET_EXIT_SCORE", "25") or 25),
             "leverage": int(os.getenv("SUB_MARKET_LEVERAGE", "5") or 5),
@@ -2319,18 +3052,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 os.getenv("SUB_MARKET_GOVERNOR_MIN_OWN_TRADES", "5") or 5),
             "volatility_guard": os.getenv("SUB_MARKET_VOLATILITY_GUARD", "1").strip().lower()
                                 in ("1", "true", "yes", "on"),
-            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "8.0") or 8.0),
+            "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "2.5") or 2.5),
             "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
-                os.getenv("SUB_MARKET_MAX_CHASE_ATR", "1.8") or 1.8),
+                os.getenv("SUB_MARKET_MAX_CHASE_ATR", "6.0") or 6.0),
             "sub_market_funnel_enabled": os.getenv(
                 "SUB_MARKET_FUNNEL_ENABLED", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
             "sub_market_funnel_min_score": float(
-                os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "3") or 3),
+                os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "2") or 2),
             "sub_market_funnel_core_flags": os.getenv(
-                "SUB_MARKET_FUNNEL_CORE", "candle,volume,trend"),
+                "SUB_MARKET_FUNNEL_CORE", "candle"),
             "sub_market_funnel_volume_mult": float(
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
             "sub_market_phase_confirm_enabled": os.getenv(
@@ -2345,9 +3078,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_phase_confirm_long_min": int(
                 os.getenv("SUB_PHASE_CONFIRM_LONG_MIN", "4") or 4),
             "sub_market_min_volume_usdt": float(
-                os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "10000000") or 10000000),
+                os.getenv("SUB_MARKET_MIN_VOLUME_USDT", "2000000") or 2000000),
             "sub_market_rsi_floor": float(
-                os.getenv("SUB_MARKET_RSI_FLOOR", "30") or 30),
+                os.getenv("SUB_MARKET_RSI_FLOOR", "60") or 60),
             "sub_market_phase_mode": os.getenv(
                 "SUB_MARKET_PHASE_MODE", "confirm_flex"),
             "sub_market_hold_phase": os.getenv(
@@ -2355,7 +3088,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_phase_exit_grace_scans": int(
                 os.getenv("SUB_MARKET_PHASE_EXIT_GRACE", "2") or 2),
             "sub_market_max_hold_min": float(
-                os.getenv("SUB_MARKET_MAX_HOLD_MIN", "240") or 240),
+                os.getenv("SUB_MARKET_MAX_HOLD_MIN", "0") or 0),
             "sub_market_spread_guard": os.getenv(
                 "SUB_MARKET_SPREAD_GUARD", "1").strip().lower()
                 in ("1", "true", "yes", "on"),
@@ -2417,16 +3150,24 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             raw = [x.strip() for x in raw.split(",") if x.strip()]
         elif not isinstance(raw, list):
             raw = []
-        # Derive the flat scan list from the typed mapping when provided
-        # (metals / company / altcoins_memes), so the two never drift.
+        # Canonicalize the typed mapping and derive the flat scan list from it
+        # (metals / company / altcoins_memecoins), so the two never drift.
         types = cfg.get("sub_market_types")
         typed: list[str] = []
+        normalized_types: dict[str, list[str]] = {}
         if isinstance(types, dict):
-            for entry in types.values():
-                if isinstance(entry, dict):
-                    mkt = str(entry.get("market", "")).strip().upper()
-                    if mkt:
-                        typed.append(mkt)
+            for raw_type, entry in types.items():
+                pool_type = _canonical_sub_market_type(raw_type)
+                symbols = _sub_market_pool_symbols(entry)
+                if not pool_type or not symbols:
+                    continue
+                bucket = normalized_types.setdefault(pool_type, [])
+                for symbol in symbols:
+                    if symbol not in bucket:
+                        bucket.append(symbol)
+                    if symbol not in typed:
+                        typed.append(symbol)
+        cfg["sub_market_types"] = normalized_types
         combined = typed or raw
         cfg["sub_markets"] = ([str(x).strip().upper() for x in combined if str(x).strip()]
                               or ["XAU/USDT:USDT", "SKHYNIX/USDT:USDT", "DOGE/USDT:USDT"])
@@ -2436,10 +3177,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         pools = cfg.get("sub_market_candidate_pools")
         if not isinstance(pools, dict):
             pools = {}
-        cfg["sub_market_candidate_pools"] = {
-            str(k): [str(x).strip().upper() for x in v if str(x).strip()]
-            for k, v in pools.items() if isinstance(v, (list, tuple))
-        }
+        normalized_pools: dict[str, list[str]] = {}
+        for raw_type, raw_symbols in pools.items():
+            pool_type = _canonical_sub_market_type(raw_type)
+            symbols = _sub_market_pool_symbols(raw_symbols)
+            if not pool_type or not symbols:
+                continue
+            bucket = normalized_pools.setdefault(pool_type, [])
+            for symbol in symbols:
+                if symbol not in bucket:
+                    bucket.append(symbol)
+        cfg["sub_market_candidate_pools"] = normalized_pools
         # Cap candidates scanned per type to avoid scan lag (max 10 default).
         cfg["sub_market_pool_limit"] = max(
             1, min(30, int(cfg.get("sub_market_pool_limit", 10) or 10)))
@@ -2461,12 +3209,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["sub_market_phase_confirm_long_min"] = max(
             1, min(cfg["sub_market_phase_confirm_long_bars"],
                    int(cfg.get("sub_market_phase_confirm_long_min", 4) or 4)))
+        cfg["sub_market_rsi_floor"] = max(
+            SHORT_ENTRY_RSI_FLOOR,
+            min(100.0, float(cfg.get("sub_market_rsi_floor", 60.0) or 60.0)))
         cfg["risk_pct"] = max(0.05, min(5.0, float(cfg.get("risk_pct", 1.0) or 1.0)))
+        cfg["direction_mode"] = governor_mod.normalize_direction_mode(
+            str(cfg.get("direction_mode", "short") or "short"), "short")
         cfg["budget_pct"] = max(
             5.0, min(100.0, float(cfg.get("budget_pct", 60.0) or 60.0)))
         cfg["slot_margin_pct"] = max(
             1.0, min(100.0, float(cfg.get("slot_margin_pct", 20.0) or 20.0)))
-        cfg["sl_pct"] = max(0.25, min(10.0, float(cfg.get("sl_pct", 2.0) or 2.0)))
+        cfg["sl_pct"] = max(0.25, min(10.0, float(cfg.get("sl_pct", 5.0) or 5.0)))
         cfg["tp_pct"] = max(0.5, min(25.0, float(cfg.get("tp_pct", 4.0) or 4.0)))
         cfg["exit_score"] = max(0.0, min(100.0, float(cfg.get("exit_score", 25) or 25)))
         cfg["sub_market_phase_mode"] = str(
@@ -2496,13 +3249,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["sub_market_exchange_tp"] = str(
             cfg.get("sub_market_exchange_tp", True)).strip().lower() not in (
                 "0", "false", "no", "off", "")
-        cfg["leverage"] = max(1, min(20, int(cfg.get("leverage", 5) or 5)))
+        cfg["leverage"] = _sub_market_leverage_cap(cfg)
         cfg["sub_market_long_max_leverage"] = max(
             1, min(20, int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
-        # Swing sleeve configuration (slots 16-20, HTF close-of-candle).
-        cfg["swing_enabled"] = str(
-            cfg.get("swing_enabled", False)).strip().lower() not in (
-                "0", "false", "no", "off", "")
+        # Swing sleeves are retired from the active book. Keep the legacy
+        # config keys readable but force the allocation off so persisted old
+        # settings cannot reopen extra slots.
+        cfg["swing_enabled"] = False
         cfg["swing_tf"] = str(cfg.get("swing_tf", "1h") or "1h").strip().lower()
         if cfg["swing_tf"] not in ("1h", "4h", "15m"):
             cfg["swing_tf"] = "1h"
@@ -2671,64 +3424,59 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _auto_pick_sub_markets(
             self, cfg: dict, ranked: dict[str, dict],
             main_bias: str, main_phase: str = "") -> list[str]:
-        """Pick the best de-correlated market per type vs. the main market.
+        """Pick the best market for each configured type pool.
 
-        Priority is the *phase* of the main market: for each candidate pool
-        (metals / company / altcoins_memecoins) rank every market by how
-        OPPOSITE its phase is to the main phase, so the shared slots can run a
-        LONG hedge while the main book is bearish (or a SHORT while the main
-        book is bullish) instead of idling. Ties break on trend strength.
+        The configured short/long/both mode ranks each pool. The per-market
+        traffic light and strategy funnel own actual permission/timing.
         """
-        pools = cfg.get("sub_market_candidate_pools") or {}
-        if not isinstance(pools, dict) or not pools:
+        pools = self._sub_market_type_pools(cfg)
+        if not pools:
             return list(cfg.get("sub_markets", []) or [])
-        # Directional weight per phase: BEAR -2, WEAK BEAR -1, NEUTRAL 0,
-        # BULL +2. "Against the main phase" means the product of the two signs
-        # is as negative as possible (a full BEAR vs. BULL flip = -4).
-        sign = {"BEAR": -2.0, "BEARISH": -2.0, "WEAK BEAR": -1.0,
-                "WEAK_BEAR": -1.0, "NEUTRAL": 0.0,
-                "BULL": 2.0, "BULLISH": 2.0}
         main_key = str(main_phase or main_bias or "NEUTRAL").strip().upper()
-        main_sign = sign.get(main_key)
-        if main_sign is None:
-            main_sign = sign.get(str(main_bias or "NEUTRAL").strip().upper(), 0.0)
+        min_score = float(cfg.get("min_score", 45.0) or 45.0)
+        mode = self._sub_direction_mode(cfg)
+        allowed_sides = self._sub_allowed_sides(cfg)
         picks: list[str] = []
         detail: list[str] = []
-        for typ, symbols in pools.items():
+        for pool_type, symbols in pools.items():
             best_sym = ""
-            best_key = float("-inf")
+            best_key: tuple[float, float, float] = (float("-inf"),) * 3
             best_phase = ""
+            best_side = allowed_sides[0]
             for sym in symbols:
                 info = ranked.get(sym)
                 if not isinstance(info, dict):
                     continue
-                phase, bias = self._effective_phase(info, float(cfg.get("min_score", 45)))
-                phase = str(phase or "NEUTRAL").strip().upper()
-                phase_sign = sign.get(phase, sign.get(
-                    str(bias or "NEUTRAL").strip().upper(), 0.0))
-                # Primary: opposite main phase. Secondary: trend strength.
-                opposition = -(main_sign * phase_sign)
-                score = float(info.get("score", 0.0) or 0.0)
-                strength = min(1.0, abs(score - 50.0) / 50.0)
-                key = opposition * 10.0 + strength
-                if key > best_key:
-                    best_key = key
-                    best_sym = str(sym)
-                    best_phase = phase
+                for side in allowed_sides:
+                    row = self._sub_side_info(info, side, min_score)
+                    phase = self._normalized_phase(row.get("phase") or "NEUTRAL")
+                    score = float(row.get("score", 0.0) or 0.0)
+                    wanted_weak = "WEAK BULL" if side == "long" else "WEAK BEAR"
+                    phase_priority = 2.0 if phase == wanted_weak else 1.0
+                    quality = self._sub_market_quality_score(row, cfg)
+                    key = (quality, score, phase_priority)
+                    if key > best_key:
+                        best_key = key
+                        best_sym = str(sym)
+                        best_phase = f"{side.upper()}:{phase}"
+                        best_side = side
             if best_sym:
                 picks.append(best_sym)
-                detail.append(f"{typ}={best_sym.split('/')[0]}({best_phase})")
+                detail.append(
+                    f"{pool_type}={best_sym.split('/')[0]}({best_phase})")
         if picks:
+            cfg["sub_markets"] = picks
             dash_logger.info(
-                "[SUB AUTOPICK] main=%s -> %s", main_key, ", ".join(detail))
+                "[SUB AUTOPICK] mode=%s main=%s -> %s",
+                mode, main_key, ", ".join(detail))
             try:
                 with open(str(SUB_DEBUG_LOG), "a") as _df:
                     _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK "
                               f"main={main_key} {', '.join(detail)}\n")
             except OSError:
                 pass
-            cfg["sub_markets"] = picks
         else:
+            cfg["sub_markets"] = []
             try:
                 with open(str(SUB_DEBUG_LOG), "a") as _df:
                     _df.write(f"[DEBUG {time.time()}] SUB_AUTOPICK_EMPTY "
@@ -2737,6 +3485,331 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             except OSError:
                 pass
         return picks
+
+    @staticmethod
+    def _sub_market_type_pools(cfg: dict | None) -> dict[str, list[str]]:
+        """Return canonical SUB type pools from candidate and typed configs."""
+        cfg = cfg if isinstance(cfg, dict) else {}
+        pools: dict[str, list[str]] = {}
+        for source in (cfg.get("sub_market_candidate_pools"),
+                       cfg.get("sub_market_types")):
+            if not isinstance(source, dict):
+                continue
+            for raw_type, raw_value in source.items():
+                pool_type = _canonical_sub_market_type(raw_type)
+                symbols = _sub_market_pool_symbols(raw_value)
+                if not pool_type or not symbols:
+                    continue
+                bucket = pools.setdefault(pool_type, [])
+                for symbol in symbols:
+                    if symbol not in bucket:
+                        bucket.append(symbol)
+        return pools
+
+    @staticmethod
+    def _sub_market_type_for_symbol(
+            symbol: str, pools: dict[str, list[str]]) -> str:
+        key = str(symbol or "").strip().upper()
+        for pool_type, symbols in (pools or {}).items():
+            if key in symbols:
+                return str(pool_type)
+        return ""
+
+    def _build_sub_phase_views(self, cfg: dict, scan: dict[str, dict],
+                               main_market: str = "",
+                               active_market: str = "") -> list[dict]:
+        """Build the three rotating SUB phase views (one per market type)."""
+        cfg = cfg if isinstance(cfg, dict) else {}
+        pools = self._sub_market_type_pools(cfg)
+        scan_by_symbol = {
+            str(sym).strip().upper(): (str(sym), info)
+            for sym, info in (scan or {}).items()
+            if str(sym).strip()
+        }
+        symbol_types = {
+            symbol: pool_type
+            for pool_type, symbols in pools.items()
+            for symbol in symbols
+        }
+        open_by_type: dict[str, tuple[int, dict]] = {}
+        for slot_no, slot in sorted((self.sub_market_slots or {}).items()):
+            if not isinstance(slot, dict) or slot.get("status") != "open":
+                continue
+            symbol = str(slot.get("market") or "").strip().upper()
+            pool_type = symbol_types.get(symbol)
+            if pool_type and pool_type not in open_by_type:
+                open_by_type[pool_type] = (int(slot_no), slot)
+
+        excluded = {str(active_market or "").strip().upper()}
+        min_score = float(cfg.get("min_score", 45.0) or 45.0)
+        allowed_sides = self._sub_allowed_sides(cfg)
+        views: list[dict] = []
+        for pool_type, label in SUB_PHASE_VIEW_TYPES:
+            open_slot = open_by_type.get(pool_type)
+            slot_no = open_slot[0] if open_slot else None
+            slot = open_slot[1] if open_slot else {}
+            symbol = str(slot.get("market") or "").strip().upper()
+            info: dict = {}
+            view_side = str(slot.get("side") or allowed_sides[0]).strip().lower()
+            if view_side not in allowed_sides:
+                view_side = allowed_sides[0]
+            if not symbol:
+                candidates: list[tuple[float, float, str, dict, str]] = []
+                for candidate in pools.get(pool_type, []):
+                    clean = str(candidate).strip().upper()
+                    if not clean or clean in excluded:
+                        continue
+                    row = scan_by_symbol.get(clean)
+                    if not row:
+                        continue
+                    row_info = row[1] if isinstance(row[1], dict) else {}
+                    for side in allowed_sides:
+                        scored = self._sub_side_info(row_info, side, min_score)
+                        quality = self._sub_market_quality_score(scored, cfg)
+                        candidates.append((
+                            float(quality),
+                            float(scored.get("score", 0.0) or 0.0),
+                            clean,
+                            scored,
+                            side,
+                        ))
+                if candidates:
+                    candidates.sort(key=lambda item: (-item[0], -item[1]))
+                    _quality, _score, symbol, info, view_side = candidates[0]
+            else:
+                row = scan_by_symbol.get(symbol)
+                raw_info = row[1] if row and isinstance(row[1], dict) else {}
+                if raw_info:
+                    info = self._sub_side_info(raw_info, view_side, min_score)
+
+            if symbol:
+                if info:
+                    info = self._sub_side_info(info, view_side, min_score)
+                phase, bias = self._effective_phase(info, min_score)
+                if not info and slot:
+                    phase = self._normalized_phase(slot.get("phase") or "NEUTRAL")
+                    bias = str(slot.get("bias") or self._phase_bias(phase))
+                ctx_info = info
+                if slot and str(info.get("atr_state") or "NO_DATA") == "NO_DATA":
+                    ctx_info = {**slot, **info}
+                kdj = self._traffic_kdj_from_info(ctx_info)
+                atr_ctx = self._traffic_atr_spike_from_info(ctx_info)
+                scope = (f"SUB_LONG:{symbol}" if view_side == "long"
+                         else f"SUB:{symbol}")
+                light = self._phase_sequence_for_side(
+                    scope, phase, view_side, advance=False, kdj=kdj,
+                    atr_spike=atr_ctx)
+            else:
+                phase, bias = "NEUTRAL", "NEUTRAL"
+                light = self._advance_traffic_light(None, "NEUTRAL")
+
+            kdj_state = str(light.get("kdj_state") or "NO_DATA")
+            kdj_j = light.get("kdj_j")
+            kdj_slope = light.get("kdj_slope")
+            kdj_continuation = bool(light.get("kdj_continuation", False))
+            kdj_exhaustion = bool(light.get("kdj_exhaustion", False))
+            reasons = info.get("exhaust_reasons") or []
+            if not isinstance(reasons, (list, tuple)):
+                reasons = [reasons] if reasons else []
+            views.append({
+                "type": pool_type,
+                "label": label,
+                "market": symbol,
+                "side": view_side,
+                "slot_id": (self._sub_slot_name(slot_no)
+                            if slot_no is not None else ""),
+                "active": bool(open_slot),
+                "phase": phase,
+                "bias": bias,
+                "raw_phase": str(light.get("raw_phase") or phase),
+                "score": float(info.get("score",
+                                        slot.get("last_score", 0.0)) or 0.0),
+                "rsi": float(info.get("rsi", slot.get("entry_rsi", 0.0)) or 0.0),
+                "supertrend": int(float(info.get(
+                    "supertrend", slot.get("entry_supertrend", 0.0)) or 0.0)),
+                "adx": float(info.get("adx", 0.0) or 0.0),
+                "drop_pct": float(info.get("drop_pct", 0.0) or 0.0),
+                "strategy": str(info.get("strategy")
+                                or slot.get("strategy") or ""),
+                "entry_type": str(info.get("entry_type")
+                                  or slot.get("entry_type") or ""),
+                "exhaustion": float(info.get("exhaustion", 0.0) or 0.0),
+                "exhausted": bool(info.get("exhausted", False)),
+                "exhaust_reasons": [str(item) for item in reasons],
+                "light": str(light.get("light") or "RED"),
+                "sequence_met": bool(light.get("sequence_met", False)),
+                "permission_allowed": bool(
+                    light.get("permission_allowed", False)),
+                "entry_allowed": bool(light.get("entry_allowed", False)),
+                "scale_allowed": bool(light.get("scale_allowed", False)),
+                "reason": str(light.get("reason") or ""),
+                "kdj_state": kdj_state,
+                "kdj_j": kdj_j,
+                "kdj_slope": kdj_slope,
+                "kdj_continuation": kdj_continuation,
+                "kdj_exhaustion": kdj_exhaustion,
+                "kdj": {
+                    "state": kdj_state,
+                    "j": kdj_j,
+                    "slope": kdj_slope,
+                    "continuation": kdj_continuation,
+                    "exhaustion": kdj_exhaustion,
+                },
+                "atr_state": str(info.get("atr_state")
+                                 or slot.get("atr_state") or "NO_DATA"),
+                "atr_spike": bool(info.get("atr_spike",
+                                           slot.get("atr_spike", False))),
+                "atr_direction": str(info.get("atr_direction")
+                                     or slot.get("atr_direction") or "neutral"),
+                "atr_magnitude": (info.get("atr_magnitude")
+                                  if info.get("atr_magnitude") is not None
+                                  else slot.get("atr_magnitude")),
+                "atr_slope_pct": (info.get("atr_slope_pct")
+                                  if info.get("atr_slope_pct") is not None
+                                  else slot.get("atr_slope_pct")),
+                "atr_slope_stiff": bool(info.get("atr_slope_stiff",
+                                                slot.get("atr_slope_stiff", False))),
+                "atr_atr_pct": (info.get("atr_atr_pct")
+                                if info.get("atr_atr_pct") is not None
+                                else slot.get("atr_atr_pct")),
+                "atr_bars": int(info.get("atr_bars",
+                                         slot.get("atr_bars", 0)) or 0),
+            })
+        return views
+
+    async def _price_reaction_relearn_loop(self) -> None:
+        """Periodically refetch recent 1m history and rebuild the learned
+        price-reaction zones (watchlist + summary).
+
+        The live PriceReactionTracker auto-reloads when the files change, so
+        zone levels and fixed trust ratings refresh from fresh past data
+        without restarting the engine.
+        """
+        if os.getenv("PRICE_REACTION_RELEARN_ENABLED", "1").lower() not in (
+                "1", "true", "yes", "on"):
+            return
+        try:
+            hours = float(os.getenv("PRICE_REACTION_RELEARN_HOURS", "6"))
+        except ValueError:
+            hours = 6.0
+        try:
+            days = int(float(os.getenv("PRICE_REACTION_RELEARN_DAYS", "30")))
+        except ValueError:
+            days = 30
+        days = max(7, min(days, 60))
+        interval = max(1800.0, hours * 3600.0)
+        # Give the engine a moment to settle before the first fetch.
+        await asyncio.sleep(min(interval, 120.0))
+        while True:
+            try:
+                market = str(getattr(self, "market", "") or DEFAULT_MARKET)
+                df = await sub_training.fetch_training_candles(
+                    self.exchange, market, days)
+                if df is None or len(df) < 500:
+                    dash_logger.info(
+                        "[PRICE REACTION] relearn skipped: fetch returned %s rows",
+                        len(df) if df is not None else 0)
+                else:
+                    def _run():
+                        from live.price_reaction_learner import (
+                            PriceReactionLearner, ReactionConfig)
+                        cfg = ReactionConfig()
+                        learner = PriceReactionLearner(cfg)
+                        summary = learner.scan(df, market=market)
+                        current_price = learner.last_price
+                        watchlist = learner.watchlist(
+                            top_n=30,
+                            current_price=current_price,
+                        )
+                        # Read existing merged map BEFORE overwriting, so a full
+                        # historical map (e.g. 100+ price range from a full-year
+                        # backtest) is not clobbered by a recent-only relearn.
+                        existing_path = Path(cfg.watchlist_file)
+                        summary_path = existing_path.with_name(
+                            "price_reaction_summary.json")
+                        legacy_path = existing_path.with_name(
+                            "price_reaction_watchlist.json")
+                        old_zones = {}
+                        existing = {"market": market}
+                        for source in (legacy_path, summary_path, existing_path):
+                            try:
+                                loaded = json.loads(source.read_text(encoding="utf-8"))
+                            except (OSError, ValueError):
+                                continue
+                            if not isinstance(loaded, dict):
+                                continue
+                            for meta_key in ("min_reversal", "near_n"):
+                                if (meta_key not in existing
+                                        and loaded.get(meta_key) is not None):
+                                    existing[meta_key] = loaded[meta_key]
+                            for zone in (loaded.get("zones")
+                                         or loaded.get("watchlist") or []):
+                                try:
+                                    old_zones[round(float(zone["zone_center"]), 2)] = zone
+                                except (KeyError, TypeError, ValueError):
+                                    continue
+                        if not old_zones:
+                            ENGINE.logger.debug(
+                                "price reaction merge: no existing map to merge into")
+
+                        # Merge newly scanned zones into the old zones. Zones are
+                        # deduplicated by center price; the entry with more touches
+                        # / higher score wins. next_lower fields survive because
+                        # they are carried on the winning zone dict.
+                        merged = dict(old_zones)
+                        for z in watchlist:
+                            key = round(z["zone_center"], 2)
+                            cur = merged.get(key)
+                            if cur is None or (
+                                z["touches"], z["score"]
+                            ) > (cur["touches"], cur["score"]):
+                                merged[key] = z
+                        merged_zones = sorted(
+                            merged.values(), key=lambda z: -z["score"]
+                        )
+                        merged_count = len(merged_zones)
+                        merged_range = (
+                            f"{min(z['zone_center'] for z in merged_zones):.2f}-"
+                            f"{max(z['zone_center'] for z in merged_zones):.2f}"
+                            if merged_zones else "none")
+                        added = sum(
+                            1 for z in watchlist
+                            if round(float(z["zone_center"]), 2) not in old_zones)
+                        merged_payload = {
+                            "zones": merged_zones,
+                            "market": existing.get("market", market),
+                            "min_reversal": existing.get("min_reversal", 0.55),
+                            "top_n": len(merged_zones),
+                            "current_price": current_price,
+                            "near_n": existing.get("near_n", 0),
+                            "generated_at": __import__("time").time(),
+                        }
+                        existing_path.write_text(
+                            json.dumps(merged_payload, indent=2), encoding="utf-8"
+                        )
+                        # Keep the summary file in sync with the watchlist.
+                        summary_path.write_text(
+                            json.dumps(merged_payload, indent=2), encoding="utf-8"
+                        )
+                        return summary, current_price, watchlist, merged_count, merged_range, added
+                    (summary, current_price, watchlist,
+                     merged_count, merged_range, added) = await asyncio.to_thread(
+                         _run)
+                    dash_logger.info(
+                        "[PRICE REACTION] relearn merged +%d total=%d "
+                        "range=$%s from %s rows (last %sd); price=$%.2f",
+                        added, merged_count, merged_range, len(df), days,
+                        float(current_price or 0))
+                    try:
+                        if self._price_reaction is not None:
+                            self._price_reaction.reload()
+                    except Exception:
+                        pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Price reaction relearn failed: %s", exc)
+            await asyncio.sleep(interval)
 
     async def _sub_market_sniper_loop(self) -> None:
         """Background task: scan bearish sub-markets and manage dedicated
@@ -2748,11 +3821,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.sub_market_main_market = str(cfg["main_market"])
         self.sub_market_snipe_cooldown = 0.0
         self.sub_market_scan_interval = max(30, int(cfg["scan_interval_sec"]))
+        last_scan_at = time.time()
         while True:
             try:
                 cfg = self._sub_market_config()
                 self.sub_market_auto_snipe = bool(cfg["enabled"])
                 self.sub_market_main_market = str(cfg["main_market"])
+                self.sub_market_scan_interval = max(
+                    30, int(cfg.get("scan_interval_sec", 60) or 60))
                 # Operator-selected custom markets get their month of data
                 # even while auto-snipe is off; one market trains at a time.
                 if (bool(cfg.get("train_enabled", False))
@@ -2760,13 +3836,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     for target in self._sub_market_training_targets({}, cfg):
                         if self._schedule_sub_market_training(target, cfg):
                             break
+                pending_ladders = self._sub_has_pending_ladders()
+                if pending_ladders:
+                    await self._monitor_sub_market_ladders(cfg)
+                now = time.time()
+                scan_due = (
+                    now - last_scan_at >= float(self.sub_market_scan_interval))
+                fast_sleep = 3.0 if pending_ladders else min(
+                    5.0, float(self.sub_market_scan_interval))
                 if self.sub_market_auto_snipe:
-                    await asyncio.sleep(self.sub_market_scan_interval)
-                    await self._sub_market_autopilot_tick()
+                    if scan_due:
+                        await self._sub_market_autopilot_tick()
+                        last_scan_at = time.time()
+                    await asyncio.sleep(fast_sleep)
                 elif self.sub_market_open_count():
-                    await asyncio.sleep(self.sub_market_scan_interval)
-                    await self._sub_market_manage_only_tick()
+                    if scan_due:
+                        await self._sub_market_manage_only_tick()
+                        last_scan_at = time.time()
+                    await asyncio.sleep(fast_sleep)
                 else:
+                    last_scan_at = time.time()
                     await asyncio.sleep(5.0)
             except asyncio.CancelledError:
                 raise
@@ -2786,7 +3875,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Scan bearish markets and manage the dedicated sub-market sleeves.
 
         The main engine market never moves here. Copier mirroring therefore
-        stays pinned to the trained main market while slots 11-15 can trade
+        stays pinned to the trained main market while SUB slots 11-13 can trade
         independent short sleeves on sniped sub-markets.
         """
         dash_logger.info("[SUB SNIPER] autopilot tick start enabled=%s", 
@@ -2830,7 +3919,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         ranked = await self._scan_all_markets(
             max_markets=max(scan_max, int(cfg["max_markets"])),
             symbols=scan_symbols,
-            must_include=[main, str(self.market), *open_markets],
+            must_include=list(open_markets),
             min_score=float(cfg["min_score"]), phase_cfg=cfg)
         dash_logger.info("[SUB SNIPER] scan returned %d ranked markets", len(ranked) if ranked else 0)
         if not ranked:
@@ -2843,12 +3932,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if self._schedule_sub_market_training(target, cfg):
                     break
 
-        main_info = ranked.get(main, {}) if isinstance(ranked.get(main), dict) else {}
-        main_phase, main_bias = self._effective_phase(main_info, float(cfg["min_score"]))
-        main_is_bearish = main_phase == "BEAR"
-        # Auto-pick one de-correlated market per type vs. the main trend.
+        # Sub-market picking is independent of the main market phase.
+        # Each sub-market is evaluated on its own score/phase/quality.
+        direction_mode = self._sub_direction_mode(cfg)
+        # Auto-pick one qualified market per configured type.
         if auto_pick_active:
-            picked = self._auto_pick_sub_markets(cfg, ranked, main_bias, main_phase)
+            picked = self._auto_pick_sub_markets(cfg, ranked, "", "")
         elif custom_mode:
             # Re-check against the fresh scan: a market that returned no
             # candles this cycle is disabled instead of erroring.
@@ -2912,87 +4001,150 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         strategy_checks = 0
 
         async def candidate_for(sym: str, info: dict) -> dict | None:
-            """Return a confirmed candidate (long or short) after a strategy fires.
-
-            Side-aware: bullish markets may open LONG and bearish markets SHORT,
-            so a book of de-correlated sub-markets can run both directions at
-            once (different trends) instead of idling when one is not bearish.
-            """
+            """Return a confirmed candidate after strategy, timing and traffic."""
             if sym in candidate_cache:
                 return candidate_cache[sym]
             candidate_cache[sym] = None
             if not isinstance(info, dict):
                 return None
-            # Side-agnostic liquidity gate.
-            vol_usdt = float(info.get("volume_usdt", 0.0) or 0.0)
-            min_vol = float(cfg.get("sub_market_min_volume_usdt", 50000) or 50000)
-            if vol_usdt > 0 and vol_usdt < min_vol:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s volume $%.0f < min $%.0f (low volume)",
-                    sym, vol_usdt, min_vol)
-                return None
-            phase, bias = self._scan_phase(info, float(cfg["min_score"]))
-            info["phase"] = phase
-            info["bias"] = bias
-            # Evaluate the strategy first so we know the side, then apply the
-            # side-aware phase / exhaustion / RSI gates. A bullish market is
-            # only vetoed for shorts (and vice-versa), never dropped outright.
-            signal = await self._sub_market_short_strategy_signal(sym, info, cfg)
-            if not signal:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s score %.1f phase=%s bias=%s "
-                    "no strategy signal — skipping",
-                    sym, float(info.get("score", 0.0) or 0.0), phase, bias)
-                return None
-            side = str(signal.get("side", SUB_MARKET_SIDE)
-                       or SUB_MARKET_SIDE).strip().lower()
+            # SUB entry trigger: orange (WEAK BEAR) or green (BEAR) traffic light.
+            # Strategy signals are for MAIN market only; they do not gate SUB entries.
+            side = str(info.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).strip().lower()
             if side not in ("long", "short"):
                 side = SUB_MARKET_SIDE
-            info["side"] = side
-            signal["side"] = side
-            phase_mode = str(cfg.get("sub_market_phase_mode", "confirm_flex")
-                             or "confirm_flex").strip().lower()
-            if phase_mode == "strict":
-                phase_ok = ((bias == "BEARISH") if side == "short"
-                            else (bias == "BULLISH"))
+            if not self._sub_side_allowed(cfg, side):
+                return None
+            side_info = self._sub_side_info(
+                info, side, float(cfg["min_score"]))
+            phase, bias = self._effective_phase(
+                side_info, float(cfg["min_score"]))
+
+            # Side-specific training gate for the determined side.
+            side_trained, _training_status = self._sub_market_training_gate(
+                sym, cfg, side=side)
+            if not side_trained:
+                self._schedule_sub_market_training(sym, cfg)
+                return None
+
+            # Fetch frames for timing/funnel/KDJ-ATR evidence (no strategy signal needed)
+            frames = await self._fetch_sub_market_frames(sym)
+            if not frames:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_FRAMES_EMPTY {sym}\n")
+                return None
+
+            scope = f"SUB_LONG:{sym}" if side == "long" else f"SUB:{sym}"
+            traffic = self._phase_sequence_for_side(
+                scope, phase, side, advance=True,
+                kdj=self._traffic_kdj_from_info(side_info),
+                atr_spike=self._traffic_atr_spike_from_info(side_info))
+
+            light = str(traffic.get("light", "RED")).upper()
+            kdj_continuation = bool(traffic.get("kdj_continuation"))
+            kdj_exhaustion = bool(traffic.get("kdj_exhaustion"))
+            kdj_support = kdj_continuation and not kdj_exhaustion
+            transition = str(traffic.get("transition", ""))
+            is_fresh = transition in ("1->2", "2->3", "->2")
+
+            # Orange = first probe entry. Requires fresh transition or KDJ alignment.
+            if light == "ORANGE":
+                if not (is_fresh or kdj_support):
+                    with open(str(SUB_DEBUG_LOG), "a") as _df:
+                        _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_STALE {sym} side={side} phase={phase} light={light} transition={transition} kdj={kdj_support}\n")
+                    return None
+            elif light == "GREEN":
+                pass  # Green = confirmed trend, entry + scale-in allowed
             else:
-                phase_ok = ((phase != "BULL") if side == "short"
-                            else (phase != "BEAR"))
-            if not phase_ok:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s side=%s phase=%s bias=%s "
-                    "(phase veto; mode=%s)", sym, side, phase, bias, phase_mode)
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={light} reason={traffic.get('reason')}\n")
                 return None
-            # Bear-exhaustion only vetoes SHORTS (a stretched bear leg).
-            exhaustion = float(info.get("exhaustion", 0.0) or 0.0)
-            if (side == "short" and bool(cfg.get("exhaustion_guard", True))
-                    and exhaustion >= float(
-                        cfg.get("exhaustion_score", 60.0) or 60.0)):
+
+            # Traffic permission check
+            permitted = bool(traffic.get("permission_allowed")
+                             or traffic.get("entry_allowed", False))
+            if not permitted:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={light} reason={traffic.get('reason')} perm={traffic.get('permission_allowed')} entry={traffic.get('entry_allowed')}\n")
                 dash_logger.info(
-                    "[SUB CANDIDATE] %s exhausted %.1f >= %.1f (short veto)",
-                    sym, exhaustion,
-                    float(cfg.get("exhaustion_score", 60.0) or 60.0))
-                info["candidate_block"] = "BEAR EXHAUSTION"
+                    "[SUB CANDIDATE] %s blocked: side=%s phase=%s light=%s reason=%s",
+                    sym, side, phase, traffic.get("light"), traffic.get("reason"))
                 return None
-            # RSI guard: shorts avoid oversold (< floor); longs avoid overbought.
-            entry_rsi = float(info.get("rsi", 50.0) or 50.0)
-            rsi_floor = float(cfg.get("sub_market_rsi_floor", 30.0) or 30.0)
-            rsi_cap = float(cfg.get("sub_market_rsi_cap", 70.0) or 70.0)
-            if side == "short" and entry_rsi < rsi_floor:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s RSI %.1f < floor %.1f "
-                    "(oversold, skip short)", sym, entry_rsi, rsi_floor)
+            with open(str(SUB_DEBUG_LOG), "a") as _df:
+                _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_PASS {sym} side={side} phase={phase} light={traffic.get('light')} perm={traffic.get('permission_allowed')}\\n")
+            side_info["phase"] = phase
+            side_info["bias"] = bias
+            side_info.update(self._traffic_info_fields(traffic))
+
+            # Build signal from traffic light trigger (strategy is for MAIN only)
+            signal = {
+                "side": side,
+                "market": sym,
+                "entry_type": "TRAFFIC",
+                "strategy": "SUB_TRAFFIC",
+                "phase": phase,
+                "bias": bias,
+            }
+            signal.update(side_info)
+            signal.update(traffic)
+            signal["timing_reason"] = f"traffic {light}"
+            signal["side"] = side
+
+            # Entry timing (market-structure gate, not strategy)
+            timing = self._sub_market_entry_timing(frames, signal, cfg)
+            if not timing.get("ok"):
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(f"[DEBUG {time.time()}] TIMING_FAIL {sym} reason={timing.get('reason')}\n")
                 return None
-            if side == "long" and entry_rsi > rsi_cap:
-                dash_logger.info(
-                    "[SUB CANDIDATE] %s RSI %.1f > cap %.1f "
-                    "(overbought, skip long)", sym, entry_rsi, rsi_cap)
+            signal.update(timing.get("meta") or {})
+            signal["timing_reason"] = str(timing.get("reason") or "")
+
+            # Funnel confirmation (market-structure gate, not strategy)
+            funnel = self._sub_market_funnel_confirm(frames, signal, cfg)
+            if not funnel.get("ok"):
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _meta = funnel.get("meta", {}) or {}
+                    _df.write(f"[DEBUG {time.time()}] FUNNEL_FAIL {sym} score={_meta.get('funnel_score',0)}/4 min={_meta.get('funnel_min_score',3)} reason={funnel.get('reason')}\n")
                 return None
-            info.update(signal)
-            merged = dict(info)
+            signal.update(funnel.get("meta") or {})
+            signal["funnel_reason"] = str(funnel.get("reason") or "")
+
+            # Governor sets base leverage; vote can increase it for remaining chunks.
+            verdict = self._sub_market_governor_verdict(
+                sym, str(signal.get("strategy", "") or ""),
+                str(signal.get("entry_type", "") or ""), cfg, signal)
+            if verdict is not None:
+                signal.update({
+                    "governor_cell": str(verdict.cell),
+                    "governor_level": int(verdict.level),
+                    "governor_leverage": float(verdict.leverage),
+                    "governor_size_mult": float(verdict.size_mult),
+                    "governor_wr": float(verdict.wr),
+                    "governor_trades": int(verdict.trades),
+                    "governor_source": str(verdict.source),
+                })
+
+            side_info["side"] = side
+            side_info.update(self._traffic_info_fields(traffic))
+            merged = dict(side_info)
             merged.update(signal)
             merged["market"] = sym
             merged["side"] = side
+            try:
+                _rx_px = float(merged.get("price") or 0.0)
+                if _rx_px > 0:
+                    merged["price_reaction"] = self._sub_price_reaction_context(
+                        sym, _rx_px, side)
+                    if merged["price_reaction"].get("enabled"):
+                        _pr = merged["price_reaction"]
+                        dash_logger.info(
+                            "[SUB REACTION] %s zone=%.4f bias=%s conf=%.2f "
+                            "next_low=%.4f reach=%s",
+                            sym, _pr.get("zone_center", 0.0), _pr.get("bias"),
+                            _pr.get("confirmation_score", 0.0),
+                            _pr.get("next_lower_center") or 0.0,
+                            _pr.get("next_lower_reach_probability"))
+            except Exception:
+                pass
             candidate_cache[sym] = merged
             return merged
 
@@ -3018,29 +4170,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # silent filters are explainable.
         exhaustion_thr = float(cfg.get("exhaustion_score", 60.0) or 60.0)
         pass_score = pass_exhaust = pass_cool = 0
-        rsi_floor_dbg = float(cfg.get("sub_market_rsi_floor", 30.0) or 30.0)
         pass_rsi = 0
         for _sym, _info in ordered:
             if not isinstance(_info, dict):
                 continue
-            _score = float(_info.get("score", 0.0) or 0.0)
-            if max(_score, 100.0 - _score) < float(cfg["min_score"]):
-                continue
-            pass_score += 1
-            if float(_info.get("exhaustion", 0.0) or 0.0) >= exhaustion_thr:
-                continue
-            pass_exhaust += 1
-            if float(_info.get("rsi", 50.0) or 50.0) < rsi_floor_dbg:
-                continue
-            pass_rsi += 1
+            for _side in self._sub_allowed_sides(cfg):
+                _row = self._sub_side_info(
+                    _info, _side, float(cfg["min_score"]))
+                if float(_row.get("score", 0.0) or 0.0) < float(cfg["min_score"]):
+                    continue
+                pass_score += 1
+                if (_side == "short"
+                        and float(_row.get("exhaustion", 0.0) or 0.0) >= exhaustion_thr):
+                    continue
+                pass_exhaust += 1
+                _phase = self._normalized_phase(_row.get("phase") or "")
+                _ready = (("BULL", "WEAK BULL") if _side == "long"
+                          else ("BEAR", "WEAK BEAR"))
+                if _phase not in _ready:
+                    continue
+                pass_rsi += 1
+                break
             _last = float(self.sub_market_last_exit.get(_sym, 0.0) or 0.0)
             if now - _last < float(cfg["cooldown_sec"]):
                 continue
             pass_cool += 1
         dash_logger.info(
-            "[SUB SCAN] pass_score=%d exhaust=%d rsi=%d cooldown=%d / total=%d existing=%d exhaust_thr=%.0f rsi_floor=%.0f",
+            "[SUB SCAN] pass_score=%d exhaust=%d phase=%d cooldown=%d / total=%d existing=%d exhaust_thr=%.0f mode=%s",
             pass_score, pass_exhaust, pass_rsi, pass_cool, len(ordered),
-            len(existing), exhaustion_thr, rsi_floor_dbg)
+            len(existing), exhaustion_thr, direction_mode)
 
         for sym, info in ordered:
             if self.sub_market_slot_available() is None:
@@ -3052,15 +4210,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if sym in existing or sym == main or sym == str(self.market):
                 continue
             if not isinstance(info, dict):
-                continue
-            # Dual-side: a market only needs conviction in EITHER direction.
-            # A BULL pick scores ~30 bearish (≈70 bullish), so a flat
-            # "score >= min_score" gate would make every long-side pick
-            # impossible. Exhaustion is side-aware and applied inside
-            # candidate_for; a bear-exhaustion reading must not pre-filter a
-            # BULL long here.
-            _score = float(info.get("score", 0.0) or 0.0)
-            if max(_score, 100.0 - _score) < float(cfg["min_score"]):
                 continue
             last_exit = float(self.sub_market_last_exit.get(sym, 0.0) or 0.0)
             if now - last_exit < float(cfg["cooldown_sec"]):
@@ -3155,7 +4304,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         swing_frames["1m"] = df
         swing_frames["5m"] = None
         swing_frames["15m"] = None
-        signal = self._evaluate_sub_market_strategy_frames(swing_frames, info)
+        signal = self._evaluate_sub_market_strategy_frames(
+            swing_frames, info, allowed_sides=self._sub_allowed_sides(cfg))
         if not signal:
             return None
         side = str(signal.get("side", SUB_MARKET_SIDE)).strip().lower()
@@ -3181,6 +4331,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error", "message": "No valid market price."}
         side = str(info.get("side", SUB_MARKET_SIDE)
                    or SUB_MARKET_SIDE).strip().lower()
+        if not self._sub_side_allowed(cfg, side):
+            return {"status": "error",
+                    "message": "Swing side is blocked by SUB direction mode."}
         is_long = side == "long"
         atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
         # Swing stops are ATR-multiplied and wider than scalp stops.
@@ -3242,11 +4395,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             try:
                 from live.copier_trading import prepare_copier_account
                 await prepare_copier_account(
-                    self.exchange, market, requested_leverage,
+                    self.exchange, market, int(SUB_MARKET_MAX_LEVERAGE),
                     require_flat=False)
                 self.trade_setup_ready = True
                 self.trade_setup_market = market
-                self.trade_setup_leverage = int(requested_leverage)
+                self.trade_setup_leverage = int(SUB_MARKET_MAX_LEVERAGE)
             except Exception as exc:
                 return {"status": "error",
                         "message": f"Swing market setup failed: {exc}"}
@@ -3351,8 +4504,388 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if ranked:
             await self._manage_sub_market_slots(ranked, self._sub_market_config())
 
+    def _sub_slot_cap(self, slot: dict, cfg: dict) -> float:
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        cap = float(
+            slot.get("entry_cap", 0.0)
+            or slot.get("governor_leverage", 0.0)
+            or (cfg or {}).get("leverage", 1)
+            or 1.0)
+        return max(1.0, cap)
+
+    def _sub_governor_base_leverage(self, slot: dict, cfg: dict) -> float:
+        cap = self._sub_slot_cap(slot, cfg)
+        base = float(slot.get("governor_base_leverage", 0.0) or 0.0)
+        if base <= 0:
+            # Legacy SUB rows stored the approved cap in vote_governor_leverage.
+            # Use the actual entry leverage as their increase-only baseline.
+            base = float(
+                slot.get("vote_leverage_at_entry", 0.0)
+                or slot.get("entry_lev", 0.0)
+                or slot.get("leverage", 0.0)
+                or 1.0)
+        return min(cap, max(1.0, base))
+
+    def _sub_vote_target_leverage(self, slot: dict, cfg: dict) -> float:
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        base = self._sub_governor_base_leverage(slot, cfg)
+        cap = self._sub_slot_cap(slot, cfg)
+        return float(self.vote_boosted_leverage(side, base, cap))
+
+    def _sub_vote_resize_target_qty(self, slot: dict, price: float,
+                                    cfg: dict) -> float:
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        mark_price = float(price or 0.0) or entry
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        current = max(0.0, float(slot.get("size", 0.0) or 0.0))
+        allocated_margin = float(slot.get("entry_margin", 0.0) or 0.0)
+        if allocated_margin <= 0:
+            actual_lev = float(
+                slot.get("entry_lev", 0.0)
+                or slot.get("leverage", 0.0)
+                or 1.0)
+            allocated_margin = (
+                current * entry * contract_size / max(actual_lev, 1e-9))
+        if allocated_margin <= 0 or mark_price <= 0:
+            return current
+        target_leverage = self._sub_vote_target_leverage(slot, cfg)
+        raw = (allocated_margin * target_leverage
+               / max(mark_price * contract_size, 1e-9))
+        market = str(slot.get("market", "") or "")
+        live_path = not (bool(slot.get("paper")) or bool(self.dry_run))
+        min_amount = 0.0
+        if live_path and market:
+            spec = (getattr(self.exchange, "markets", {}) or {}).get(market) or {}
+            min_amount = float(
+                ((spec.get("limits") or {}).get("amount") or {}).get("min")
+                or 0.0)
+            try:
+                target = float(self.exchange.amount_to_precision(market, raw))
+            except Exception:
+                target = raw
+        else:
+            target = round(raw, 8)
+        if min_amount > 0 and target < min_amount:
+            target = min_amount
+        if target <= 0 or not math.isfinite(target):
+            target = current
+        return target
+
+    @staticmethod
+    def _sub_vote_leverage_peak(slot: dict, cap: float) -> float:
+        """Return the highest effective SUB leverage already applied."""
+        margin = float(slot.get("entry_margin", 0.0) or 0.0)
+        notional = float(slot.get("notional", 0.0) or 0.0)
+        applied = notional / margin if margin > 0 else 0.0
+        peak = max(
+            float(slot.get("vote_leverage_peak", 0.0) or 0.0),
+            float(slot.get("vote_leverage_at_entry", 0.0) or 0.0),
+            float(slot.get("entry_lev", 0.0) or 0.0),
+            float(slot.get("leverage", 0.0) or 0.0),
+            applied,
+        )
+        return max(0.0, min(float(cap), peak))
+
+    async def _sub_strategy_proximity_live(
+            self, slot: dict, info: dict, price: float,
+            frames_cache: dict[str, dict]) -> float | None:
+        """Evaluate an open SUB trade's strategy for its current proximity.
+
+        Only called when the vote budget is about to grow, so the OHLCV fetch
+        is skipped on ordinary sweeps.
+        """
+        key = str(slot.get("strategy", "") or "").strip()
+        market = str(slot.get("market", "") or "")
+        if not key or not market:
+            return None
+        plugin = (getattr(self, "plugin_strategies", {}) or {}).get(key)
+        if plugin is None:
+            return None
+        frames = frames_cache.get(market)
+        if frames is None:
+            try:
+                frames = await self._fetch_sub_market_frames(market)
+            except Exception:
+                frames = {}
+            frames_cache[market] = frames or {}
+        if not frames:
+            return None
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        context_info = dict(info or {})
+        context_info["market"] = market
+        context_info["side"] = side
+        context_info["price"] = float(
+            price or context_info.get("price", 0.0) or 0.0)
+        ctx = self._sub_market_strategy_context(frames, context_info)
+        if ctx is None:
+            return None
+        ctx["price"] = float(price or ctx.get("price") or 0.0)
+        evaluator = (getattr(plugin, "evaluate_sr", None)
+                     or getattr(plugin, "evaluate", None))
+        if evaluator is None:
+            return None
+        try:
+            signal = evaluator(
+                frames.get("1m"), frames.get("5m"), frames.get("15m"), ctx)
+            value = float(getattr(signal, "proximity_pct", -100.0))
+            return value if math.isfinite(value) else None
+        except Exception as exc:
+            logger.debug(
+                "SUB vote-resize proximity %s %s failed: %s",
+                key, market, exc)
+            return None
+
+    async def _resize_sub_market_slots_for_vote(
+            self, ranked: dict[str, dict], cfg: dict) -> None:
+        """Ratchet open SUB effective leverage up with directional vote strength.
+
+        The Governor/phase ceiling stays fixed and structural margin is never
+        resized by vote. Active SUB trades may only increase leverage, never
+        shrink, and only while the opening strategy's proximity is not above
+        100% (still in range).
+        """
+        if (not ENGINE.VOTE_POSITION_RESIZE_ENABLED
+                or getattr(self, "daily_pnl_rest", False)
+                or getattr(self, "safety_halt", False)):
+            return
+        now = time.time()
+        if (now - float(getattr(self, "_last_sub_vote_resize_sweep", 0.0) or 0.0)
+                < ENGINE.VOTE_POSITION_RESIZE_INTERVAL_SECS):
+            return
+        self._last_sub_vote_resize_sweep = now
+        changed = False
+        frames_cache: dict[str, dict] = {}
+
+        for slot_no, slot in list(self.sub_market_slots.items()):
+            if (slot.get("status") != "open"
+                    or slot.get("type") == "swing"
+                    or bool(slot.get("tp1_hit", False))):
+                continue
+            market = str(slot.get("market", "") or "")
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            if side not in ("long", "short") or not market:
+                continue
+            raw_info = (ranked or {}).get(market) or {}
+            price = float((raw_info or {}).get("price", 0.0) or 0.0)
+            if price <= 0:
+                price = float(slot.get("entry_price", 0.0) or 0.0)
+            if price <= 0:
+                continue
+            sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+            if sl_price > 0 and ((side == "long" and price <= sl_price)
+                                 or (side == "short" and price >= sl_price)):
+                continue
+            current = float(slot.get("size", 0.0) or 0.0)
+            entry = float(slot.get("entry_price", 0.0) or 0.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            if current <= 0 or entry <= 0:
+                continue
+            exposure = current * entry * contract_size
+            allocated_margin = float(slot.get("entry_margin", 0.0) or 0.0)
+            if allocated_margin <= 0:
+                actual_lev = max(1.0, float(
+                    slot.get("entry_lev", 0.0)
+                    or slot.get("leverage", 0.0) or 1.0))
+                allocated_margin = round(exposure / actual_lev, 4)
+                slot["entry_margin"] = allocated_margin
+                changed = True
+            if allocated_margin <= 0:
+                continue
+            cap = self._sub_slot_cap(slot, cfg)
+            actual_lev = exposure / allocated_margin
+            if float(slot.get("governor_base_leverage", 0.0) or 0.0) <= 0:
+                slot["governor_base_leverage"] = round(min(
+                    cap, max(1.0, actual_lev)), 4)
+                changed = True
+            if float(slot.get("vote_leverage_at_entry", 0.0) or 0.0) <= 0:
+                slot["vote_leverage_at_entry"] = round(
+                    min(cap, max(0.0, actual_lev)), 4)
+                changed = True
+            peak = self._sub_vote_leverage_peak(slot, cap)
+            current_leverage = self._sub_vote_target_leverage(slot, cfg)
+            # Increase-only ratchet: a lower vote never shrinks the lease.
+            if current_leverage <= peak + 1e-6:
+                if float(slot.get("vote_leverage_peak", 0.0) or 0.0) != peak:
+                    slot["vote_leverage_peak"] = round(peak, 4)
+                    changed = True
+                continue
+            # Strategy range gate: no leverage growth past 100% proximity.
+            prox = await self._sub_strategy_proximity_live(
+                slot, raw_info if isinstance(raw_info, dict) else {},
+                price, frames_cache)
+            if prox is not None and math.isfinite(prox) and prox > 100.0:
+                dash_logger.info(
+                    "[SUB VOTE RESIZE] %s leverage %.2fx held: strategy %s "
+                    "proximity %.0f%% over range",
+                    self._sub_slot_name(slot_no), current_leverage,
+                    str(slot.get("strategy", "") or "-"), prox)
+                continue
+
+            target = self._sub_vote_resize_target_qty(slot, price, cfg)
+            delta = target - current
+            if delta <= max(1e-12, current * 1e-9):
+                continue
+            delta_pct = delta / max(current, 1e-12) * 100.0
+            if delta_pct < ENGINE.VOTE_POSITION_RESIZE_MIN_DELTA_PCT:
+                continue
+            if (now - float(slot.get("last_vote_resize_at", 0.0) or 0.0)
+                    < ENGINE.VOTE_POSITION_RESIZE_INTERVAL_SECS):
+                continue
+
+            try:
+                portfolio_cap = float(self.portfolio_notional_limit())
+            except Exception:
+                portfolio_cap = 0.0
+            if portfolio_cap > 0:
+                sub_cap = portfolio_cap * 0.35
+                other = sum(
+                    float(row.get("notional", 0.0) or 0.0)
+                    for number, row in self.sub_market_slots.items()
+                    if number != slot_no and row.get("status") == "open")
+                remaining = max(0.0, sub_cap - other)
+                cap_qty = remaining / max(price * contract_size, 1e-9)
+                target = min(target, cap_qty)
+                if not (bool(slot.get("paper")) or bool(self.dry_run)):
+                    free = max(0.0, float(self.free_margin)
+                               - ENGINE.MIN_FREE_MARGIN_USD)
+                    exchange_lev = max(float(SUB_MARKET_MAX_LEVERAGE), 1.0)
+                    free_qty = free * exchange_lev / max(
+                        price * contract_size, 1e-9)
+                    target = min(target, current + max(0.0, free_qty))
+                delta = target - current
+                if delta <= 0 or (delta / max(current, 1e-12) * 100.0
+                                  < ENGINE.VOTE_POSITION_RESIZE_MIN_DELTA_PCT):
+                    continue
+
+            if slot.get("ladder_rungs"):
+                if self._resize_sub_ladder_for_vote(
+                        slot_no, slot, target, price,
+                        current_leverage, cfg, now):
+                    changed = True
+                continue
+
+            live_path = not (bool(slot.get("paper")) or bool(self.dry_run))
+            fill_price = price
+            filled_qty = delta
+            if live_path:
+                try:
+                    filled_qty = float(
+                        self.exchange.amount_to_precision(market, filled_qty))
+                except Exception:
+                    pass
+                if filled_qty <= 0 or not math.isfinite(filled_qty):
+                    continue
+                old_stop = slot.get("stop_order_id")
+                old_tp = slot.get("tp_order_id")
+                try:
+                    if old_stop:
+                        await self.exchange.cancel_order(
+                            str(old_stop), market, params={"trigger": True})
+                    if old_tp:
+                        await self.exchange.cancel_order(str(old_tp), market)
+                    slot["stop_order_id"] = None
+                    slot["tp_order_id"] = None
+                    from live.copier_trading import prepare_copier_account
+                    await prepare_copier_account(
+                        self.exchange, market, SUB_MARKET_MAX_LEVERAGE,
+                        require_flat=False)
+                    open_side = "buy" if side == "long" else "sell"
+                    order = await self.exchange.create_order(
+                        market, "market", open_side, filled_qty, None,
+                        {"reduceOnly": False,
+                         "_copier_trade_id": f"sub:{slot_no}"})
+                    if ENGINE.order_rejected(order):
+                        raise RuntimeError("exchange rejected vote resize order")
+                    fill_price = float(
+                        (order or {}).get("average")
+                        or (order or {}).get("price") or price)
+                    got = float(
+                        (order or {}).get("filled")
+                        or (order or {}).get("amount") or filled_qty)
+                    if got > 0 and math.isfinite(got):
+                        filled_qty = got
+                except Exception as exc:
+                    logger.error(
+                        "[SUB VOTE RESIZE] %s order failed: %s", market, exc)
+                    if not await self._arm_sub_market_stop(slot_no):
+                        logger.error(
+                            "[SUB VOTE RESIZE] %s stop re-arm failed after "
+                            "resize error; flattening position", market)
+                        await self._close_sub_market_slot(
+                            slot_no, "VOTE_RESIZE_STOP_FAILED", price)
+                        changed = True
+                        continue
+                    await self._arm_sub_market_tp(slot_no, cfg)
+                    continue
+
+            old_qty = current
+            new_qty = old_qty + filled_qty
+            new_entry = ((entry * old_qty + fill_price * filled_qty)
+                         / max(new_qty, 1e-12))
+            if new_qty <= 1e-12:
+                await self._close_sub_market_slot(
+                    slot_no, "VOTE_ZERO", fill_price,
+                    already_flat=bool(live_path))
+                changed = True
+                continue
+            new_notional = new_qty * new_entry * contract_size
+            allocated_margin = max(
+                float(slot.get("entry_margin", 0.0) or 0.0), 1e-12)
+            effective_lev = min(
+                cap, max(0.0, new_notional / allocated_margin))
+            peak_after = max(
+                float(slot.get("vote_leverage_peak", 0.0) or 0.0),
+                min(current_leverage, effective_lev))
+            slot.update({
+                "size": new_qty,
+                "entry_price": round(new_entry, 8),
+                "notional": round(new_notional, 4),
+                "leverage": round(effective_lev, 4),
+                "entry_lev": round(effective_lev, 4),
+                "governor_base_leverage": round(
+                    self._sub_governor_base_leverage(slot, cfg), 4),
+                "vote_leverage_peak": round(peak_after, 4),
+                "last_vote_resize_at": now,
+            })
+            if live_path:
+                if not await self._arm_sub_market_stop(slot_no):
+                    logger.error(
+                        "[SUB VOTE RESIZE] %s stop re-arm failed after resize; "
+                        "flattening position", market)
+                    await self._close_sub_market_slot(
+                        slot_no, "VOTE_RESIZE_STOP_FAILED", fill_price)
+                    changed = True
+                    continue
+                if not await self._arm_sub_market_tp(slot_no, cfg):
+                    logger.warning(
+                        "[SUB VOTE RESIZE] %s TP re-arm failed; protective "
+                        "stop remains active", market)
+            changed = True
+            dash_logger.info(
+                "[SUB VOTE RESIZE] %s %s leverage %.2fx (peak %.2fx): "
+                "%.8g -> %.8g @ %.8g",
+                self._sub_slot_name(slot_no), market,
+                current_leverage,
+                float(slot.get("vote_leverage_peak") or 0.0),
+                old_qty, new_qty, fill_price)
+
+        if changed:
+            self._save_sub_market_slots()
+
     async def _manage_sub_market_slots(self, ranked: dict[str, dict],
                                        cfg: dict) -> None:
+        adopted = False
+        for slot in self.sub_market_slots.values():
+            if self._adopt_legacy_sub_ladder_state(slot):
+                adopted = True
+        if adopted:
+            self._save_sub_market_slots()
         live_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
                         if slot.get("status") == "open" and not slot.get("paper")
                         and slot.get("market")]
@@ -3371,6 +4904,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             except Exception:
                 positions = None
 
+        await self._resize_sub_market_slots_for_vote(ranked, cfg)
+        await self._monitor_sub_market_ladders(cfg, ranked=ranked)
+
         for slot_no in list(self.sub_market_slots):
             slot = self.sub_market_slots.get(slot_no) or {}
             # Finalize slots stuck in 'closing' so they return to the free
@@ -3385,20 +4921,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if slot.get("status") != "open":
                 continue
             market = str(slot.get("market", ""))
-            info = ranked.get(market) or {}
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            is_long = side == "long"
+            raw_info = ranked.get(market) or {}
+            info = (self._sub_side_info(
+                raw_info, side, float(cfg.get("min_score", 45.0) or 45.0))
+                if isinstance(raw_info, dict) and raw_info else {})
+            if str(info.get("atr_state") or "NO_DATA") != "NO_DATA":
+                for _key in ("atr_state", "atr_spike", "atr_direction",
+                             "atr_magnitude", "atr_slope_pct",
+                             "atr_slope_stiff", "atr_atr_pct", "atr_bars"):
+                    if _key in info:
+                        slot[_key] = info.get(_key)
             price = float(info.get("price", 0.0) or 0.0)
             score = float(info.get("score", 0.0) or 0.0)
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
             contract_size = float(slot.get("contract_size", 1.0) or 1.0)
-            side = str(slot.get("side", SUB_MARKET_SIDE)
-                       or SUB_MARKET_SIDE).strip().lower()
-            is_long = side == "long"
             if entry > 0:
                 # Repair persisted SL/TP levels for the slot's side so a
                 # surviving sleeve always has a valid protective trigger.
                 sl_pct = float(cfg.get("sl_pct", 2.0) or 2.0)
-                tp_pct = float(cfg.get("tp_pct", 4.0) or 4.0)
+                # TP1 == SL per settings/params config (master). Distance from
+                # entry to TP1 always equals distance from entry to SL.
+                tp_pct = sl_pct
                 sl_price = float(slot.get("sl_price", 0.0) or 0.0)
                 tp_price = float(slot.get("tp_price", 0.0) or 0.0)
                 healed = False
@@ -3433,24 +4980,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if not slot.get("be_price"):
                     slot["be_price"] = entry
                     healed = True
-                slot["be_active"] = bool(
-                    float(slot.get("sl_price", 0.0) or 0.0) >= entry > 0)
+                current_sl = float(slot.get("sl_price", 0.0) or 0.0)
+                if is_long:
+                    new_be_active = bool(current_sl >= entry > 0)
+                else:
+                    new_be_active = bool(0 < current_sl <= entry)
+                if bool(slot.get("be_active", False)) != new_be_active:
+                    slot["be_active"] = new_be_active
+                    healed = True
                 if healed:
                     self._save_sub_market_slots()
             if price > 0 and entry > 0 and size > 0:
-                if is_long:
-                    slot["unrealized_pnl"] = round(
-                        (price - entry) * size * contract_size, 4)
-                else:
-                    slot["unrealized_pnl"] = round(
-                        (entry - price) * size * contract_size, 4)
+                self._refresh_sub_slot_upnl(slot, price)
                 slot["last_score"] = score
             # ---- Swing sleeve management (HTF close-of-candle, wider stops) ----
             if slot.get("type") == "swing":
                 # Max hold: swing_hold_hours
                 max_hold_h = float(cfg.get("swing_hold_hours", 48) or 48)
                 opened_at = float(slot.get("opened_at", 0.0) or 0.0)
-                if max_hold_h > 0 and opened_at > 0:
+                if self._time_stops_active() and max_hold_h > 0 and opened_at > 0:
                     held_h = (time.time() - opened_at) / 3600.0
                     if held_h >= max_hold_h:
                         dash_logger.info(
@@ -3459,7 +5007,164 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         await self._close_sub_market_slot(
                             slot_no, "MAX_HOLD", price or entry)
                         continue
-                # SL/TP hits (paper and live)
+                # ---- BE / trailing / runner logic (sub-market scalper) ----
+                sl_pct_cfg = float(cfg.get("sl_pct", 5.0) or 5.0)
+                tp_pct_cfg = float(cfg.get("tp_pct", 4.0) or 4.0)
+                be_trigger_pct = float(cfg.get("be_trigger_pct", 90.0) or 90.0)
+                trail_activation_pct = float(cfg.get("trail_activation_pct", 50.0) or 50.0)
+                trail_distance_pct = float(cfg.get("trail_distance_pct", 25.0) or 25.0)
+                tp1_close_pct = float(cfg.get("tp1_close_pct", 50.0) or 50.0)
+                tp2_pct_cfg = float(cfg.get("tp2_pct", 10.0) or 10.0)
+
+                tp1_distance_pct = tp_pct_cfg  # distance from entry to TP1
+                # BE trigger price: entry moved toward TP1 by be_trigger_pct%
+                if is_long:
+                    be_trigger_px = entry + (entry * tp1_distance_pct / 100.0) * (be_trigger_pct / 100.0)
+                    trail_activation_px = entry + (entry * tp1_distance_pct / 100.0) * (trail_activation_pct / 100.0)
+                else:
+                    be_trigger_px = entry - (entry * tp1_distance_pct / 100.0) * (be_trigger_pct / 100.0)
+                    trail_activation_px = entry - (entry * tp1_distance_pct / 100.0) * (trail_activation_pct / 100.0)
+
+                sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+                tp_now = float(slot.get("tp_price", 0.0) or 0.0)
+                tp2_price = float(slot.get("tp2_price", 0.0) or 0.0)
+                be_active = bool(slot.get("be_active", False))
+                tp1_hit = bool(slot.get("tp1_hit", False))
+
+                # Set TP2 (runner) if not set
+                if entry > 0 and not tp2_price:
+                    if is_long:
+                        slot["tp2_price"] = round(entry * (1.0 + tp2_pct_cfg / 100.0), 8)
+                    else:
+                        slot["tp2_price"] = round(entry * (1.0 - tp2_pct_cfg / 100.0), 8)
+                    tp2_price = float(slot["tp2_price"])
+                    self._save_sub_market_slots()
+
+                # BE activation: price reaches be_trigger_pct% of TP1 distance → move SL to entry
+                if entry > 0 and price > 0 and not be_active:
+                    be_hit = (price >= be_trigger_px) if is_long else (price <= be_trigger_px)
+                    if be_hit:
+                        if is_long:
+                            slot["sl_price"] = round(entry, 8)
+                        else:
+                            slot["sl_price"] = round(entry, 8)
+                        slot["be_price"] = entry
+                        slot["be_active"] = True
+                        slot["sl_pct"] = 0.0
+                        self._save_sub_market_slots()
+                        dash_logger.info(
+                            "[SUB BE] %s side=%s entry=%.4f be=%.4f price=%.4f "
+                            "(BE at %.0f%% of TP1)", market, side, entry, entry,
+                            price, be_trigger_pct)
+                        be_active = True
+                        sl_price = entry
+
+                # Smart candle-structure trailing stop (sub-market scalper)
+                # Trail SL at recent swing low/high (structure), tightening only
+                # on confirmed retests. Won't stop the runner early on noise wicks.
+                trail_lookback = int(cfg.get("trail_lookback", 30) or 30)
+                struct_sl = None
+                try:
+                    frames = await self._fetch_sub_market_frames(market)
+                    df_1m = frames.get("1m")
+                    if df_1m is not None and len(df_1m) >= max(5, trail_lookback):
+                        if is_long:
+                            struct_sl = float(df_1m["low"].astype(float).tail(trail_lookback).min())
+                        else:
+                            struct_sl = float(df_1m["high"].astype(float).tail(trail_lookback).max())
+                except Exception as exc:
+                    logger.debug("Sub-market struct trail frames failed for %s: %s", market, exc)
+
+                if entry > 0 and price > 0 and struct_sl and struct_sl > 0 and not tp1_hit:
+                    trail_active = (price >= trail_activation_px) if is_long else (price <= trail_activation_px)
+                    if trail_active:
+                        if is_long:
+                            # Only raise SL on higher lows (successful retest), never lower
+                            new_sl = max(struct_sl, sl_price) if sl_price > 0 else struct_sl
+                            if sl_price <= 0 or new_sl > sl_price:
+                                slot["sl_price"] = round(new_sl, 8)
+                                slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
+                                self._save_sub_market_slots()
+                                dash_logger.info(
+                                    "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
+                                    "(struct low %d candles)", market, side,
+                                    price, new_sl, trail_lookback)
+                        else:
+                            # Only lower SL on lower highs (successful retest), never higher
+                            new_sl = min(struct_sl, sl_price) if sl_price > 0 else struct_sl
+                            if sl_price <= 0 or new_sl < sl_price:
+                                slot["sl_price"] = round(new_sl, 8)
+                                slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
+                                self._save_sub_market_slots()
+                                dash_logger.info(
+                                    "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
+                                    "(struct high %d candles)", market, side,
+                                    price, new_sl, trail_lookback)
+
+                # TP1 partial close: close tp1_close_pct% at TP1, move SL to BE,
+                # remaining runs to TP2 (final)
+                if entry > 0 and price > 0 and not tp1_hit:
+                    tp1_hit_now = (price >= tp_now) if is_long else (0 < price <= tp_now)
+                    if tp1_hit_now and tp_now > 0:
+                        close_pct = tp1_close_pct / 100.0
+                        close_size = size * close_pct
+                        remaining_size = size - close_size
+                        # Partial close at TP1: reduce-only order on exchange,
+                        # then update slot for the remaining runner position.
+                        if close_size > 0 and not self.dry_run and not slot.get("paper"):
+                            try:
+                                close_side = "buy" if is_long else "sell"
+                                await self.exchange.create_order(
+                                    market, "market", close_side,
+                                    close_size, None, {"reduceOnly": True})
+                            except Exception as exc:
+                                dash_logger.error(
+                                    "[SUB TP1 PARTIAL] %s close failed: %s",
+                                    market, exc)
+                        elif close_size > 0:
+                            # Paper mode: just reduce the tracked size
+                            pass
+                        # Update slot for remaining runner position
+                        slot["size"] = remaining_size
+                        slot["notional"] = round(
+                            remaining_size * price * contract_size, 4)
+                        slot["tp1_hit"] = True
+                        slot["be_price"] = entry
+                        slot["be_active"] = True
+                        # Remaining SL moves to entry (BE) after TP1
+                        slot["sl_price"] = round(entry, 8)
+                        slot["sl_pct"] = 0.0
+                        # Remaining target is TP2 (final runner)
+                        slot["tp_price"] = round(tp2_price, 8) if tp2_price else slot.get("tp_price")
+                        self._save_sub_market_slots()
+                        dash_logger.info(
+                            "[SUB TP1] %s side=%s entry=%.4f tp1=%.4f price=%.4f "
+                            "close=%.4f remain=%.4f sl=BE=%.4f tp2=%.4f",
+                            market, side, entry, tp_now, price, close_size,
+                            remaining_size, entry, tp2_price)
+                        # Update slot for remaining runner position
+                        slot["size"] = remaining_size
+                        slot["notional"] = round(remaining_size * price * contract_size, 4)
+                        slot["tp1_hit"] = True
+                        slot["be_price"] = entry
+                        slot["be_active"] = True
+                        # Remaining SL moves to entry (BE) after TP1
+                        slot["sl_price"] = round(entry, 8)
+                        slot["sl_pct"] = 0.0
+                        # Remaining target is TP2 (final runner)
+                        slot["tp_price"] = round(tp2_price, 8) if tp2_price else slot.get("tp_price")
+                        self._save_sub_market_slots()
+                        dash_logger.info(
+                            "[SUB TP1] %s side=%s entry=%.4f tp1=%.4f price=%.4f "
+                            "close=%.4f remain=%.4f sl=BE=%.4f tp2=%.4f",
+                            market, side, entry, tp_now, price, close_size,
+                            remaining_size, entry, tp2_price)
+                        tp1_hit = True
+                        sl_price = entry
+                        tp_now = tp2_price if tp2_price else tp_now
+                        # Don't continue - let trailing/runner logic handle the rest
+
+                # SL/TP hits (after BE/trailing/runner updates)
                 sl_now = float(slot.get("sl_price", 0.0) or 0.0)
                 tp_now = float(slot.get("tp_price", 0.0) or 0.0)
                 if price > 0 and entry > 0:
@@ -3554,7 +5259,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             hold_phase = str(cfg.get("sub_market_hold_phase", "bearish")
                              or "bearish").strip().lower()
             has_phase_fields = bool(info) and any(
-                key in info for key in ("supertrend", "ema_bearish", "rsi"))
+                key in info for key in
+                ("supertrend", "ema_bearish", "ema_bullish", "rsi"))
             want_bias = "BULLISH" if is_long else "BEARISH"
             if has_phase_fields and hold_phase == "bearish":
                 held_phase, held_bias = self._effective_phase(
@@ -3570,9 +5276,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     cfg.get("sub_market_phase_exit_grace_scans", 2) or 2))
                 if int(slot.get("phase_fade_count", 0) or 0) >= grace:
                     dash_logger.info(
-                        "[SUB EXIT] %s phase=%s bias=%s after %d scans "
-                        "(no longer bearish) — closing to rescan",
-                        market, held_phase, held_bias,
+                        "[SUB EXIT] %s side=%s phase=%s bias=%s after %d scans "
+                        "(trend faded) — closing to rescan",
+                        market, side, held_phase, held_bias,
                         int(slot.get("phase_fade_count", 0) or 0))
                     await self._close_sub_market_slot(
                         slot_no, f"PHASE_FADED_{held_phase}", price or entry)
@@ -3584,7 +5290,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # forever. 0 disables it; a live sleeve still exits on its stop.
             max_hold = float(cfg.get("sub_market_max_hold_min", 0.0) or 0.0)
             opened_at = float(slot.get("opened_at", 0.0) or 0.0)
-            if max_hold > 0 and opened_at > 0:
+            if self._time_stops_active() and max_hold > 0 and opened_at > 0:
                 held_min = (time.time() - opened_at) / 60.0
                 if held_min >= max_hold:
                     dash_logger.info(
@@ -3620,6 +5326,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     await self._close_sub_market_slot(slot_no, "TP", price)
                 elif score < float(cfg["exit_score"]):
                     await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
+                else:
+                    await self._scale_sub_market_slot(
+                        slot_no, price, info, cfg)
                 continue
 
             if positions is not None and market not in positions:
@@ -3636,8 +5345,228 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 await self._close_sub_market_slot(slot_no, "TP", price)
             elif score < float(cfg["exit_score"]):
                 await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
-            elif not slot.get("stop_order_id"):
-                await self._arm_sub_market_stop(slot_no)
+            else:
+                await self._scale_sub_market_slot(slot_no, price, info, cfg)
+                if not slot.get("stop_order_id"):
+                    await self._arm_sub_market_stop(slot_no)
+
+    async def _scale_sub_market_slot(self, slot_no: int, price: float,
+                                     info: dict, cfg: dict) -> bool:
+        """Scale a confirmed 1x ORANGE probe only while GREEN is active."""
+        slot = self.sub_market_slots.get(slot_no) or {}
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        if (slot.get("status") != "open" or slot.get("type") == "swing"
+                or not self._sub_side_allowed(cfg, side)):
+            return False
+        if int(slot.get("scale_stage", 0) or 0) != 1:
+            return False
+        market = str(slot.get("market", "") or "")
+        if not market or price <= 0:
+            return False
+        side_info = self._sub_side_info(
+            info, side, float(cfg.get("min_score", 45.0) or 45.0))
+        raw_phase = self._normalized_phase(side_info.get("phase") or "NEUTRAL")
+        scope = f"SUB_LONG:{market}" if side == "long" else f"SUB:{market}"
+        traffic = self._phase_sequence_for_side(
+            scope, raw_phase, side, advance=True,
+            kdj=self._traffic_kdj_from_info(side_info),
+            atr_spike=self._traffic_atr_spike_from_info(side_info))
+        if not traffic.get("scale_allowed"):
+            dash_logger.info(
+                "[SUB SCALE HELD] %s phase=%s light=%s — %s",
+                self._sub_slot_name(slot_no), raw_phase,
+                traffic.get("light"), traffic.get("reason"))
+            return False
+
+        current_leverage = float(
+            slot.get("entry_lev") or slot.get("leverage") or 1.0)
+        approved_cap = float(self._sub_slot_cap(slot, cfg))
+
+        entry_margin = float(slot.get("entry_margin", 0.0) or 0.0)
+        if entry_margin <= 0:
+            initial_notional = float(slot.get("notional", 0.0) or 0.0)
+            entry_margin = initial_notional / max(current_leverage, 1.0)
+        if entry_margin <= 0:
+            return False
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        current_size = float(slot.get("size", 0.0) or 0.0)
+        if current_size <= 0:
+            return False
+
+        # Scale toward the vote-boosted effective leverage, never above the
+        # approved cap and never below leverage already applied.
+        target_leverage = min(
+            approved_cap,
+            max(current_leverage, self._sub_vote_target_leverage(slot, cfg)),
+        )
+        target_notional = entry_margin * target_leverage
+        try:
+            portfolio_cap = float(self.portfolio_notional_limit())
+        except Exception:
+            portfolio_cap = 0.0
+        if portfolio_cap > 0:
+            sub_cap = portfolio_cap * 0.35
+            other_notional = sum(
+                float(row.get("notional", 0.0) or 0.0)
+                for number, row in self.sub_market_slots.items()
+                if number != slot_no and row.get("status") == "open")
+            target_notional = min(target_notional,
+                                  max(0.0, sub_cap - other_notional))
+
+        current_mark_notional = current_size * price * contract_size
+        if target_notional <= current_mark_notional:
+            slot["scale_stage"] = 2
+            self._save_sub_market_slots()
+            return False
+        raw_add = ((target_notional - current_mark_notional)
+                   / max(price * contract_size, 1e-9))
+        if raw_add <= 0:
+            return False
+
+        live_path = not (bool(slot.get("paper")) or bool(self.dry_run))
+        exchange_leverage = int(SUB_MARKET_MAX_LEVERAGE)
+        if live_path:
+            from live.copier_trading import prepare_copier_account
+            try:
+                additional_qty = float(
+                    self.exchange.amount_to_precision(market, raw_add))
+            except Exception as exc:
+                logger.warning(
+                    "Sub-market scale sizing failed for %s: %s", market, exc)
+                return False
+        else:
+            additional_qty = round(raw_add, 8)
+        if additional_qty <= 0 or not math.isfinite(additional_qty):
+            return False
+        fill_price = price
+
+        # Always set the market leverage first, immediately before the
+        # execution command. Exposure is controlled by notional, never by
+        # steering the exchange leverage between 1x and the governor cap.
+        if live_path:
+            try:
+                await prepare_copier_account(
+                    self.exchange, market, exchange_leverage,
+                    require_flat=False)
+                self.trade_setup_ready = True
+                self.trade_setup_market = market
+                self.trade_setup_leverage = exchange_leverage
+                with open(str(SUB_DEBUG_LOG), "a") as _lf:
+                    _lf.write(
+                        f"[DEBUG {time.time()}] SUB_LEVERAGE ok "
+                        f"market={market} exchange_leverage={exchange_leverage}x "
+                        f"effective_cap={approved_cap:g}x\n")
+            except Exception as exc:
+                try:
+                    with open(str(SUB_DEBUG_LOG), "a") as _le:
+                        _le.write(
+                            f"[DEBUG {time.time()}] SUB_LEVERAGE_FAIL "
+                            f"market={market} exchange_leverage={exchange_leverage}x "
+                            f"reason={type(exc).__name__}: {exc}\n")
+                except OSError:
+                    pass
+                logger.warning(
+                    "Sub-market leverage setup failed for %s: %s",
+                    market, exc)
+                return False
+
+        if live_path:
+            old_stop_id = slot.get("stop_order_id")
+            if old_stop_id:
+                try:
+                    await self.exchange.cancel_order(
+                        str(old_stop_id), market, params={"trigger": True})
+                except Exception as exc:
+                    logger.warning(
+                        "Sub-market scale held: could not cancel old stop for "
+                        "slot %s: %s", slot_no, exc)
+                    return False
+                slot["stop_order_id"] = None
+                self._save_sub_market_slots()
+            try:
+                open_side = "buy" if side == "long" else "sell"
+                order = await self.exchange.create_order(
+                    market, "market", open_side, additional_qty, None,
+                    {"reduceOnly": False,
+                     "_copier_trade_id": f"sub:{slot_no}"})
+                if ENGINE.order_rejected(order):
+                    raise RuntimeError("exchange rejected scale-in order")
+                fill_price = float(
+                    (order or {}).get("average") or (order or {}).get("price")
+                    or price)
+                filled_add = float(
+                    (order or {}).get("filled") or (order or {}).get("amount")
+                    or additional_qty)
+                if filled_add > 0 and math.isfinite(filled_add):
+                    additional_qty = filled_add
+            except Exception as exc:
+                logger.error(
+                    "Sub-market scale order failed for slot %s: %s", slot_no, exc)
+                if slot.get("stop_order_id") is None:
+                    await self._arm_sub_market_stop(slot_no)
+                return False
+
+        old_entry = float(slot.get("entry_price", 0.0) or 0.0)
+        final_size = current_size + additional_qty
+        weighted_entry = (
+            (old_entry * current_size + fill_price * additional_qty)
+            / max(final_size, 1e-9))
+        final_notional = final_size * weighted_entry * contract_size
+        actual_leverage = max(0.0, min(
+            approved_cap, final_notional / max(entry_margin, 1e-9)))
+
+        if live_path:
+            old_tp_id = slot.get("tp_order_id")
+            if old_tp_id:
+                try:
+                    await self.exchange.cancel_order(str(old_tp_id), market)
+                except Exception as exc:
+                    logger.warning(
+                        "Sub-market old TP cancel failed for slot %s: %s",
+                        slot_no, exc)
+                slot["tp_order_id"] = None
+
+        governor_base = self._sub_governor_base_leverage(slot, cfg)
+        entry_vote_lev = float(
+            slot.get("vote_leverage_at_entry", 0.0)
+            or slot.get("entry_lev", 0.0) or 1.0)
+        slot.update({
+            "entry_price": round(weighted_entry, 8),
+            "size": round(final_size, 8),
+            "notional": round(final_notional, 4),
+            "entry_lev": round(actual_leverage, 4),
+            "leverage": round(actual_leverage, 4),
+            "market_leverage": float(exchange_leverage),
+            "scale_stage": 2,
+            "risk_per_unit": round(
+                abs(float(slot.get("sl_price", 0.0) or 0.0) - weighted_entry), 8),
+            "last_scale_at": time.time(),
+            "scale_cap": approved_cap,
+            "governor_base_leverage": round(governor_base, 4),
+            "vote_governor_leverage": round(governor_base, 4),
+            "vote_leverage_at_entry": round(entry_vote_lev, 4),
+            "vote_leverage_peak": round(max(
+                float(slot.get("vote_leverage_peak", 0.0) or 0.0),
+                actual_leverage), 4),
+            "vote_base_notional": 0.0,
+            "vote_budget_at_entry": 0.0,
+            "vote_budget_peak": 0.0,
+            "last_vote_resize_at": time.time(),
+        })
+        self._save_sub_market_slots()
+
+        if live_path:
+            await self._arm_sub_market_stop(slot_no)
+            await self._arm_sub_market_tp(slot_no, cfg)
+
+        dash_logger.info(
+            "[SUB SCALE] %s %s +%g -> %g @ %.6g | %gx -> %.2fx / cap %gx",
+            self._sub_slot_name(slot_no), market, additional_qty,
+            float(slot.get("size", 0.0) or 0.0), fill_price,
+            current_leverage, float(slot.get("entry_lev", 0.0) or 0.0),
+            approved_cap)
+        return True
 
     async def _arm_sub_market_stop(self, slot_no: int) -> bool:
         slot = self.sub_market_slots.get(slot_no) or {}
@@ -3650,6 +5579,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                    or SUB_MARKET_SIDE).strip().lower()
         if not market or size <= 0 or sl_price <= 0:
             return False
+        old_stop_id = slot.get("stop_order_id")
+        if old_stop_id:
+            try:
+                await self.exchange.cancel_order(
+                    str(old_stop_id), market, params={"trigger": True})
+            except Exception as exc:
+                logger.warning(
+                    "Sub-market SL replace held for slot %s: %s", slot_no, exc)
+                try:
+                    live_ids = {
+                        str(o.get("id")) for o in await self.list_price_orders()}
+                except Exception:
+                    return False
+                if str(old_stop_id) in live_ids:
+                    return False
+            slot["stop_order_id"] = None
+            self._save_sub_market_slots()
         try:
             sl_price = float(self.exchange.price_to_precision(market, sl_price))
             # SHORT: buy-stop above entry. LONG: sell-stop below entry.
@@ -3664,6 +5610,755 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             logger.warning("Sub-market SL arm failed for slot %s: %s", slot_no, exc)
             return False
 
+    def _adopt_legacy_sub_ladder_state(self, slot: dict) -> bool:
+        """Backfill ladder metadata for an already-open legacy SUB position.
+
+        Older saves predate ladder metadata. Treat the open position as one
+        filled entry chunk so the ledger shows ``1/1`` plus the configured
+        entry-relative band, and so later vote growth ratchets into pending
+        chunks instead of jumping straight to a full market resize.
+        """
+        if not isinstance(slot, dict) or slot.get("status") != "open":
+            return False
+        try:
+            size = float(slot.get("size", 0.0) or 0.0)
+            entry_price = float(slot.get("entry_price", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if size <= 0 or entry_price <= 0:
+            return False
+        changed = False
+        rungs = slot.get("ladder_rungs")
+        if not isinstance(rungs, list):
+            rungs = []
+            slot["ladder_rungs"] = rungs
+            changed = True
+        if not rungs:
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            opened_at = float(slot.get("opened_at", 0.0) or 0.0)
+            rungs.append({
+                "idx": 0,
+                "price": round(entry_price, 10),
+                "size": round(size, 10),
+                "notional": round(size * entry_price * contract_size, 4),
+                "margin": round(float(slot.get("entry_margin", 0.0) or 0.0), 4),
+                "order_id": str(slot.get("order_id") or ""),
+                "mode": "market",
+                "filled": True,
+                "filled_at": opened_at,
+                "filled_price": round(entry_price, 10),
+                "filled_size": round(size, 10),
+                "placed_at": opened_at,
+                "last_attempt_at": 0.0,
+                "contract_size": contract_size,
+            })
+            changed = True
+        filled_count = sum(
+            1 for rung in rungs
+            if isinstance(rung, dict) and rung.get("filled"))
+        total = int(float(slot.get("ladder_total_chunks", 0) or 0))
+        if total <= 0:
+            total = max(1, len(rungs))
+            slot["ladder_total_chunks"] = total
+            changed = True
+        index = int(float(slot.get("ladder_chunk_index", 0) or 0))
+        if index <= 0:
+            slot["ladder_chunk_index"] = min(total, max(1, filled_count))
+            changed = True
+        if int(float(slot.get("ladder_max_chunks", 0) or 0)) <= 0:
+            slot["ladder_max_chunks"] = total
+            changed = True
+        lower = float(slot.get("ladder_lower_band", 0.0) or 0.0)
+        upper = float(slot.get("ladder_upper_band", 0.0) or 0.0)
+        if lower <= 0 or upper <= 0:
+            settings = self._sub_ladder_settings(self._sub_market_config())
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            if side not in ("long", "short"):
+                side = SUB_MARKET_SIDE
+            lower, upper = ENGINE.entry_ladder_band_prices(
+                entry_price, side,
+                settings["lower_band_pct"],
+                settings["upper_band_pct"])
+            slot["ladder_lower_band"] = float(lower)
+            slot["ladder_upper_band"] = float(upper)
+            changed = True
+        if float(slot.get("ladder_anchor_price", 0.0) or 0.0) <= 0:
+            slot["ladder_anchor_price"] = float(entry_price)
+            changed = True
+        return changed
+
+    @staticmethod
+    def _sub_ladder_settings(cfg: dict | None = None) -> dict:
+        """Resolve SUB ladder settings, sharing MAIN controls by default."""
+        cfg = cfg or {}
+
+        def pick(keys: tuple[str, ...], fallback: float) -> float:
+            for key in keys:
+                if key not in cfg or cfg.get(key) in (None, ""):
+                    continue
+                try:
+                    value = float(cfg.get(key))
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(value):
+                    return value
+            return float(fallback)
+
+        preferred = pick(("sub_ladder_entry_count", "ladder_entry_count"),
+                         getattr(ENGINE, "LADDER_ENTRY_COUNT", 30))
+        lower = pick(("sub_ladder_lower_band_pct", "ladder_lower_band_pct"),
+                     getattr(ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 1.0))
+        upper = pick(("sub_ladder_upper_band_pct", "ladder_upper_band_pct"),
+                     getattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 4.0))
+        min_step = pick(("sub_ladder_min_step_pct", "ladder_min_step_pct"),
+                        getattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05))
+        return {
+            "preferred_count": max(1, min(100, int(preferred))),
+            "lower_band_pct": max(0.0, min(50.0, lower)),
+            "upper_band_pct": max(0.0, min(50.0, upper)),
+            "min_step_pct": max(0.0, min(10.0, min_step)),
+        }
+
+    def _sub_market_constraints(self, market: str,
+                                reference_price: float) -> dict:
+        """Read the SUB pair's lot, tick and minimum-notional constraints."""
+        min_qty = 0.0
+        amount_step = 0.0
+        price_tick = 0.0
+        contract_size = 1.0
+        min_notional = max(
+            0.0, float(getattr(ENGINE, "MIN_ENTRY_NOTIONAL", 0.0) or 0.0))
+        try:
+            exchange = getattr(self, "exchange", None)
+            spec = {}
+            if exchange is not None:
+                market_fn = getattr(exchange, "market", None)
+                if callable(market_fn):
+                    spec = market_fn(market) or {}
+                else:
+                    spec = (getattr(exchange, "markets", {}) or {}).get(market) or {}
+            spec = spec if isinstance(spec, dict) else {}
+            limits = spec.get("limits") or {}
+            amount_limits = limits.get("amount") or {}
+            cost_limits = limits.get("cost") or {}
+            limit_min = float(amount_limits.get("min") or 0.0)
+            if math.isfinite(limit_min) and limit_min > 0:
+                min_qty = max(min_qty, limit_min)
+            contract_size = float(spec.get("contractSize") or 1.0)
+            if not math.isfinite(contract_size) or contract_size <= 0:
+                contract_size = 1.0
+            precision = spec.get("precision") or {}
+            amount_step = self._precision_to_step(
+                precision.get("amount"), 0.0)
+            price_tick = self._precision_to_step(
+                precision.get("price"), 0.0)
+            cost_min = float(cost_limits.get("min") or 0.0)
+            if math.isfinite(cost_min) and cost_min > 0:
+                min_notional = max(min_notional, cost_min)
+        except Exception:
+            pass
+        qty_step = max(min_qty, amount_step)
+        if qty_step <= 0 or not math.isfinite(qty_step):
+            qty_step = 1e-8
+        unit_notional = max(
+            float(reference_price or 0.0) * contract_size * qty_step, 1e-9)
+        min_rung_lots = 1
+        if min_notional > 0:
+            min_rung_lots = max(
+                1, int(math.ceil(min_notional / unit_notional - 1e-9)))
+        return {
+            "min_qty": min_qty,
+            "qty_step": qty_step,
+            "price_tick": price_tick,
+            "contract_size": contract_size,
+            "min_notional": min_notional,
+            "min_rung_lots": min_rung_lots,
+        }
+
+    def _build_sub_ladder_plan(self, market: str, side: str, anchor: float,
+                               total_qty: float, allocated_margin: float,
+                               cfg: dict) -> dict:
+        """Split a SUB target size into unique-price market-order rungs."""
+        settings = self._sub_ladder_settings(cfg)
+        constraints = self._sub_market_constraints(market, anchor)
+        min_qty = float(constraints["min_qty"])
+        qty_step = float(constraints["qty_step"])
+        price_tick = float(constraints["price_tick"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = int(constraints["min_rung_lots"])
+        total_qty = float(total_qty or 0.0)
+        anchor = float(anchor or 0.0)
+        if anchor <= 0 or total_qty <= 0:
+            return {"ok": False, "message": "SUB ladder target is invalid."}
+        if min_qty > 0 and total_qty + 1e-9 < min_qty:
+            return {
+                "ok": False,
+                "message": (
+                    "Minimum exchange order exceeds the leverage-sized SUB "
+                    f"target (${total_qty * anchor * contract_size:.2f})."),
+            }
+        total_lots = int(math.floor(total_qty / qty_step + 1e-9))
+        if total_lots < min_rung_lots:
+            return {
+                "ok": False,
+                "message": (
+                    "Minimum exchange order exceeds the leverage-sized SUB "
+                    f"target (${total_qty * anchor * contract_size:.2f})."),
+            }
+
+        side = "long" if str(side).lower() == "long" else "short"
+        lower_pct = settings["lower_band_pct"]
+        upper_pct = settings["upper_band_pct"]
+        if side == "long":
+            lower_pct, upper_pct = upper_pct, lower_pct
+        preferred = int(settings["preferred_count"])
+        min_step_pct = float(settings["min_step_pct"])
+        min_step_price = max(
+            anchor * min_step_pct / 100.0, price_tick, 1e-9)
+        _, lower_price, upper_price = self._ladder_rung_prices(
+            anchor, side, preferred, lower_pct, upper_pct, 0.0, 0.0,
+            min_step_pct, price_tick=price_tick)
+        band_width = max(0.0, float(upper_price) - float(lower_price))
+        max_by_price = (
+            max(1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+            if band_width > 0 else 1
+        )
+        max_by_budget = max(1, total_lots // max(1, min_rung_lots))
+        active_count = max(
+            0, min(preferred, max_by_budget, max_by_price))
+        if active_count <= 0:
+            return {
+                "ok": False,
+                "message": "No acceptable SUB ladder chunk count for this pair.",
+            }
+
+        def lot_slices(count: int) -> list[int]:
+            base_lots, extra = divmod(total_lots, max(1, count))
+            return [base_lots + (1 if idx < extra else 0)
+                    for idx in range(count)]
+
+        rung_prices, lower_price, upper_price = self._ladder_rung_prices(
+            anchor, side, active_count, lower_pct, upper_pct, 0.0, 0.0,
+            min_step_pct, price_tick=price_tick)
+        if len(rung_prices) < active_count:
+            active_count = len(rung_prices)
+        if active_count <= 0:
+            return {
+                "ok": False,
+                "message": "SUB ladder band has no unique price levels.",
+            }
+        slices = lot_slices(active_count)
+        base_leverage = max(
+            float(getattr(self, "base_leverage", SUB_MARKET_MAX_LEVERAGE)
+                  or SUB_MARKET_MAX_LEVERAGE), 1.0)
+        rungs: list[dict] = []
+        for idx, (rung_price, rung_lots) in enumerate(
+                zip(rung_prices, slices)):
+            rung_qty = round(rung_lots * qty_step, 10)
+            rung_notional = round(
+                rung_qty * rung_price * contract_size, 4)
+            rungs.append({
+                "idx": idx,
+                "price": round(float(rung_price), 10),
+                "size": rung_qty,
+                "notional": rung_notional,
+                "margin": round(rung_notional / base_leverage, 4),
+                "order_id": None,
+                "mode": "market",
+                "filled": False,
+                "filled_at": 0.0,
+                "filled_price": 0.0,
+                "filled_size": 0.0,
+                "placed_at": time.time(),
+                "last_attempt_at": 0.0,
+                "contract_size": contract_size,
+            })
+        if not rungs:
+            return {
+                "ok": False,
+                "message": "No SUB ladder rungs were created.",
+            }
+        target_notional = round(
+            sum(float(r.get("notional", 0.0) or 0.0) for r in rungs), 4)
+        effective_leverage = (
+            target_notional / allocated_margin
+            if allocated_margin > 0 else float(max(allocated_margin, 0.0)))
+        return {
+            "ok": True,
+            "rungs": rungs,
+            "requested_count": preferred,
+            "effective_count": len(rungs),
+            "max_chunks": len(rungs),
+            "lower": float(lower_price),
+            "upper": float(upper_price),
+            "anchor": float(anchor),
+            "target_notional": target_notional,
+            "effective_leverage": float(effective_leverage),
+            "qty_step": qty_step,
+            "price_tick": price_tick,
+            "contract_size": contract_size,
+            "min_qty": min_qty,
+        }
+
+    def _apply_sub_ladder_aggregate(self, slot: dict) -> None:
+        """Aggregate filled rungs and move the conditional stop with the VWAP."""
+        rungs = slot.get("ladder_rungs") or []
+        if not isinstance(rungs, list):
+            return
+        filled = [r for r in rungs if isinstance(r, dict) and r.get("filled")]
+        if not filled:
+            return
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        total_size = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            for r in filled)
+        if total_size <= 0:
+            return
+        weighted_entry = sum(
+            float(r.get("filled_price", 0.0) or r.get("price", 0.0) or 0.0)
+            * float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            for r in filled) / total_size
+        filled_notional = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            * float(r.get("filled_price", 0.0) or r.get("price", 0.0) or 0.0)
+            * float(r.get("contract_size", contract_size) or contract_size)
+            for r in filled)
+        allocated_margin = max(
+            0.0, float(slot.get("entry_margin", 0.0) or 0.0))
+        actual_leverage = (
+            filled_notional / allocated_margin
+            if allocated_margin > 0 else 1.0)
+        cap = max(
+            1.0, float(slot.get("entry_cap", 0.0)
+                       or slot.get("governor_leverage", 0.0) or 1.0))
+        effective_leverage = max(0.0, min(cap, actual_leverage))
+        slot["entry_price"] = round(weighted_entry, 10)
+        slot["size"] = round(total_size, 10)
+        slot["notional"] = round(filled_notional, 4)
+        slot["entry_lev"] = round(effective_leverage, 4)
+        slot["leverage"] = round(effective_leverage, 4)
+        slot["scale_stage"] = 2
+        total_chunks = max(
+            len(rungs), int(slot.get("ladder_total_chunks", 0) or 0))
+        filled_count = len(filled)
+        slot["ladder_total_chunks"] = total_chunks
+        slot["ladder_chunk_index"] = (
+            min(total_chunks, filled_count + 1)
+            if filled_count < total_chunks else total_chunks)
+        slot["vote_leverage_peak"] = round(max(
+            float(slot.get("vote_leverage_peak", 0.0) or 0.0),
+            effective_leverage), 4)
+
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        is_long = side == "long"
+        sl_pct = max(0.0, float(slot.get("sl_pct", 0.0) or 0.0))
+        tp_pct = max(0.0, float(slot.get("tp_pct", 0.0) or 0.0))
+        tp2_pct = max(0.0, float(slot.get("tp2_pct", 0.0) or 0.0))
+        if sl_pct > 0:
+            slot["sl_price"] = round(
+                weighted_entry * (1.0 - sl_pct / 100.0 if is_long
+                                  else 1.0 + sl_pct / 100.0), 10)
+        if tp_pct > 0:
+            slot["tp_price"] = round(
+                weighted_entry * (1.0 + tp_pct / 100.0 if is_long
+                                  else 1.0 - tp_pct / 100.0), 10)
+        if tp2_pct > 0:
+            slot["tp2_price"] = round(
+                weighted_entry * (1.0 + tp2_pct / 100.0 if is_long
+                                  else 1.0 - tp2_pct / 100.0), 10)
+        slot["be_price"] = round(weighted_entry, 10)
+        slot["risk_per_unit"] = round(
+            abs(float(slot.get("sl_price", 0.0) or 0.0) - weighted_entry), 10)
+
+    def _resize_sub_ladder_for_vote(self, slot_no: int, slot: dict,
+                                    target_qty: float, price: float,
+                                    current_leverage: float, cfg: dict,
+                                    now: float) -> bool:
+        """Grow pending SUB chunks when the directional vote raises leverage."""
+        rungs = slot.get("ladder_rungs") or []
+        if not isinstance(rungs, list) or not rungs:
+            return False
+        market = str(slot.get("market", "") or "")
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        is_long = side == "long"
+        anchor = float(slot.get("ladder_anchor_price", 0.0) or 0.0)
+        anchor = anchor or float(slot.get("entry_price", 0.0) or 0.0) or float(price)
+        allocated_margin = float(slot.get("entry_margin", 0.0) or 0.0)
+        if not market or anchor <= 0 or allocated_margin <= 0 or price <= 0:
+            return False
+        settings = self._sub_ladder_settings(cfg)
+        constraints = self._sub_market_constraints(market, anchor)
+        qty_step = float(constraints["qty_step"])
+        price_tick = float(constraints["price_tick"])
+        contract_size = float(constraints["contract_size"])
+        min_rung_lots = int(constraints["min_rung_lots"])
+        preferred = int(settings["preferred_count"])
+        min_step_pct = float(settings["min_step_pct"])
+        lower = float(slot.get("ladder_lower_band", 0.0) or 0.0)
+        upper = float(slot.get("ladder_upper_band", 0.0) or 0.0)
+        if lower <= 0 or upper <= 0:
+            lower_pct = settings["lower_band_pct"]
+            upper_pct = settings["upper_band_pct"]
+            if is_long:
+                lower_pct, upper_pct = upper_pct, lower_pct
+            _, lower, upper = self._ladder_rung_prices(
+                anchor, side, preferred, lower_pct, upper_pct, 0.0, 0.0,
+                min_step_pct, price_tick=price_tick)
+
+        raw_rungs = [dict(r) for r in rungs if isinstance(r, dict)]
+        filled_rungs = [r for r in raw_rungs if r.get("filled", False)]
+        pending_rungs = [r for r in raw_rungs if not r.get("filled", False)]
+        filled_qty = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            for r in filled_rungs)
+        filled_notional = sum(
+            float(r.get("filled_size", 0.0) or r.get("size", 0.0) or 0.0)
+            * float(r.get("filled_price", 0.0) or r.get("price", 0.0) or 0.0)
+            * contract_size for r in filled_rungs)
+        old_pending_qty = sum(
+            float(r.get("size", 0.0) or 0.0) for r in pending_rungs)
+        old_count = len(raw_rungs)
+        old_planned_qty = filled_qty + old_pending_qty
+
+        grid, lower, upper = self._ladder_rung_prices(
+            anchor, side, preferred, 0.0, 0.0, lower, upper,
+            min_step_pct, price_tick=price_tick)
+        band_width = abs(float(upper) - float(lower))
+        min_step_price = max(
+            anchor * min_step_pct / 100.0, price_tick, 1e-9)
+        full_max_by_price = max(
+            1, int(math.floor(band_width / min_step_price + 1e-9)) + 1)
+        unit_notional = max(
+            anchor * contract_size * qty_step, 1e-9)
+        target_lots = max(
+            0, int(math.floor(float(target_qty) / qty_step + 1e-9)))
+        filled_lots = max(
+            0, int(math.floor(filled_qty / qty_step + 1e-9)))
+        budget_notional = allocated_margin * max(
+            1.0, float(current_leverage))
+        remaining_budget_lots = max(0, int(math.floor(
+            max(0.0, budget_notional - filled_notional)
+            / unit_notional + 1e-9)))
+        pending_target_lots = max(0, target_lots - filled_lots)
+        pending_lots = min(pending_target_lots, remaining_budget_lots)
+        max_by_budget_total = (
+            len(filled_rungs) + pending_lots // max(1, min_rung_lots))
+        old_max_chunks = int(slot.get("ladder_max_chunks", 0) or 0)
+        new_max_chunks = max(
+            old_max_chunks, len(filled_rungs),
+            min(preferred, max_by_budget_total, full_max_by_price))
+        max_changed = old_max_chunks != new_max_chunks
+        slot["ladder_max_chunks"] = new_max_chunks
+        if new_max_chunks <= 0:
+            return max_changed
+
+        min_gap = max(
+            float(price) * min_step_pct / 100.0, price_tick, 1e-9)
+        taken = [float(r.get("price", 0.0) or 0.0) for r in raw_rungs]
+        eligible = []
+        for grid_price in grid:
+            if any(abs(grid_price - seen) < 1e-9 for seen in taken):
+                continue
+            if is_long:
+                if grid_price > float(price) - min_gap + 1e-9:
+                    continue
+            elif grid_price < float(price) + min_gap - 1e-9:
+                continue
+            eligible.append(float(grid_price))
+        eligible.sort(reverse=is_long)
+        max_pending_count = max(0, new_max_chunks - len(filled_rungs))
+        max_pending_by_budget = pending_lots // max(1, min_rung_lots)
+        desired_pending_count = min(
+            max_pending_count, max_pending_by_budget,
+            len(pending_rungs) + len(eligible))
+        if (desired_pending_count < len(pending_rungs)
+                or desired_pending_count <= 0):
+            return max_changed
+        add_count = desired_pending_count - len(pending_rungs)
+        new_prices = eligible[:add_count]
+        if len(new_prices) < add_count:
+            return max_changed
+
+        pending_all = list(pending_rungs)
+        for new_price in new_prices:
+            pending_all.append({
+                "idx": 0,
+                "price": round(float(new_price), 10),
+                "size": 0.0,
+                "notional": 0.0,
+                "margin": 0.0,
+                "order_id": None,
+                "mode": "market",
+                "filled": False,
+                "filled_at": 0.0,
+                "filled_price": 0.0,
+                "filled_size": 0.0,
+                "placed_at": now,
+                "last_attempt_at": 0.0,
+                "contract_size": contract_size,
+            })
+        pending_all.sort(
+            key=lambda r: float(r.get("price", 0.0) or 0.0), reverse=is_long)
+        base_lots, extra_lots = divmod(pending_lots, len(pending_all))
+        if base_lots < min_rung_lots:
+            return max_changed
+        for idx, rung in enumerate(pending_all):
+            lots = base_lots + (1 if idx < extra_lots else 0)
+            rung_qty = round(lots * qty_step, 10)
+            rung_price = float(rung.get("price", 0.0) or 0.0)
+            rung_notional = round(
+                rung_qty * rung_price * contract_size, 4)
+            rung["size"] = rung_qty
+            rung["notional"] = rung_notional
+            rung["margin"] = round(rung_notional / max(
+                SUB_MARKET_MAX_LEVERAGE, 1.0), 4)
+            rung["contract_size"] = contract_size
+
+        all_rungs = filled_rungs + pending_all
+        all_rungs.sort(
+            key=lambda r: float(r.get("price", 0.0) or 0.0), reverse=is_long)
+        for idx, rung in enumerate(all_rungs):
+            rung["idx"] = idx
+        slot["ladder_rungs"] = all_rungs
+        slot["ladder_lower_band"] = float(lower)
+        slot["ladder_upper_band"] = float(upper)
+        slot["ladder_anchor_price"] = float(anchor)
+        slot["ladder_total_chunks"] = len(all_rungs)
+        slot["ladder_max_chunks"] = max(new_max_chunks, len(all_rungs))
+        slot["ladder_chunk_index"] = (
+            min(len(all_rungs), len(filled_rungs) + 1)
+            if pending_all else len(all_rungs))
+        slot["last_vote_resize_at"] = now
+        planned_leverage = (
+            float(target_qty) * anchor / allocated_margin)
+        slot["vote_leverage_peak"] = round(max(
+            float(slot.get("vote_leverage_peak", 0.0) or 0.0),
+            min(float(current_leverage), planned_leverage)), 4)
+        planned_qty = filled_qty + pending_lots * qty_step
+        dash_logger.info(
+            "[SUB VOTE RESIZE] %s %s ladder lev %.2fx: %d -> %d chunks, "
+            "planned %.8g -> %.8g",
+            self._sub_slot_name(slot_no), market,
+            float(current_leverage), old_count, len(all_rungs),
+            old_planned_qty, float(planned_qty))
+        return True
+
+    def _sub_has_pending_ladders(self) -> bool:
+        for slot in (self.sub_market_slots or {}).values():
+            if slot.get("status") != "open":
+                continue
+            rungs = slot.get("ladder_rungs") or []
+            if any(isinstance(r, dict) and not r.get("filled")
+                   for r in rungs):
+                return True
+        return False
+
+    async def _sub_ladder_mark_price(self, market: str,
+                                     ranked: dict[str, dict] | None) -> float:
+        raw = (ranked or {}).get(market) if isinstance(ranked, dict) else {}
+        try:
+            price = float((raw or {}).get("price", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            price = 0.0
+        if price > 0:
+            return price
+        exchange = getattr(self, "exchange", None)
+        if exchange is not None and not self.dry_run:
+            try:
+                ticker = await exchange.fetch_ticker(market)
+                ticker = ticker if isinstance(ticker, dict) else {}
+                info = ticker.get("info") or {}
+                for value in (
+                        ticker.get("last"), ticker.get("close"),
+                        ticker.get("markPrice"), info.get("last"),
+                        info.get("markPrice")):
+                    try:
+                        price = float(value or 0.0)
+                    except (TypeError, ValueError):
+                        price = 0.0
+                    if price > 0:
+                        return price
+                bid = float(ticker.get("bid") or 0.0)
+                ask = float(ticker.get("ask") or 0.0)
+                if bid > 0 and ask > 0:
+                    return (bid + ask) / 2.0
+            except Exception as exc:
+                logger.debug("SUB ladder ticker failed for %s: %s", market, exc)
+        return 0.0
+
+    async def _monitor_sub_market_ladders(
+            self, cfg: dict, ranked: dict[str, dict] | None = None) -> int:
+        """Market-order the next SUB ladder rung when live price reaches it."""
+        filled_count = 0
+        now = time.time()
+        for slot_no in list(self.sub_market_slots.keys()):
+            slot = self.sub_market_slots.get(slot_no) or {}
+            if slot.get("status") != "open":
+                continue
+            rungs = slot.get("ladder_rungs") or []
+            if not isinstance(rungs, list) or not rungs:
+                continue
+            pending = [r for r in rungs
+                       if isinstance(r, dict) and not r.get("filled")]
+            if not pending:
+                continue
+            rung = pending[0]
+            if now - float(rung.get("last_attempt_at", 0.0) or 0.0) < 3.0:
+                continue
+            if (not self.dry_run and not slot.get("paper")
+                    and float(slot.get("size", 0.0) or 0.0) > 0
+                    and not slot.get("stop_order_id")):
+                # Never grow an unprotected live sleeve. The manager loop
+                # re-arms a missing conditional stop before the next chunk.
+                continue
+            market = str(slot.get("market", "") or "")
+            if not market:
+                continue
+            tick_price = await self._sub_ladder_mark_price(market, ranked)
+            if tick_price <= 0:
+                continue
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).strip().lower()
+            rung_price = float(rung.get("price", 0.0) or 0.0)
+            anchor = float(slot.get("ladder_anchor_price", 0.0) or 0.0) or float(
+                slot.get("entry_price", 0.0) or 0.0)
+            # Anchor guard: a rung only fires once live price has moved from
+            # the anchor entry to the rung. This stops below-anchor short /
+            # above-anchor long rungs from filling at the entry price (the
+            # repeated same-price fill bug).
+            if anchor > 0:
+                if rung_price < anchor:
+                    hit = tick_price <= rung_price
+                elif rung_price > anchor:
+                    hit = tick_price >= rung_price
+                else:
+                    hit = False
+            else:
+                hit = (
+                    (side == "short" and tick_price >= rung_price)
+                    or (side == "long" and tick_price <= rung_price)
+                )
+            if not hit:
+                continue
+            if await self._execute_sub_ladder_rung(
+                    slot_no, rung, tick_price, cfg):
+                filled_count += 1
+        return filled_count
+
+    async def _execute_sub_ladder_rung(
+            self, slot_no: int, rung: dict, tick_price: float,
+            cfg: dict | None = None) -> bool:
+        """Place one SUB ladder chunk as a market order and refresh protection."""
+        slot = self.sub_market_slots.get(slot_no) or {}
+        if (slot.get("status") != "open" or rung.get("filled")
+                or float(rung.get("size", 0.0) or 0.0) <= 0):
+            return False
+        market = str(slot.get("market", "") or "")
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        order_side = "buy" if side == "long" else "sell"
+        rung_qty = float(rung.get("size", 0.0) or 0.0)
+        rung["last_attempt_at"] = time.time()
+        fill_price = float(tick_price)
+        filled_qty = rung_qty
+        order_id = ""
+        try:
+            if not self.dry_run:
+                from live.copier_trading import prepare_copier_account
+                await prepare_copier_account(
+                    self.exchange, market, SUB_MARKET_MAX_LEVERAGE,
+                    require_flat=False)
+                self.trade_setup_ready = True
+                self.trade_setup_market = market
+                self.trade_setup_leverage = int(SUB_MARKET_MAX_LEVERAGE)
+                order = await self.exchange.create_order(
+                    market, "market", order_side, rung_qty, None,
+                    {"reduceOnly": False,
+                     "_copier_trade_id": f"sub:{slot_no}:ladder"})
+                if ENGINE.order_rejected(order):
+                    raise RuntimeError("exchange rejected SUB ladder order")
+                order_id = str((order or {}).get("id") or "")
+                if not order_id:
+                    raise RuntimeError("exchange returned no order id")
+                got = (order or {}).get("filled")
+                if got is not None:
+                    got_qty = float(got)
+                    if math.isfinite(got_qty) and got_qty > 0:
+                        filled_qty = got_qty
+                average = ((order or {}).get("average")
+                           or (order or {}).get("price")
+                           or (order or {}).get("fill_price"))
+                if average:
+                    fill_price = float(average)
+                elif callable(getattr(self.exchange, "fetch_order", None)):
+                    fetched = await self.exchange.fetch_order(order_id, market)
+                    average = ((fetched or {}).get("average")
+                               or (fetched or {}).get("price")
+                               or (fetched or {}).get("fill_price"))
+                    if average:
+                        fill_price = float(average)
+            else:
+                order_id = f"sub-paper-ladder-{slot_no}-{int(time.time()*1000)}"
+        except Exception as exc:
+            dash_logger.info(
+                "[SUB LADDER] %s rung order failed: %s", market, exc)
+            return False
+
+        rung["filled"] = True
+        rung["filled_at"] = time.time()
+        rung["filled_price"] = float(fill_price)
+        rung["filled_size"] = float(filled_qty)
+        rung["order_id"] = order_id
+        if not slot.get("order_id"):
+            slot["order_id"] = order_id
+        self._apply_sub_ladder_aggregate(slot)
+        self._save_sub_market_slots()
+        all_filled = all(r.get("filled") for r in (slot.get("ladder_rungs") or []))
+        dash_logger.info(
+            "[SUB LADDER] %s rung %d filled @%.8g size %.8g -> entry %.8g "
+            "size %.8g (%s)",
+            self._sub_slot_name(slot_no), int(rung.get("idx", 0)) + 1,
+            fill_price, filled_qty, float(slot.get("entry_price", 0.0) or 0.0),
+            float(slot.get("size", 0.0) or 0.0),
+            "ALL FILLED" if all_filled else
+            f"{slot.get('ladder_chunk_index', 0)}/{slot.get('ladder_total_chunks', 0)}")
+        if self.dry_run:
+            return True
+        if not await self._arm_sub_market_stop(slot_no):
+            logger.error(
+                "[SUB LADDER] %s stop re-arm failed after chunk; flattening",
+                market)
+            await self._close_sub_market_slot(
+                slot_no, "LADDER_STOP_FAILED", fill_price)
+            return False
+        return True
+
+    async def _arm_sub_market_tp(self, slot_no: int, cfg: dict) -> bool:
+        slot = self.sub_market_slots.get(slot_no) or {}
+        if (slot.get("status") != "open" or slot.get("paper")
+                or not bool((cfg or {}).get("sub_market_exchange_tp", True))):
+            return False
+        market = str(slot.get("market", "") or "")
+        size = float(slot.get("size", 0.0) or 0.0)
+        tp_price = float(slot.get("tp_price", 0.0) or 0.0)
+        side = str(slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).strip().lower()
+        if not market or size <= 0 or tp_price <= 0:
+            return False
+        old_tp = slot.get("tp_order_id")
+        if old_tp:
+            try:
+                await self.exchange.cancel_order(str(old_tp), market)
+            except Exception as exc:
+                logger.warning(
+                    "Sub-market TP replace held for slot %s: %s", slot_no, exc)
+                return False
+            slot["tp_order_id"] = None
+            self._save_sub_market_slots()
+            return False
     async def _sub_market_spread_ok(self, market: str,
                                     cfg: dict) -> tuple[bool, float, str]:
         """Return (ok, spread_pct, reason) for a live SUB entry.
@@ -3695,7 +6390,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     async def _open_sub_market_slot(self, market: str, info: dict,
                                     cfg: dict) -> dict:
-        slot_no = self.sub_market_slot_available()
+        slot_no = self.sub_market_slot_available(market)
         if slot_no is None:
             return {"status": "error", "message": "No sub-market slot available."}
         price = float(info.get("price", 0.0) or 0.0)
@@ -3703,7 +6398,39 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error", "message": "No valid market price."}
         side = str(info.get("side", SUB_MARKET_SIDE)
                    or SUB_MARKET_SIDE).strip().lower()
+        if not self._sub_side_allowed(cfg, side):
+            mode_label = {"short": "SHORT-only", "long": "LONG-only",
+                          "both": "BOTH"}.get(
+                              self._sub_direction_mode(cfg), "SHORT-only")
+            return {"status": "error",
+                    "message": (
+                        f"Sub-market direction is {mode_label}; "
+                        f"{side or 'unknown'} entries are blocked.")}
         is_long = side == "long"
+        info = self._sub_side_info(
+            info, side, float(cfg.get("min_score", 45.0) or 45.0))
+        raw_phase = self._normalized_phase(info.get("phase") or "NEUTRAL")
+        scope = f"SUB_LONG:{market}" if is_long else f"SUB:{market}"
+        traffic = self._phase_sequence_for_side(
+            scope, raw_phase, side, advance=True,
+            kdj=self._traffic_kdj_from_info(info),
+            atr_spike=self._traffic_atr_spike_from_info(info))
+        permitted = bool(traffic.get("permission_allowed")
+                         or traffic.get("entry_allowed", False))
+        if not permitted:
+            return {
+                "status": "error",
+                "message": (
+                    "Traffic light blocked SUB entry: "
+                    f"phase={raw_phase} light={traffic.get('light')} "
+                    f"({traffic.get('reason')})."),
+            }
+        # RSI is advisory context; traffic permission + timing/funnel own entry.
+        info.update(self._traffic_info_fields(traffic))
+        info.update({
+            "phase": raw_phase,
+            "bias": self._phase_bias(raw_phase),
+        })
         if not self.dry_run:
             spread_ok, spread_pct, spread_reason = await self._sub_market_spread_ok(
                 market, cfg)
@@ -3716,19 +6443,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         base_sl_pct = float(cfg["sl_pct"])
         base_tp_pct = float(cfg["tp_pct"])
         atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
-        if (bool(cfg.get("volatility_guard", True))
-                and atr_pct * 100.0 > float(cfg.get("max_atr_pct", 2.5) or 2.5)):
-            return {"status": "error",
-                    "message": (f"Volatility too high: 1m ATR {atr_pct*100:.2f}% "
-                                f"> {float(cfg.get('max_atr_pct', 2.5)):.2f}%")}
-        sl_pct = base_sl_pct
-        if bool(cfg.get("volatility_guard", True)) and atr_pct > 0:
-            sl_pct = max(
-                sl_pct,
-                atr_pct * float(cfg.get("atr_sl_mult", 1.5) or 1.5) * 100.0)
-        sl_pct = min(float(cfg.get("max_sl_pct", 6.0) or 6.0), sl_pct)
-        # Preserve the configured reward:risk ratio after an ATR-widened stop.
-        tp_pct = sl_pct * (base_tp_pct / max(base_sl_pct, 1e-9))
+        # Extreme ATR widens the protective stop below; it is risk context,
+        # never a second permission veto after traffic has allowed the entry.
+        fixed_sl_pct = max(
+            0.0, float(getattr(self, "entry_fixed_sl_pct", 0.0) or 0.0))
+        if fixed_sl_pct > 0:
+            sl_pct = fixed_sl_pct
+        else:
+            sl_pct = base_sl_pct
+            if bool(cfg.get("volatility_guard", True)) and atr_pct > 0:
+                sl_pct = max(
+                    sl_pct,
+                    atr_pct * float(cfg.get("atr_sl_mult", 1.5) or 1.5) * 100.0)
+        # Master config values own SL/TP. entry_min_sl_pct floor is only an
+        # absolute safety minimum; set it to 0 to disable entirely.
+        _configured_sl = float(cfg.get("sl_pct", 5.0) or 5.0)
+        _configured_tp = float(cfg.get("tp_pct", 4.0) or 4.0)
+        _max_sl = float(cfg.get("max_sl_pct", 6.0) or 6.0)
+        _floor_sl_pct = max(
+            0.0, float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.0) or 0.0) * 100.0)
+        # Config SL is primary; floor only raises it if configured SL is below floor.
+        sl_pct = max(_configured_sl, _floor_sl_pct)
+        sl_pct = min(_max_sl, sl_pct)
+        # TP1 = SL by default. Use configured tp_pct only if explicitly set
+        # different from sl_pct; otherwise TP1 equals SL.
+        tp_pct = sl_pct
         # Side-aware protective trigger: SHORT stop above / TP below;
         # LONG stop below / TP above. Wrong-side prices make Gate reject the
         # trigger and leave the position unprotected.
@@ -3738,24 +6477,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         else:
             sl_price = price * (1.0 + sl_pct / 100.0)
             tp_price = price * (1.0 - tp_pct / 100.0)
-        requested_leverage = int(cfg["leverage"])
+        requested_leverage = max(1, min(
+            int(SUB_MARKET_MAX_LEVERAGE), int(cfg["leverage"])))
         governor_leverage = int(info.get("governor_leverage", 0) or 0)
         governor_active = ("governor_level" in info
                            or bool(str(info.get("governor_source", "") or "")))
-        if governor_active:
-            leverage = (max(1, min(requested_leverage, governor_leverage))
-                        if governor_leverage > 0 else 1)
-        else:
-            leverage = requested_leverage
-        # LONG sub-market sleeves are capped lower than shorts: they run
-        # against the main book and are still an unproven edge. Default 2x.
-        if is_long:
-            leverage = max(1, min(leverage,
-                                   int(cfg.get("sub_market_long_max_leverage", 2) or 2)))
+        approved_cap = requested_leverage
+        approved_cap = max(1, int(approved_cap))
+        governor_base = 1.0
+        if governor_active and governor_leverage > 0:
+            governor_base = float(min(
+                approved_cap, max(1, governor_leverage)))
+        # Exchange leverage is always 5x isolated (set immediately before each
+        # order). Effective leverage comes from notional vs allocated margin,
+        # so the sleeve can express fractional 0.1x-5x sizing like the main book.
+        exchange_leverage = int(SUB_MARKET_MAX_LEVERAGE)
+        leverage = 1.0
         try:
             with open(str(SUB_DEBUG_LOG), "a") as _sg:
                 _sg.write(f"[DEBUG {time.time()}] SUB_SIGNAL {market} "
-                          f"side={side} leverage={int(leverage)}x "
+                          f"side={side} entry_lev={leverage}x cap={approved_cap}x "
                           f"strategy={info.get('strategy','')} "
                           f"entry={info.get('entry_type','')} "
                           f"funnel={info.get('funnel_score','?')}/4 "
@@ -3767,7 +6508,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             0.5, min(1.5, float(info.get("governor_size_mult", 1.0) or 1.0)))
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
         free = float(getattr(self, "free_margin", 0.0) or 0.0)
-        budget = self.sub_market_budget_state(free, leverage, cfg)
+        budget = self.sub_market_budget_state(free, 1, cfg)
         if budget["notional_cap"] <= 0:
             return {
                 "status": "error",
@@ -3777,6 +6518,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     f"${budget['total_budget']:.2f} "
                     f"({budget['budget_pct']:.0f}% of free margin)."),
             }
+        allocated_margin = max(
+            0.0, float(budget.get("allowed_margin", 0.0) or 0.0))
+        planned_leverage = float(self.vote_boosted_leverage(
+            side, governor_base, approved_cap))
+        leverage = planned_leverage
         signal_fields = {
             "side": side,
             "strategy": str(info.get("strategy", "") or ""),
@@ -3790,10 +6536,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "entry_rsi": float(info.get("rsi", 0.0) or 0.0),
             "entry_supertrend": float(info.get("supertrend", 0.0) or 0.0),
             "entry_volume_ratio": float(info.get("volume_ratio", 0.0) or 0.0),
+            "atr_state": str(info.get("atr_state") or "NO_DATA"),
+            "atr_spike": bool(info.get("atr_spike", False)),
+            "atr_direction": str(info.get("atr_direction") or "neutral"),
+            "atr_magnitude": info.get("atr_magnitude"),
+            "atr_slope_pct": info.get("atr_slope_pct"),
+            "atr_slope_stiff": bool(info.get("atr_slope_stiff", False)),
+            "atr_atr_pct": info.get("atr_atr_pct"),
+            "atr_bars": int(info.get("atr_bars", 0) or 0),
             "governor_cell": str(info.get("governor_cell", "") or ""),
             "governor_level": int(info.get("governor_level", 0) or 0),
-            "governor_leverage": leverage,
+            "governor_leverage": float(governor_base),
+            "entry_lev": float(leverage),
+            "entry_cap": float(approved_cap),
+            "market_leverage": float(exchange_leverage),
+            "scale_stage": (
+                1 if leverage < approved_cap - 1e-9 else 2),
             "governor_size_mult": governor_mult,
+            "governor_base_leverage": float(governor_base),
+            "vote_governor_leverage": float(governor_base),
+            "vote_leverage_at_entry": float(leverage),
+            "vote_leverage_peak": float(leverage),
+            "vote_base_notional": 0.0,
+            "vote_budget_at_entry": 0.0,
+            "vote_budget_peak": 0.0,
             "governor_wr": float(info.get("governor_wr", 0.0) or 0.0),
             "governor_trades": int(info.get("governor_trades", 0) or 0),
             "governor_source": str(info.get("governor_source", "") or ""),
@@ -3818,29 +6584,54 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return round(entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
 
         if self.dry_run:
-            risk_usd = max(
-                0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
-            notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
-                           budget["notional_cap"])
+            risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+            risk_notional = risk_usd / max(sl_pct / 100.0, 1e-9)
+            capacity_notional = budget["notional_cap"] * planned_leverage
+            notional = min(risk_notional, capacity_notional)
             if notional <= 0:
                 return {"status": "error", "message": "No paper margin budget."}
             size = notional / price
+            effective_lev = (
+                notional / allocated_margin if allocated_margin > 0 else 1.0)
+            effective_lev = max(0.0, min(float(approved_cap), effective_lev))
             self.sub_market_open_slot(
                 slot_no, market, price, size, sl_price,
-                tp2_price=tp2_for(price), leverage=leverage, be_price=price,
+                tp2_price=tp2_for(price), leverage=effective_lev, be_price=price,
                 side=side)
             slot = self.sub_market_slots[slot_no]
             slot.update({"tp_price": tp_price, "paper": True,
                          "order_id": f"sub-paper-{slot_no}-{time.time_ns()}",
                          "sl_pct": sl_pct, "last_score": float(info.get("score", 0.0) or 0.0),
-                         "tp2_price": tp2_for(price), "leverage": leverage,
+                         "tp2_price": tp2_for(price), "leverage": effective_lev,
+                         "entry_lev": float(effective_lev),
+                         "entry_cap": float(approved_cap),
+                         "market_leverage": float(exchange_leverage),
+                         "scale_stage": (
+                             1 if effective_lev < approved_cap - 1e-9 else 2),
                          "be_price": price, "be_active": False,
                          "initial_sl_price": sl_price,
                          "risk_per_unit": abs(sl_price - price),
-                         "entry_margin": round(notional / max(leverage, 1), 4),
+                         "entry_margin": round(allocated_margin, 4),
+                         "governor_base_leverage": float(governor_base),
+                         "vote_governor_leverage": float(governor_base),
+                         "vote_leverage_at_entry": float(effective_lev),
+                         "vote_leverage_peak": float(effective_lev),
+                         "vote_base_notional": 0.0,
+                         "vote_budget_at_entry": 0.0,
+                         "vote_budget_peak": 0.0,
                          "budget_pct": budget["budget_pct"],
                          "slot_margin_pct": budget["slot_margin_pct"],
                          "status": "open", **signal_fields})
+            slot["entry_lev"] = float(effective_lev)
+            slot["leverage"] = float(effective_lev)
+            slot["vote_leverage_at_entry"] = float(effective_lev)
+            slot["vote_leverage_peak"] = float(effective_lev)
+            slot["entry_cap"] = float(approved_cap)
+            slot["market_leverage"] = float(exchange_leverage)
+            slot["entry_margin"] = round(allocated_margin, 4)
+            slot["scale_stage"] = (
+                1 if effective_lev < approved_cap - 1e-9 else 2)
+            self._adopt_legacy_sub_ladder_state(slot)
             self._save_sub_market_slots()
             return {"status": "ok", "slot": slot_no, "paper": True}
 
@@ -3858,66 +6649,131 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error", "message": f"Balance check failed: {exc}"}
         if free <= 0 or equity <= 0:
             return {"status": "error", "message": "No free margin for a sub-market sleeve."}
+        budget = self.sub_market_budget_state(free, 1, cfg)
+        if budget["notional_cap"] <= 0:
+            return {
+                "status": "error",
+                "message": (
+                    "Shared SUB budget exhausted: "
+                    f"${budget['used_margin']:.2f} used of "
+                    f"${budget['total_budget']:.2f} "
+                    f"({budget['budget_pct']:.0f}% of free margin)."),
+            }
+        allocated_margin = max(
+            0.0, float(budget.get("allowed_margin", 0.0) or 0.0))
 
         contract_size = float(market_spec.get("contractSize") or 1.0)
         limits = ((market_spec.get("limits") or {}).get("amount") or {})
         min_amount = float(limits.get("min") or 0.0)
-        risk_usd = max(
-            0.0, equity * float(cfg["risk_pct"]) / 100.0 * governor_mult)
-        notional = min(risk_usd / max(sl_pct / 100.0, 1e-9),
-                       budget["notional_cap"])
-        raw_amount = notional / max(price * contract_size, 1e-9)
+        risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+        risk_notional = risk_usd / max(sl_pct / 100.0, 1e-9)
+        target_notional = min(
+            risk_notional, budget["notional_cap"] * planned_leverage)
+        raw_amount = target_notional / max(price * contract_size, 1e-9)
         try:
             size = float(self.exchange.amount_to_precision(market, raw_amount))
-            if size < min_amount and min_amount > 0:
-                size = float(self.exchange.amount_to_precision(market, min_amount))
         except Exception as exc:
             return {"status": "error", "message": f"Contract sizing failed: {exc}"}
         if size <= 0 or not math.isfinite(size):
             return {"status": "error", "message": "Contract size is invalid."}
+        if min_amount > 0 and size < min_amount:
+            return {
+                "status": "error",
+                "message": (
+                    "Minimum exchange order exceeds the leverage-sized SUB "
+                    f"target (${target_notional:.2f})."),
+            }
         notional = size * price * contract_size
-        if notional > budget["notional_cap"] * 1.01:
+        if notional > target_notional * 1.01:
             return {"status": "error",
-                    "message": "Minimum order exceeds the shared SUB margin cap."}
+                    "message": "Order exceeds the approved SUB leverage size."}
+        ladder = self._build_sub_ladder_plan(
+            market, side, price, size, allocated_margin, cfg)
+        if not ladder.get("ok"):
+            return {"status": "error",
+                    "message": str(ladder.get("message") or
+                                   "SUB ladder sizing failed.")}
+        planned_effective = max(0.0, min(
+            float(approved_cap),
+            float(ladder.get("effective_leverage", 0.0) or 0.0)))
+        effective_lev = planned_effective
 
         try:
-            # Configure the destination market before the entry: Hedge Mode,
-            # isolated margin, and the sleeve's leverage.
+            # First step of every trade execution: fix the exchange market to
+            # 5x isolated. Notional sizing below carries the 0.1x-5x effective
+            # leverage (probe scales toward the governor cap on GREEN).
             from live.copier_trading import prepare_copier_account
             await prepare_copier_account(
-                self.exchange, market, leverage, require_flat=False)
+                self.exchange, market, exchange_leverage, require_flat=False)
             self.trade_setup_ready = True
             self.trade_setup_market = market
-            self.trade_setup_leverage = int(leverage)
+            self.trade_setup_leverage = exchange_leverage
             try:
                 with open(str(SUB_DEBUG_LOG), "a") as _sf:
                     _sf.write(f"[DEBUG {time.time()}] SUB_SETUP ok market={market} "
-                              f"side={side} leverage={int(leverage)}x\n")
+                              f"side={side} market_leverage={exchange_leverage}x "
+                              f"entry_lev={effective_lev:g}x cap={approved_cap}x\n")
             except OSError:
                 pass
         except Exception as exc:
             try:
                 with open(str(SUB_DEBUG_LOG), "a") as _ef:
                     _ef.write(f"[DEBUG {time.time()}] SUB_SETUP_FAIL market={market} "
-                              f"side={side} leverage={int(leverage)}x "
+                              f"side={side} market_leverage={exchange_leverage}x "
                               f"reason={type(exc).__name__}: {exc}\n")
             except OSError:
                 pass
             return {"status": "error",
                     "message": f"Market setup failed: {exc}"}
 
+        # Pre-flight: ask the exchange for current exposure on this market so
+        # we never stack onto an untracked position or leave stale orders
+        # behind. Positions may be keyed by symbol/market and amount/contracts
+        # depending on the exchange endpoint shape.
+        try:
+            fetch_positions = getattr(self.exchange, "fetch_positions", None)
+            if callable(fetch_positions):
+                positions = await fetch_positions([market]) or []
+                for pos in positions:
+                    if not isinstance(pos, dict):
+                        continue
+                    pos_market = str(pos.get("symbol", pos.get("market", "")) or "")
+                    if pos_market != market:
+                        continue
+                    if float(pos.get("contracts", pos.get("amount", 0.0) or 0.0)) > 0:
+                        return {"status": "error",
+                                "message": f"Open position already on {market}."}
+        except Exception as exc:
+            logger.debug("SUB pre-flight position query failed for %s: %s", market, exc)
+        try:
+            fetch_open_orders = getattr(self.exchange, "fetch_open_orders", None)
+            if callable(fetch_open_orders):
+                open_orders = await fetch_open_orders(market) or []
+                for order in open_orders:
+                    try:
+                        await self.exchange.cancel_order(order.get("id"), market)
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.debug("SUB pre-flight open-order cancel failed for %s: %s", market, exc)
+
         order = None
+        first_rung = ladder["rungs"][0]
+        entry_qty = float(first_rung.get("size", size) or size)
         try:
             order = await self.exchange.create_order(
-                market, "market", "buy" if is_long else "sell", size, None,
-                {"reduceOnly": False})
+                market, "market", "buy" if is_long else "sell", entry_qty,
+                None, {"reduceOnly": False})
+            if ENGINE.order_rejected(order):
+                raise RuntimeError("exchange rejected market entry order")
         except Exception as exc:
             return {"status": "error", "message": f"Entry rejected: {exc}"}
         entry_price = float((order or {}).get("average")
                             or (order or {}).get("price") or price)
-        filled = float((order or {}).get("filled") or (order or {}).get("amount") or size)
+        filled = float((order or {}).get("filled")
+                       or (order or {}).get("amount") or entry_qty)
         if filled <= 0 or not math.isfinite(filled):
-            filled = size
+            filled = entry_qty
         if price > 0:
             slip_pct = abs(entry_price / price - 1.0) * 100.0
             max_slip = float(cfg.get("sub_market_max_slippage_pct", 1.0) or 1.0)
@@ -3941,6 +6797,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot_extra = {"entry_slippage_pct": round(slip_pct, 4)}
         else:
             slot_extra = {}
+        first_rung.update({
+            "filled": True,
+            "filled_at": time.time(),
+            "filled_price": float(entry_price),
+            "filled_size": float(filled),
+            "order_id": str((order or {}).get("id") or ""),
+        })
         if is_long:
             sl_price = entry_price * (1.0 - sl_pct / 100.0)
             tp_price = entry_price * (1.0 + tp_pct / 100.0)
@@ -3948,23 +6811,61 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl_price = entry_price * (1.0 + sl_pct / 100.0)
             tp_price = entry_price * (1.0 - tp_pct / 100.0)
         tp2_price = tp2_for(entry_price)
+        if entry_price > 0 and tp2_price > 0:
+            tp2_pct = (
+                (tp2_price / entry_price - 1.0) * 100.0 if is_long
+                else (1.0 - tp2_price / entry_price) * 100.0)
+        else:
+            tp2_pct = 2.0 * tp_pct
+        filled_notional = filled * entry_price * contract_size
+        effective_lev = (
+            filled_notional / allocated_margin if allocated_margin > 0 else 1.0)
+        effective_lev = max(0.0, min(float(approved_cap), effective_lev))
         self.sub_market_open_slot(
             slot_no, market, entry_price, filled, sl_price,
             contract_size=contract_size, tp2_price=tp2_price,
-            leverage=leverage, be_price=entry_price, side=side)
+            leverage=effective_lev, be_price=entry_price, side=side)
         slot = self.sub_market_slots[slot_no]
         slot.update({"tp_price": tp_price, "paper": False,
                      "order_id": str((order or {}).get("id") or ""),
-                     "sl_pct": sl_pct,
+                     "sl_pct": sl_pct, "tp_pct": float(tp_pct),
+                     "tp2_pct": float(max(0.0, tp2_pct)),
                      "last_score": float(info.get("score", 0.0) or 0.0),
-                     "tp2_price": tp2_price, "leverage": leverage,
+                     "tp2_price": tp2_price, "leverage": effective_lev,
+                     "entry_lev": float(effective_lev),
+                     "entry_cap": float(approved_cap),
+                     "market_leverage": float(exchange_leverage),
+                     "scale_stage": 2,
                      "be_price": entry_price, "be_active": False,
                      "initial_sl_price": sl_price,
                      "risk_per_unit": abs(sl_price - entry_price),
-                     "entry_margin": round(notional / max(leverage, 1), 4),
+                     "entry_margin": round(allocated_margin, 4),
+                     "governor_base_leverage": float(governor_base),
+                     "vote_governor_leverage": float(governor_base),
+                     "vote_leverage_at_entry": float(planned_effective),
+                     "vote_leverage_peak": float(planned_effective),
+                     "vote_base_notional": 0.0,
+                     "vote_budget_at_entry": 0.0,
+                     "vote_budget_peak": 0.0,
                      "budget_pct": budget["budget_pct"],
                      "slot_margin_pct": budget["slot_margin_pct"],
+                     "ladder_rungs": ladder["rungs"],
+                     "ladder_total_chunks": len(ladder["rungs"]),
+                     "ladder_max_chunks": int(ladder.get("max_chunks", 0) or 0),
+                     "ladder_chunk_index": 1,
+                     "ladder_lower_band": float(ladder.get("lower", 0.0) or 0.0),
+                     "ladder_upper_band": float(ladder.get("upper", 0.0) or 0.0),
+                     "ladder_anchor_price": float(price),
                      "status": "open", **signal_fields, **slot_extra})
+        slot["entry_lev"] = float(effective_lev)
+        slot["leverage"] = float(effective_lev)
+        slot["vote_leverage_at_entry"] = float(planned_effective)
+        slot["vote_leverage_peak"] = float(planned_effective)
+        slot["entry_cap"] = float(approved_cap)
+        slot["market_leverage"] = float(exchange_leverage)
+        slot["entry_margin"] = round(allocated_margin, 4)
+        slot["scale_stage"] = 2
+        self._apply_sub_ladder_aggregate(slot)
         if not await self._arm_sub_market_stop(slot_no):
             closed_ok = False
             try:
@@ -3984,21 +6885,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self._save_sub_market_slots()
             return {"status": "error",
                     "message": "Protective stop failed; position retained for re-arming."}
-        if bool(cfg.get("sub_market_exchange_tp", True)) and tp_price > 0:
-            try:
-                tp_order = await self.exchange.create_order(
-                    market, "limit", "sell" if is_long else "buy", filled,
-                    float(self.exchange.price_to_precision(market, tp_price)),
-                    {"reduceOnly": True})
-                slot["tp_order_id"] = str((tp_order or {}).get("id") or "")
-            except Exception as exc:
-                logger.warning(
-                    "Sub-market TP order failed for slot %s: %s", slot_no, exc)
+        # TP managed by engine exit loop via market orders; no limit order
+        # rests on the exchange for sub-market sleeves. Only conditional SL
+        # remains on the market.
+        slot["tp_order_id"] = None
         self._save_sub_market_slots()
         dash_logger.info(
-            f"🎯 [{self._sub_slot_name(slot_no)}] {side.upper()} {market} @ "
-            f"${entry_price:.6g} size {filled:g} SL ${sl_price:.6g} "
-            f"TP ${tp_price:.6g}")
+            f"🪜 [{self._sub_slot_name(slot_no)}] {side.upper()} {market} @ "
+            f"${entry_price:.6g} size {filled:g} "
+            f"chunk {slot.get('ladder_chunk_index', 0)}/"
+            f"{slot.get('ladder_total_chunks', 0)} "
+            f"range ${slot.get('ladder_lower_band', 0.0):.6g}-"
+            f"${slot.get('ladder_upper_band', 0.0):.6g} "
+            f"SL ${slot.get('sl_price', sl_price):.6g} "
+            f"TP ${slot.get('tp_price', tp_price):.6g}")
         return {"status": "ok", "slot": slot_no, "market": market}
 
     async def _close_sub_market_slot(self, slot_no: int, reason: str,
@@ -4053,6 +6953,51 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         closed = self.sub_market_close_slot(slot_no, float(exit_price))
         pnl = float((closed or {}).get("unrealized_pnl", 0.0) or 0.0)
         self._sub_market_governor_record(dict(slot), float(exit_price))
+        try:
+            risk_per_unit = float(slot.get("risk_per_unit", 0.0) or 0.0)
+            if risk_per_unit <= 0:
+                initial_sl = float(slot.get("initial_sl_price", 0.0) or 0.0)
+                risk_per_unit = (abs(initial_sl - entry) if initial_sl > 0
+                                 else entry * float(slot.get("sl_pct", 0.0) or 0.0)
+                                 / 100.0)
+            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            risk_usd = max(risk_per_unit * size * contract_size, 1e-9)
+            fees = (entry * size * contract_size * float(ENGINE.MAKER_FEE_PCT)
+                    + float(exit_price) * size * contract_size
+                    * float(ENGINE.TAKER_FEE_PCT))
+            strategy_key = str(slot.get("strategy", "") or "SUB_AUTO")
+            tf = str(slot.get("tf", "") or "1h")
+            mode = "paper" if bool(slot.get("paper", False)) else "live"
+            self._journal_trade(
+                strategy=strategy_key, side=str(slot.get(
+                    "side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE),
+                tf=tf, sr_level="",
+                entry=entry, exit_price=float(exit_price), size=size,
+                sl_dist=risk_per_unit, gross_usd=pnl, fees_usd=fees,
+                mfe_r=0.0, mae_r=0.0, pnl_usd=pnl - fees,
+                exit_reason=str(reason or "SUB_EXIT"),
+                entry_ts=float(slot.get("opened_at", 0.0) or 0.0),
+                exit_ts=time.time(), slot_no=int(slot_no),
+                mode=mode,
+                atr=float(slot.get("entry_atr_pct", 0.0) or 0.0) * entry,
+                rsi=float(slot.get("entry_rsi", 0.0) or 0.0),
+                supertrend=float(slot.get("entry_supertrend", 0.0) or 0.0),
+                volume=float(slot.get("entry_volume_ratio", 0.0) or 0.0),
+                entry_type=str(slot.get("entry_type", "") or ""))
+            # Fold SUB net realized PnL into the daily target, mirroring MAIN.
+            try:
+                self._daily_pnl_reset_if_new_day()
+                if self.daily_pnl_stop_enabled:
+                    self.daily_realized_pnl += float(pnl) - float(fees)
+            except Exception:
+                pass
+            # Daily profit guard: a small win triggers daily rest.
+            try:
+                self._check_daily_pnl_rest(float(pnl) - float(fees), "SUB")
+            except Exception:
+                pass
+        except Exception as exc:
+            ENGINE.logger.debug(f"sub-market shared journal failed: {exc}")
         self.sub_market_last_exit[market] = time.time()
         self.sub_market_slot_clear(slot_no)
         dash_logger.info(
@@ -4095,6 +7040,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         priors = (PKG_DIR / "strategy_pool" / "governor_priors.json"
                   if default_market else None)
         self.governor = Governor.from_priors(priors)
+        try:
+            self.governor.priors.update(self._universal_sub_priors())
+        except Exception:
+            pass
         legacy_state = PKG_DIR / "strategy_pool" / "governor_state.json"
         state_path = (legacy_state if default_market else
                       self._market_data_dir / "governor_state.json")
@@ -4103,6 +7052,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             PKG_DIR / "strategy_pool" / "governor_config.json")
         self.governor.load(self.governor_file)
         self._governor_config_mtime = 0.0
+        self._governor_config = governor_mod.default_config()
         self._reload_governor_config(force=True)
         self._governor_last = {}
         self._slot_sr = {}
@@ -4149,10 +7099,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return PKG_DIR / "market_data" / self._market_slug(market)
 
     def _root_trade_data_path(self) -> Path:
-        if str(getattr(self, "market", "")) == DEFAULT_MARKET:
-            return Path(os.getenv("V14_TRADE_DATA_PATH")
-                        or (PKG_DIR / "trade_data.csv"))
-        return self._market_data_directory(self.market) / "trade_data.csv"
+        # Shared learning feed: main and sub markets all append to one
+        # canonical trade_data.csv. Governor/slot state stays per market, but
+        # strategy evidence must be universal so a market switch cannot fork
+        # the data the next cycle trains on.
+        return Path(os.getenv("V14_TRADE_DATA_PATH")
+                    or (PKG_DIR / "trade_data.csv"))
 
     def _reload_governor_config(self, force: bool = False) -> dict:
         """Reload operator-edited WR tiers when the config file changes."""
@@ -4163,10 +7115,53 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             mtime = 0.0
         if not force and mtime and mtime == getattr(
                 self, "_governor_config_mtime", 0.0):
-            return governor_mod.default_config()
+            return dict(getattr(self, "_governor_config", {})
+                        or governor_mod.default_config())
         config = governor_mod.load_config(path)
         self._governor_config_mtime = mtime
+        self._governor_config = dict(config)
+        # Apply operator execution parameters to the shared base engine.
+        # TP1 is 1R, so this minimum SL/TP1 movement controls both legs.
+        try:
+            min_sl_pct = max(0.0, min(25.0, float(
+                config.get("entry_min_sl_pct", 0.0))))
+            ENGINE.ENTRY_MIN_SL_PCT = min_sl_pct / 100.0
+            ENGINE.ENTRY_MIN_SPACING_ATR = max(0.0, min(20.0, float(
+                config.get("entry_spacing_atr", 2.0))))
+            ENGINE.ENTRY_SAME_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(
+                config.get("entry_same_direction_gap_pct", 1.5))))
+            ENGINE.ENTRY_OPPOSITE_DIRECTION_GAP_PCT = max(0.0, min(50.0, float(
+                config.get("entry_opposite_direction_gap_pct", 1.5))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            ENGINE.LADDER_ENTRY_COUNT = max(1, min(100, int(float(
+                config.get("ladder_entry_count", 30)))))
+            ENGINE.LADDER_ENTRY_LOWER_BAND_PCT = max(0.0, min(50.0, float(
+                config.get("ladder_lower_band_pct", 1.0))))
+            ENGINE.LADDER_ENTRY_UPPER_BAND_PCT = max(0.0, min(50.0, float(
+                config.get("ladder_upper_band_pct", 4.0))))
+        except (TypeError, ValueError):
+            pass
         return config
+
+    def _direction_mode(self) -> str:
+        """Operator-selected MAIN direction: short (default), long, or both."""
+        config = getattr(self, "_governor_config", None) or {}
+        mode = str(config.get("direction_mode", "") or "").strip().lower()
+        if mode not in governor_mod.DIRECTION_MODES:
+            mode = governor_mod.normalize_direction_mode(mode, "short")
+        return mode
+
+    def _side_allowed(self, side: str) -> bool:
+        """True when the configured direction mode permits ``side``."""
+        mode = self._direction_mode()
+        side = str(side or "").strip().lower()
+        if side not in ("long", "short"):
+            return False
+        if mode == "both":
+            return True
+        return side == mode
 
     def _strategy_timeframe(self, strat_key: str) -> str:
         strat = self.strategy_pool.get(strat_key)
@@ -4252,16 +7247,38 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         fields = ("atr", "rsi", "supertrend", "volume")
         known = any(float(meta.get(f, 0.0) or 0.0) != 0.0 for f in fields)
         if not known:
-            return self.governor.evaluate(side, tf, entry_type,
-                                          max_leverage=cap_lev)
-        atr = float(meta.get("atr", 0.0) or 0.0)
-        atr_pct = (atr / float(price)) if (atr > 0 and price > 0) else 0.0
-        return self.governor.evaluate(
-            side, tf, entry_type, max_leverage=cap_lev,
-            atr_pct=atr_pct,
-            rsi=float(meta.get("rsi", 0.0) or 0.0),
-            supertrend=float(meta.get("supertrend", 0.0) or 0.0),
-            volume=float(meta.get("volume", 0.0) or 0.0))
+            verdict = self.governor.evaluate(side, tf, entry_type,
+                                             max_leverage=cap_lev)
+        else:
+            atr = float(meta.get("atr", 0.0) or 0.0)
+            atr_pct = (atr / float(price)) if (atr > 0 and price > 0) else 0.0
+            verdict = self.governor.evaluate(
+                side, tf, entry_type, max_leverage=cap_lev,
+                atr_pct=atr_pct,
+                rsi=float(meta.get("rsi", 0.0) or 0.0),
+                supertrend=float(meta.get("supertrend", 0.0) or 0.0),
+                volume=float(meta.get("volume", 0.0) or 0.0))
+
+        # Apply price reaction as a size multiplier filter/confirmation.
+        tracker = getattr(self, "_price_reaction", None)
+        _rx_ctx = (tracker.get_context(price, side)
+                   if tracker is not None and price > 0 else None)
+        if _rx_ctx is not None:
+            rx_mult = tracker.size_multiplier(price, side)
+            verdict.size_mult = float(verdict.size_mult) * float(rx_mult)
+            if _rx_ctx.confirmation_score < 0.25 and _rx_ctx.touches >= 5:
+                verdict.warnings = tuple(list(verdict.warnings) + [
+                    f"price_reaction: {_rx_ctx.bias} zone {_rx_ctx.zone_center:.2f} "
+                    f"confirmation {_rx_ctx.confirmation_score:.2f} "
+                    f"(continue {_rx_ctx.continue_rate*100:.0f}%)"
+                ])
+            elif _rx_ctx.in_zone:
+                verdict.warnings = tuple(list(verdict.warnings) + [
+                    f"price_reaction: {_rx_ctx.bias} zone {_rx_ctx.zone_center:.2f} "
+                    f"confirmation {_rx_ctx.confirmation_score:.2f}"
+                ])
+
+        return verdict
 
     def _governor_gate(self, verdict: Any) -> tuple[bool, str]:
         """Governor as a hard entry-quality gate for LIVE entries.
@@ -4321,6 +7338,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if lev <= 0.0:
             return True, (f"probe 1x WR {wr:.1f}% (n={n}) below floor "
                           f"{min_wr:.1f}%")
+
+        # Price reaction filter: block entries into strong continuation zones.
+        if (os.getenv("PRICE_REACTION_BLOCK", "false").lower() in
+                ("1", "true", "yes", "on")
+                and self._price_reaction is not None
+                and self.current_price > 0):
+            _allowed, _reason = self._price_reaction.filter_reason(
+                self.current_price, side)
+            if not _allowed:
+                return False, _reason
+
         return True, f"quality pass WR {wr:.1f}% (n={n})"
 
     def entry_direction_gate(self, direction: str,
@@ -4349,19 +7377,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         net = float(regime.get("net", 0.0) or 0.0)
         if self.vwap_side(px) != "below":
             return gate
-        if state == "long":
+        # ``all`` preserves the original behaviour (probe on long or neutral),
+        # ``long`` keeps the S/R exception for a bullish vote only, and ``off``
+        # restores the base hard gate. This lets a replay measure probe churn
+        # without editing the strategy catalog.
+        probe_mode = os.getenv("ENTRY_GATE_SHORT_PROBE_MODE", "all").strip().lower()
+        if state == "long" and probe_mode in ("all", "long"):
             return {"allowed": True, "mode": "probe",
                     "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
                     "reason": (f"short 1x probe vs long vote {net:+.2f} "
                                f"(S/R trigger armed)"),
                     "vwap_side": "below", "vote_state": state, "net": net,
                     "max_lev": max_lev}
-        return {"allowed": True, "mode": "probe",
-                "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
-                "reason": (f"short 1x probe (vote {state} {net:+.2f}, "
-                           f"S/R trigger armed)"),
-                "vwap_side": "below", "vote_state": state, "net": net,
-                "max_lev": max_lev}
+        if state == "neutral" and probe_mode == "all":
+            return {"allowed": True, "mode": "probe",
+                    "leverage": float(getattr(ENGINE, "ENTRY_GATE_PROBE_LEV", 1.0)),
+                    "reason": (f"short 1x probe (vote {state} {net:+.2f}, "
+                               f"S/R trigger armed)"),
+                    "vwap_side": "below", "vote_state": state, "net": net,
+                    "max_lev": max_lev}
+        return gate
 
     def _snapshot_entry_meta(self, strat_key: str,
                              side: Optional[str] = None) -> None:
@@ -4381,7 +7416,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }
         # Keep signal-time context captured by the plugin/replay dispatcher.
         for field in ("entry_type", "atr", "rsi", "supertrend", "volume",
-                      "fng", "liquidation"):
+                      "fng", "liquidation", "desirability", "traffic_eligible"):
             if field in prior:
                 fresh[field] = prior[field]
         self._strat_entry_meta[strat_key] = fresh
@@ -4527,9 +7562,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def _journal_obj(self, mode: Optional[str] = None) -> TradeJournal:
         """Journal placed beside the run's stats file (isolated per replay)."""
         mode = str(mode or self._journal_mode)
-        journal_stats = (self._market_data_directory(self.market) / "stats.json"
-                         if str(getattr(self, "market", "")) != DEFAULT_MARKET
-                         else getattr(self, "stats_file", None))
+        # The journal is part of the shared learning feed too; keep it beside
+        # the canonical stats file so every market writes the same rows.
+        journal_stats = getattr(self, "stats_file", None)
         path = journal_path_for(journal_stats, mode)
         if (self._journal_path is None or str(path) != self._journal_path
                 or getattr(self, "_journal_mode_cached", None) != mode):
@@ -4903,6 +7938,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 + exit_price * entry_size * float(ENGINE.TAKER_FEE_PCT))
         pnl_usd = gross_usd - fees
         risk_usd = dist * max(entry_size, 0.1)
+        # Accumulate realized live PnL for the daily stop target.
+        try:
+            self._daily_pnl_reset_if_new_day()
+            if self.daily_pnl_stop_enabled:
+                self.daily_realized_pnl += float(pnl_usd)
+        except Exception:
+            pass
+        # Daily profit guard: a small win triggers daily rest.
+        try:
+            self._check_daily_pnl_rest(float(pnl_usd), "MAIN")
+        except Exception:
+            pass
         reward_r = pnl_usd / max(risk_usd, 1e-9)
         mfe_r = (float(getattr(slot, "mfe", 0.0)) / 100.0 * entry) / dist
         mae_r = (float(getattr(slot, "mae", 0.0)) / 100.0 * entry) / dist
@@ -4942,6 +7989,31 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                        supertrend=float(meta.get("supertrend", 0.0) or 0.0),
                                        volume=float(meta.get("volume", 0.0) or 0.0),
                                        price=float(entry))
+        # Record live price reaction at the entry zone for online learning.
+        if exit_price > 0 and entry > 0 and self._price_reaction is not None:
+            move_pct = abs(exit_price - entry) / entry
+            if side == "short":
+                # Price moved down = continuation in our favor; up = against us
+                if exit_price < entry * 0.997:
+                    rxn = "CONTINUE"
+                elif exit_price > entry * 1.003:
+                    rxn = "BOUNCE"  # price bounced up against short
+                else:
+                    rxn = "CHOP"
+            else:
+                if exit_price > entry * 1.003:
+                    rxn = "CONTINUE"
+                elif exit_price < entry * 0.997:
+                    rxn = "BOUNCE"
+                else:
+                    rxn = "CHOP"
+            self._price_reaction.record_reaction(
+                zone_center=float(entry),
+                side=side,
+                reaction=rxn,
+                move_pct=move_pct,
+                price=float(exit_price),
+            )
         # The strategy row is rendered from this cache. Refresh it with the
         # post-exit evidence so its Governor tier and sample count change on
         # the next dashboard snapshot, not only after another entry.
@@ -4956,18 +8028,23 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"WR={verdict.wr:.1f}% avgR={verdict.avg_r:+.2f} "
             f"-> L{verdict.level} cap {verdict.leverage:.0f}x")
 
-    async def close_slot(self, slot, reason: str = "MANUAL"):
-        """Record Governor evidence before the base engine resets the slot.
-
-        Hedge mode: every shared slot can hold a long or a short, so record
-        Governor evidence for whichever side the slot held.
-        """
+    async def _on_slot_closed(self, slot, reason: str) -> None:
+        """Record Governor evidence only after the base close was confirmed."""
+        # Cancel any unfilled ladder rungs for this slot.
+        if getattr(slot, "slot_no", None) is not None:
+            try:
+                cancelled = await self._cancel_ladder_rungs(int(slot.slot_no))
+                if cancelled:
+                    ENGINE.dash_logger.info(
+                        f"🪜 [LADDER CANCEL] SLOT-{slot.slot_no:02d}: cancelled "
+                        f"{cancelled} unfilled rung(s) on close ({reason}).")
+            except Exception:
+                pass
         if getattr(slot, "occupied", False) and getattr(slot, "active_strat_key", None):
             try:
                 self._governor_record(slot, self.current_price, reason)
             except Exception as exc:
                 ENGINE.logger.debug(f"governor record failed: {exc}")
-        return await super().close_slot(slot, reason=reason)
 
     # ------------------------------------------------------------------
     # Shared slot book: every slot can host a long or a short, one side only
@@ -5040,7 +8117,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Keep the stop at least one breathing-room ATR away from lookback high
         lookback = float(getattr(slot, "lookback_high", 0.0) or 0.0) or price
         safe = max(safe, max(0.60, 1.2 * atr_ref))
-        return safe
+        # TP-room must use the same 5% minimum stop as the actual entry path.
+        min_sl_pct = float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.05) or 0.0)
+        return round(max(safe, float(price) * min_sl_pct), 2)
 
     def _beta_levels_between(self, low: float, high: float, levels) -> bool:
         """True when any level sits strictly inside (low, high)."""
@@ -5308,7 +8387,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # never obey the Governor, votes, VWAP gate, spread or TP-room checks.
     # They simply record what each strategy's raw signal did so the data
     # cleaner and Governor can learn from it. Up to SHADOW_MAX_POSITIONS
-    # (default 50) can run simultaneously in the background.
+    # (default 500) can run simultaneously in the background.
     def _init_shadow_book(self) -> None:
         self._shadow_positions: Dict[int, dict] = {}
         self._shadow_seq = 0
@@ -5316,7 +8395,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self._shadow_closed = 0
         self._shadow_wins = 0
         self._shadow_max = max(1, int(float(os.getenv(
-            "SHADOW_MAX_POSITIONS", "50"))))
+            "SHADOW_MAX_POSITIONS", "500"))))
         self._shadow_notional_pct = float(os.getenv(
             "SHADOW_NOTIONAL_PCT", "0.02"))
         self._shadow_reentry_secs = float(os.getenv(
@@ -5589,24 +8668,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 mae_r=round(float(pos.get("mae_r", 0.0)), 4))
         except Exception as exc:
             ENGINE.logger.debug(f"shadow telemetry close failed: {exc}")
-        # Shadow is rule-free for *entry*, but its completed outcome is still
-        # evidence. Feed it into the same pooled Governor cells so a fresh live
-        # book can learn before it is allowed to take a full-size trade.
+        # Record the shadow close as a price-reaction observation at the
+        # entry zone so online reaction learning builds up while live
+        # entries are gated / traffic-starved. Reaction log only -- never
+        # the live Governor cells.
         try:
-            verdict = self.governor.record(
-                str(pos.get("side", "")),
-                str(pos.get("tf", "")),
-                str(pos.get("entry_type", "") or ""),
-                float(pnl / max(dist * size, 1e-9)),
-                atr=float(pos.get("atr", 0.0) or 0.0),
-                rsi=float(pos.get("rsi", 0.0) or 0.0),
-                supertrend=float(pos.get("supertrend", 0.0) or 0.0),
-                volume=float(pos.get("volume", 0.0) or 0.0),
-                price=entry)
-            self.governor.record_warning(verdict)
-            self._governor_persist()
-        except Exception as exc:
-            ENGINE.logger.debug(f"shadow governor record failed: {exc}")
+            if self._price_reaction is not None and entry > 0 and exit_price > 0:
+                _move_pct = abs(exit_price - entry) / entry
+            _side = str(pos.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+            if _side == "short":
+                _rxn = ("CONTINUE" if exit_price < entry * 0.997
+                        else "BOUNCE" if exit_price > entry * 1.003 else "CHOP")
+            else:
+                _rxn = ("CONTINUE" if exit_price > entry * 1.003
+                        else "BOUNCE" if exit_price < entry * 0.997 else "CHOP")
+            self._price_reaction.record_reaction(
+                zone_center=entry, side=_side, reaction=_rxn,
+                move_pct=_move_pct, price=exit_price)
+        except Exception:
+            pass
+        # Shadow outcomes never touch the live Governor cells. The shadow
+        # journal is aggregated offline into the universal SR scenario, which
+        # seeds fresh live cells as *priors*; live strategies then train on
+        # their own live closes only. This keeps live sizing from overfitting
+        # to rule-free shadow evidence.
         ENGINE.dash_logger.info(
             f"👻 [SHADOW CLOSE] #{pos['id']} {pos['strategy']} "
             f"{pos['side'].upper()} {reason} ${pnl:+.2f} "
@@ -5651,24 +8736,135 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._close_shadow(pos, exit_price, reason)
 
     def _init_beta_exits(self) -> None:
-        """Beta exit policy.
-
-        The legacy 30-minute adverse telemetry exit cut 106 shorts for about
-        -$6.5k over one year while normal SL/TP exits stayed profitable. It
-        is disabled here; stops, BE, and the trail remain the exit owners.
-        """
+        """Live exit policy: fixed 5% SL/TP geometry, no time-based cuts."""
         self._beta_short_early_exit_adv = float(
             os.getenv("BETA_SHORT_EARLY_EXIT_ADV_PCT", "999.0"))
         self._beta_short_early_exit_mins = float(
             os.getenv("BETA_SHORT_EARLY_EXIT_MINS", "0"))
-        # The base engine reads these off the instance at entry time.
-        self.sl_atr_exact = True
-        self.sl_atr_mult_override = float(
-            os.getenv("BETA_SL_ATR_MULT", "1.35"))
+        self.time_stops_enabled = os.getenv(
+            "TIME_STOPS_ENABLED", "false").strip().lower() in (
+                "1", "true", "yes", "on")
+        self.entry_fixed_sl_pct = max(
+            0.0, min(25.0, float(os.getenv("ENTRY_FIXED_SL_PCT", "5.0") or 5.0)))
+        # Fixed geometry replaces the legacy 10x-ATR stop that could widen a
+        # MAIN stop far beyond the operator's 5% setting.
+        self.sl_atr_exact = False
+        self.sl_atr_mult_override = 0.0
         self.sl_atr_source = "1h"
         # The legacy 30-min adverse cut read this module global directly.
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
         ENGINE.SHORT_EARLY_EXIT_MINS = 0.0
+        ENGINE.TIME_STOPS_ENABLED = self.time_stops_enabled
+
+    def _time_stops_active(self) -> bool:
+        return bool(getattr(self, "time_stops_enabled", False))
+
+    @staticmethod
+    def _fixed_stop_target(entry: float, side: str, pct: float) -> float:
+        entry = float(entry or 0.0)
+        pct = float(pct or 0.0)
+        if entry <= 0 or pct <= 0:
+            return 0.0
+        sign = -1.0 if str(side or "").lower() == "long" else 1.0
+        return round(entry * (1.0 + sign * pct / 100.0), 8)
+
+    async def _enforce_fixed_stops(self) -> None:
+        """Tighten legacy/wide stops to the fixed live SL percentage."""
+        pct = max(0.0, float(getattr(self, "entry_fixed_sl_pct", 0.0) or 0.0))
+        if pct <= 0:
+            return
+        main_changed = False
+        for slot in list(self.slots.values()):
+            if not getattr(slot, "occupied", False):
+                continue
+            if bool(getattr(slot, "tp1_hit", False)):
+                continue
+            entry = float(getattr(slot, "entry_price", 0.0) or 0.0)
+            current_sl = float(getattr(slot, "sl_price", 0.0) or 0.0)
+            side = str(getattr(slot, "direction", "short") or "short").lower()
+            target = self._fixed_stop_target(entry, side, pct)
+            if entry <= 0 or current_sl <= 0 or target <= 0:
+                continue
+            protected = (current_sl <= entry) if side != "long" else (
+                current_sl >= entry)
+            if protected:
+                continue
+            wider = current_sl > target if side != "long" else current_sl < target
+            if not wider:
+                continue
+            old_state = {
+                "sl_price": current_sl,
+                "sl_dist": float(getattr(slot, "sl_dist", 0.0) or 0.0),
+                "tp1_price": float(getattr(slot, "tp1_price", 0.0) or 0.0),
+                "tp2_price": float(getattr(slot, "tp2_price", 0.0) or 0.0),
+            }
+            new_dist = abs(target - entry)
+            slot.sl_price = round(target, 2)
+            slot.sl_dist = round(new_dist, 2)
+            sign = 1.0 if side == "long" else -1.0
+            tp1_r = float(getattr(slot, "tp1_r", 1.0) or 1.0)
+            tp2_r = float(getattr(slot, "tp2_r", 1.5) or 1.5)
+            slot.tp1_price = round(entry + sign * tp1_r * new_dist, 2)
+            slot.tp2_price = round(entry + sign * tp2_r * new_dist, 2)
+            slot.be_active = False
+            await self.arm_slot_exchange_stop(slot)
+            armed = (bool(getattr(self, "dry_run", False))
+                     or bool(getattr(slot, "stop_order_id", None))
+                     or bool(getattr(ENGINE, "MASTER_STOP_ONLY", False)))
+            if not armed:
+                for attr, value in old_state.items():
+                    setattr(slot, attr, value)
+                dash_logger.warning(
+                    "[SL FIX] SLOT-%02d re-arm failed; keeping old geometry for retry",
+                    int(getattr(slot, "slot_no", 0) or 0))
+                continue
+            main_changed = True
+            dash_logger.info(
+                "[SL FIX] SLOT-%02d %s SL %.6g -> %.6g (fixed %.2f%%)",
+                int(getattr(slot, "slot_no", 0) or 0), side,
+                current_sl, slot.sl_price, pct)
+        if main_changed:
+            self.save_statistics()
+
+        for slot_no, slot in list(self.sub_market_slots.items()):
+            if slot.get("status") != "open" or slot.get("paper"):
+                continue
+            entry = float(slot.get("entry_price", 0.0) or 0.0)
+            current_sl = float(slot.get("sl_price", 0.0) or 0.0)
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).lower()
+            target = self._fixed_stop_target(entry, side, pct)
+            if entry <= 0 or current_sl <= 0 or target <= 0:
+                continue
+            protected = (0 < current_sl <= entry) if side != "long" else (
+                current_sl >= entry)
+            if protected:
+                continue
+            wider = current_sl > target if side != "long" else current_sl < target
+            if not wider:
+                continue
+            old_state = {
+                "sl_price": current_sl,
+                "sl_pct": float(slot.get("sl_pct", 0.0) or 0.0),
+                "risk_per_unit": float(slot.get("risk_per_unit", 0.0) or 0.0),
+                "be_active": bool(slot.get("be_active", False)),
+            }
+            slot["sl_price"] = round(target, 8)
+            slot["sl_pct"] = pct
+            slot["risk_per_unit"] = round(abs(target - entry), 8)
+            slot["be_active"] = False
+            armed = await self._arm_sub_market_stop(slot_no)
+            if not armed:
+                slot.update(old_state)
+                self._save_sub_market_slots()
+                dash_logger.warning(
+                    "[SL FIX] %s re-arm failed; keeping old geometry for retry",
+                    self._sub_slot_name(slot_no))
+                continue
+            dash_logger.info(
+                "[SL FIX] %s %s SL %.6g -> %.6g (fixed %.2f%%)",
+                self._sub_slot_name(slot_no), side, current_sl,
+                slot["sl_price"], pct)
 
     def _beta_short_early_exit(self, slot, tick_price: float,
                                elapsed_mins: float) -> bool:
@@ -5751,45 +8947,89 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # ENTRY AGENT — signal validation, spread check, slot selection,
     #               allocate_and_enter dispatch (hedge mode: long+short)
     # ------------------------------------------------------------------
+    def _independent_entry_keys(self) -> set[str]:
+        """PRICE_REACTION is the standalone fixed-trust entry signal."""
+        return {"PRICE_REACTION"}
+
     def _plugin_triggers(self, df_1m, df_5m, df_15m, triggers,
                          current_price, lookback_high, strict, relaxed):
-        """S/R-aware plugin dispatch.
+        """Dispatch plugin signals for the side(s) PARAMS permits.
 
-        Both long and short strategy signals flow into the same trigger list
-        and are dispatched by the normal entry path via allocate_and_enter
-        with the signal's declared direction. Hedge mode allows long and short
-        to coexist in separate slots.
+        Shadow research is intentionally separate: ``_feed_shadow_book`` and
+        ``_try_open_shadow`` still record raw LONG and SHORT signals. The live
+        and paper MAIN slots accept only SHORT (default), LONG, or BOTH,
+        according to the operator's ``direction_mode`` setting.
         """
+        # Strategy trigger + funnel are the timing layer. Traffic owns
+        # permission; while the funnel is unconfirmed the desk is in WAIT.
+        # PRICE_REACTION is an independent zone-touch signal and is evaluated
+        # even when the funnel is unconfirmed.
         base_triggers = super()._plugin_triggers(
             df_1m, df_5m, df_15m, triggers, current_price, lookback_high,
             strict, relaxed)
-        out = [key for key in base_triggers
-               if self.strategy_pool.get(key) is not None
-               and self.strategy_pool[key].enabled]
+        long_strict = bool(getattr(self, "funnel_pass_strict_long", False))
+        long_relaxed = bool(getattr(self, "funnel_pass_relaxed_long", False))
+        mode = self._direction_mode()
+        fresh: list[str] = []
         builtin = set(triggers)
         for key, plugin in list(self._enabled_plugins()):
             profile = self.strategy_pool[key]
             if profile.in_position:
                 continue
+            is_price_reaction = str(key).upper() == "PRICE_REACTION"
+            if (not (strict or relaxed) and not (long_strict or long_relaxed)
+                    and not is_price_reaction):
+                continue
             signal = self._strategy_signal(plugin, key, df_1m, df_5m, df_15m,
                                            current_price, lookback_high,
                                            strict, relaxed, builtin)
             profile.proximity_pct = float(signal.proximity_pct)
-            if not signal.trigger or signal.desirability <= 0.0:
+            # The strategy trigger is the timing layer. Desirability and S/R
+            # labels are advisory; traffic already owns entry permission.
+            if not signal.trigger:
                 continue
             sr_level = str(getattr(signal, "sr_level", "") or "")
             side = str(getattr(signal, "side", "short") or "short").lower()
-            if not sr_level and os.getenv("BETA_REQUIRE_SR", "true").lower() in (
-                    "1", "true", "yes", "on"):
+            if side not in ("long", "short") or not self._side_allowed(side):
+                ENGINE.logger.debug(
+                    "MAIN direction_mode=%s ignored signal: %s side=%s",
+                    mode, key, side)
                 continue
+            # Price reaction must align with trend: shorts only in a bearish
+            # directional regime, longs only in a bullish regime. This keeps
+            # zone-touch entries from trading against the aggregate trend.
+            if is_price_reaction:
+                regime = self.directional_regime()
+                state = regime.get("state", "neutral")
+                if side == "short" and state != "short":
+                    ENGINE.logger.debug(
+                        "MAIN price_reaction blocked: short zone touch but "
+                        "regime=%s (not bearish)", state)
+                    continue
+                if side == "long" and state != "long":
+                    ENGINE.logger.debug(
+                        "MAIN price_reaction blocked: long zone touch but "
+                        "regime=%s (not bullish)", state)
+                    continue
+            side_funnel_ok = ((strict or relaxed) if side == "short"
+                              else (long_strict or long_relaxed))
+            if not side_funnel_ok and not is_price_reaction:
+                continue
+            desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
             self._strat_entry_meta[key] = {"tf": self._strategy_timeframe(key),
                                            "sr": sr_level,
                                            "side": side,
+                                           "desirability": desirability,
+                                           "traffic_eligible": True,
                                            "entry_type": str(getattr(signal, "entry_type", "") or "")}
-            self.strategy_pool[key].desirability = float(signal.desirability)
-            if key not in out:
-                out.append(key)
-        return out
+            self.strategy_pool[key].desirability = desirability
+            if key not in fresh:
+                fresh.append(key)
+        ordered = [key for key in base_triggers if key in fresh]
+        for key in fresh:
+            if key not in ordered:
+                ordered.append(key)
+        return ordered
 
     # ------------------------------------------------------------------
     # EXIT AGENT — SL/TP/BE/trailing, close_slot, manage_slot_exits
@@ -5800,6 +9040,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         The rule-free shadow book is ticked here too: it is independent of the
         physical slots, so it needs its own exit pass on every price tick.
         """
+        # Daily profit guard: rest for remaining UTC hours, resume next day.
+        self._daily_pnl_rest_reset_if_new_day()
+        if getattr(self, "daily_pnl_rest", False):
+            await self._close_all_for_daily_pnl_rest(price)
+        await self._enforce_fixed_stops()
+        ENGINE.TIME_STOPS_ENABLED = self._time_stops_active()
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
         try:
             self.manage_shadow_exits(price)
@@ -5855,7 +9101,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
         This runs independently of the live dispatch: filters, gates, votes,
         cooldowns, slot occupancy and the Governor are all irrelevant. Every
-        fresh raw signal becomes a shadow position until the 50-position cap.
+        fresh raw signal becomes a shadow position until the 500-position cap.
         """
         if os.getenv("SHADOW_BOOK_ENABLED", "true").lower() not in (
                 "1", "true", "yes", "on"):
@@ -5873,7 +9119,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         lookback_high = best or price
         strict = bool(getattr(self, "funnel_pass_strict", False))
         relaxed = bool(getattr(self, "funnel_pass_relaxed", False))
-        for key, plugin in list(self._enabled_plugins()):
+        for key, plugin in list(self._shadow_plugins()):
             profile = self.strategy_pool[key]
             try:
                 signal = self._strategy_signal(
@@ -5892,37 +9138,931 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 float(profile.tp2_r), price, entry_type=entry_type)
 
     # ------------------------------------------------------------------
-    # Phase caps (bull / consolidation / bear)
+    # Traffic-light phase sequence (RED -> ORANGE -> GREEN)
     # ------------------------------------------------------------------
-    def phase_caps(self) -> dict:
-        """Return leverage caps for the current phase.
+    @staticmethod
+    def _normalized_phase(phase: str) -> str:
+        value = str(phase or "").strip().upper().replace("_", " ")
+        if value in ("BEAR", "BEARISH"):
+            return "BEAR"
+        if value in ("WEAK BEAR", "WEAKBEAR", "WEAK BEARISH"):
+            return "WEAK BEAR"
+        if value in ("WEAK BULL", "WEAKBULL", "WEAK BULLISH"):
+            return "WEAK BULL"
+        if value in ("BULL", "BULLISH"):
+            return "BULL"
+        if value in ("CONSOLIDATION", "CONSOLIDATE", "RANGE", "RANGING"):
+            return "CONSOLIDATION"
+        return "NEUTRAL"
 
-        bear        -> short 1..5x, long 1x
-        consolidation -> short 1..5x, long 1..2x
-        bull        -> long 1..2x, short 1x
-        A ``bias`` ("BULLISH"/"BEARISH") is added so the dashboard and the
-        Governor can read the current regime alongside the phase caps.
+    @staticmethod
+    def _traffic_kdj_fields(kdj: dict | None) -> dict:
+        """Flatten a KDJ context into traffic-light trace and snapshot fields."""
+        context = dict(kdj or {})
+
+        def finite(key: str):
+            try:
+                value = float(context.get(key))
+            except (TypeError, ValueError):
+                return None
+            return value if math.isfinite(value) else None
+
+        return {
+            "kdj_state": str(context.get("state") or "NO_DATA"),
+            "kdj_j": finite("j"),
+            "kdj_prev_j": finite("prev_j"),
+            "kdj_slope": finite("slope"),
+            "kdj_trigger": bool(context.get("trigger", False)),
+            "kdj_proximity": finite("proximity"),
+            "kdj_continuation": bool(context.get("continuation", False)),
+            "kdj_exhaustion": bool(context.get("exhaustion", False)),
+            "kdj_bars": int(context.get("bars", 0) or 0),
+        }
+
+    @classmethod
+    def _traffic_kdj_evidence(cls, kdj: dict | None) -> str:
+        """Human-readable KDJ evidence attached to the lamp reason."""
+        fields = cls._traffic_kdj_fields(kdj)
+        state = fields["kdj_state"]
+        if state == "NO_DATA" or fields["kdj_j"] is None:
+            return "KDJ unavailable"
+        j_value = float(fields["kdj_j"])
+        slope = float(fields["kdj_slope"] or 0.0)
+        direction = "falling" if slope < -0.25 else (
+            "rising" if slope > 0.25 else "flat")
+        detail = {
+            "BEAR_EXHAUSTION": "bear exhaustion",
+            "PEAK_ROLLOVER": "peak rollover / continuation",
+            "BEAR_CONTINUATION": "bear continuation",
+            "BULL_PRESSURE": "bull pressure",
+            "NEUTRAL": "no continuation edge",
+        }.get(state, state.lower().replace("_", " "))
+        return f"KDJ J {j_value:.1f} {direction} ({detail})"
+
+
+    @staticmethod
+    def _traffic_atr_spike_fields(atr_spike: dict | None) -> dict:
+        """Flatten a 15m ATR-spike context into traffic-light trace fields."""
+        context = dict(atr_spike or {})
+
+        def finite(key: str):
+            try:
+                value = float(context.get(key))
+            except (TypeError, ValueError):
+                return None
+            return value if math.isfinite(value) else None
+
+        return {
+            "atr_state": str(context.get("state") or "NO_DATA"),
+            "atr_atr": finite("atr"),
+            "atr_atr_pct": finite("atr_pct"),
+            "atr_atr_avg": finite("atr_avg"),
+            "atr_spike": bool(context.get("spike", False)),
+            "atr_direction": str(context.get("direction") or "neutral"),
+            "atr_magnitude": finite("magnitude"),
+            "atr_slope_pct": finite("slope_pct"),
+            "atr_slope_stiff": bool(context.get("slope_stiff", False)),
+            "atr_close": finite("close"),
+            "atr_open": finite("open"),
+            "atr_bars": int(context.get("bars", 0) or 0),
+        }
+
+    @classmethod
+    def _traffic_atr_spike_evidence(cls, atr_spike: dict | None) -> str:
+        """Human-readable ATR-spike evidence attached to the lamp reason."""
+        fields = cls._traffic_atr_spike_fields(atr_spike)
+        state = fields["atr_state"]
+        if state == "NO_DATA" or fields["atr_atr"] is None:
+            return "ATR unavailable"
+        atr_val = float(fields["atr_atr"])
+        atr_pct = float(fields["atr_atr_pct"] or 0.0)
+        magnitude = float(fields["atr_magnitude"] or 1.0)
+        direction = str(fields["atr_direction"] or "neutral")
+        spike = bool(fields["atr_spike"])
+        detail = {
+            "ATR_SPIKE": "large 15m move",
+            "ATR_ELEVATED": "elevated 15m volatility",
+            "ATR_NORMAL": "normal 15m volatility",
+        }.get(state, state.lower().replace("_", " "))
+        tag = "SPIKE" if spike else "watch"
+        return f"ATR {atr_val:.6f} ({atr_pct:.2f}%) {magnitude:.2f}x avg {direction} {tag} ({detail})"
+
+    @staticmethod
+    def _traffic_kdj_from_info(info: dict | None) -> dict:
+        """Rebuild the KDJ context stored on a SUB scan row."""
+        row = info if isinstance(info, dict) else {}
+        return {
+            "state": row.get("kdj_state") or "NO_DATA",
+            "j": row.get("kdj_j"),
+            "prev_j": row.get("kdj_prev_j"),
+            "slope": row.get("kdj_slope"),
+            "trigger": row.get("kdj_trigger", False),
+            "proximity": row.get("kdj_proximity", -100.0),
+            "continuation": row.get("kdj_continuation", False),
+            "exhaustion": row.get("kdj_exhaustion", False),
+            "bars": row.get("kdj_bars", 0),
+        }
+
+    @staticmethod
+    def _traffic_atr_spike_from_info(info: dict | None) -> dict:
+        """Rebuild the causal 15m ATR-spike context stored on a SUB row."""
+        row = info if isinstance(info, dict) else {}
+        return {
+            "state": row.get("atr_state") or "NO_DATA",
+            "atr": row.get("atr_atr"),
+            "atr_pct": row.get("atr_atr_pct"),
+            "atr_avg": row.get("atr_atr_avg"),
+            "spike": bool(row.get("atr_spike", False)),
+            "direction": row.get("atr_direction", "neutral"),
+            "magnitude": row.get("atr_magnitude"),
+            "slope_pct": row.get("atr_slope_pct"),
+            "slope_stiff": bool(row.get("atr_slope_stiff", False)),
+            "close": row.get("atr_close"),
+            "open": row.get("atr_open"),
+            "bars": int(row.get("atr_bars", 0) or 0),
+        }
+
+    @staticmethod
+    def _traffic_info_fields(traffic: dict | None) -> dict:
+        """Fields copied from a traffic-light state onto a SUB scan row."""
+        state = dict(traffic or {})
+        return {
+            "traffic_light": state.get("light", "RED"),
+            "traffic_sequence_met": bool(state.get("sequence_met", False)),
+            "traffic_permission_allowed": bool(
+                state.get("permission_allowed", False)),
+            "traffic_entry_allowed": bool(state.get("entry_allowed", False)),
+            "traffic_scale_allowed": bool(state.get("scale_allowed", False)),
+            "traffic_reason": str(state.get("reason", "") or ""),
+            "traffic_transition": str(state.get("transition", "") or ""),
+            "kdj_state": state.get("kdj_state", "NO_DATA"),
+            "kdj_j": state.get("kdj_j"),
+            "kdj_prev_j": state.get("kdj_prev_j"),
+            "kdj_slope": state.get("kdj_slope"),
+            "kdj_trigger": bool(state.get("kdj_trigger", False)),
+            "kdj_proximity": state.get("kdj_proximity"),
+            "kdj_continuation": bool(state.get("kdj_continuation", False)),
+            "kdj_exhaustion": bool(state.get("kdj_exhaustion", False)),
+            "kdj_bars": int(state.get("kdj_bars", 0) or 0),
+            "atr_state": state.get("atr_state", "NO_DATA"),
+            "atr_atr": state.get("atr_atr"),
+            "atr_atr_pct": state.get("atr_atr_pct"),
+            "atr_atr_avg": state.get("atr_atr_avg"),
+            "atr_spike": bool(state.get("atr_spike", False)),
+            "atr_direction": state.get("atr_direction", "neutral"),
+            "atr_magnitude": state.get("atr_magnitude"),
+            "atr_slope_pct": state.get("atr_slope_pct"),
+            "atr_slope_stiff": bool(state.get("atr_slope_stiff", False)),
+            "atr_close": state.get("atr_close"),
+            "atr_open": state.get("atr_open"),
+            "atr_bars": int(state.get("atr_bars", 0) or 0),
+        }
+
+    def _main_traffic_kdj(self) -> dict:
+        """Return causal 1h KDJ evidence for the MAIN market."""
+        for attr in ("cached_df_1h", "cached_df_4h"):
+            context = traffic_kdj_context(getattr(self, attr, None))
+            if context.get("has_data"):
+                return context
+        return traffic_kdj_context(None)
+
+
+    def _main_traffic_atr_spike(self) -> dict:
+        """Return causal 15m ATR-spike evidence for the MAIN market entry gate."""
+        for attr in ("_live_df_15m", "cached_df_1h", "cached_df_4h"):
+            context = traffic_atr_spike_context(getattr(self, attr, None))
+            if context.get("has_data"):
+                return context
+        return traffic_atr_spike_context(None)
+
+    @classmethod
+    def _advance_traffic_light(cls, previous: dict | None,
+                               raw_phase: str,
+                               kdj: dict | None = None,
+                               atr_spike: dict | None = None) -> dict:
+        """Advance one market through RED -> ORANGE -> GREEN.
+
+        GREEN is never granted from a raw BEAR label alone. ORANGE (WEAK BEAR)
+        must first be observed after RED. Returning to BULL or CONSOLIDATION
+        resets to RED. A GREEN -> WEAK BEAR (3 -> 2) degradation and a later
+        WEAK BEAR -> BEAR (3 -> 2 -> 3) reclaim are decided by causal KDJ
+        continuation vs bear-exhaustion evidence, plus a causal 15m ATR spike:
+        a bearish ATR spike can confirm the 2 -> 3 reclaim, while a bullish
+        ATR spike forces a full 3 -> 2 RED reset.
         """
+        phase = cls._normalized_phase(raw_phase)
+        prior = dict(previous or {})
+        stage = int(prior.get("stage", 0) or 0)
+        prior_phase = cls._normalized_phase(prior.get("raw_phase", ""))
+        prior_light = str(prior.get("light", "") or "").upper()
+        prior_retest = bool(prior.get("retest_from_green", False))
+        kdj_fields = cls._traffic_kdj_fields(kdj)
+        kdj_evidence = cls._traffic_kdj_evidence(kdj)
+        atr_fields = cls._traffic_atr_spike_fields(atr_spike)
+        atr_evidence = cls._traffic_atr_spike_evidence(atr_spike)
+        atr_dir = str(atr_fields["atr_direction"] or "neutral")
+        atr_spiked = bool(atr_fields["atr_spike"])
+
+        def result(*, next_stage: int, light: str, reason: str,
+                   retest_from_green: bool = False,
+                   transition: str = "") -> dict:
+            state = {
+                "raw_phase": phase,
+                "light": light,
+                "stage": int(next_stage),
+                "sequence_met": light in ("ORANGE", "GREEN"),
+                "entry_allowed": light in ("ORANGE", "GREEN"),
+                "scale_allowed": light == "GREEN" and phase == "BEAR",
+                "permission_allowed": light in ("ORANGE", "GREEN"),
+                "reason": reason,
+                "retest_from_green": bool(retest_from_green),
+                "transition": transition,
+            }
+            state.update(kdj_fields)
+            state.update(atr_fields)
+            return state
+
+        # Scan/candidate/open consumers can call this more than once for the
+        # same closed-bar phase. Preserve the lamp decision on a repeat call.
+        if (prior and prior_phase == phase
+                and prior_light in ("RED", "ORANGE", "GREEN")):
+            held = dict(prior)
+            # Preserve the lamp decision for repeat calls, but refresh causal
+            # evidence when the caller supplies a fresh KDJ/ATR snapshot. This
+            # lets an ORANGE book move between its 1x and 2x KDJ-supported entry
+            # ceiling without re-running the traffic sequence.
+            if kdj is not None:
+                held.update(kdj_fields)
+            if atr_spike is not None:
+                held.update(atr_fields)
+            held.setdefault("permission_allowed",
+                            bool(held.get("entry_allowed", False)))
+            return held
+
+        if phase in ("BULL", "CONSOLIDATION", "NEUTRAL"):
+            return result(
+                next_stage=0, light="RED",
+                reason=f"RED: {phase}; sequence reset, no new risk.",
+                transition=f"RESET:{phase}",
+            )
+
+        if phase == "WEAK BEAR":
+            degraded_from_green = bool(
+                prior_light == "GREEN" or stage >= 2 or prior_phase == "BEAR")
+
+            # ATR spike safety flip: a bullish spike invalidates bear momentum
+            # and forces a full RED reset (2 -> 1 or 3 -> 1).
+            if atr_spiked and atr_dir == "long":
+                return result(
+                    next_stage=0, light="RED",
+                    reason=(f"RED: bullish ATR spike safety reset "
+                            f"({atr_evidence}); bear momentum invalidated."),
+                    retest_from_green=True, transition="->1",
+                )
+
+            # ATR spike fast flipper: a bearish spike flips up the ladder
+            # without waiting for KDJ confirmation.
+            if atr_spiked and atr_dir == "short":
+                if stage >= 1:
+                    # 2 -> 3: ORANGE to GREEN, scale-in allowed.
+                    return result(
+                        next_stage=2, light="GREEN",
+                        reason=(f"GREEN: bearish ATR spike fast-flip 2 -> 3 "
+                                f"({atr_evidence}); scale-in allowed."),
+                        retest_from_green=True, transition="2->3",
+                    )
+                # 1 -> 2: RED to ORANGE, 1x SHORT probe allowed.
+                return result(
+                    next_stage=1, light="ORANGE",
+                    reason=(f"ORANGE: bearish ATR spike fast-flip 1 -> 2 "
+                            f"({atr_evidence}); 1x SHORT probe allowed."),
+                    transition="1->2",
+                )
+
+            if not degraded_from_green:
+                return result(
+                    next_stage=1, light="ORANGE",
+                    reason="ORANGE: weak bear confirmed; 1x SHORT probe allowed.",
+                    transition="1->2",
+                )
+            if (kdj_fields["kdj_continuation"]
+                    and not kdj_fields["kdj_exhaustion"]):
+                return result(
+                    next_stage=1, light="ORANGE",
+                    reason=(f"ORANGE: 3 -> 2 bear continuation confirmed by "
+                            f"{kdj_evidence} {atr_evidence}; "
+                            "1x SHORT probe allowed."),
+                    retest_from_green=True, transition="3->2",
+                )
+            if atr_spiked and atr_dir == "short":
+                return result(
+                    next_stage=1, light="ORANGE",
+                    reason=(f"ORANGE: 3 -> 2 bear ATR spike held ({atr_evidence}); "
+                            "1x SHORT probe allowed."),
+                    retest_from_green=True, transition="3->2",
+                )
+            if kdj_fields["kdj_exhaustion"]:
+                detail = "bear exhaustion rejects continuation"
+            elif kdj_fields["kdj_state"] == "NO_DATA":
+                detail = "no closed-bar KDJ confirmation"
+            else:
+                detail = "no KDJ continuation edge"
+            return result(
+                next_stage=0, light="RED",
+                reason=(f"RED: 3 -> 2 {detail} ({kdj_evidence} {atr_evidence}); "
+                        "restart the sequence or wait for KDJ/ATR confirmation."),
+                retest_from_green=True, transition="3->2",
+            )
+
+        # Raw BEAR below: it can only become GREEN after WEAK BEAR was seen.
+        if prior_phase == "WEAK BEAR" and prior_retest:
+            # ATR spike safety flip: a bullish spike denies reclaim and forces
+            # a full RED reset (3 -> 1).
+            if atr_spiked and atr_dir == "long":
+                return result(
+                    next_stage=0, light="RED",
+                    reason=(f"RED: 3 -> 2 -> 3 denied by bullish ATR spike "
+                            f"({atr_evidence}); scale-in blocked."),
+                    transition="3->1",
+                )
+            atr_bearish = bool(
+                atr_spiked and atr_dir == "short")
+            # ATR spike can flip 2 -> 3: a bearish spike confirms the reclaim
+            # alongside (or instead of) KDJ continuation.
+            if ((kdj_fields["kdj_continuation"]
+                 and not kdj_fields["kdj_exhaustion"]) or atr_bearish):
+                return result(
+                    next_stage=2, light="GREEN",
+                    reason=(f"GREEN: 3 -> 2 -> 3 reclaim confirmed by "
+                            f"{kdj_evidence} {atr_evidence}; scale-in allowed."),
+                    transition="3->2->3",
+                )
+            if kdj_fields["kdj_exhaustion"]:
+                detail = "bear exhaustion denies reclaim"
+            elif kdj_fields["kdj_state"] == "NO_DATA":
+                detail = "no closed-bar KDJ confirmation"
+            else:
+                detail = "no KDJ continuation edge"
+            return result(
+                next_stage=0, light="RED",
+                reason=(f"RED: 3 -> 2 -> 3 denied: {detail} "
+                        f"({kdj_evidence} {atr_evidence}); scale-in stays blocked."),
+                transition="3->2->3",
+            )
+        if prior_phase == "WEAK BEAR" and stage >= 1:
+            # ATR spike fast flipper: bearish spike confirms ORANGE -> GREEN.
+            if atr_spiked and atr_dir == "short":
+                return result(
+                    next_stage=2, light="GREEN",
+                    reason=(f"GREEN: bearish ATR spike fast-flip 2 -> 3 "
+                            f"({atr_evidence}); scale-in allowed."),
+                    transition="2->3",
+                )
+            return result(
+                next_stage=2, light="GREEN",
+                reason="GREEN: BEAR confirmed after WEAK BEAR; scale-in allowed.",
+                transition="1->2->3",
+            )
+        return result(
+            next_stage=0, light="RED",
+            reason="RED: WEAK BEAR step not confirmed; sequence held.",
+            transition="3-HELD",
+        )
+
+    def _phase_sequence_state_path(self) -> Optional[Path]:
+        path = getattr(self, "_phase_sequence_state_file", None)
+        if path:
+            return Path(path)
+        data_dir = getattr(self, "_market_data_dir", None)
+        if data_dir:
+            return Path(data_dir) / "phase_sequences.json"
+        return None
+
+    def _load_phase_sequences(self) -> dict[str, dict]:
+        """Restore the RED -> ORANGE -> GREEN sequence after a restart."""
+        path = self._phase_sequence_state_path()
+        if path is None or not path.is_file():
+            return {}
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                return {}
+            saved_market = str(payload.get("market") or "")
+            current_market = str(getattr(self, "market", "") or "")
+            if saved_market and current_market and saved_market != current_market:
+                return {}
+            raw = payload.get("sequences") or {}
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                str(scope).strip().upper(): dict(state)
+                for scope, state in raw.items()
+                if isinstance(state, dict)
+            }
+        except (OSError, ValueError, TypeError):
+            logger.warning("Could not restore phase sequence state")
+            return {}
+
+    def _save_phase_sequences(self) -> None:
+        """Persist phase sequence state atomically; best-effort and non-fatal."""
+        path = self._phase_sequence_state_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            payload = {
+                "schema": "vultr.phase-sequences.v1",
+                "market": str(getattr(self, "market", "") or ""),
+                "saved_at": time.time(),
+                "sequences": {
+                    str(scope): dict(state)
+                    for scope, state in self._phase_sequences_store().items()
+                    if isinstance(state, dict)
+                },
+            }
+            tmp.write_text(json.dumps(payload, indent=2) + "\n",
+                           encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            logger.warning("Could not save phase sequence state")
+
+    def _phase_sequences_store(self) -> dict[str, dict]:
+        store = getattr(self, "_phase_sequences", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._phase_sequences = store
+        return store
+
+    def _phase_sequence(self, scope: str, raw_phase: str,
+                        *, advance: bool = True,
+                        kdj: dict | None = None,
+                        atr_spike: dict | None = None) -> dict:
+        """Return one scope's traffic light, optionally advancing its state."""
+        key = str(scope or "MAIN").strip().upper()
+        store = self._phase_sequences_store()
+        prior = store.get(key)
+        state = self._advance_traffic_light(prior, raw_phase, kdj=kdj,
+                                            atr_spike=atr_spike)
+        if advance:
+            previous = store.get(key)
+            store[key] = dict(state)
+            if previous != store[key]:
+                self._save_phase_sequences()
+        return state
+
+    def _phase_sequence_for_side(self, scope: str, raw_phase: str,
+                                 side: str, *, advance: bool = True,
+                                 kdj: dict | None = None,
+                                 atr_spike: dict | None = None) -> dict:
+        """Run the traffic sequence with directional KDJ/ATR evidence.
+
+        The underlying state machine is written from the bearish perspective.
+        LONG entries mirror the phase and evidence before advancing the same
+        RED -> ORANGE -> GREEN progression, so leverage/scaling rules stay
+        identical on both sides while each side keeps an independent state.
+        """
+        side = str(side or "short").strip().lower()
+        if side != "long":
+            return self._phase_sequence(
+                scope, raw_phase, advance=advance,
+                kdj=kdj, atr_spike=atr_spike)
+
+        normalized = self._normalized_phase(raw_phase)
+        mapped_phase = {
+            "BULL": "BEAR", "WEAK BULL": "WEAK BEAR",
+            "BEAR": "BULL", "WEAK BEAR": "WEAK BULL",
+        }.get(normalized, "NEUTRAL")
+
+        mapped_kdj = dict(kdj or {})
+        try:
+            j_now = float(mapped_kdj.get("j"))
+            j_prev = float(mapped_kdj.get("prev_j", j_now))
+            slope = float(mapped_kdj.get("slope", j_now - j_prev) or 0.0)
+        except (TypeError, ValueError):
+            j_now = j_prev = 50.0
+            slope = 0.0
+        if not math.isfinite(j_now):
+            j_now = 50.0
+        if not math.isfinite(j_prev):
+            j_prev = j_now
+        bull_exhaustion = bool(
+            j_now >= 80.0
+            or (j_prev >= 80.0 and slope < -0.25)
+            or (j_now > 70.0 and slope < -0.5))
+        bull_continuation = bool(
+            not bull_exhaustion
+            and ((j_now <= 50.0 and slope > 0.25)
+                 or (j_now <= 20.0 and slope > 0.5)))
+        mapped_kdj.update({
+            "continuation": bull_continuation,
+            "exhaustion": bull_exhaustion,
+            "state": ("BEAR_EXHAUSTION" if bull_exhaustion else
+                      "BEAR_CONTINUATION" if bull_continuation else
+                      "NEUTRAL"),
+        })
+
+        mapped_atr = dict(atr_spike or {})
+        direction = str(mapped_atr.get("direction") or "neutral").lower()
+        mapped_atr["direction"] = {
+            "long": "short", "short": "long",
+        }.get(direction, direction)
+
+        result = self._phase_sequence(
+            scope, mapped_phase, advance=advance,
+            kdj=mapped_kdj, atr_spike=mapped_atr)
+        # Keep logs/UI honest without changing the proven state transitions.
+        result = dict(result)
+        result["side"] = "long"
+        result["reason"] = (str(result.get("reason") or "")
+                            .replace("bear", "bull")
+                            .replace("Bear", "Bull")
+                            .replace("SHORT", "LONG"))
+        if str(result.get("kdj_state") or "") in (
+                "BEAR_EXHAUSTION", "BEAR_CONTINUATION"):
+            result["kdj_state"] = str(result["kdj_state"]).replace(
+                "BEAR_", "BULL_")
+        return result
+
+    def _raw_phase_caps(self) -> dict:
+        """Classify the current main-market phase without sequence gating."""
         state = int(getattr(self, "market_state", 0) or 0)
         bullish = bool(getattr(self, "bull_regime", False))
+        gov_max = float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5)
         if bullish:
             return {"phase": "BULL", "bias": "BULLISH",
-                    "short_max": 1.0, "long_max": 2.0}
+                    "short_max": 0.0, "long_max": 0.0}
         if state == 2:
             return {"phase": "CONSOLIDATION", "bias": "NEUTRAL",
-                    "short_max": 5.0, "long_max": 2.0}
-        return {"phase": "BEAR", "bias": "BEARISH",
-                "short_max": 5.0, "long_max": 1.0}
+                    "short_max": 0.0, "long_max": 0.0}
+        h4_bear = bool(getattr(self, "h4_valid", False))
+        h1_bear = bool(getattr(self, "h1_valid", False))
+        d1_bear = bool(getattr(self, "d1_valid", False))
+        strong_bear = bool(getattr(self, "macro_pass", False)
+                           and d1_bear and h4_bear and h1_bear)
+        if strong_bear:
+            return {"phase": "BEAR", "bias": "BEARISH",
+                    "short_max": gov_max, "long_max": 0.0}
+        if state == 1 and (h4_bear or h1_bear):
+            return {"phase": "WEAK BEAR", "bias": "BEARISH",
+                    "short_max": 1.0, "long_max": 0.0}
+        return {"phase": "CONSOLIDATION", "bias": "NEUTRAL",
+                "short_max": 0.0, "long_max": 0.0}
+
+    def _main_macro_phase(self) -> tuple[str, str]:
+        """Return the macro-owned MAIN phase and bias.
+
+        MAIN phase comes only from the 1D/4H/1H macro gates. KDJ is consumed
+        later by the traffic light and never creates or replaces this phase.
+        """
+        caps = self._raw_phase_caps()
+        phase = self._normalized_phase(caps.get("phase", "NEUTRAL"))
+        bias = str(caps.get("bias") or self._phase_bias(phase) or "NEUTRAL")
+        return phase, bias
+
+    def phase_caps(self) -> dict:
+        """Return raw phase caps plus the hard traffic-light decision.
+
+        RED blocks. ORANGE passes the single permission gate to the strategy
+        trigger/funnel timing layer and starts at 1x. GREEN only permits
+        scaling an existing ORANGE probe.
+        """
+        caps = self._raw_phase_caps()
+        mode = self._direction_mode()
+        caps["direction_mode"] = mode
+        light = self._phase_sequence(
+            "MAIN", caps.get("phase", ""), advance=False,
+            kdj=self._main_traffic_kdj(),
+            atr_spike=self._main_traffic_atr_spike())
+        caps.update(light)
+        caps["permission_allowed"] = bool(light.get("entry_allowed", False))
+        light_name = str(light.get("light", "RED") or "RED").upper()
+        kdj_support = (bool(light.get("kdj_continuation"))
+                       and not bool(light.get("kdj_exhaustion")))
+        caps["kdj_support"] = kdj_support
+        if light_name == "ORANGE":
+            # ORANGE (yellow) MAIN probe: 2x when KDJ confirms continuation,
+            # otherwise stay at 1x. MAIN-only (SUB keeps its own lever caps).
+            caps["short_max"] = 2.0 if kdj_support else 1.0
+        elif light_name != "GREEN":
+            caps["short_max"] = 0.0
+        else:
+            # Confirmed GREEN MAIN book: MAIN minimum leverage is 2x.
+            caps["short_max"] = max(
+                MAIN_MIN_LEVERAGE, float(caps.get("short_max", 0.0) or 0.0))
+        # Direction mode gates the allowed side(s). Default "short" preserves
+        # the historical short-only book byte-for-byte.
+        if mode == "long":
+            caps["short_max"] = 0.0
+        caps["short_allowed"] = mode in ("short", "both")
+        caps["long_allowed"] = mode in ("long", "both")
+        gov_max = float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5)
+        phase_name = str(caps.get("phase", "") or "").upper()
+        try:
+            regime_state = str(self.directional_regime().get("state", "neutral"))
+        except Exception:
+            regime_state = "neutral"
+        # Longs trade only with a bullish regime (Governor caps longs at 2x);
+        # the bullish funnel mirror + entry gate still gate each entry.
+        long_permitted = (mode in ("long", "both")
+                          and (phase_name == "BULL" or regime_state == "long"))
+        caps["long_permission_allowed"] = bool(long_permitted)
+        caps["long_max"] = min(2.0, gov_max) if long_permitted else 0.0
+        if mode == "long":
+            caps["permission_allowed"] = False
+        return caps
+
+    def _fee_adjusted_pnl_components(
+            self, entry: float, price: float, size: float, side: str,
+            contract_size: float = 1.0) -> dict[str, float]:
+        """Return gross PnL and round-trip maker/taker fees for one position."""
+        if entry <= 0 or price <= 0 or size <= 0:
+            return {
+                "gross": 0.0, "entry_fee": 0.0, "exit_fee": 0.0,
+                "fees": 0.0, "net": 0.0,
+            }
+        units = float(size) * float(contract_size or 1.0)
+        gross = ((float(price) - float(entry)) * units
+                 if str(side).lower() == "long"
+                 else (float(entry) - float(price)) * units)
+        entry_fee = float(entry) * units * float(ENGINE.MAKER_FEE_PCT)
+        exit_fee = float(price) * units * float(ENGINE.TAKER_FEE_PCT)
+        fees = entry_fee + exit_fee
+        return {
+            "gross": round(gross, 4),
+            "entry_fee": round(entry_fee, 4),
+            "exit_fee": round(exit_fee, 4),
+            "fees": round(fees, 4),
+            "net": round(gross - fees, 4),
+        }
+
+    def _refresh_sub_slot_upnl(
+            self, slot: dict, price: float) -> float:
+        """Persist SUB gross, fee, net PnL, and the mark used to value it."""
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        size = float(slot.get("size", 0.0) or 0.0)
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+        parts = self._fee_adjusted_pnl_components(
+            entry, float(price), size, side, contract_size)
+        slot["mark_price"] = round(float(price), 8)
+        slot["unrealized_gross"] = parts["gross"]
+        slot["unrealized_fees"] = parts["fees"]
+        slot["unrealized_pnl"] = parts["net"]
+        return parts["net"]
+
+    def _sub_upnl_net(self, entry: float, price: float, size: float,
+                      contract_size: float, side: str) -> float:
+        """Sub-market unrealized PnL net of two-way maker/taker fees."""
+        return self._fee_adjusted_pnl_components(
+            entry, price, size, side, contract_size)["net"]
+
+    def _daily_pnl_return_pct(self) -> float:
+        """Current UTC-day realized PnL as a percentage of current equity."""
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        if equity <= 0:
+            equity = float(getattr(self, "free_margin", 0.0) or 0.0)
+        if equity <= 0:
+            return 0.0
+        return float(getattr(self, "daily_realized_pnl", 0.0) or 0.0) / equity * 100.0
+
+    def _daily_pnl_reset_if_new_day(self) -> None:
+        """Reset daily realized PnL at each UTC day change."""
+        current_utc_date = ENGINE.time.strftime("%Y-%m-%d",
+                                                ENGINE.time.gmtime())
+        if self.daily_pnl_date != current_utc_date:
+            self.daily_pnl_date = current_utc_date
+            self.daily_realized_pnl = 0.0
+
+    def _daily_pnl_target_usd(self) -> float:
+        """Daily PnL target in USD: pct of current account equity."""
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        if equity <= 0:
+            equity = float(getattr(self, "free_margin", 0.0) or 0.0)
+        return equity * (float(self.daily_pnl_target_pct) / 100.0)
+
+    def _equity(self) -> float:
+        """Current account equity, falling back to free margin."""
+        equity = float(getattr(self, "account_equity", 0.0) or 0.0)
+        if equity <= 0:
+            equity = float(getattr(self, "free_margin", 0.0) or 0.0)
+        return equity
+
+    def _daily_pnl_rest_reset_if_new_day(self) -> None:
+        """Clear daily_pnl_rest at UTC day change so trading resumes next day."""
+        current_utc_date = ENGINE.time.strftime("%Y-%m-%d", ENGINE.time.gmtime())
+        if self.daily_pnl_rest_date != current_utc_date:
+            self.daily_pnl_rest_date = current_utc_date
+            self.daily_pnl_rest = False
+
+    def _check_daily_pnl_rest(self, pnl_usd: float, source: str) -> None:
+        """Set daily_pnl_rest when a closed win is <= DAILY_PNL_STOP_PCT of equity.
+
+        Only a positive realized PnL (a win) whose percentage of current equity
+        is at or below the guard threshold triggers rest. Losses never trigger.
+        """
+        if not bool(getattr(self, "daily_pnl_stop_enabled", True)):
+            return
+        if self.daily_pnl_rest:
+            return
+        if pnl_usd is None or float(pnl_usd) <= 0:
+            return
+        equity = self._equity()
+        if equity <= 0:
+            return
+        pnl_pct = float(pnl_usd) / equity * 100.0
+        if pnl_pct <= float(self.daily_pnl_stop_pct):
+            self.daily_pnl_rest = True
+            try:
+                self._daily_pnl_reset_if_new_day()
+            except Exception:
+                pass
+            ENGINE.trace(
+                "daily_pnl_rest",
+                source=source,
+                pnl_usd=round(float(pnl_usd), 4),
+                pnl_pct=round(pnl_pct, 4),
+                pct_limit=float(self.daily_pnl_stop_pct),
+                equity=round(equity, 2),
+                action="rest_remaining_utc_hours_resume_next_day",
+            )
+            try:
+                ENGINE.dash_logger.info(
+                    f"[DAILY PNL REST] {source} win ${float(pnl_usd):+.2f} "
+                    f"({pnl_pct:.2f}% of equity <= {self.daily_pnl_stop_pct}%): "
+                    f"rest for remaining UTC hours, resume next day.")
+            except Exception:
+                pass
+
+    async def _close_all_for_daily_pnl_rest(self, price: float) -> None:
+        """Close all open MAIN slots and SUB sleeves for daily profit rest."""
+        for slot in list(self.slots.values()):
+            if getattr(slot, "occupied", False):
+                try:
+                    await self.close_slot(slot, reason="DAILY_PNL_REST")
+                except Exception as exc:
+                    ENGINE.logger.debug(
+                        f"daily pnl rest close MAIN slot {getattr(slot,'slot_no',None)} failed: {exc}")
+        for slot_no in list(self.sub_market_slots.keys()):
+            slot = self.sub_market_slots.get(slot_no)
+            if slot and str(slot.get("status", "")).lower() == "open":
+                try:
+                    self.sub_market_close_slot(slot_no, float(price or self.current_price or 0.0))
+                except Exception as exc:
+                    ENGINE.logger.debug(
+                        f"daily pnl rest close SUB slot {slot_no} failed: {exc}")
+
+    def _preserve_profit_stops_daily_pnl(self) -> None:
+        # Daily PnL target hit: do NOT close open positions early. Instead
+        # trail in-profit stops beyond breakeven so profit is preserved
+        # while winners keep running to TP. Stop only tightens (never
+        # loosens) and never gives back more than trail_pct below entry.
+        price = float(self.current_price or 0.0)
+        if price <= 0:
+            return
+        trail = float(self.daily_pnl_trail_pct) / 100.0
+
+        # ---- MAIN slots (PhysicalSlot objects) ----
+        try:
+            for slot in list(self.slots.values()):
+                if not getattr(slot, "occupied", False):
+                    continue
+                if getattr(slot, "active_strat_key", "") == "LONG_BULL":
+                    continue
+                entry = float(getattr(slot, "entry_price", 0.0) or 0.0)
+                sl = float(getattr(slot, "sl_price", 0.0) or 0.0)
+                direction = str(getattr(slot, "direction", "short") or "short")
+                if entry <= 0 or sl <= 0:
+                    continue
+                if direction == "short":
+                    # In profit when price < entry. Trail stop down toward
+                    # price + trail offset; never below entry - trail_pct.
+                    if price < entry:
+                        candidate = price * (1.0 + trail)
+                        floor = entry * (1.0 - trail)
+                        new_sl = max(floor, candidate)
+                        if new_sl < sl:
+                            setattr(slot, "sl_price", new_sl)
+                else:
+                    # Long: in profit when price > entry. Trail stop up
+                    # toward price - trail offset; never above entry + trail.
+                    if price > entry:
+                        candidate = price * (1.0 - trail)
+                        ceiling = entry * (1.0 + trail)
+                        new_sl = min(ceiling, candidate)
+                        if new_sl > sl:
+                            setattr(slot, "sl_price", new_sl)
+        except Exception:
+            pass
+
+        # ---- SUB sleeves (dicts) ----
+        try:
+            for slot in list(self.sub_market_slots.values()):
+                if slot.get("status") != "open":
+                    continue
+                entry = float(slot.get("entry_price", 0.0) or 0.0)
+                sl = float(slot.get("sl_price", 0.0) or 0.0)
+                side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE)
+                if entry <= 0 or sl <= 0:
+                    continue
+                if side == "short":
+                    if price < entry:
+                        candidate = price * (1.0 + trail)
+                        floor = entry * (1.0 - trail)
+                        new_sl = max(floor, candidate)
+                        if new_sl < sl:
+                            slot["sl_price"] = new_sl
+                else:
+                    if price > entry:
+                        candidate = price * (1.0 - trail)
+                        ceiling = entry * (1.0 + trail)
+                        new_sl = min(ceiling, candidate)
+                        if new_sl > sl:
+                            slot["sl_price"] = new_sl
+        except Exception:
+            pass
+
+    def short_entry_gate_status(self, price: float) -> Dict[str, Any]:
+        """Report the live entry gate: traffic permission + operational safety."""
+        if getattr(self, "safety_halt", False):
+            return {"ok": False, "reason": "SAFETY HALT", "mode": "block",
+                    "light": "RED", "leverage": 0.0}
+        if (getattr(self, "copy_paper_signals", False)
+                and not getattr(self, "trade_setup_ready", False)):
+            return {"ok": False, "reason": "SETUP NOT READY", "mode": "block",
+                    "light": "RED", "leverage": 0.0}
+        last_data = float(getattr(self, "last_market_data_time", 0.0) or 0.0)
+        if last_data > 0:
+            stale_secs = float(getattr(ENGINE, "MARKET_DATA_STALE_SECS", 30.0)
+                               or 30.0)
+            age = time.time() - last_data
+            if age > stale_secs:
+                return {"ok": False,
+                        "reason": f"STALE DATA {age:.0f}s > {stale_secs:.0f}s",
+                        "mode": "block", "light": "RED", "leverage": 0.0}
+        caps = self.phase_caps()
+        light = str(caps.get("light", "RED") or "RED").upper()
+        permitted = bool(caps.get("permission_allowed")
+                         or caps.get("entry_allowed", False))
+        if not permitted:
+            reason = ("WAIT SCALE ONLY" if light == "GREEN"
+                      else "TRAFFIC RED")
+            return {"ok": False, "reason": reason,
+                    "mode": "scale" if light == "GREEN" else "block",
+                    "light": light, "leverage": 0.0}
+        # Daily PnL stop: once the day's realized PnL hits the target (% of
+        # account equity), block NEW entries for the rest of the UTC day.
+        # Do NOT close open positions early: let winners run to TP while
+        # tightening in-profit stops toward breakeven to preserve profit.
+        try:
+            self._daily_pnl_reset_if_new_day()
+            if self.daily_pnl_stop_enabled:
+                target_usd = self._daily_pnl_target_usd()
+                if target_usd > 0 and self.daily_realized_pnl >= target_usd:
+                    self.daily_pnl_stop_active = True
+                    self._preserve_profit_stops_daily_pnl()
+                    return {"ok": False,
+                            "reason": f"DAILY PNL TARGET HIT "
+                                      f"(${self.daily_realized_pnl:+.2f} / "
+                                      f"${target_usd:.2f})",
+                            "mode": "block", "light": light,
+                            "leverage": 0.0}
+        except Exception:
+            pass
+        # Daily profit guard: rest blocks ALL new entries (incl. PRICE_REACTION)
+        # for the remaining UTC hours; resume next day.
+        if getattr(self, "daily_pnl_rest", False):
+            return {"ok": False,
+                    "reason": "DAILY PNL REST",
+                    "mode": "block", "light": light,
+                    "leverage": 0.0}
+        return {"ok": True, "reason": f"TRAFFIC {light}",
+                "mode": "normal", "light": light,
+                "leverage": float(caps.get("short_max", 0.0) or 0.0)}
+
+    async def update_macro_gates(self):
+        """Refresh macro gates, then advance the main traffic-light sequence."""
+        await super().update_macro_gates()
+        try:
+            raw_phase = self._raw_phase_caps().get("phase", "NEUTRAL")
+            self._phase_sequence(
+                "MAIN", raw_phase, advance=True,
+                kdj=self._main_traffic_kdj(),
+                atr_spike=self._main_traffic_atr_spike())
+        except Exception as exc:
+            ENGINE.logger.debug(f"main phase sequence update failed: {exc}")
+
+    def _manage_long_bull(self, price: float, trigger: bool,
+                          recovery: bool = False, confirm: bool = False) -> None:
+        """Long overlay entries are disabled in the short/bear-only book."""
+        return
 
     # ------------------------------------------------------------------
     # Governor hooks into dispatch/sizing
     # ------------------------------------------------------------------
     def stage_notional_factor(self, slot, stage_num: int) -> float:
-        base = super().stage_notional_factor(slot, stage_num)
-        # Governor conviction amplifies or throttles the tier budget. Keep the
-        # effect bounded; hard risk/notional caps still run afterwards.
-        mult = max(0.10, min(2.0, float(getattr(self, "_gov_mult", 1.0) or 1.0)))
-        return base * mult
+        return super().stage_notional_factor(slot, stage_num)
 
     def select_conviction_slot(self, strat_key: str, price: float,
                                strict: bool = False,
@@ -5952,7 +10092,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         strat = self.strategy_pool[strat_key]
         base = float(getattr(strat, "last_conviction_score", 0.0) or 0.0)
         side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "short")
-        verdict = self._governor_verdict(side, strat_key, 5.0, price=price)
+        verdict = self._governor_verdict(
+            side, strat_key,
+            float(getattr(governor_mod, "GOVERNOR_MAX_LEVEL", 5) or 5),
+            price=price)
         n = int(getattr(verdict, "trades", 0) or 0)
         wr = float(getattr(verdict, "wr", 0.0) or 0.0)
         level = int(getattr(verdict, "level", 0) or 0)
@@ -5985,7 +10128,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         new_score, verdict = self._confirmed_quality_score(
             strat_key, price, strict, relaxed)
         ok, _reason = self._governor_gate(verdict)
-        if not ok:
+        if not ok and not getattr(self, "traffic_gate_owned", False):
             return None
         side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "short").lower()
         margin = float(os.getenv("SLOT_PREEMPTION_MARGIN", "8.0"))
@@ -6033,13 +10176,76 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         passed ``direction`` is only a fallback for callers that set it.
         """
         meta_side = str((self._strat_entry_meta.get(strat_key) or {}).get("side") or "")
-        side = meta_side or str(direction or "short")
-        return "long" if side.lower() == "long" else "short"
+        side = str(meta_side or direction or "short").strip().lower()
+        return side or "short"
+
+    def bottom_exhaustion(self) -> dict:
+        """Score the last completed 4h bar for bottom-exhaustion evidence.
+
+        Cached by (bar count, last stamp) so every entry attempt in one scan
+        reuses the same read. The book half stays optional: the replay feed has
+        no depth history, while the live ticker populates ``depth_*``.
+        """
+        df = getattr(self, "cached_df_4h", None)
+        if df is None or len(df) < 30:
+            return {"ok": False, "reason": "insufficient 4h history",
+                    "score": 0.0, "label": "NO DATA", "evidence": ""}
+        book = None
+        depth_ts = float(getattr(self, "depth_last_update", 0.0) or 0.0)
+        bid_usd = float(getattr(self, "depth_bid_usd", 0.0) or 0.0)
+        ask_usd = float(getattr(self, "depth_ask_usd", 0.0) or 0.0)
+        if depth_ts > 0 and bid_usd > 0 and ask_usd > 0:
+            book = {
+                "imbalance": float(getattr(self, "depth_imbalance", 0.0) or 0.0),
+                "bid_usd": bid_usd,
+                "ask_usd": ask_usd,
+                "bid_wall_usd": float(getattr(self, "depth_bid_wall", 0.0) or 0.0),
+                "ask_wall_usd": float(getattr(self, "depth_ask_wall", 0.0) or 0.0),
+            }
+        try:
+            key = (len(df), int(df["timestamp"].iloc[-1]), int(depth_ts))
+        except Exception:
+            key = (len(df), 0, int(depth_ts))
+        cached = getattr(self, "_bottom_cache", None)
+        if cached and cached[0] == key:
+            base = cached[1]
+        else:
+            try:
+                base = bottom_detector.evaluate_frame(df, book=book)
+            except Exception as exc:
+                ENGINE.logger.debug(f"bottom detector failed: {exc}")
+                base = {"ok": False, "reason": str(exc),
+                        "score": 0.0, "label": "NO DATA", "evidence": ""}
+            self._bottom_cache = (key, base)
+        result = dict(base)
+        rx = self._price_reaction_context()
+        if rx.get("enabled"):
+            result["price_reaction"] = {
+                key_name: rx.get(key_name)
+                for key_name in (
+                    "zone_center", "zone_lo", "zone_hi", "bias", "in_zone",
+                    "touches", "reversal_rate", "approach_dir",
+                    "bottom_candidate", "bottom_confidence",
+                    "next_lower_center", "next_lower_lo", "next_lower_hi",
+                    "next_lower_touches", "next_lower_reversal_rate",
+                    "next_lower_reach_probability", "next_lower_reach_attempts",
+                    "next_lower_reached", "next_lower_reach_horizon_bars",
+                    "next_lower_distance_pct",
+                )
+            }
+        self.bottom_state = result
+        return result
 
     async def allocate_and_enter(self, slot_no, strat_key, current_price,
                                  lookback_high, direction="short", **kwargs):
         slot = self.slots[slot_no]
         direction = self._resolve_side(strat_key, direction)
+        mode = self._direction_mode()
+        if not self._side_allowed(direction):
+            ENGINE.dash_logger.info(
+                f"[{strat_key}] MAIN entry blocked: direction_mode={mode} "
+                f"does not allow {direction}.")
+            return
         if not self._slot_is_enabled(slot):
             ENGINE.dash_logger.info(
                 f"⚙️  [{strat_key}] Entry skipped: SLOT-{slot_no:02d} is switched OFF.")
@@ -6048,6 +10254,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # enters so we record raw strategy performance for governor learning.
         # Live mode keeps all filters/gates.
         shadow_bypass = bool(getattr(self, "_journal_mode", "") == "shadow")
+        phase_ctx = self.phase_caps()
         # Freeze the signal's cell context first, then snapshot the indicators,
         # so the Governor can grade the actual setup rather than stale history.
         self._snapshot_entry_meta(strat_key, direction)
@@ -6056,6 +10263,64 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._indicator_snapshot(strat_key, current_price))
         except Exception as exc:
             ENGINE.logger.debug(f"indicator snapshot failed: {exc}")
+        if not shadow_bypass:
+            current_phase = str(phase_ctx.get("phase", "") or "")
+            light = str(phase_ctx.get("light", "RED") or "RED")
+            is_price_reaction = str(strat_key).upper() == "PRICE_REACTION"
+            if direction == "long":
+                # Longs use the long-side permission (bull regime), not the
+                # bear traffic light, which is short-only by design.
+                permitted = bool(phase_ctx.get("long_permission_allowed", False))
+                gate_name = "long direction"
+            else:
+                permitted = bool(phase_ctx.get("permission_allowed")
+                                 or phase_ctx.get("entry_allowed", False))
+                gate_name = "phase traffic light"
+            if not permitted and not is_price_reaction:
+                ENGINE.dash_logger.info(
+                    f"[{strat_key}] entry blocked by {gate_name}: "
+                    f"side={direction} phase={current_phase or 'UNKNOWN'} "
+                    f"light={light} ({phase_ctx.get('reason', 'sequence not met')}).")
+                return
+            if is_price_reaction and not permitted:
+                ENGINE.dash_logger.info(
+                    f"[{strat_key}] independent price-reaction trigger: "
+                    f"bypassing phase traffic light {light} "
+                    f"({phase_ctx.get('reason', 'sequence not met')}).")
+            # Traffic permission is granted. The strategy trigger and funnel
+            # are timing: wait for a confirmed setup instead of treating it
+            # as another permission block. PRICE_REACTION is an independent
+            # zone-touch signal and does not wait on the funnel.
+            if direction == "long":
+                funnel_ok = (bool(getattr(self, "funnel_pass_strict_long", False))
+                             or bool(getattr(self, "funnel_pass_relaxed_long", False)))
+            else:
+                funnel_ok = (bool(getattr(self, "funnel_pass_strict", False))
+                             or bool(getattr(self, "funnel_pass_relaxed", False)))
+            if not funnel_ok and not is_price_reaction:
+                ENGINE.dash_logger.info(
+                    f"⏳ [{strat_key}] WAIT FUNNEL: traffic {light} allows "
+                    "entry, waiting for trigger/funnel confirmation.")
+                return
+            # Technical context below is advisory once traffic has allowed the
+            # entry. Only operational/account/risk safety may still stop it.
+            bottom = self.bottom_exhaustion()
+            block_score = float(os.getenv("BOTTOM_SHORT_BLOCK_SCORE", "65"))
+            if (bottom.get("ok")
+                    and bool(bottom.get("recovered", False))
+                    and float(bottom.get("score", 0.0)) >= block_score):
+                ENGINE.dash_logger.info(
+                    f"[{strat_key}] bottom cluster advisory "
+                    f"{float(bottom['score']):.0f}/100 "
+                    f"({bottom.get('evidence') or 'oversold cluster'}).")
+            entry_rsi = float(
+                (self._strat_entry_meta.get(strat_key) or {}).get("rsi", 0.0)
+                or 0.0)
+            if (not math.isfinite(entry_rsi)
+                    or entry_rsi <= SHORT_ENTRY_RSI_FLOOR):
+                ENGINE.dash_logger.info(
+                    f"[{strat_key}] RSI {entry_rsi:.1f} is advisory context "
+                    f"(floor {SHORT_ENTRY_RSI_FLOOR:.0f}); traffic owns permission.")
         if shadow_bypass:
             verdict = type("V", (), {
                 "cell": "SHADOW", "level": 0, "leverage": float(slot.max_lev),
@@ -6063,20 +10328,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "wr": 0.0, "avg_r": 0.0, "trades": 0,
                 "indicator_level": 0, "indicator_filters": ()})()
         else:
-            caps = self.phase_caps()
-            side_cap = caps["short_max"] if direction == "short" else caps["long_max"]
+            caps = phase_ctx
+            # MAIN minimum leverage is 2x. ORANGE (yellow) is the one exception:
+            # 1x-2x, using 2x only when KDJ confirms continuation, else 1x. The
+            # Governor-approved ceiling is recorded on the slot so a later
+            # confirmed BEAR (GREEN) phase can scale into it.
+            light_name = str(caps.get("light", "RED") or "RED").upper()
+            kdj_support = (bool(caps.get("kdj_continuation"))
+                           and not bool(caps.get("kdj_exhaustion")))
+            if direction == "short":
+                if light_name == "ORANGE":
+                    # ORANGE probe: 2x when KDJ confirms continuation, else 1x.
+                    main_entry_lev = 2.0 if kdj_support else 1.0
+                else:
+                    # GREEN / confirmed MAIN: floor at 1x, ceiling up to 5x
+                    # via the Governor/slot cap -> 1-5x range.
+                    main_entry_lev = 1.0
+            else:
+                main_entry_lev = 1.0
+            side_cap = (caps["short_max"] if direction == "short"
+                        else caps["long_max"])
             slot_cap = min(float(slot.max_lev), float(side_cap))
             verdict = self._governor_verdict(direction, strat_key, slot_cap,
                                              price=current_price)
         if not shadow_bypass:
             gate_ok, gate_reason = self._governor_gate(verdict)
-            if not gate_ok:
-                ENGINE.dash_logger.info(
-                    f"🧭 [GOVERNOR GATE] [{strat_key}] Entry blocked: {gate_reason}")
-                return
-            if gate_reason:
-                ENGINE.dash_logger.info(
-                    f"🧭 [GOVERNOR GATE] [{strat_key}] {gate_reason}")
+            prefix = "advisory" if not gate_ok else "input"
+            ENGINE.dash_logger.info(
+                f"🧭 [GOVERNOR {prefix.upper()}] [{strat_key}] "
+                f"{gate_reason or 'no veto'}")
         # Capture FNG + liquidation context for Governor tier context.
         try:
             _fng, _liq = self._market_context()
@@ -6089,16 +10369,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             for warning in verdict.warnings:
                 ENGINE.dash_logger.info(f"🧭 [GOVERNOR AUDIT] {warning} (info only)")
         if not shadow_bypass:
-            # Pre-entry TP room check: ATR-based SL on the strategy's TF, then
-            # verify TP1 is reachable before any S/R level in the trade direction
-            # can interfere. Blocks entries that have no clean path to at least TP1.
+            # Pre-entry TP-room context is advisory under traffic ownership.
             try:
                 if not self._beta_tp_room_ok(strat_key, slot, current_price,
                                              side=direction):
                     ENGINE.dash_logger.info(
-                        f"🛑 [{strat_key}] Entry Blocked: no clean TP1 room "
-                        f"(S/R between entry and TP1).")
-                    return
+                        f"[{strat_key}] TP-room advisory: S/R between entry "
+                        "and TP1; timing remains allowed.")
             except Exception as exc:
                 ENGINE.logger.debug(f"tp room check failed: {exc}")
             # Bid/ask spread check: block entries across a wide or inverted book.
@@ -6107,20 +10384,46 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     return
             except Exception as exc:
                 ENGINE.logger.debug(f"spread check failed: {exc}")
-        # Governor cap can only shrink the slot ceiling, never raise it.
-        cap = float(slot_cap) if not shadow_bypass else float(slot.max_lev)
-        if not shadow_bypass:
+        # Separate the Governor-owned base leverage from the approved
+        # phase/slot ceiling. The vote may raise an aligned trade from the base
+        # toward this ceiling, but never scale structural margin budget.
+        if shadow_bypass:
+            approved_ceiling = max(1.0, float(slot.max_lev))
+            governor_base_lev = approved_ceiling
+        else:
+            floor_lev = float(main_entry_lev) if direction == "short" else 1.0
+            # A legacy 1x tier slot must not silently lower a 2x approved MAIN
+            # entry; at the same time the side cap remains a hard upper bound.
+            approved_ceiling = max(
+                1.0,
+                floor_lev,
+                min(float(slot_cap), max(float(slot.max_lev), floor_lev)),
+            )
+            approved_ceiling = min(
+                approved_ceiling,
+                max(floor_lev, float(side_cap), 1.0),
+            )
             if verdict.leverage > 0:
-                cap = max(1.0, min(cap, float(verdict.leverage)))
+                governor_base_lev = min(
+                    approved_ceiling, float(verdict.leverage))
             elif int(getattr(verdict, "trades", 0) or 0) > 0:
-                cap = max(1.0, min(cap, 1.0))
+                governor_base_lev = floor_lev
+            else:
+                governor_base_lev = min(approved_ceiling, floor_lev)
+            governor_base_lev = max(
+                1.0, min(approved_ceiling, governor_base_lev))
         original = slot.max_lev
         self._gov_mult = float(verdict.size_mult)
-        slot.max_lev = cap
+        slot.max_lev = approved_ceiling
         # The Governor owns leverage for this entry; the base engine must not
         # fall back to the legacy 1x-probe/full stage sizing.
         prev_gov_lev = bool(getattr(self, "_governor_owns_lev", False))
+        prev_entry_lev = float(getattr(self, "_governor_entry_lev", 0.0) or 0.0)
+        prev_entry_ceiling = float(getattr(
+            self, "_governor_leverage_ceiling", 0.0) or 0.0)
         self._governor_owns_lev = True
+        self._governor_entry_lev = float(governor_base_lev)
+        self._governor_leverage_ceiling = float(approved_ceiling)
         prev_source = getattr(self, "sl_atr_source", "1h")
         prev_atr = float(getattr(self, "macro_atr_1h", 0.0) or 0.0)
         tf_atr = self._tf_atr_ref(strat_key, slot)
@@ -6128,10 +10431,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if tf_atr > 0:
             self.macro_atr_1h = tf_atr
         try:
+            # ``bypass_entry_filter`` belongs to this override, not the base
+            # dispatch: forwarding it twice raises TypeError on any caller
+            # that passes it explicitly (probe entries, tests).
+            kwargs.pop("bypass_entry_filter", None)
             ENGINE.dash_logger.info(
                 f"🧭 [GOVERNOR] {strat_key} cell {verdict.cell} "
                 f"L{verdict.level} (filters L{getattr(verdict, 'indicator_level', 0)}) "
-                f"cap {cap:.0f}x size x{verdict.size_mult:.2f}")
+                f"base {governor_base_lev:.1f}x -> vote cap "
+                f"{approved_ceiling:.1f}x size x{verdict.size_mult:.2f}")
             result = await super().allocate_and_enter(
                 slot_no, strat_key, current_price, lookback_high,
                 direction=direction, bypass_entry_filter=shadow_bypass, **kwargs)
@@ -6139,6 +10447,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot.max_lev = original
             self._gov_mult = 1.0
             self._governor_owns_lev = prev_gov_lev
+            self._governor_entry_lev = prev_entry_lev
+            self._governor_leverage_ceiling = prev_entry_ceiling
             self.sl_atr_source = prev_source
             self.macro_atr_1h = prev_atr
         if slot.occupied and slot.active_strat_key == strat_key:
@@ -6173,7 +10483,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     size=round(float(slot.size or 0.0), 4),
                     notional=round(float(slot.size or 0.0)
                                    * float(slot.entry_price or 0.0), 2),
-                    leverage=float(getattr(slot, "max_lev", 0.0) or 0.0),
+                    leverage=float(
+                        getattr(slot, "entry_lev", 0.0)
+                        or (1.0 if int(getattr(slot, "scale_stage", 0) or 0) == 1
+                            else getattr(slot, "max_lev", 0.0) or 0.0)),
+                    leverage_cap=float(
+                        getattr(slot, "entry_cap", 0.0)
+                        or approved_ceiling or 0.0),
                     mode=str(getattr(self, "_journal_mode", "live")),
                     entry_type=str(meta.get("entry_type") or ""),
                 )
@@ -6181,9 +10497,45 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 ENGINE.logger.debug(f"telemetry open failed: {exc}")
         return result
 
+    async def scale_in_slot(self, slot_no: int, current_price: float,
+                            lookback_high: float):
+        """Allow a 1x probe to scale when the traffic light is confirmed GREEN."""
+        phase_ctx = self.phase_caps()
+        light = str(phase_ctx.get("light", "RED") or "RED")
+        slot = self.slots.get(slot_no)
+        direction = str(getattr(slot, "direction", "short")
+                        or "short").lower() if slot is not None else "short"
+        if (light != "GREEN"
+                or not bool(phase_ctx.get("scale_allowed", False))
+                or not self._side_allowed(direction)
+                or direction != "short"):
+            strategy = (slot.active_strat_key
+                        if slot is not None and getattr(slot, "occupied", False)
+                        else "SLOT")
+            mode = self._direction_mode()
+            reason = (f"direction_mode={mode} blocks {direction}"
+                      if not self._side_allowed(direction)
+                      else "waiting for GREEN after ORANGE on a SHORT probe")
+            ENGINE.dash_logger.info(
+                f"[SCALE-IN HELD: SLOT-{int(slot_no):02d} | {strategy}] "
+                f"light={light} side={direction}; {reason}.")
+            return
+        return await super().scale_in_slot(
+            slot_no, current_price, lookback_high)
+
     def dashboard_snapshot(self) -> Dict[str, Any]:
         """Extend the read-only snapshot with the rule-free shadow book."""
         snap = super().dashboard_snapshot()
+        main_macro_phase = "NEUTRAL"
+        main_macro_bias = "NEUTRAL"
+        try:
+            main_macro_phase, main_macro_bias = self._main_macro_phase()
+            snap["phase_confirmation"] = self._phase_sequence(
+                "MAIN", main_macro_phase, advance=False,
+                atr_spike=self._main_traffic_atr_spike())
+        except Exception:
+            snap["phase_confirmation"] = self._advance_traffic_light(
+                None, "NEUTRAL")
         setup_ready = bool(getattr(self, "trade_setup_ready", False))
         snap["account_setup"] = {
             "market": str(self.market),
@@ -6212,11 +10564,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # BROKER all agree, and so a long is never valued with the short formula.
         try:
             price = float(snap.get("price") or self.current_price or 0.0)
-            maker = float(ENGINE.MAKER_FEE_PCT)
-            taker = float(ENGINE.TAKER_FEE_PCT)
             long_upnl = short_upnl = 0.0
             long_contracts = short_contracts = 0.0
             long_open = short_open = 0
+            main_entry_notional = 0.0
+            main_gross = 0.0
+            main_entry_fees = main_exit_fees = 0.0
             for row in snap.get("slots") or []:
                 slot = self.slots.get(int(row.get("slot_no") or 0))
                 occupied = bool(row.get("occupied"))
@@ -6231,19 +10584,26 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if entry <= 0 or size <= 0 or price <= 0:
                     continue
                 if row["long"]:
-                    gross = (price - entry) * size
                     pnl_pct = (price / entry - 1.0) * 100.0
                     r_mult = (price - entry) / (sl_dist + 1e-9)
                     long_open += 1
                     long_contracts += size
                 else:
-                    gross = (entry - price) * size
                     pnl_pct = (entry - price) / entry * 100.0
                     r_mult = (entry - price) / (sl_dist + 1e-9)
                     short_open += 1
                     short_contracts += size
-                fees = entry * size * maker + price * size * taker
-                upnl = gross - fees
+                parts = self._fee_adjusted_pnl_components(
+                    entry, price, size, direction, float(
+                        getattr(slot, "contract_size", 1.0) or 1.0)
+                    if slot is not None else 1.0)
+                main_entry_notional += entry * size
+                main_gross += parts["gross"]
+                main_entry_fees += parts["entry_fee"]
+                main_exit_fees += parts["exit_fee"]
+                upnl = parts["net"]
+                row["gross_pnl_usd"] = parts["gross"]
+                row["fees"] = parts["fees"]
                 row["pnl_usd"] = round(upnl, 4)
                 row["pnl_pct"] = round(pnl_pct, 4)
                 row["r_mult"] = round(r_mult, 4)
@@ -6253,19 +10613,93 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     long_upnl += upnl
                 else:
                     short_upnl += upnl
+            # ---- include sub-market sleeve positions in broker totals ----
+            sub_long_open = sub_short_open = 0
+            sub_contracts = 0.0
+            sub_upnl = 0.0
+            sub_long_upnl = 0.0
+            sub_short_upnl = 0.0
+            sub_notional = 0.0
+            sub_gross = sub_fees = 0.0
+            sub_entry_fees = sub_exit_fees = 0.0
+            for _slot in self.sub_market_slots.values():
+                if str(_slot.get("status", "")).lower() != "open":
+                    continue
+                _side = str(_slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE).lower()
+                _size = float(_slot.get("size", 0.0) or 0.0)
+                _notional = float(_slot.get("notional", 0.0) or 0.0)
+                _upnl = float(_slot.get("unrealized_pnl", 0.0) or 0.0)
+                if _size <= 0:
+                    continue
+                _entry = float(_slot.get("entry_price", 0.0) or 0.0)
+                _contract_size = float(_slot.get("contract_size", 1.0) or 1.0)
+                _mark = float(_slot.get("mark_price", 0.0) or 0.0)
+                if _entry > 0 and _mark > 0:
+                    _parts = self._fee_adjusted_pnl_components(
+                        _entry, _mark, _size, _side, _contract_size)
+                    _upnl = _parts["net"]
+                    _gross = _parts["gross"]
+                    _entry_fee = _parts["entry_fee"]
+                    _exit_fee = _parts["exit_fee"]
+                    _fees = _parts["fees"]
+                else:
+                    _fees = float(_slot.get("unrealized_fees", 0.0) or 0.0)
+                    _gross = _upnl + _fees
+                    _entry_fee = _exit_fee = 0.0
+                sub_contracts += _size
+                sub_notional += (_notional or _entry * _size * _contract_size)
+                sub_upnl += _upnl
+                sub_gross += _gross
+                sub_fees += _fees
+                sub_entry_fees += _entry_fee
+                sub_exit_fees += _exit_fee
+                if _side == "long":
+                    sub_long_open += 1
+                    sub_long_upnl += _upnl
+                else:
+                    sub_short_open += 1
+                    sub_short_upnl += _upnl
             broker = snap.get("broker") or {}
+            total_net_upnl = long_upnl + short_upnl + sub_upnl
+            total_entry_notional = main_entry_notional + sub_notional
+            total_fees = main_entry_fees + main_exit_fees + sub_fees
+            current_equity = float(
+                snap.get("equity")
+                or getattr(self, "account_equity", 0.0)
+                or getattr(self, "free_margin", 0.0)
+                or 0.0)
+            upnl_pct = (total_net_upnl / current_equity * 100.0
+                        if current_equity > 0 else 0.0)
             broker.update({
-                "long_open": long_open, "short_open": short_open,
+                "long_open": long_open + sub_long_open,
+                "short_open": short_open + sub_short_open,
                 "long_contracts": round(long_contracts, 4),
                 "short_contracts": round(short_contracts, 4),
-                "contracts": round(long_contracts + short_contracts, 4),
-                "long_upnl": round(long_upnl, 4),
-                "short_upnl": round(short_upnl, 4),
-                "upnl": round(long_upnl + short_upnl, 4),
+                "contracts": round(long_contracts + short_contracts + sub_contracts, 4),
+                "sub_long_open": sub_long_open,
+                "sub_short_open": sub_short_open,
+                "sub_contracts": round(sub_contracts, 4),
+                "sub_notional": round(sub_notional, 4),
+                "sub_margin": round(self.sub_market_margin_used(), 4),
+                "entry_notional": round(total_entry_notional, 4),
+                "gross_upnl": round(main_gross + sub_gross, 4),
+                "entry_fees": round(main_entry_fees + sub_entry_fees, 4),
+                "exit_fees": round(main_exit_fees + sub_exit_fees, 4),
+                "fees": round(total_fees, 4),
+                "long_upnl": round(long_upnl + sub_long_upnl, 4),
+                "short_upnl": round(short_upnl + sub_short_upnl, 4),
+                "sub_upnl": round(sub_upnl, 4),
+                "upnl": round(total_net_upnl, 4),
+                "upnl_pct": round(upnl_pct, 4),
             })
             snap["broker"] = broker
             totals = snap.get("totals") or {}
             totals["upnl"] = round(long_upnl + short_upnl, 4)
+            totals["daily_pct"] = round(self._daily_pnl_return_pct(), 4)
+            totals["daily_pnl_rest"] = bool(getattr(self, "daily_pnl_rest", False))
+            totals["net_upnl"] = round(total_net_upnl, 4)
+            totals["net_upnl_pct"] = round(upnl_pct, 4)
+            totals["fees"] = round(total_fees, 4)
             snap["totals"] = totals
         except Exception as exc:
             ENGINE.logger.debug(f"direction-aware snapshot failed: {exc}")
@@ -6333,6 +10767,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             snap["governor"] = {
                 "cells": len(self.governor.buckets),
                 "tol": float(GOVERNOR_TOL),
+                "direction_mode": self._direction_mode(),
+                "entry_same_direction_gap_pct": float(getattr(
+                    ENGINE, "ENTRY_SAME_DIRECTION_GAP_PCT", 1.5) or 0.0),
+                "entry_opposite_direction_gap_pct": float(getattr(
+                    ENGINE, "ENTRY_OPPOSITE_DIRECTION_GAP_PCT", 1.5) or 0.0),
+                "ladder_entry_count": int(getattr(
+                    ENGINE, "LADDER_ENTRY_COUNT", 30) or 30),
+                "ladder_lower_band_pct": float(getattr(
+                    ENGINE, "LADDER_ENTRY_LOWER_BAND_PCT", 1.0) or 0.0),
+                "ladder_upper_band_pct": float(getattr(
+                    ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 4.0) or 0.0),
                 "levels": {str(lev): {"trades": req[0], "wr": req[1]}
                            for lev, req in LEVEL_REQS.items()},
                 # Pooled signal-type evidence shared by every strategy/TF.
@@ -6385,13 +10830,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                   sm_cfg.get("main_market", DEFAULT_MARKET)))
             sm_scan = self.sub_market_scan or {}
             main_info = sm_scan.get(sm_main) if isinstance(sm_scan.get(sm_main), dict) else {}
-            main_phase, main_bias = self._effective_phase(
+            main_phase = main_macro_phase
+            main_bias = main_macro_bias
+            main_scan_phase, main_scan_bias = self._effective_phase(
                 main_info, float(sm_cfg.get("min_score", 45)))
             picked_market = ""
             picked_strategy = ""
             picked_entry_type = ""
             picked_slot_no = None
             active_roll_id = ""
+            picked_slot: dict = {}
             for slot_no, slot in sorted(self.sub_market_slots.items()):
                 if slot.get("status") == "open" and slot.get("market"):
                     picked_market = str(slot.get("market"))
@@ -6399,6 +10847,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     picked_entry_type = str(slot.get("entry_type", "") or "")
                     picked_slot_no = int(slot_no)
                     active_roll_id = str(slot.get("roll_id", "") or "")
+                    picked_slot = dict(slot)
                     break
             if not picked_market:
                 for sym, info in sm_scan.items():
@@ -6409,8 +10858,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         break
             sub_info = sm_scan.get(picked_market) if picked_market else {}
             sub_info = sub_info if isinstance(sub_info, dict) else {}
+            allowed_sub_sides = self._sub_allowed_sides(sm_cfg)
+            sub_side = str(picked_slot.get("side")
+                           or sub_info.get("side")
+                           or allowed_sub_sides[0]).strip().lower()
+            if sub_side not in ("long", "short"):
+                sub_side = allowed_sub_sides[0]
+            if sub_info:
+                sub_info = self._sub_side_info(
+                    sub_info, sub_side,
+                    float(sm_cfg.get("min_score", 45.0) or 45.0))
+            ctx_info = sub_info
+            if (picked_slot
+                    and str(sub_info.get("atr_state") or "NO_DATA") == "NO_DATA"):
+                ctx_info = {**picked_slot, **sub_info}
             sub_phase, sub_bias = self._effective_phase(
-                sub_info, float(sm_cfg.get("min_score", 45)))
+                sub_info or picked_slot, float(sm_cfg.get("min_score", 45)))
+            sub_scope = (f"SUB_LONG:{picked_market}" if sub_side == "long"
+                         else f"SUB:{picked_market}")
+            sub_light = self._phase_sequence_for_side(
+                sub_scope, sub_phase, sub_side, advance=False,
+                kdj=self._traffic_kdj_from_info(ctx_info),
+                atr_spike=self._traffic_atr_spike_from_info(ctx_info),
+            ) if picked_market else self._advance_traffic_light(None, "NEUTRAL")
             if not picked_strategy:
                 picked_strategy = str(sub_info.get("strategy", "") or "")
                 picked_entry_type = str(sub_info.get("entry_type", "") or "")
@@ -6420,6 +10890,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             picked_sub_id = (active_sub_id if active_sub_id else
                              (self._sub_slot_name(next_slot)
                               if next_slot is not None else ""))
+            phase_views = self._build_sub_phase_views(
+                sm_cfg, sm_scan, sm_main, str(self.market))
             snap["sub_market"] = {
                 "active_market": str(self.market),
                 "active_sub_id": active_sub_id,
@@ -6431,6 +10903,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "auto_snipe": bool(getattr(self, "sub_market_auto_snipe", False)
                                    or sm_cfg.get("enabled", False)),
                 "mode": str(sm_cfg.get("sub_markets_mode", "auto")),
+                "direction_mode": self._sub_direction_mode(sm_cfg),
                 "sub_markets": list(sm_cfg.get("sub_markets", [])),
                 "min_score": float(sm_cfg.get("min_score", 45)),
                 "leverage": int(sm_cfg.get("leverage", 5) or 5),
@@ -6442,10 +10915,58 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     * float(sm_cfg.get("budget_pct", 60)) / 100.0, 4),
                 "main_phase": main_phase,
                 "main_bias": main_bias,
+                "main_scan_phase": main_scan_phase,
+                "main_scan_bias": main_scan_bias,
                 "main_score": float(main_info.get("score", 0.0) or 0.0),
                 "picked_market": picked_market,
+                "picked_side": sub_side if picked_market else "",
                 "picked_phase": sub_phase,
                 "picked_bias": sub_bias,
+                "picked_raw_phase": sub_light.get("raw_phase", sub_phase),
+                "picked_light": sub_light.get("light", "RED"),
+                "picked_sequence_met": bool(
+                    sub_light.get("sequence_met", False)),
+                "picked_permission_allowed": bool(
+                    sub_light.get("permission_allowed", False)),
+                "picked_entry_allowed": bool(
+                    sub_light.get("entry_allowed", False)),
+                "picked_scale_allowed": bool(
+                    sub_light.get("scale_allowed", False)),
+                "picked_light_reason": str(
+                    sub_light.get("reason", "") or ""),
+                "picked_kdj_state": str(
+                    sub_light.get("kdj_state")
+                    or sub_info.get("kdj_state") or "NO_DATA"),
+                "picked_kdj_j": (sub_light.get("kdj_j")
+                                  if sub_light.get("kdj_j") is not None
+                                  else sub_info.get("kdj_j")),
+                "picked_kdj_slope": (sub_light.get("kdj_slope")
+                                      if sub_light.get("kdj_slope") is not None
+                                      else sub_info.get("kdj_slope")),
+                "picked_kdj_continuation": bool(
+                    sub_light.get("kdj_continuation")
+                    or sub_info.get("kdj_continuation", False)),
+                "picked_kdj_exhaustion": bool(
+                    sub_light.get("kdj_exhaustion")
+                    or sub_info.get("kdj_exhaustion", False)),
+                "atr_state": str(sub_info.get("atr_state")
+                                 or picked_slot.get("atr_state") or "NO_DATA"),
+                "atr_spike": bool(sub_info.get("atr_spike",
+                                               picked_slot.get("atr_spike", False))),
+                "atr_direction": str(sub_info.get("atr_direction")
+                                     or picked_slot.get("atr_direction")
+                                     or "neutral"),
+                "atr_magnitude": (sub_info.get("atr_magnitude")
+                                  if sub_info.get("atr_magnitude") is not None
+                                  else picked_slot.get("atr_magnitude")),
+                "atr_slope_pct": (sub_info.get("atr_slope_pct")
+                                  if sub_info.get("atr_slope_pct") is not None
+                                  else picked_slot.get("atr_slope_pct")),
+                "atr_slope_stiff": bool(sub_info.get("atr_slope_stiff",
+                                                     picked_slot.get("atr_slope_stiff", False))),
+                "atr_atr_pct": (sub_info.get("atr_atr_pct")
+                                if sub_info.get("atr_atr_pct") is not None
+                                else picked_slot.get("atr_atr_pct")),
                 "picked_score": float(sub_info.get("score", 0.0) or 0.0),
                 "picked_strategy": picked_strategy,
                 "picked_entry_type": picked_entry_type,
@@ -6458,6 +10979,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     sm_cfg, picked_market, main_info),
                 "sol_priors": self._sub_market_sol_priors_snapshot(),
                 "strategy_side": SUB_MARKET_SIDE,
+                "phase_views": phase_views,
+                "phase_view_interval_sec": 3,
                 "scan": sm_scan,
                 "scan_ts": self.sub_market_scan_ts,
                 "slots": {str(slot_no): dict(slot) for slot_no, slot
@@ -6467,6 +10990,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             }
         except Exception:
             snap["sub_market"] = {}
+        # Price reaction zone context for the Textual board: current zone
+        # level, bias, approach direction, and distance from current price.
+        try:
+            snap["price_reaction"] = self._price_reaction_context()
+        except Exception:
+            snap["price_reaction"] = {"enabled": False}
         return snap
 
     # ------------------------------------------------------------------
@@ -6584,6 +11113,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         self.market = selected
         ENGINE.MARKET = selected
         self._market_data_dir = data_dir
+        self._phase_sequence_state_file = Path(
+            os.getenv("V14_PHASE_SEQUENCE_STATE_PATH")
+            or (data_dir / "phase_sequences.json")
+        )
+        self._phase_sequences = self._load_phase_sequences()
         self.governor_file = str(data_dir / "governor_state.json")
         self.governor = Governor()
         if has_history:
@@ -6664,21 +11198,35 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             })
         return rows
 
+    def _force_price_reaction_active(self) -> None:
+        """Enforce the fixed-trust signal invariant after state reloads."""
+        pr_profile = self.strategy_pool.get("PRICE_REACTION")
+        if pr_profile is not None:
+            pr_profile.enabled = True
+            pr_profile.reduced = False
+
     def _enforce_strategy_cap(self) -> None:
         """Never run more than the configured number of live strategies.
 
         Launch selection and the bulk toggle both enforce the cap, but a
         pre-existing stats file can still contain more enabled flags. Keep a
         deterministic first-N set so a restart cannot bypass the limit.
+        PRICE_REACTION is reserved because it is always active.
         """
         from live import strategy_pool as catalog
+        self._force_price_reaction_active()
         enabled = sorted(key for key, profile in self.strategy_pool.items()
                          if getattr(profile, "enabled", False))
         if len(enabled) <= catalog.MAX_ENABLED_STRATEGIES:
             return
-        keep = set(enabled[:catalog.MAX_ENABLED_STRATEGIES])
+        required = ({"PRICE_REACTION"}
+                    if "PRICE_REACTION" in self.strategy_pool else set())
+        optional = [key for key in enabled if key not in required]
+        keep = required | set(optional[:max(
+            0, int(catalog.MAX_ENABLED_STRATEGIES) - len(required))])
         for key, profile in self.strategy_pool.items():
             profile.enabled = key in keep
+        self._force_price_reaction_active()
         ENGINE.dash_logger.info(
             f"⚙️  [STRATEGY CAP] {len(enabled)} saved strategies exceeded "
             f"{catalog.MAX_ENABLED_STRATEGIES}; kept {len(keep)} enabled.")
@@ -6714,9 +11262,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         saved_selection = self._saved_strategy_selection()
         if saved_selection == launch_selected:
             # Keep the user's live on/off toggles, but never let non-plugin
-            # placeholder profiles run.
+            # placeholders or stale strategies outside this launch selection
+            # run.
             for key, profile in self.strategy_pool.items():
-                if key not in self.plugin_strategies:
+                if (key not in self.plugin_strategies
+                        or key not in launch_selected):
                     profile.enabled = False
             return
         # A different selection was launched: the launcher's choice wins over
@@ -6796,10 +11346,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if key in disabled:
                 profile.enabled = False
             if key in saved_states:
-                if reuse_saved_states:
+                if (reuse_saved_states
+                        and (launch_selected is None
+                             or key in launch_selected)):
                     profile.enabled = saved_states[key]
             if key in reduced:
                 profile.reduced = True
+        self._force_price_reaction_active()
 
     def _saved_strategy_states(self) -> Dict[str, bool]:
         """Read the last saved live on/off state, if the stats file exists."""
@@ -6836,11 +11389,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """Load stats, but never let stale toggles override launch selection."""
         before = {key: profile.enabled for key, profile in self.strategy_pool.items()}
         super().load_statistics()
-        if self._saved_states_apply():
-            return
-        for key, profile in self.strategy_pool.items():
-            if key in before:
-                profile.enabled = before[key]
+        if not self._saved_states_apply():
+            for key, profile in self.strategy_pool.items():
+                if key in before:
+                    profile.enabled = before[key]
+        self._force_price_reaction_active()
 
     @staticmethod
     def _tier_overrides() -> Dict[str, int]:
@@ -6859,10 +11412,39 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         for key, plugin in self.plugin_strategies.items():
             if self.strategy_pool[key].enabled:
                 yield key, plugin
+    def _shadow_only_keys(self) -> set[str]:
+        cache = getattr(self, "_shadow_only_cache", None)
+        if cache is not None:
+            return cache
+        raw = os.getenv("SHADOW_ONLY_STRATEGIES", "").strip()
+        if raw:
+            keys = {part.strip().upper() for part in raw.split(",")
+                    if part.strip()}
+        else:
+            try:
+                from live.strategy_pool import load_shadow_only
+                keys = set(load_shadow_only())
+            except Exception:
+                keys = set()
+        self._shadow_only_cache = keys
+        return keys
+
+    def _shadow_plugins(self) -> Iterable[tuple[str, Any]]:
+        """Enabled live strategies plus shadow-only SR trainers."""
+        seen: set[str] = set()
+        for key, plugin in self._enabled_plugins():
+            seen.add(key)
+            yield key, plugin
+        for key, plugin in self.plugin_strategies.items():
+            if key in seen or key not in self._shadow_only_keys():
+                continue
+            yield key, plugin
 
     def _refresh_plugin_strategies(self) -> None:
         """Pick up strategy files added after the engine started."""
         refreshed = discover_strategies(self.plugin_dir)
+        refreshed.update(discover_strategies(SHADOW_STRATEGY_DIR))
+        added = False
         for key, plugin in refreshed.items():
             if key in self.plugin_strategies:
                 continue
@@ -6873,10 +11455,202 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.strategy_pool[key].enabled = False
             dash_logger = ENGINE.dash_logger
             dash_logger.info(f"🧩 [LIVE STRATEGY POOL] Registered {key}; enable it with the [G] shortcut.")
+            added = True
+        if added:
+            self._force_price_reaction_active()
+            self._enforce_strategy_cap()
 
     async def handle_socket_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._refresh_plugin_strategies()
         await super().handle_socket_client(reader, writer)
+
+    def _sync_price_reaction_price(self) -> None:
+        """Feed unique live prices into the tracker so approach direction works."""
+        tracker = self._price_reaction
+        price = float(getattr(self, "current_price", 0.0) or 0.0)
+        if tracker is None or price <= 0:
+            return
+        last = float(getattr(self, "_price_reaction_last_price", 0.0) or 0.0)
+        if abs(price - last) <= max(1e-9, price * 1e-8):
+            return
+        tracker.update_price(price)
+        self._price_reaction_last_price = price
+
+    def _price_reaction_context(self, df_1m=None) -> dict:
+        if (df_1m is not None and self._price_reaction is not None
+                and self.current_price > 0):
+            self._price_reaction.update_market(df_1m, self.current_price)
+        self._sync_price_reaction_price()
+        ctx = self._price_reaction.get_context(
+            self.current_price,
+            str(getattr(self, "SUB_MARKET_SIDE", "short")),
+        ) if (self._price_reaction is not None and self.current_price > 0) else None
+        if ctx is None:
+            return {"enabled": False}
+        try:
+            from live.strategies.price_reaction import idle_proximity
+            prox_pct = idle_proximity(
+                {"enabled": True, "zone_center": ctx.zone_center,
+                 "zone_lo": ctx.zone_lo, "zone_hi": ctx.zone_hi,
+                 "source": ctx.source},
+                float(self.current_price or 0.0))
+        except Exception:
+            prox_pct = -100.0
+        return {
+            "enabled": True,
+            "zone_center": ctx.zone_center,
+            "zone_lo": ctx.zone_lo,
+            "zone_hi": ctx.zone_hi,
+            "proximity_pct": prox_pct,
+            "touches": ctx.touches,
+            "reversal_rate": ctx.reversal_rate,
+            "bounce_rate": ctx.bounce_rate,
+            "reject_rate": ctx.reject_rate,
+            "continue_rate": ctx.continue_rate,
+            "chop_rate": ctx.chop_rate,
+            "bias": ctx.bias,
+            "in_zone": ctx.in_zone,
+            "approach_dir": ctx.approach_dir,
+            "confirmation_score": ctx.confirmation_score,
+            "size_multiplier": self._price_reaction.size_multiplier(
+                self.current_price,
+                str(getattr(self, "SUB_MARKET_SIDE", "short")),
+            ),
+            "reversal_confidence": ctx.reversal_confidence,
+            "avg_volume_ratio": ctx.avg_volume_ratio,
+            "avg_approach_speed": ctx.avg_approach_speed,
+            "sweep_rate": ctx.sweep_rate,
+            "breakout_risk": bool(ctx.breakout_risk),
+            "tpo_count": ctx.tpo_count,
+            "tpo_density": ctx.tpo_density,
+            "tpo_accepted": bool(ctx.tpo_accepted),
+            "source": ctx.source,
+            "live_score": ctx.live_score,
+            "delta_balance": ctx.delta_balance,
+            "live_zone_count": ctx.live_zone_count,
+            "current_confirms_learned": bool(ctx.current_confirms_learned),
+            "live_zone_bias": ctx.live_zone_bias,
+            "live_zone_center": ctx.live_zone_center,
+            "learned_zone_bias": ctx.learned_zone_bias,
+            "learned_zone_center": ctx.learned_zone_center,
+            "bottom_candidate": ctx.bottom_candidate,
+            "bottom_confidence": ctx.bottom_confidence,
+            "next_lower_center": ctx.next_lower_center,
+            "next_lower_lo": ctx.next_lower_lo,
+            "next_lower_hi": ctx.next_lower_hi,
+            "next_lower_touches": ctx.next_lower_touches,
+            "next_lower_reversal_rate": ctx.next_lower_reversal_rate,
+            "next_lower_reach_probability": ctx.next_lower_reach_probability,
+            "next_lower_reach_attempts": ctx.next_lower_reach_attempts,
+            "next_lower_reached": ctx.next_lower_reached,
+            "next_lower_reach_horizon_bars": ctx.next_lower_reach_horizon_bars,
+            "next_lower_distance_pct": ctx.next_lower_distance_pct,
+        }
+
+    def _sub_market_key(self, market: str) -> str:
+        """Sanitize a market symbol into a filesystem-safe key."""
+        return "".join(
+            ch if ch.isalnum() else "_" for ch in str(market)).strip("_").upper()
+
+    def _sub_price_reaction_tracker(self, market: str) -> PriceReactionTracker:
+        """Lazy per-SUB-market tracker loading a market-specific map.
+
+        Files: live/learning_data/price_reaction_<KEY>_(summary|watchlist).json
+        and a per-market reaction log live_reactions_<KEY>.jsonl. If no map
+        exists for the SUB symbol the tracker stays empty (zones=[]) so the
+        context resolves neutral -- SOL zones are never reused here.
+        """
+        key = self._sub_market_key(market)
+        tracker = self._sub_price_reaction_trackers.get(market)
+        if tracker is not None:
+            return tracker
+        tracker = PriceReactionTracker(
+            watchlist_path=f"live/learning_data/price_reaction_{key}_watchlist.json",
+            reaction_log_path=f"live/learning_data/live_reactions_{key}.jsonl",
+        )
+        tracker.summary_path = (
+            f"live/learning_data/price_reaction_{key}_summary.json")
+        tracker.reload()
+        self._sub_price_reaction_trackers[market] = tracker
+        return tracker
+
+    def _sub_price_reaction_context(self, market: str, price: float,
+                                    side: str = SUB_MARKET_SIDE,
+                                    df_1m: pd.DataFrame | None = None) -> dict:
+        """Silent price-reaction context for a SUB market.
+
+        Advisory/sizing input only: never a hard gate, never displayed.
+        Uses the same latest-candle S/R detector as MAIN, with any learned map
+        retained as fallback/support. Returns enabled=False only when neither a
+        live level nor a learned map exists, so existing gates are unchanged.
+        """
+        if price <= 0 or not market:
+            return {"enabled": False, "market": str(market)}
+        try:
+            tracker = self._sub_price_reaction_tracker(market)
+            if df_1m is not None:
+                tracker.update_market(df_1m, float(price))
+            has_map = bool(tracker.zones or tracker.live_zones)
+            if not has_map:
+                return {"enabled": False, "market": str(market)}
+            last_prices = getattr(self, "_sub_price_reaction_last_price", None)
+            if not isinstance(last_prices, dict):
+                last_prices = {}
+                self._sub_price_reaction_last_price = last_prices
+            last_price = float(last_prices.get(market, 0.0) or 0.0)
+            if abs(float(price) - last_price) > max(
+                    1e-9, float(price) * 1e-8):
+                tracker.update_price(float(price))
+                last_prices[market] = float(price)
+            ctx = tracker.get_context(float(price), side)
+        except Exception:
+            return {"enabled": False, "market": str(market)}
+        try:
+            from live.strategies.price_reaction import idle_proximity
+            prox_pct = idle_proximity(
+                {"enabled": True, "zone_center": ctx.zone_center,
+                 "zone_lo": ctx.zone_lo, "zone_hi": ctx.zone_hi,
+                 "source": ctx.source},
+                float(price or 0.0))
+        except Exception:
+            prox_pct = -100.0
+        return {
+            "enabled": True,
+            "market": str(market),
+            "zone_center": ctx.zone_center,
+            "zone_lo": ctx.zone_lo,
+            "zone_hi": ctx.zone_hi,
+            "proximity_pct": prox_pct,
+            "touches": ctx.touches,
+            "reversal_rate": ctx.reversal_rate,
+            "bounce_rate": ctx.bounce_rate,
+            "reject_rate": ctx.reject_rate,
+            "continue_rate": ctx.continue_rate,
+            "chop_rate": ctx.chop_rate,
+            "bias": ctx.bias,
+            "in_zone": ctx.in_zone,
+            "approach_dir": ctx.approach_dir,
+            "confirmation_score": ctx.confirmation_score,
+            "size_multiplier": tracker.size_multiplier(float(price), side),
+            "source": ctx.source,
+            "live_score": ctx.live_score,
+            "delta_balance": ctx.delta_balance,
+            "live_zone_count": ctx.live_zone_count,
+            "current_confirms_learned": bool(ctx.current_confirms_learned),
+            "live_zone_bias": ctx.live_zone_bias,
+            "live_zone_center": ctx.live_zone_center,
+            "learned_zone_bias": ctx.learned_zone_bias,
+            "learned_zone_center": ctx.learned_zone_center,
+            "bottom_candidate": ctx.bottom_candidate,
+            "bottom_confidence": ctx.bottom_confidence,
+            "next_lower_center": ctx.next_lower_center,
+            "next_lower_lo": ctx.next_lower_lo,
+            "next_lower_hi": ctx.next_lower_hi,
+            "next_lower_reach_probability": ctx.next_lower_reach_probability,
+            "next_lower_reach_attempts": ctx.next_lower_reach_attempts,
+            "next_lower_reached": ctx.next_lower_reached,
+            "next_lower_distance_pct": ctx.next_lower_distance_pct,
+        }
 
     def _plugin_context(self, df_1m: pd.DataFrame, current_price: float,
                         lookback_high: float, strict: bool, relaxed: bool,
@@ -6888,11 +11662,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             cache = build_feature_cache(df_1m)
             self._plugin_feature_cache = cache
             self._plugin_cache_signature = signature
+        try:
+            mode = str(self._direction_mode() or "").strip().lower()
+        except Exception:
+            mode = ""
         return {
             "price": current_price,
             "lookback_high": lookback_high,
             "strict": strict,
             "relaxed": relaxed,
+            "side": mode if mode in ("long", "short") else "",
             "macro_pass": self.macro_pass,
             "bull_regime": bool(getattr(self, "bull_regime", False)),
             "market_state": int(getattr(self, "market_state", 0) or 0),
@@ -6901,6 +11680,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "builtin_triggers": set(builtin_triggers),
             "feature_cache": cache,
             "tf_sr": dict(self._slot_sr),
+            "price_reaction": self._price_reaction_context(df_1m),
             "frames": {
                 "5m": getattr(self, "cached_df_5m_24h", None),
                 "15m": getattr(self, "_live_df_15m", None),
@@ -6946,11 +11726,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                      current_price: float,
                                      lookback_high: float,
                                      strict: bool, relaxed: bool) -> None:
-        """Evaluate every enabled plugin and classify current-phase readiness."""
+        """Evaluate every discovered plugin for proximity and readiness.
+
+        Permission is traffic-only. Trigger/funnel failures are timing waits;
+        technical quality labels are informational and never render as blocks.
+        """
         state: Dict[str, Dict[str, Any]] = {}
         phase = self.phase_caps()
-        for key, plugin in self._enabled_plugins():
-            profile = self.strategy_pool[key]
+        light = str(phase.get("light", "RED") or "RED").upper()
+        permission = bool(phase.get("permission_allowed")
+                          or phase.get("entry_allowed", False))
+        for key, plugin in list(self.plugin_strategies.items()):
+            profile = self.strategy_pool.get(key)
+            if profile is None:
+                continue
             ctx = self._plugin_context(df_1m, current_price, lookback_high,
                                        strict, relaxed)
             ctx["profile_proximity"] = float(profile.proximity_pct)
@@ -6960,43 +11749,43 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 proximity = float(signal.proximity_pct)
                 side = str(getattr(signal, "side", "short") or "short").lower()
                 trigger = bool(getattr(signal, "trigger", False))
-                desirability = float(getattr(signal, "desirability", 0.0) or 0.0)
                 sr_level = str(getattr(signal, "sr_level", "") or "")
                 reason = "READY"
                 available = True
-                if profile.in_position:
+                is_independent = key in self._independent_entry_keys()
+                direction_ok = self._side_allowed(side)
+                if side == "long":
+                    side_permission = bool(phase.get("long_permission_allowed", False))
+                    side_funnel = (
+                        bool(getattr(self, "funnel_pass_strict_long", False))
+                        or bool(getattr(self, "funnel_pass_relaxed_long", False)))
+                    side_light = "BULL" if side_permission else "RED"
+                else:
+                    side_permission = permission
+                    side_funnel = bool(strict or relaxed)
+                    side_light = light
+                if not bool(getattr(profile, "enabled", False)):
+                    available, reason = False, "OFF"
+                elif profile.in_position:
                     available, reason = False, "OPEN"
-                elif not trigger:
-                    available, reason = False, "WAITING"
-                elif desirability <= 0.0:
-                    available, reason = False, "LOW DESIRABILITY"
-                elif not sr_level and os.getenv("BETA_REQUIRE_SR", "true").lower() in ("1", "true", "yes", "on"):
-                    available, reason = False, "NO S/R"
-                elif float(phase.get(f"{side}_max", 0.0) or 0.0) <= 0.0:
-                    available, reason = False, f"{phase.get('phase', 'PHASE')} BLOCK"
                 elif getattr(self, "safety_halt", False):
                     available, reason = False, "SAFETY HALT"
-                elif not (strict or relaxed):
-                    available, reason = False, "FUNNEL"
+                elif (getattr(self, "copy_paper_signals", False)
+                      and not getattr(self, "trade_setup_ready", False)):
+                    available, reason = False, "SETUP NOT READY"
+                elif not direction_ok:
+                    available, reason = False, "DIRECTION OFF"
+                elif not is_independent and not side_permission:
+                    available, reason = (
+                        False, "WAIT SCALE ONLY"
+                        if (side == "short" and light == "GREEN")
+                        else f"TRAFFIC {side_light}")
+                elif not is_independent and not side_funnel:
+                    available, reason = False, "WAIT FUNNEL"
+                elif not trigger:
+                    available, reason = False, "WAIT TRIGGER"
                 else:
-                    # Mirror the base engine's per-level volume gate for the
-                    # readiness label, so READY never promises an entry that
-                    # allocation will reject.
-                    rvol = float(getattr(self, "entry_volume_ratio", 0.0) or 0.0)
-                    profile_lev = float(getattr(profile, "max_lev", 6 - int(getattr(profile, "tier", 5))) or 1.0)
-                    expected_lev = 1 if not strict else min(
-                        5, max(1, int(round(profile_lev))))
-                    thresholds = {1: ENGINE.VOLUME_LEVEL1_MIN_RVOL,
-                                  2: ENGINE.VOLUME_LEVEL2_MIN_RVOL,
-                                  3: ENGINE.VOLUME_LEVEL3_MIN_RVOL,
-                                  4: ENGINE.VOLUME_LEVEL4_MIN_RVOL,
-                                  5: ENGINE.VOLUME_LEVEL5_MIN_RVOL}
-                    if rvol > 0 and rvol < thresholds[expected_lev]:
-                        available, reason = False, "VOLUME"
-                    else:
-                        gate = self.entry_direction_gate(side, current_price)
-                        if not gate.get("allowed", False):
-                            available, reason = False, "DIRECTION GATE"
+                    available, reason = True, "READY"
                 profile.proximity_pct = proximity
                 profile.signal_trigger = trigger
                 profile.signal_side = side
@@ -7011,6 +11800,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "entry_type": profile.signal_entry_type,
                     "sr_level": sr_level, "proximity_pct": proximity,
                     "phase": profile.signal_phase,
+                    "traffic_light": light,
                 }
             except Exception as exc:
                 profile.signal_trigger = False
@@ -7018,7 +11808,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 profile.signal_reason = "ERROR"
                 state[key] = {"trigger": False, "available": False,
                                "reason": "ERROR", "error": str(exc)[:160],
-                               "phase": str(phase.get("phase", ""))}
+                               "phase": str(phase.get("phase", "")),
+                               "traffic_light": light}
                 ENGINE.logger.debug(f"strategy signal state {key} failed: {exc}")
         self._strategy_signal_state = state
 
@@ -7396,6 +12187,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 return {"status": "error", "message": error,
                         "changed": [], "blocked": []}
         for key, strat in self.strategy_pool.items():
+            if not enabled and str(key).upper() == "PRICE_REACTION":
+                # PRICE_REACTION is always active and cannot be disabled.
+                continue
             if strat.enabled == enabled:
                 continue
             if not enabled and strat.in_position:
@@ -7785,6 +12579,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if self.daily_pnl_date != current_utc_date:
             self.daily_pnl_date = current_utc_date
             self.daily_realized_pnl = 0.0
+        daily_pct = self._daily_pnl_return_pct()
 
         update_notice = ""
         status_file = os.path.join(C.LOG_DIR, "pending_update.txt")
@@ -7840,17 +12635,27 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Direction-aware UPNL with the same fee treatment as the broker
         # summary, so CAPITAL and BROKER can never disagree for a shared slot.
         def _slot_upnl(s) -> float:
-            if str(getattr(s, "direction", "short")).lower() == "long":
-                gross = (self.current_price - s.entry_price) * s.size
-            else:
-                gross = (s.entry_price - self.current_price) * s.size
-            return (gross
-                    - (s.entry_price * s.size) * float(ENGINE.MAKER_FEE_PCT)
-                    - (self.current_price * s.size) * float(ENGINE.TAKER_FEE_PCT))
+            return self._fee_adjusted_pnl_components(
+                s.entry_price, self.current_price, s.size,
+                str(getattr(s, "direction", "short")),
+                float(getattr(s, "contract_size", 1.0) or 1.0))["net"]
 
         upnl = sum(_slot_upnl(s) for s in occupied_slots)
-        upnl_pct = upnl / (total_entry_notional + 1e-9) * 100.0
-        upnl_col = green if upnl >= 0 else red
+        sub_open_slots = [
+            slot for slot in getattr(self, "sub_market_slots", {}).values()
+            if str(slot.get("status", "")).lower() == "open"
+        ]
+        sub_upnl = sum(
+            float(slot.get("unrealized_pnl", 0.0) or 0.0)
+            for slot in sub_open_slots)
+        net_upnl = upnl + sub_upnl
+        current_equity = float(
+            getattr(self, "account_equity", 0.0)
+            or getattr(self, "free_margin", 0.0)
+            or 0.0)
+        net_upnl_pct = (net_upnl / current_equity * 100.0
+                        if current_equity > 0 else 0.0)
+        upnl_col = green if net_upnl >= 0 else red
         notional_col = (green if notional_util < 80.0 else
                         yellow if notional_util < 100.0 else red)
 
@@ -7872,8 +12677,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
              "MARGIN", f"${self.start_margin:,.2f}" if self.start_margin_set else
                        (f"${self.start_equity:,.2f}" if self.start_equity_set else "—")),
             ("RPNL", f"{realized_col}${rpnl:+,.2f} ({realized_pct:+.2f}%){reset}",
-             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f}{reset}"),
-            ("UPNL", f"{upnl_col}${upnl:+,.2f} ({upnl_pct:+.2f}%){reset}",
+             "DAY", f"{daily_col}${self.daily_realized_pnl:+,.2f} ({daily_pct:+.2f}%)"
+                    f"{' STOP' if getattr(self,'daily_pnl_stop_active',False) else ''}"
+                    f" /{self._daily_pnl_target_usd():.0f}{reset}"),
+            ("NET UPNL", f"{upnl_col}${net_upnl:+,.2f} ({net_upnl_pct:+.2f}%){reset}",
              "WR", f"{bot_wr:.1f}% ({self.total_win_trades}/{self.total_closed_trades})"),
             ("RISK", f"{yellow}{total_risk_in_play*100:.1f}%{reset}/{C.MAX_PORTFOLIO_RISK_PCT*100:.1f}%",
              "NOTIONAL", f"{notional_col}${total_notional:,.2f}{reset} ({notional_util:.0f}%)"),
@@ -7929,8 +12736,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 stage = f"{lev:.1f}x"
                 tp1 = "HIT" if s.tp1_hit else f"${s.tp1_price:.2f}"
                 side_tag = "LONG" if sign > 0 else "SHORT"
+                total_chunks = int(getattr(s, "ladder_total_chunks", 0) or 0)
+                chunk_index = int(getattr(s, "ladder_chunk_index", 0) or 0)
+                chunks_text = (f"{chunk_index}/{total_chunks}"
+                               if total_chunks > 0 else "—")
+                lower_band = float(getattr(s, "ladder_lower_band", 0.0) or 0.0)
+                upper_band = float(getattr(s, "ladder_upper_band", 0.0) or 0.0)
+                range_text = (f"${lower_band:.2f}-${upper_band:.2f}"
+                              if lower_band > 0 and upper_band > 0 else "—")
                 slot_lines.append(
-                    f"{C.C_MAGENTA}{badge:<18}{reset} | {side_tag:<5} "
+                    f"{C.C_MAGENTA}{badge:<18}{reset} | CH {chunks_text:<5} "
+                    f"RNG {range_text:<17} | {side_tag:<5} "
                     f"{strat.key:<16} {stage:>6} | sz {s.size:>5.2f} | "
                     f"{pnl_col}{pnl_pct:+.2f}% (${pnl_usd:+.2f} {r_mult:+.2f}R){reset} | "
                     f"SL ${s.sl_price:.2f} | T1 {tp1:<8} | T2 ${s.tp2_price:.2f} | "
@@ -8155,7 +12971,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if action == "governor_state":
             return {"status": "ok", "governor": self.governor.to_dict()}
         if action == "governor_config_get":
-            return {"status": "ok", "config": governor_mod.default_config()}
+            return {"status": "ok",
+                    "config": governor_mod.load_config(self.governor_config_file)}
         if action == "governor_config_save":
             config = action_data.get("config")
             if not isinstance(config, dict):
@@ -8168,8 +12985,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             levels = ", ".join(
                 f"L{lev}:{applied['levels'][str(lev)]['min_wr']:.1f}%"
                 for lev in range(1, 6))
+            direction = str(applied.get("direction_mode", "short"))
             return {"status": "ok",
-                    "message": f"Governor thresholds saved · {levels}",
+                    "message": (f"Governor thresholds saved · {levels} · "
+                                f"direction {direction}"),
                     "config": applied}
         if action == "market_options":
             options = []
@@ -8253,7 +13072,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "message": f"Could not save sub-market config: {exc}"}
         if action == "sub_market_slots_get":
             slots = {}
-            for slot_no in range(11, 16):
+            for slot_no in SUB_MARKET_SLOT_NOS:
                 slot = self.sub_market_slots.get(slot_no, {})
                 slots[str(slot_no)] = {
                     'slot_no': slot.get('slot_no'),
@@ -8266,6 +13085,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     'status': slot.get('status', 'empty'),
                     'opened_at': slot.get('opened_at', 0.0),
                     'sl_price': slot.get('sl_price', 0.0),
+                    'ladder_chunk_index': slot.get('ladder_chunk_index', 0),
+                    'ladder_total_chunks': slot.get('ladder_total_chunks', 0),
+                    'ladder_max_chunks': slot.get('ladder_max_chunks', 0),
+                    'ladder_lower_band': slot.get('ladder_lower_band', 0.0),
+                    'ladder_upper_band': slot.get('ladder_upper_band', 0.0),
+                    'ladder_anchor_price': slot.get('ladder_anchor_price', 0.0),
                 }
             return {"status": "ok",
                     "slots": slots,
@@ -8279,7 +13104,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             sl_price = float(action_data.get('sl_price', 0) or 0)
             if not market or entry_price <= 0 or size <= 0:
                 return {"status": "error", "message": "market, entry_price, size required."}
-            slot_no = self.sub_market_slot_available()
+            slot_no = self.sub_market_slot_available(market)
             if slot_no is None:
                 return {"status": "error", "message": "No sub-market slot available."}
             ok = self.sub_market_open_slot(slot_no, market, entry_price, size, sl_price)
@@ -8290,7 +13115,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if action == "sub_market_slots_close":
             slot_no = int(action_data.get('slot_no', 0) or 0)
             exit_price = float(action_data.get('exit_price', 0) or 0)
-            if slot_no not in range(11, 16):
+            if (slot_no not in SUB_MARKET_SLOT_NOS
+                    and slot_no not in LEGACY_SUB_SLOT_NOS):
                 return {"status": "error", "message": "Invalid sub-market slot number."}
             slot = self.sub_market_slots.get(slot_no) or {}
             if slot.get("status") != "open":
@@ -8318,6 +13144,8 @@ async def main_async() -> None:
         await engine.init()
         # Start the sub-market auto-sniper background task (flat-account only).
         asyncio.create_task(engine._sub_market_sniper_loop())
+        # Periodically re-learn price-reaction zones from fresh 1m history.
+        asyncio.create_task(engine._price_reaction_relearn_loop())
         textual_start = (
             DISPLAY_MODE == "textual"
             and sys.stdin.isatty()
