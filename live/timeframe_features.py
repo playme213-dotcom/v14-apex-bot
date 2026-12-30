@@ -156,9 +156,14 @@ def traffic_kdj_context(frame: pd.DataFrame | None,
         or (current <= float(exhaustion_level) and slope > 0.5)
     )
     bear_exhaustion = bool(oversold_now or low_rebound)
+    # Two continuation rules: (1) big move -> steep falling J from any height;
+    # (2) fallback -> peak rollover, or J>=50 falling.
+    big_move_bear = bool(slope <= -1.5)
+    fallback_bear = bool(
+        rolling_over or (current >= 50.0 and slope < -0.25))
     bear_continuation = bool(
         not bear_exhaustion
-        and (rolling_over or (current >= 50.0 and slope < -0.25))
+        and (big_move_bear or fallback_bear)
     )
     if bear_exhaustion:
         state = "BEAR_EXHAUSTION"

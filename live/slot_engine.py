@@ -9660,10 +9660,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             j_now >= 80.0
             or (j_prev >= 80.0 and slope < -0.25)
             or (j_now > 70.0 and slope < -0.5))
+        # Two continuation rules: (1) big move -> steep rising J from any
+        # height; (2) fallback -> J<=50 rising, or J<=20 rebounding.
+        big_move_bull = bool(slope >= 1.5)
+        fallback_bull = bool(
+            (j_now <= 50.0 and slope > 0.25)
+            or (j_now <= 20.0 and slope > 0.5))
         bull_continuation = bool(
             not bull_exhaustion
-            and ((j_now <= 50.0 and slope > 0.25)
-                 or (j_now <= 20.0 and slope > 0.5)))
+            and (big_move_bull or fallback_bull))
         mapped_kdj.update({
             "continuation": bull_continuation,
             "exhaustion": bull_exhaustion,

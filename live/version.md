@@ -3084,3 +3084,15 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   (`sl_pct=5.0, tp_pct=5.0`, so TP1==SL). `_sub_market_geometry()` enforces tp>=sl.
 - Confirmed `_close_sub_market_slot()` detects an already-flat exchange position
   (manual market close) and clears the slot without sending a stray reduceOnly.
+
+## v14.10.240 — KDJ big-move recognition (2-rule continuation), both sides
+
+- Short (bear continuation): Rule 1 big move = steep falling J slope (<= -1.5)
+  from any height recognizes momentum from small J; Rule 2 fallback = existing
+  peak rollover / J>=50 falling. Short requires `not bear_exhaustion`.
+- Long (bull continuation): Rule 1 big move = steep rising J slope (>= 1.5)
+  from any height; Rule 2 fallback = J<=50 rising / J<=20 rebounding. Long
+  requires `not bull_exhaustion`.
+- Added to `traffic_kdj_context` (timeframe_features.py) and the long path in
+  `_phase_sequence_for_side` (slot_engine.py). This unblocks SUB shorts where
+  J was falling but under the old J>=50 floor (e.g. NVDA J=26.3, XAG J=35.0).
