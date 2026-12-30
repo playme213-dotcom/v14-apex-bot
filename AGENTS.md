@@ -248,3 +248,29 @@ so a failure is debuggable from data, not by grepping free-text logs.
 
 ## Live-readiness verdict
 Paper/Dry Run only. Reassess live readiness after a meaningful paper sample.
+
+## SL / TP / Trailing Stop Rules (applies to BOTH main and sub markets)
+
+- **TP1 == SL**: Distance from entry to TP1 always equals distance from entry
+  to SL. `tp_pct` is derived from `sl_pct` at entry; config `sl_pct` is master.
+  Never allow TP1 closer than SL.
+- **SL/TP hit detection**: Both main and sub-market sleeves check SL and TP on
+  every scan cycle. Paper and live slots alike. Live sleeves also check exchange
+  positions each cycle; if the exchange reports no position (manual close or
+  exchange-side stop), the slot is marked `FLATTENED`/`empty` without sending a
+  stray reduceOnly.
+- **Manual close on exchange**: If a user closes a position manually on the
+  exchange, the engine detects it on the next cycle via `fetch_positions` and
+  marks the slot empty. `cmd_close.py` supports sub-market slots 11-13 via
+  `sub_market_slots_close` action (not just slots 1-7).
+- **BE at 90% of TP1**: When price reaches 90% of the TP1 distance, SL moves to
+  entry (breakeven). Logs as `[SUB BE]`.
+- **Smart trailing stop**: Activates at 50% of TP1 distance. Trails at the recent
+  swing low (long) / high (short) of the last 30 candles. Tightens only on
+  confirmed retests — never stops the runner early on noise wicks. Logs as
+  `[SUB TRAIL-STRUCT]`.
+- **TP1 partial close**: At TP1, close 50% of position, move remaining SL to
+  BE, remainder runs to TP2 (final runner, default 10%). Logs as `[SUB TP1]`.
+- **config master for SL/TP**: `sl_pct`/`tp_pct` in `sub_market_config.json`
+  are the source of truth. `ENTRY_MIN_SL_PCT` floor is only a safety minimum
+  (set to 0 to disable).

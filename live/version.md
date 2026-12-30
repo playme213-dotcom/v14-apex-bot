@@ -3070,3 +3070,17 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - Loosened SUB entry gates so orange/green setups fill more often: funnel min_score
   3 -> 2, funnel core flags reduced to candle only, max_chase_atr 1.8 -> 6.0,
   min volume $10M -> $2M.
+
+## v14.10.239 — dedupe SUB TP1 partial-close block; confirm params master config
+
+- Removed duplicated TP1 partial-close / BE / runner slot-update block in
+  `_manage_sub_market_slots` that ran the slot state update (and `_save_sub_market_slots`)
+  twice on every TP1 hit.
+- Confirmed SUB exit ladder (SL/TP hit detection, BE at 90% of TP1, candle-structure
+  trailing stop, TP1 50% partial close -> runner to TP2) now runs for all sub-market
+  slots (type="sub"), not only swing slots.
+- Confirmed `_sub_market_config()` JSON is the master config: env defaults are loaded
+  first, then `cfg.update(saved)` from `live/strategy_pool/sub_market_config.json`
+  (`sl_pct=5.0, tp_pct=5.0`, so TP1==SL). `_sub_market_geometry()` enforces tp>=sl.
+- Confirmed `_close_sub_market_slot()` detects an already-flat exchange position
+  (manual market close) and clears the slot without sending a stray reduceOnly.

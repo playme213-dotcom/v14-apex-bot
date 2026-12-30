@@ -5001,6 +5001,145 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 self._refresh_sub_slot_upnl(slot, price)
                 slot["last_score"] = score
             # ---- Swing sleeve management (HTF close-of-candle, wider stops) ----
+            # ---- BE / trailing / runner logic (sub-market scalper) ----
+            sl_pct_cfg = float(cfg.get("sl_pct", 5.0) or 5.0)
+            tp_pct_cfg = float(cfg.get("tp_pct", 4.0) or 4.0)
+            be_trigger_pct = float(cfg.get("be_trigger_pct", 90.0) or 90.0)
+            trail_activation_pct = float(cfg.get("trail_activation_pct", 50.0) or 50.0)
+            trail_distance_pct = float(cfg.get("trail_distance_pct", 25.0) or 25.0)
+            tp1_close_pct = float(cfg.get("tp1_close_pct", 50.0) or 50.0)
+            tp2_pct_cfg = float(cfg.get("tp2_pct", 10.0) or 10.0)
+
+            tp1_distance_pct = tp_pct_cfg  # distance from entry to TP1
+            # BE trigger price: entry moved toward TP1 by be_trigger_pct%
+            if is_long:
+                be_trigger_px = entry + (entry * tp1_distance_pct / 100.0) * (be_trigger_pct / 100.0)
+                trail_activation_px = entry + (entry * tp1_distance_pct / 100.0) * (trail_activation_pct / 100.0)
+            else:
+                be_trigger_px = entry - (entry * tp1_distance_pct / 100.0) * (be_trigger_pct / 100.0)
+                trail_activation_px = entry - (entry * tp1_distance_pct / 100.0) * (trail_activation_pct / 100.0)
+
+            sl_price = float(slot.get("sl_price", 0.0) or 0.0)
+            tp_now = float(slot.get("tp_price", 0.0) or 0.0)
+            tp2_price = float(slot.get("tp2_price", 0.0) or 0.0)
+            be_active = bool(slot.get("be_active", False))
+            tp1_hit = bool(slot.get("tp1_hit", False))
+
+            # Set TP2 (runner) if not set
+            if entry > 0 and not tp2_price:
+                if is_long:
+                    slot["tp2_price"] = round(entry * (1.0 + tp2_pct_cfg / 100.0), 8)
+                else:
+                    slot["tp2_price"] = round(entry * (1.0 - tp2_pct_cfg / 100.0), 8)
+                tp2_price = float(slot["tp2_price"])
+                self._save_sub_market_slots()
+
+            # BE activation: price reaches be_trigger_pct% of TP1 distance → move SL to entry
+            if entry > 0 and price > 0 and not be_active:
+                be_hit = (price >= be_trigger_px) if is_long else (price <= be_trigger_px)
+                if be_hit:
+                    if is_long:
+                        slot["sl_price"] = round(entry, 8)
+                    else:
+                        slot["sl_price"] = round(entry, 8)
+                    slot["be_price"] = entry
+                    slot["be_active"] = True
+                    slot["sl_pct"] = 0.0
+                    self._save_sub_market_slots()
+                    dash_logger.info(
+                        "[SUB BE] %s side=%s entry=%.4f be=%.4f price=%.4f "
+                        "(BE at %.0f%% of TP1)", market, side, entry, entry,
+                        price, be_trigger_pct)
+                    be_active = True
+                    sl_price = entry
+
+            # Smart candle-structure trailing stop (sub-market scalper)
+            # Trail SL at recent swing low/high (structure), tightening only
+            # on confirmed retests. Won't stop the runner early on noise wicks.
+            trail_lookback = int(cfg.get("trail_lookback", 30) or 30)
+            struct_sl = None
+            try:
+                frames = await self._fetch_sub_market_frames(market)
+                df_1m = frames.get("1m")
+                if df_1m is not None and len(df_1m) >= max(5, trail_lookback):
+                    if is_long:
+                        struct_sl = float(df_1m["low"].astype(float).tail(trail_lookback).min())
+                    else:
+                        struct_sl = float(df_1m["high"].astype(float).tail(trail_lookback).max())
+            except Exception as exc:
+                logger.debug("Sub-market struct trail frames failed for %s: %s", market, exc)
+
+            if entry > 0 and price > 0 and struct_sl and struct_sl > 0 and not tp1_hit:
+                trail_active = (price >= trail_activation_px) if is_long else (price <= trail_activation_px)
+                if trail_active:
+                    if is_long:
+                        # Only raise SL on higher lows (successful retest), never lower
+                        new_sl = max(struct_sl, sl_price) if sl_price > 0 else struct_sl
+                        if sl_price <= 0 or new_sl > sl_price:
+                            slot["sl_price"] = round(new_sl, 8)
+                            slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
+                            self._save_sub_market_slots()
+                            dash_logger.info(
+                                "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
+                                "(struct low %d candles)", market, side,
+                                price, new_sl, trail_lookback)
+                    else:
+                        # Only lower SL on lower highs (successful retest), never higher
+                        new_sl = min(struct_sl, sl_price) if sl_price > 0 else struct_sl
+                        if sl_price <= 0 or new_sl < sl_price:
+                            slot["sl_price"] = round(new_sl, 8)
+                            slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
+                            self._save_sub_market_slots()
+                            dash_logger.info(
+                                "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
+                                "(struct high %d candles)", market, side,
+                                price, new_sl, trail_lookback)
+
+            # TP1 partial close: close tp1_close_pct% at TP1, move SL to BE,
+            # remaining runs to TP2 (final)
+            if entry > 0 and price > 0 and not tp1_hit:
+                tp1_hit_now = (price >= tp_now) if is_long else (0 < price <= tp_now)
+                if tp1_hit_now and tp_now > 0:
+                    close_pct = tp1_close_pct / 100.0
+                    close_size = size * close_pct
+                    remaining_size = size - close_size
+                    # Partial close at TP1: reduce-only order on exchange,
+                    # then update slot for the remaining runner position.
+                    if close_size > 0 and not self.dry_run and not slot.get("paper"):
+                        try:
+                            close_side = "buy" if is_long else "sell"
+                            await self.exchange.create_order(
+                                market, "market", close_side,
+                                close_size, None, {"reduceOnly": True})
+                        except Exception as exc:
+                            dash_logger.error(
+                                "[SUB TP1 PARTIAL] %s close failed: %s",
+                                market, exc)
+                    elif close_size > 0:
+                        # Paper mode: just reduce the tracked size
+                        pass
+                    # Update slot for remaining runner position
+                    slot["size"] = remaining_size
+                    slot["notional"] = round(
+                        remaining_size * price * contract_size, 4)
+                    slot["tp1_hit"] = True
+                    slot["be_price"] = entry
+                    slot["be_active"] = True
+                    # Remaining SL moves to entry (BE) after TP1
+                    slot["sl_price"] = round(entry, 8)
+                    slot["sl_pct"] = 0.0
+                    # Remaining target is TP2 (final runner)
+                    slot["tp_price"] = round(tp2_price, 8) if tp2_price else slot.get("tp_price")
+                    self._save_sub_market_slots()
+                    dash_logger.info(
+                        "[SUB TP1] %s side=%s entry=%.4f tp1=%.4f price=%.4f "
+                        "close=%.4f remain=%.4f sl=BE=%.4f tp2=%.4f",
+                        market, side, entry, tp_now, price, close_size,
+                        remaining_size, entry, tp2_price)
+                    tp1_hit = True
+                    sl_price = entry
+                    tp_now = tp2_price if tp2_price else tp_now
+                    # Don't continue - let trailing/runner logic handle the rest
             if slot.get("type") == "swing":
                 # Max hold: swing_hold_hours
                 max_hold_h = float(cfg.get("swing_hold_hours", 48) or 48)
@@ -5014,162 +5153,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         await self._close_sub_market_slot(
                             slot_no, "MAX_HOLD", price or entry)
                         continue
-                # ---- BE / trailing / runner logic (sub-market scalper) ----
-                sl_pct_cfg = float(cfg.get("sl_pct", 5.0) or 5.0)
-                tp_pct_cfg = float(cfg.get("tp_pct", 4.0) or 4.0)
-                be_trigger_pct = float(cfg.get("be_trigger_pct", 90.0) or 90.0)
-                trail_activation_pct = float(cfg.get("trail_activation_pct", 50.0) or 50.0)
-                trail_distance_pct = float(cfg.get("trail_distance_pct", 25.0) or 25.0)
-                tp1_close_pct = float(cfg.get("tp1_close_pct", 50.0) or 50.0)
-                tp2_pct_cfg = float(cfg.get("tp2_pct", 10.0) or 10.0)
-
-                tp1_distance_pct = tp_pct_cfg  # distance from entry to TP1
-                # BE trigger price: entry moved toward TP1 by be_trigger_pct%
-                if is_long:
-                    be_trigger_px = entry + (entry * tp1_distance_pct / 100.0) * (be_trigger_pct / 100.0)
-                    trail_activation_px = entry + (entry * tp1_distance_pct / 100.0) * (trail_activation_pct / 100.0)
-                else:
-                    be_trigger_px = entry - (entry * tp1_distance_pct / 100.0) * (be_trigger_pct / 100.0)
-                    trail_activation_px = entry - (entry * tp1_distance_pct / 100.0) * (trail_activation_pct / 100.0)
-
-                sl_price = float(slot.get("sl_price", 0.0) or 0.0)
-                tp_now = float(slot.get("tp_price", 0.0) or 0.0)
-                tp2_price = float(slot.get("tp2_price", 0.0) or 0.0)
-                be_active = bool(slot.get("be_active", False))
-                tp1_hit = bool(slot.get("tp1_hit", False))
-
-                # Set TP2 (runner) if not set
-                if entry > 0 and not tp2_price:
-                    if is_long:
-                        slot["tp2_price"] = round(entry * (1.0 + tp2_pct_cfg / 100.0), 8)
-                    else:
-                        slot["tp2_price"] = round(entry * (1.0 - tp2_pct_cfg / 100.0), 8)
-                    tp2_price = float(slot["tp2_price"])
-                    self._save_sub_market_slots()
-
-                # BE activation: price reaches be_trigger_pct% of TP1 distance → move SL to entry
-                if entry > 0 and price > 0 and not be_active:
-                    be_hit = (price >= be_trigger_px) if is_long else (price <= be_trigger_px)
-                    if be_hit:
-                        if is_long:
-                            slot["sl_price"] = round(entry, 8)
-                        else:
-                            slot["sl_price"] = round(entry, 8)
-                        slot["be_price"] = entry
-                        slot["be_active"] = True
-                        slot["sl_pct"] = 0.0
-                        self._save_sub_market_slots()
-                        dash_logger.info(
-                            "[SUB BE] %s side=%s entry=%.4f be=%.4f price=%.4f "
-                            "(BE at %.0f%% of TP1)", market, side, entry, entry,
-                            price, be_trigger_pct)
-                        be_active = True
-                        sl_price = entry
-
-                # Smart candle-structure trailing stop (sub-market scalper)
-                # Trail SL at recent swing low/high (structure), tightening only
-                # on confirmed retests. Won't stop the runner early on noise wicks.
-                trail_lookback = int(cfg.get("trail_lookback", 30) or 30)
-                struct_sl = None
-                try:
-                    frames = await self._fetch_sub_market_frames(market)
-                    df_1m = frames.get("1m")
-                    if df_1m is not None and len(df_1m) >= max(5, trail_lookback):
-                        if is_long:
-                            struct_sl = float(df_1m["low"].astype(float).tail(trail_lookback).min())
-                        else:
-                            struct_sl = float(df_1m["high"].astype(float).tail(trail_lookback).max())
-                except Exception as exc:
-                    logger.debug("Sub-market struct trail frames failed for %s: %s", market, exc)
-
-                if entry > 0 and price > 0 and struct_sl and struct_sl > 0 and not tp1_hit:
-                    trail_active = (price >= trail_activation_px) if is_long else (price <= trail_activation_px)
-                    if trail_active:
-                        if is_long:
-                            # Only raise SL on higher lows (successful retest), never lower
-                            new_sl = max(struct_sl, sl_price) if sl_price > 0 else struct_sl
-                            if sl_price <= 0 or new_sl > sl_price:
-                                slot["sl_price"] = round(new_sl, 8)
-                                slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
-                                self._save_sub_market_slots()
-                                dash_logger.info(
-                                    "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
-                                    "(struct low %d candles)", market, side,
-                                    price, new_sl, trail_lookback)
-                        else:
-                            # Only lower SL on lower highs (successful retest), never higher
-                            new_sl = min(struct_sl, sl_price) if sl_price > 0 else struct_sl
-                            if sl_price <= 0 or new_sl < sl_price:
-                                slot["sl_price"] = round(new_sl, 8)
-                                slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
-                                self._save_sub_market_slots()
-                                dash_logger.info(
-                                    "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
-                                    "(struct high %d candles)", market, side,
-                                    price, new_sl, trail_lookback)
-
-                # TP1 partial close: close tp1_close_pct% at TP1, move SL to BE,
-                # remaining runs to TP2 (final)
-                if entry > 0 and price > 0 and not tp1_hit:
-                    tp1_hit_now = (price >= tp_now) if is_long else (0 < price <= tp_now)
-                    if tp1_hit_now and tp_now > 0:
-                        close_pct = tp1_close_pct / 100.0
-                        close_size = size * close_pct
-                        remaining_size = size - close_size
-                        # Partial close at TP1: reduce-only order on exchange,
-                        # then update slot for the remaining runner position.
-                        if close_size > 0 and not self.dry_run and not slot.get("paper"):
-                            try:
-                                close_side = "buy" if is_long else "sell"
-                                await self.exchange.create_order(
-                                    market, "market", close_side,
-                                    close_size, None, {"reduceOnly": True})
-                            except Exception as exc:
-                                dash_logger.error(
-                                    "[SUB TP1 PARTIAL] %s close failed: %s",
-                                    market, exc)
-                        elif close_size > 0:
-                            # Paper mode: just reduce the tracked size
-                            pass
-                        # Update slot for remaining runner position
-                        slot["size"] = remaining_size
-                        slot["notional"] = round(
-                            remaining_size * price * contract_size, 4)
-                        slot["tp1_hit"] = True
-                        slot["be_price"] = entry
-                        slot["be_active"] = True
-                        # Remaining SL moves to entry (BE) after TP1
-                        slot["sl_price"] = round(entry, 8)
-                        slot["sl_pct"] = 0.0
-                        # Remaining target is TP2 (final runner)
-                        slot["tp_price"] = round(tp2_price, 8) if tp2_price else slot.get("tp_price")
-                        self._save_sub_market_slots()
-                        dash_logger.info(
-                            "[SUB TP1] %s side=%s entry=%.4f tp1=%.4f price=%.4f "
-                            "close=%.4f remain=%.4f sl=BE=%.4f tp2=%.4f",
-                            market, side, entry, tp_now, price, close_size,
-                            remaining_size, entry, tp2_price)
-                        # Update slot for remaining runner position
-                        slot["size"] = remaining_size
-                        slot["notional"] = round(remaining_size * price * contract_size, 4)
-                        slot["tp1_hit"] = True
-                        slot["be_price"] = entry
-                        slot["be_active"] = True
-                        # Remaining SL moves to entry (BE) after TP1
-                        slot["sl_price"] = round(entry, 8)
-                        slot["sl_pct"] = 0.0
-                        # Remaining target is TP2 (final runner)
-                        slot["tp_price"] = round(tp2_price, 8) if tp2_price else slot.get("tp_price")
-                        self._save_sub_market_slots()
-                        dash_logger.info(
-                            "[SUB TP1] %s side=%s entry=%.4f tp1=%.4f price=%.4f "
-                            "close=%.4f remain=%.4f sl=BE=%.4f tp2=%.4f",
-                            market, side, entry, tp_now, price, close_size,
-                            remaining_size, entry, tp2_price)
-                        tp1_hit = True
-                        sl_price = entry
-                        tp_now = tp2_price if tp2_price else tp_now
-                        # Don't continue - let trailing/runner logic handle the rest
 
                 # SL/TP hits (after BE/trailing/runner updates)
                 sl_now = float(slot.get("sl_price", 0.0) or 0.0)
@@ -6929,6 +6912,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 except Exception:
                     pass
         if not slot.get("paper") and not already_flat and size > 0 and market:
+            # Detect already-flat position (user manually closed on exchange)
+            # so a stray reduceOnly never fails and re-arms a stop on a gone position.
+            try:
+                rows = await self.exchange.fetch_positions([market]) or []
+                still_open = any(
+                    str(r.get("symbol", "")) == market
+                    and abs(float(r.get("contracts", r.get("size", 0)) or 0)) > 1e-12
+                    for r in rows)
+                if not still_open:
+                    already_flat = True
+                    self.sub_market_slot_clear(slot_no)
+                    dash_logger.info(
+                        "[SUB FLATTENED] %s slot %s exchange position already "
+                        "closed — marking slot empty without reduceOnly.",
+                        market, slot_no)
+                    return True
+            except Exception:
+                # If we can't query positions, proceed with reduceOnly (best effort)
+                pass
             stop_id = slot.get("stop_order_id")
             stop_canceled = False
             if stop_id:
