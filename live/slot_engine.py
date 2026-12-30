@@ -445,6 +445,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.daily_pnl_stop_pct = 1.0
         self.daily_pnl_rest: bool = False
         self.daily_pnl_rest_date: str = ""
+        # Daily PnL carryover: unmet daily target % rolls to next day.
+        self.daily_pnl_carryover_pct = 0.0
+        try:
+            self.daily_pnl_carryover_enabled = bool(
+                cfg.get("daily_pnl_carryover_enabled", True))
+        except Exception:
+            self.daily_pnl_carryover_enabled = True
         self._sub_training_store = None
         self._sub_training_tasks: dict[str, asyncio.Task] = {}
         self._sub_universal_priors = None
@@ -9828,19 +9835,43 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return float(getattr(self, "daily_realized_pnl", 0.0) or 0.0) / equity * 100.0
 
     def _daily_pnl_reset_if_new_day(self) -> None:
-        """Reset daily realized PnL at each UTC day change."""
+        """Reset daily realized PnL at each UTC day change, rolling unmet
+        target into the next day's target via carryover (1% per day, if not
+        gained, add to next day)."""
         current_utc_date = ENGINE.time.strftime("%Y-%m-%d",
                                                 ENGINE.time.gmtime())
         if self.daily_pnl_date != current_utc_date:
+            # Compute unmet target as % of equity to carry over to next day
+            if bool(getattr(self, "daily_pnl_carryover_enabled", True)):
+                try:
+                    equity = self._equity()
+                    target_usd = self._daily_pnl_target_usd()
+                    if equity > 0 and target_usd > 0:
+                        unmet = max(0.0, target_usd - self.daily_realized_pnl)
+                        carry_pct = unmet / equity * 100.0
+                        self.daily_pnl_carryover_pct = round(
+                            self.daily_pnl_carryover_pct + carry_pct, 4)
+                        ENGINE.trace(
+                            "daily_pnl_carryover",
+                            unmet_usd=round(unmet, 4),
+                            carry_pct=round(carry_pct, 4),
+                            new_carryover_pct=self.daily_pnl_carryover_pct,
+                        )
+                except Exception:
+                    pass
             self.daily_pnl_date = current_utc_date
             self.daily_realized_pnl = 0.0
 
     def _daily_pnl_target_usd(self) -> float:
-        """Daily PnL target in USD: pct of current account equity."""
+        """Daily PnL target in USD: pct of current account equity plus any
+        unmet carryover from prior days (1% per day, if not gained, add to
+        next day)."""
         equity = float(getattr(self, "account_equity", 0.0) or 0.0)
         if equity <= 0:
             equity = float(getattr(self, "free_margin", 0.0) or 0.0)
-        return equity * (float(self.daily_pnl_target_pct) / 100.0)
+        target_pct = float(self.daily_pnl_target_pct) + float(
+            getattr(self, "daily_pnl_carryover_pct", 0.0) or 0.0)
+        return equity * (target_pct / 100.0)
 
     def _equity(self) -> float:
         """Current account equity, falling back to free margin."""
