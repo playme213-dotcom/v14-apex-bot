@@ -10601,6 +10601,37 @@ class V14MultiSlotPortfolioEngine:
                     f"${gap_limit:.4f} (open ${ref_entry:.4f}).")
                 return
 
+        # Opposite-direction gap applies to ANY occupied opposite slot, not
+        # just profitable ones. This prevents a long and short from sitting at
+        # (or near) the same price and pulling each other. Each side still
+        # picks independently by score; the gap only stops same-price
+        # collision.
+        opposite_entries = [
+            float(s.entry_price)
+            for s in self.slots.values()
+            if (s.occupied and s is not slot
+                and float(getattr(s, "entry_price", 0.0) or 0.0) > 0
+                and str(getattr(s, "direction", "short")).lower()
+                != str(direction or "short").lower())
+        ]
+        if opposite_direction_gap_pct > 0 and opposite_entries:
+            blocked, ref_entry, gap_limit = directional_entry_gap_check(
+                current_price, opposite_entries,
+                opposite_direction_gap_pct, direction)
+            if blocked:
+                self.entry_gap_blocks = int(
+                    getattr(self, "entry_gap_blocks", 0)) + 1
+                trace("opposite_direction_gap_reject", strat=strat_key,
+                      side=direction, price=current_price,
+                      reference_entry=ref_entry, gap_limit=gap_limit,
+                      gap_pct=opposite_direction_gap_pct)
+                dash_logger.info(
+                    f"🛑 [{strat_key}] Entry Blocked: opposite-direction gap "
+                    f"{opposite_direction_gap_pct:g}% requires "
+                    f"{direction} price {'>=' if str(direction).lower() == 'long' else '<='} "
+                    f"${gap_limit:.4f} (open ${ref_entry:.4f}).")
+                return
+
         transfer_source: Optional[PhysicalSlot] = None
         profitable_opposite = self._profitable_opposite_slots(
             direction, current_price)
