@@ -5215,8 +5215,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if adopted:
             self._save_sub_market_slots()
         live_markets = [str(slot.get("market", "")) for slot in self.sub_market_slots.values()
-                        if slot.get("status") == "open" and not slot.get("paper")
-                        and slot.get("market")]
+                        if slot.get("status") in ("open", "closing")
+                        and not slot.get("paper") and slot.get("market")]
         positions: dict[str, float] | None = None
         if live_markets and not self.dry_run:
             try:
