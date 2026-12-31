@@ -5763,11 +5763,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         slot_no, price, info, cfg)
                 continue
 
-            with open(str(SUB_DEBUG_LOG), "a") as _dbg_pos:
-                _dbg_pos.write(f"[DEBUG {time.time()}] SUB_POSITIONS_DEBUG positions_is_none={positions is None} live_markets_count={len(live_markets)} live_markets={live_markets}\n")
             if positions is not None:
-                with open(str(SUB_DEBUG_LOG), "a") as _dbg:
-                    _dbg.write(f"[DEBUG {time.time()}] SUB_FLATTENED_CHECK {market} positions_keys={list(positions.keys())} in_positions={market in positions}\n")
                 if market not in positions:
                     # The exchange-side stop or a manual exit already flattened it.
                     ENGINE.trace(
@@ -5778,8 +5774,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         slot_no, "FLATTENED", price or entry, already_flat=True)
                     continue
             else:
-                with open(str(SUB_DEBUG_LOG), "a") as _dbg_else:
-                    _dbg_else.write(f"[DEBUG {time.time()}] SUB_POSITIONS_NONE {market} — batch fetch failed, trying individual\n")
                 # Batch position fetch failed; verify this market individually
                 # so a slot whose exchange position is gone still gets flattened.
                 try:
@@ -7406,6 +7400,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         size = float(slot.get("size", 0.0) or 0.0)
         entry = float(slot.get("entry_price", 0.0) or 0.0)
         contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        if already_flat:
+            # Position already flattened on the exchange (manual close or
+            # exchange-side stop). Free the slot immediately without sending
+            # a stray reduceOnly order.
+            self.sub_market_slot_clear(slot_no)
+            dash_logger.info(
+                "[SUB FLATTENED] %s slot %s already flat — marking empty",
+                market, slot_no)
+            return True
+
         if not slot.get("paper") and size > 0 and market:
             # Cancel any resting exchange TP even when the position is already
             # flat, so a leftover reduce-only order can never linger.
