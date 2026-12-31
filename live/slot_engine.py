@@ -321,7 +321,7 @@ from live import governor as governor_mod  # noqa: E402
 from live.governor import Governor  # noqa: E402
 from live import sub_market_training as sub_training  # noqa: E402
 from live.rust_accel import market_features as _market_features  # noqa: E402
-from live.timeframe_features import traffic_kdj_context, traffic_atr_spike_context  # noqa: E402
+from live.timeframe_features import traffic_kdj_context, traffic_atr_spike_context, TF_SECONDS  # noqa: E402
 from live.learning import (TradeJournal, TradeRecord, trade_quality,  # noqa: E402
                            rebuild_governor, journal_path_for,
                            fair_sample_rows)
@@ -1489,6 +1489,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         async def scan_one(sym: str) -> None:
             async with sem:
                 try:
+                    kdj_tf = str(cfg.get("sub_market_kdj_tf", "30m") or "30m")
                     rows = await self.exchange.fetch_ohlcv(
                         sym, timeframe="1h", limit=120)
                     if not rows or len(rows) < 40:
@@ -1496,6 +1497,21 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     df = pd.DataFrame(
                         rows, columns=["ts", "open", "high", "low", "close", "volume"])
                     df = df.drop_duplicates(subset="ts").sort_values("ts")
+                    # KDJ traffic-light on its own timeframe (default 30m) so the
+                    # exhaustion guard matches the operator's chosen KDJ TF.
+                    try:
+                        krows = await self.exchange.fetch_ohlcv(
+                            sym, timeframe=kdj_tf, limit=120)
+                        if krows and len(krows) >= max(int(lookback), 3):
+                            kdj_df = pd.DataFrame(
+                                krows, columns=["ts", "open", "high", "low",
+                                                "close", "volume"])
+                            kdj_df = kdj_df.drop_duplicates(
+                                subset="ts").sort_values("ts")
+                        else:
+                            kdj_df = df
+                    except Exception:
+                        kdj_df = df
                     sub_mode = self._sub_direction_mode(phase_cfg)
                     short_score, short_bd = self._bearish_score(df)
                     long_score, long_bd = self._bullish_score(df)
@@ -1574,7 +1590,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                 side_rows[item], phase_cfg))
                     else:
                         side = sub_mode
-                    kdj_context = traffic_kdj_context(df)
+                    kdj_context = traffic_kdj_context(kdj_df)
                     # Causal 15m ATR-spike monitor so the SUB phase shows a
                     # SPIKE line just like the MAIN phase (slope-gated). It is
                     # computed BEFORE the traffic sequence so the light sees
@@ -3106,6 +3122,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "SUB_MARKET_PHASE_MODE", "confirm_flex"),
             "sub_market_hold_phase": os.getenv(
                 "SUB_MARKET_HOLD_PHASE", "bearish"),
+            "sub_market_kdj_tf": os.getenv(
+                "SUB_MARKET_KDJ_TF", "30m"),
             "sub_market_phase_exit_grace_scans": int(
                 os.getenv("SUB_MARKET_PHASE_EXIT_GRACE", "2") or 2),
             "sub_market_max_hold_min": float(
@@ -3253,6 +3271,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             or "bearish").strip().lower()
         if cfg["sub_market_hold_phase"] not in ("bearish", "any"):
             cfg["sub_market_hold_phase"] = "bearish"
+        # KDJ timeframe for the traffic-light exhaustion guard.
+        _kdj_tf = str(cfg.get("sub_market_kdj_tf", "30m") or "30m").strip().lower()
+        if _kdj_tf not in TF_SECONDS:
+            logger.warning("sub_market_kdj_tf=%s not in TF_SECONDS; defaulting to 30m", _kdj_tf)
+            _kdj_tf = "30m"
+        cfg["sub_market_kdj_tf"] = _kdj_tf
         cfg["sub_market_phase_exit_grace_scans"] = max(
             1, min(10, int(cfg.get("sub_market_phase_exit_grace_scans", 2) or 2)))
         cfg["sub_market_max_hold_min"] = max(
