@@ -5763,15 +5763,36 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         slot_no, price, info, cfg)
                 continue
 
-            if positions is not None and market not in positions:
-                # The exchange-side stop or a manual exit already flattened it.
-                ENGINE.trace(
-                    "stop_loss", market=market, side=side, entry=entry,
-                    price=price or entry, reason="sub flattened (exchange/manual close)",
-                    already_flat=True)
-                await self._close_sub_market_slot(
-                    slot_no, "FLATTENED", price or entry, already_flat=True)
-                continue
+            if positions is not None:
+                if market not in positions:
+                    # The exchange-side stop or a manual exit already flattened it.
+                    ENGINE.trace(
+                        "stop_loss", market=market, side=side, entry=entry,
+                        price=price or entry, reason="sub flattened (exchange/manual close)",
+                        already_flat=True)
+                    await self._close_sub_market_slot(
+                        slot_no, "FLATTENED", price or entry, already_flat=True)
+                    continue
+            else:
+                # Batch position fetch failed; verify this market individually
+                # so a slot whose exchange position is gone still gets flattened.
+                try:
+                    rows = await self.exchange.fetch_positions([market]) or []
+                    still_open = any(
+                        str(r.get("symbol", r.get("market", "")) or "") == market
+                        and abs(float(r.get("contracts", r.get("size", 0)) or 0)) > 1e-12
+                        for r in rows)
+                    if not still_open:
+                        ENGINE.trace(
+                            "stop_loss", market=market, side=side, entry=entry,
+                            price=price or entry, reason="sub flattened (exchange/manual close)",
+                            already_flat=True)
+                        await self._close_sub_market_slot(
+                            slot_no, "FLATTENED", price or entry, already_flat=True)
+                        continue
+                except Exception:
+                    # Can't verify this cycle; skip and retry next tick.
+                    pass
             if not info:
                 continue
             tp_now = float(slot.get("tp_price", 0.0) or 0.0)
