@@ -1489,7 +1489,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         async def scan_one(sym: str) -> None:
             async with sem:
                 try:
-                    kdj_tf = str(cfg.get("sub_market_kdj_tf", "30m") or "30m")
+                    kdj_tf = str(phase_cfg.get("sub_market_kdj_tf", "30m") or "30m")
                     rows = await self.exchange.fetch_ohlcv(
                         sym, timeframe="1h", limit=120)
                     if not rows or len(rows) < 40:
@@ -1502,7 +1502,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     try:
                         krows = await self.exchange.fetch_ohlcv(
                             sym, timeframe=kdj_tf, limit=120)
-                        if krows and len(krows) >= max(int(lookback), 3):
+                        if krows and len(krows) >= 3:
                             kdj_df = pd.DataFrame(
                                 krows, columns=["ts", "open", "high", "low",
                                                 "close", "volume"])
