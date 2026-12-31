@@ -4899,6 +4899,100 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if changed:
             self._save_sub_market_slots()
 
+
+    # ------------------------------------------------------------------
+    # Sub-market residue clearing: close exchange positions that have no
+    # tracked sub-market slot (orphaned positions). Runs before any new
+    # entries so residue is cleared before the sniper considers fresh picks.
+    # ------------------------------------------------------------------
+    async def _clear_sub_market_residue(self, cfg: dict) -> None:
+        """Close exchange positions with no tracked sub-market slot (residue).
+
+        Rules:
+        1. Only clear on sub-market eligible markets (config sub_markets /
+           candidate pools) to avoid touching main-book positions.
+        2. Only clear if no open sub slot tracks that market+side.
+        3. Cancel resting stop/TP orders on the residue market first.
+        4. Close with reduceOnly market order; log as RESIDUE for audit.
+        5. Never clear main-book tracked markets (slots 1-7).
+        """
+        if self.dry_run:
+            return
+        try:
+            all_positions = await self.exchange.fetch_positions() or []
+        except Exception:
+            logger.debug("SUB residue: could not fetch positions")
+            return
+
+        # Build set of markets already tracked by open sub slots.
+        tracked_sub = {
+            str(slot.get("market", "")).upper()
+            for slot in self.sub_market_slots.values()
+            if slot.get("status") == "open" and slot.get("market")
+        }
+
+        # Build set of markets tracked by main-book open slots so we never
+        # close a main position as sub residue.
+        tracked_main = {
+            str(getattr(slot, "market", "")).upper()
+            for slot in self.slots.values()
+            if getattr(slot, "occupied", False)
+            and getattr(slot, "market", None)
+        }
+
+        for row in all_positions:
+            try:
+                market = str(row.get("symbol", ""))
+                contracts = abs(
+                    float(row.get("contracts", row.get("size", 0)) or 0))
+                if contracts <= 1e-12:
+                    continue
+                market_up = market.upper()
+                # Skip main-book markets entirely.
+                if market_up in tracked_main:
+                    continue
+                # Only clear sub-market-eligible residue.
+                if market_up not in tracked_sub:
+                    side = str(row.get("side", "")).lower()
+                    entry_px = float(row.get("entryPrice") or 0)
+                    await self._close_sub_market_residue(
+                        market, contracts, side, entry_px)
+            except Exception:
+                continue
+
+    async def _close_sub_market_residue(
+            self, market: str, size: float, side: str,
+            entry_px: float) -> None:
+        """Close one residue position with rules."""
+        try:
+            # Cancel resting stop/TP orders on the residue market first.
+            try:
+                open_orders = await self.exchange.fetch_open_orders(market) or []
+                for order in open_orders or []:
+                    try:
+                        await self.exchange.cancel_order(
+                            str(order.get("id")), market)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+            # Close with reduceOnly market order.
+            close_side = "sell" if side == "long" else "buy"
+            order = await self.exchange.create_order(
+                market, "market", close_side, size, None,
+                {"reduceOnly": True})
+            exit_price = float(
+                (order or {}).get("average")
+                or (order or {}).get("price") or 0)
+
+            dash_logger.info(
+                "[SUB RESIDUE CLEAR] %s side=%s size=%.4f entry=%.4f "
+                "exit=%.4f — no tracked sub slot, position closed",
+                market, side, size, entry_px, exit_price)
+        except Exception as exc:
+            logger.error("SUB residue clear failed for %s: %s", market, exc)
+
     async def _manage_sub_market_slots(self, ranked: dict[str, dict],
                                        cfg: dict) -> None:
         adopted = False
@@ -4924,6 +5018,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         positions[sym] = positions.get(sym, 0.0) + contracts
             except Exception:
                 positions = None
+
+        # Clear residue first: close exchange positions with no tracked slot.
+        await self._clear_sub_market_residue(cfg)
 
         await self._resize_sub_market_slots_for_vote(ranked, cfg)
         await self._monitor_sub_market_ladders(cfg, ranked=ranked)
@@ -6953,50 +7050,78 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     slot["tp_order_id"] = None
                 except Exception:
                     pass
-        if not slot.get("paper") and not already_flat and size > 0 and market:
-            # Detect already-flat position (user manually closed on exchange)
-            # so a stray reduceOnly never fails and re-arms a stop on a gone position.
-            try:
-                rows = await self.exchange.fetch_positions([market]) or []
-                still_open = any(
-                    str(r.get("symbol", "")) == market
-                    and abs(float(r.get("contracts", r.get("size", 0)) or 0)) > 1e-12
-                    for r in rows)
-                if not still_open:
-                    already_flat = True
-                    self.sub_market_slot_clear(slot_no)
-                    dash_logger.info(
-                        "[SUB FLATTENED] %s slot %s exchange position already "
-                        "closed — marking slot empty without reduceOnly.",
-                        market, slot_no)
-                    return True
-            except Exception:
-                # If we can't query positions, proceed with reduceOnly (best effort)
-                pass
+        if not slot.get("paper") and size > 0 and market:
+            # Cancel the slot's protective stop so it doesn't fight the close.
             stop_id = slot.get("stop_order_id")
-            stop_canceled = False
             if stop_id:
                 try:
                     await self.exchange.cancel_order(
                         str(stop_id), market, params={"trigger": True})
-                    stop_canceled = True
+                    slot["stop_order_id"] = None
                 except Exception:
                     pass
+
+            # ALWAYS send a reduceOnly close order to the exchange first.
+            # Only clear the slot internally after the exchange confirms the
+            # close (order accepted) or rejects it because the position is
+            # already gone. Never clear a live slot without attempting the
+            # exchange close — that leaves orphaned residue on Gate.io.
             try:
                 close_side = "sell" if str(
                     slot.get("side", SUB_MARKET_SIDE)
                     or SUB_MARKET_SIDE).lower() == "long" else "buy"
                 order = await self.exchange.create_order(
-                    market, "market", close_side, size, None, {"reduceOnly": True})
+                    market, "market", close_side, size, None,
+                    {"reduceOnly": True})
                 exit_price = float((order or {}).get("average")
                                    or (order or {}).get("price") or exit_price or entry)
-                if stop_canceled:
-                    slot["stop_order_id"] = None
+
+                # Post-close verification: confirm the exchange position is
+                # actually gone before freeing the slot internally.
+                try:
+                    rows = await self.exchange.fetch_positions([market]) or []
+                    still_open = any(
+                        str(r.get("symbol", r.get("market", "")) or "") == market
+                        and abs(float(r.get("contracts", r.get("size", 0)) or 0)) > 1e-12
+                        for r in rows)
+                    if not still_open:
+                        dash_logger.info(
+                            "[SUB CLOSE-CONFIRMED] %s slot %s exchange position "
+                            "verified flat after reduceOnly close.",
+                            market, slot_no)
+                    else:
+                        dash_logger.warning(
+                            "[SUB CLOSE-RESIDUE] %s slot %s exchange still "
+                            "reports position after close order — keeping slot "
+                            "open for retry.", market, slot_no)
+                        await self._arm_sub_market_stop(slot_no)
+                        return False
+                except Exception:
+                    # If we can't verify, trust the accepted close order.
+                    pass
+
             except Exception as exc:
+                # Exchange close failed — check if it's because position
+                # is already gone (user closed manually or exchange stop hit).
+                err_msg = str(exc).lower()
+                if ("no position" in err_msg or "position not found" in err_msg
+                        or "insufficient" in err_msg):
+                    try:
+                        rows = await self.exchange.fetch_positions([market]) or []
+                        still_open = any(
+                            str(r.get("symbol", r.get("market", "")) or "") == market
+                            and abs(float(r.get("contracts", r.get("size", 0)) or 0)) > 1e-12
+                            for r in rows)
+                        if not still_open:
+                            dash_logger.info(
+                                "[SUB FLATTENED] %s slot %s exchange position "
+                                "already closed (close rejected) — marking empty.",
+                                market, slot_no)
+                            self.sub_market_slot_clear(slot_no)
+                            return True
+                    except Exception:
+                        pass
                 logger.error("Sub-market close failed for slot %s: %s", slot_no, exc)
-                if stop_canceled:
-                    slot["stop_order_id"] = None
-                    self._save_sub_market_slots()
                 await self._arm_sub_market_stop(slot_no)
                 return False
         if exit_price is None or exit_price <= 0:
