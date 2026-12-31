@@ -4289,9 +4289,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             elif light == "GREEN":
                 pass  # Green = confirmed trend, entry + scale-in allowed
             else:
-                with open(str(SUB_DEBUG_LOG), "a") as _df:
-                    _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={light} reason={traffic.get('reason')}\n")
-                return None
+                # RED light: in "both" direction mode, allow a fresh probe when
+                # the phase favors the side and KDJ is not exhausted. This lets
+                # trend-aligned sub-market setups enter without waiting for the
+                # bear-oriented WEAK BEAR -> BEAR sequence to complete.
+                mode = self._sub_direction_mode(cfg)
+                is_long = side == "long"
+                exhausted = bool(kdj_exhaustion)
+                favorable = (
+                    (is_long and phase in ("BULL", "WEAK BULL"))
+                    or ((not is_long) and phase in ("BEAR", "WEAK BEAR"))
+                )
+                if mode == "both" and favorable and not exhausted:
+                    light = "ORANGE"
+                    traffic["light"] = "ORANGE"
+                    traffic["permission_allowed"] = True
+                    traffic["entry_allowed"] = True
+                    traffic["reason"] = (
+                        f"ORANGE: {phase} favorable for {side}; "
+                        "fresh probe allowed (both mode).")
+                else:
+                    with open(str(SUB_DEBUG_LOG), "a") as _df:
+                        _df.write(f"[DEBUG {time.time()}] SUB_TRAFFIC_BLOCK {sym} side={side} phase={phase} light={light} reason={traffic.get('reason')}\n")
+                    return None
 
             # Traffic permission check
             permitted = bool(traffic.get("permission_allowed")
