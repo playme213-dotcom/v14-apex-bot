@@ -6740,14 +6740,14 @@ class V14MultiSlotPortfolioEngine:
                 logger.warning(f"Conditional order hygiene sweep: {e}")
             occupied_slots = [s for s in self.slots.values()
                               if s.occupied and s.size > 0 and not self.is_long_slot(s)]
-            if occupied_slots:
-                try:
-                    live_contracts = await self._position_snapshot()
-                    tracked_contracts = {"long": 0.0, "short": 0.0}
-                    for slot in occupied_slots:
-                        side = str(getattr(slot, "direction", "short")).lower()
-                        if side in tracked_contracts:
-                            tracked_contracts[side] += max(0.0, float(slot.size))
+            try:
+                live_contracts = await self._position_snapshot()
+                tracked_contracts = {"long": 0.0, "short": 0.0}
+                for slot in occupied_slots:
+                    side = str(getattr(slot, "direction", "short")).lower()
+                    if side in tracked_contracts:
+                        tracked_contracts[side] += max(0.0, float(slot.size))
+                if occupied_slots:
                     if HEDGE_MODE:
                         empty_slots = [s for s in occupied_slots
                                        if live_contracts.get(str(getattr(s, "direction", "short")).lower(), 0.0) <= 0.01]
@@ -6762,18 +6762,27 @@ class V14MultiSlotPortfolioEngine:
                             self._set_safety_halt(
                                 f"{side} exchange qty {live_contracts[side]:.1f} "
                                 f"below tracked slot qty {tracked_contracts[side]:.1f}")
-                    if (conditional_protection_ok
-                            and all(live_contracts[s] + 0.05 >= tracked_contracts[s]
-                                    for s in ("long", "short"))):
-                        self._clear_safety_halt()
                     if empty_slots:
                         dash_logger.info("ℹ️  [POSITION RECONCILIATION] Gate.io has 0 open contracts. Clearing finished slots...")
                         for s in list(empty_slots):
                             await self.close_slot(s, reason="EXCHANGE_FLATTENED")
                         if not HEDGE_MODE:
                             await self.rearm_exchange_master_stop_loss()
-                except Exception as e:
-                    logger.warning(f"Position reconciliation check: {e}")
+                        # Recompute tracked size after freeing stale slots so the
+                        # safety halt clears this cycle instead of latching on.
+                        tracked_contracts = {"long": 0.0, "short": 0.0}
+                        for slot in self.slots.values():
+                            if (slot.occupied and slot.size > 0
+                                    and not self.is_long_slot(slot)):
+                                side = str(getattr(slot, "direction", "short")).lower()
+                                if side in tracked_contracts:
+                                    tracked_contracts[side] += max(0.0, float(slot.size))
+                if (conditional_protection_ok
+                        and all(live_contracts[s] + 0.05 >= tracked_contracts[s]
+                                for s in ("long", "short"))):
+                    self._clear_safety_halt()
+            except Exception as e:
+                logger.warning(f"Position reconciliation check: {e}")
 
     async def rearm_exchange_master_stop_loss(self):
         """Maintains native exchange-side conditional Stop Loss order on Gate.io."""
@@ -10542,7 +10551,9 @@ class V14MultiSlotPortfolioEngine:
                 _ep = float(getattr(_s, "entry_price", 0.0) or 0.0)
                 if _ep > 0:
                     same_side_entries.append(_ep)
-            if same_side_entries:
+            active_trade_count = sum(
+                1 for _s in self.slots.values() if _s.occupied)
+            if active_trade_count == 1 and same_side_entries:
                 side = str(direction or "short").lower()
                 blocked, open_entry, grid_limit = entry_spacing_check(
                     current_price, same_side_entries, spacing, side,
