@@ -5763,6 +5763,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         slot_no, price, info, cfg)
                 continue
 
+            with open(str(SUB_DEBUG_LOG), "a") as _dbg_pos:
+                _dbg_pos.write(f"[DEBUG {time.time()}] SUB_POSITIONS_DEBUG positions_is_none={positions is None} live_markets_count={len(live_markets)} live_markets={live_markets}\n")
             if positions is not None:
                 with open(str(SUB_DEBUG_LOG), "a") as _dbg:
                     _dbg.write(f"[DEBUG {time.time()}] SUB_FLATTENED_CHECK {market} positions_keys={list(positions.keys())} in_positions={market in positions}\n")
@@ -5776,6 +5778,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         slot_no, "FLATTENED", price or entry, already_flat=True)
                     continue
             else:
+                with open(str(SUB_DEBUG_LOG), "a") as _dbg_else:
+                    _dbg_else.write(f"[DEBUG {time.time()}] SUB_POSITIONS_NONE {market} — batch fetch failed, trying individual\n")
                 # Batch position fetch failed; verify this market individually
                 # so a slot whose exchange position is gone still gets flattened.
                 try:
