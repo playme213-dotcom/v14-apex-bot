@@ -6547,6 +6547,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         permitted = bool(traffic.get("permission_allowed")
                          or traffic.get("entry_allowed", False))
         if not permitted:
+            # In "both" direction mode, allow a fresh probe on the phase
+            # that favors the chosen side (BULL/WEAK BULL for LONG,
+            # BEAR/WEAK BEAR for SHORT) when KDJ is not exhausted on that
+            # side. This lets trend-aligned sub-market setups enter without
+            # waiting for the bear-oriented sequence to complete.
+            mode = self._sub_direction_mode(cfg)
+            if mode == "both":
+                exhausted = bool(traffic.get("kdj_exhaustion")
+                                 or traffic.get("exhaustion"))
+                favorable = (
+                    (is_long and raw_phase in ("BULL", "WEAK BULL"))
+                    or ((not is_long)
+                        and raw_phase in ("BEAR", "WEAK BEAR"))
+                )
+                if favorable and not exhausted:
+                    permitted = True
+                    traffic["permission_allowed"] = True
+                    traffic["entry_allowed"] = True
+                    traffic["light"] = "ORANGE"
+                    traffic["reason"] = (
+                        f"ORANGE: {raw_phase} favorable for {side}; "
+                        "fresh probe allowed (both mode).")
+        if not permitted:
             return {
                 "status": "error",
                 "message": (
@@ -6574,16 +6597,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
         # Extreme ATR widens the protective stop below; it is risk context,
         # never a second permission veto after traffic has allowed the entry.
-        fixed_sl_pct = max(
-            0.0, float(getattr(self, "entry_fixed_sl_pct", 0.0) or 0.0))
-        if fixed_sl_pct > 0:
-            sl_pct = fixed_sl_pct
-        else:
-            sl_pct = base_sl_pct
-            if bool(cfg.get("volatility_guard", True)) and atr_pct > 0:
-                sl_pct = max(
-                    sl_pct,
-                    atr_pct * float(cfg.get("atr_sl_mult", 1.5) or 1.5) * 100.0)
         # Master config values own SL/TP. entry_min_sl_pct floor is only an
         # absolute safety minimum; set it to 0 to disable entirely.
         _configured_sl = float(cfg.get("sl_pct", 5.0) or 5.0)
