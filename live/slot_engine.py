@@ -1489,7 +1489,6 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         async def scan_one(sym: str) -> None:
             async with sem:
                 try:
-                    kdj_tf = str(phase_cfg.get("sub_market_kdj_tf", "30m") or "30m")
                     rows = await self.exchange.fetch_ohlcv(
                         sym, timeframe="1h", limit=120)
                     if not rows or len(rows) < 40:
@@ -1497,8 +1496,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     df = pd.DataFrame(
                         rows, columns=["ts", "open", "high", "low", "close", "volume"])
                     df = df.drop_duplicates(subset="ts").sort_values("ts")
-                    # KDJ traffic-light on its own timeframe (default 30m) so the
-                    # exhaustion guard matches the operator's chosen KDJ TF.
+                    # KDJ traffic-light timing: primary on configured TF
+                    # (default 1h), fallback to 30m if primary is unavailable.
+                    # Timing-only signal; scan scoring still uses the 1h df.
+                    kdj_df = df
+                    kdj_tf = str(phase_cfg.get("sub_market_kdj_tf", "1h") or "1h")
                     try:
                         krows = await self.exchange.fetch_ohlcv(
                             sym, timeframe=kdj_tf, limit=120)
@@ -1509,9 +1511,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             kdj_df = kdj_df.drop_duplicates(
                                 subset="ts").sort_values("ts")
                         else:
-                            kdj_df = df
+                            # Primary TF returned too little data; try 30m fallback.
+                            fb_rows = await self.exchange.fetch_ohlcv(
+                                sym, timeframe="30m", limit=120)
+                            if fb_rows and len(fb_rows) >= 3:
+                                kdj_df = pd.DataFrame(
+                                    fb_rows, columns=["ts", "open", "high",
+                                                      "low", "close", "volume"])
+                                kdj_df = kdj_df.drop_duplicates(
+                                    subset="ts").sort_values("ts")
                     except Exception:
-                        kdj_df = df
+                        pass
                     sub_mode = self._sub_direction_mode(phase_cfg)
                     short_score, short_bd = self._bearish_score(df)
                     long_score, long_bd = self._bullish_score(df)
@@ -3123,7 +3133,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_hold_phase": os.getenv(
                 "SUB_MARKET_HOLD_PHASE", "bearish"),
             "sub_market_kdj_tf": os.getenv(
-                "SUB_MARKET_KDJ_TF", "30m"),
+                "SUB_MARKET_KDJ_TF", "1h"),
             "sub_market_phase_exit_grace_scans": int(
                 os.getenv("SUB_MARKET_PHASE_EXIT_GRACE", "2") or 2),
             "sub_market_max_hold_min": float(
