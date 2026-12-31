@@ -5086,28 +5086,53 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if entry > 0 and price > 0 and struct_sl and struct_sl > 0 and not tp1_hit:
                 trail_active = (price >= trail_activation_px) if is_long else (price <= trail_activation_px)
                 if trail_active:
+                    trail_tighten_pct = float(cfg.get("trail_tighten_pct", 10.0) or 10.0)
                     if is_long:
-                        # Only raise SL on higher lows (successful retest), never lower
-                        new_sl = max(struct_sl, sl_price) if sl_price > 0 else struct_sl
-                        if sl_price <= 0 or new_sl > sl_price:
+                        # Smart structure trail: tighten SL toward the recent swing low on each
+                        # retest, but never closer than trail_tighten_pct% below price (noise
+                        # buffer) and never more than trail_tighten_pct% of the gap per cycle,
+                        # so the runner is not stopped early by a wick.
+                        price_floor = price * (1.0 - trail_tighten_pct / 100.0)
+                        target = max(struct_sl, price_floor)
+                        if sl_price > 0:
+                            gap = target - sl_price
+                            if gap > 0:
+                                new_sl = sl_price + gap * (trail_tighten_pct / 100.0)
+                                new_sl = max(new_sl, price_floor)
+                            else:
+                                new_sl = sl_price
+                        else:
+                            new_sl = target
+                        if new_sl > sl_price + 1e-9:
                             slot["sl_price"] = round(new_sl, 8)
                             slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
                             self._save_sub_market_slots()
                             dash_logger.info(
                                 "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
-                                "(struct low %d candles)", market, side,
-                                price, new_sl, trail_lookback)
+                                "(struct low %d candles, tighten %.1f%%)", market, side,
+                                price, new_sl, trail_lookback, trail_tighten_pct)
                     else:
-                        # Only lower SL on lower highs (successful retest), never higher
-                        new_sl = min(struct_sl, sl_price) if sl_price > 0 else struct_sl
-                        if sl_price <= 0 or new_sl < sl_price:
+                        # Mirror for shorts: lower SL toward the recent swing high on each
+                        # retest, never closer than trail_tighten_pct% above price.
+                        price_ceiling = price * (1.0 + trail_tighten_pct / 100.0)
+                        target = min(struct_sl, price_ceiling)
+                        if sl_price > 0:
+                            gap = target - sl_price
+                            if gap < 0:
+                                new_sl = sl_price + gap * (trail_tighten_pct / 100.0)
+                                new_sl = min(new_sl, price_ceiling)
+                            else:
+                                new_sl = sl_price
+                        else:
+                            new_sl = target
+                        if new_sl < sl_price - 1e-9:
                             slot["sl_price"] = round(new_sl, 8)
                             slot["sl_pct"] = round(abs(new_sl - entry) / entry * 100.0, 4) if entry > 0 else 0.0
                             self._save_sub_market_slots()
                             dash_logger.info(
                                 "[SUB TRAIL-STRUCT] %s side=%s price=%.4f sl=%.4f "
-                                "(struct high %d candles)", market, side,
-                                price, new_sl, trail_lookback)
+                                "(struct high %d candles, tighten %.1f%%)", market, side,
+                                price, new_sl, trail_lookback, trail_tighten_pct)
 
             # TP1 partial close: close tp1_close_pct% at TP1, move SL to BE,
             # remaining runs to TP2 (final)
