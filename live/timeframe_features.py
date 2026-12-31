@@ -160,7 +160,13 @@ def traffic_kdj_context(frame: pd.DataFrame | None,
     # (2) fallback -> peak rollover, or J>=50 falling.
     big_move_bear = bool(slope <= -1.5)
     fallback_bear = bool(
-        rolling_over or (current >= 50.0 and slope < -0.25))
+        rolling_over
+        or (current >= 50.0 and slope < -0.25)
+        # Recognize bearish continuation from small/moderate J height too:
+        # a meaningfully falling J in the non-exhausted zone is a short entry
+        # edge, not just a rollover from overbought. Exhaustion guard still
+        # blocks shorts at/near oversold (J<=20) or rebounding from <=30.
+        or (current < 50.0 and slope < -0.5))
     bear_continuation = bool(
         not bear_exhaustion
         and (big_move_bear or fallback_bear)
