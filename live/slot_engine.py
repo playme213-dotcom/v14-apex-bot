@@ -5083,9 +5083,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             except Exception as exc:
                 logger.debug("Sub-market struct trail frames failed for %s: %s", market, exc)
 
-            if entry > 0 and price > 0 and struct_sl and struct_sl > 0 and not tp1_hit:
-                trail_active = (price >= trail_activation_px) if is_long else (price <= trail_activation_px)
-                if trail_active:
+            if entry > 0 and price > 0 and struct_sl and struct_sl > 0:
+                # Trail activates along with TP1 (at the TP1 price), not before.
+                # After TP1 partial close (SL at BE), the trail keeps lifting the
+                # runner's stop toward structure so the runner isn't given back.
+                trail_active = (price >= tp_now) if is_long else (0 < price <= tp_now)
+                if trail_active and tp_now > 0:
                     trail_tighten_pct = float(cfg.get("trail_tighten_pct", 10.0) or 10.0)
                     if is_long:
                         # Smart structure trail: tighten SL toward the recent swing low on each
