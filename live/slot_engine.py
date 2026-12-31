@@ -5764,6 +5764,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 continue
 
             if positions is not None:
+                with open(str(SUB_DEBUG_LOG), "a") as _dbg:
+                    _dbg.write(f"[DEBUG {time.time()}] SUB_FLATTENED_CHECK {market} positions_keys={list(positions.keys())} in_positions={market in positions}\n")
                 if market not in positions:
                     # The exchange-side stop or a manual exit already flattened it.
                     ENGINE.trace(
