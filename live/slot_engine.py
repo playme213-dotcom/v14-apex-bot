@@ -5248,6 +5248,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 if (slot.get("paper") or self.dry_run
                         or not positions or market_c not in positions):
                     self.sub_market_slot_clear(slot_no)
+                    continue
+                # Close order may have failed or been partial; slot is stuck
+                # in "closing" with a live exchange position. Reset to "open"
+                # so TP1/SL/trail management resumes instead of leaving the
+                # position orphaned and unmanaged.
+                slot["status"] = "open"
+                self._save_sub_market_slots()
+                dash_logger.warning(
+                    "[SUB SLOT REOPEN] %s slot %s was 'closing' but exchange "
+                    "position still open — resetting to 'open' for TP/SL/"
+                    "trail management.", market_c, slot_no)
                 continue
             if slot.get("status") != "open":
                 continue
