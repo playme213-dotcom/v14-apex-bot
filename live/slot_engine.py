@@ -3653,6 +3653,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             best_key: tuple[float, float, float] = (float("-inf"),) * 3
             best_phase = ""
             best_side = allowed_sides[0]
+            exhausted_skipped: list[str] = []
             for sym in symbols:
                 info = ranked.get(sym)
                 if not isinstance(info, dict):
@@ -3660,6 +3661,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 for side in allowed_sides:
                     row = self._sub_side_info(info, side, min_score)
                     phase = self._normalized_phase(row.get("phase") or "NEUTRAL")
+                    # Skip KDJ-exhausted markets -- they are not tradable.
+                    # This is the "snipe the tradable market" filter: only
+                    # non-exhausted setups are eligible for auto-pick.
+                    if bool(row.get("exhausted")) or bool(
+                            row.get("kdj_exhaustion")):
+                        exhausted_skipped.append(f"{sym}:{side}")
+                        continue
                     score = float(row.get("score", 0.0) or 0.0)
                     wanted_weak = "WEAK BULL" if side == "long" else "WEAK BEAR"
                     phase_priority = 2.0 if phase == wanted_weak else 1.0
@@ -3670,6 +3678,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         best_sym = str(sym)
                         best_phase = f"{side.upper()}:{phase}"
                         best_side = side
+            if best_sym:
+                picks.append(best_sym)
+                detail.append(
+                    f"{pool_type}={best_sym.split('/')[0]}({best_phase})")
+            elif exhausted_skipped:
+                # Every market in this pool was exhausted; log so the
+                # operator can see why the pool produced no pick.
+                try:
+                    skipped = ", ".join(exhausted_skipped[:5])
+                    with open(str(SUB_DEBUG_LOG), "a") as _df:
+                        _df.write(
+                            f"[DEBUG {time.time()}] SUB_AUTOPICK_SKIP "
+                            f"{pool_type}=all exhausted ({skipped})\n"
+                        )
+                except OSError:
+                    pass
             if best_sym:
                 picks.append(best_sym)
                 detail.append(
