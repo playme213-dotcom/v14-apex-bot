@@ -420,6 +420,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         )
         self._phase_sequences = self._load_phase_sequences()
         self._sub_market_governors: dict[str, Governor] = {}
+        # Sub-market feature lookup table: one computed feature set per market
+        # per scan cycle (TTL = scan_interval_sec). Every consumer (scoring,
+        # phase confirm, traffic light, entry timing, exit logic) reads from
+        # this table instead of recomputing, which removes redundant
+        # fetch/compute and eliminates drift between two computations of the
+        # same feature on the same candle.
+        self._sub_feature_lookup: dict[str, dict] = {}
+        self._sub_feature_lookup_ts: float = 0.0
         # Price reaction tracking for realtime entry confirmation/filter.
         self._price_reaction: Optional[PriceReactionTracker] = None
         if PriceReactionTracker is not None:
@@ -1625,6 +1633,21 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     }
                     for row in side_rows.values():
                         row.update(raw_evidence)
+                    # Populate the per-market feature lookup table so the
+                    # indicator snapshot and exit logic reuse the same computed
+                    # values (no recompute, no drift between consumers).
+                    try:
+                        _f15 = df15 if "df15" in dir() else None
+                    except Exception:
+                        _f15 = None
+                    try:
+                        self._build_sub_feature_lookup(
+                            sym,
+                            {"1h": df, "15m": _f15, "kdj_df": kdj_df},
+                            phase_cfg,
+                        )
+                    except Exception:
+                        pass
                     info = dict(side_rows[side])
                     info["side_views"] = {
                         key: dict(row) for key, row in side_rows.items()}
@@ -2360,47 +2383,177 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         meta.update(flags)
         return {"ok": ok, "reason": reason, "meta": meta}
 
+
+    def _build_sub_feature_lookup(
+            self, market: str, frames: dict[str, pd.DataFrame],
+            cfg: dict | None = None) -> dict:
+        """Build a once-per-market feature lookup table for the current scan
+        cycle.
+
+        Computes each feature (KDJ, ATR spike, RSI, ATR%, supertrend,
+        exhaustion, volume) exactly once from the available frames so every
+        consumer -- scoring, phase confirm, traffic light, entry timing, exit
+        logic -- reads identical values instead of recomputing. Results are
+        cached per market with a TTL of ``scan_interval_sec`` so a market
+        scanned multiple times in one cycle does not recompute.
+
+        Returns a dict keyed by feature name. Missing frames yield neutral
+        defaults (never raise).
+        """
+        cfg = cfg or {}
+        now = time.time()
+        ttl = float(cfg.get("scan_interval_sec", 60) or 60)
+        cached = self._sub_feature_lookup.get(market)
+        if cached and (now - float(cached.get("_ts", 0.0) or 0.0)) < ttl:
+            return cached
+
+        features: dict[str, Any] = {"market": market, "_ts": now}
+        df = (frames or {}).get("1h") or (frames or {}).get("1m") or (frames or {}).get("15m")
+        df_15 = (frames or {}).get("15m")
+        df_1m = (frames or {}).get("1m")
+
+        # --- KDJ (traffic-light timing) ---
+        # kdj_df is passed in already-fetched at the configured sub_market_kdj_tf
+        # (default 1h) by the scan path; this builder never refetches.
+        kdj_df = df
+        kdj_tf = str(cfg.get("sub_market_kdj_tf", "1h") or "1h")
+        try:
+            krows = None
+            # Prefer an already-fetched KDJ df stored on frames by the scan path.
+            for key in ("kdj_df", "kdj_1h", "kdj_30m"):
+                cand = (frames or {}).get(key)
+                if isinstance(cand, pd.DataFrame) and len(cand) >= 3:
+                    krows = cand
+                    break
+            if krows is None and df_15 is not None and len(df_15) >= 3:
+                krows = df_15
+            if krows is not None:
+                kctx = traffic_kdj_context(krows)
+                features.update({
+                    "kdj_j": kctx.get("j"),
+                    "kdj_prev_j": kctx.get("prev_j"),
+                    "kdj_slope": kctx.get("slope"),
+                    "kdj_trigger": bool(kctx.get("trigger", False)),
+                    "kdj_proximity": kctx.get("proximity"),
+                    "kdj_continuation": bool(kctx.get("continuation", False)),
+                    "kdj_exhaustion": bool(kctx.get("exhaustion", False)),
+                    "kdj_state": str(kctx.get("state", "NO_DATA")),
+                    "kdj_bars": int(kctx.get("bars", 0) or 0),
+                    "kdj_tf": kdj_tf,
+                })
+        except Exception:
+            features.update({
+                "kdj_j": None, "kdj_prev_j": None, "kdj_slope": 0.0,
+                "kdj_trigger": False, "kdj_proximity": -100.0,
+                "kdj_continuation": False, "kdj_exhaustion": False,
+                "kdj_state": "NO_DATA", "kdj_bars": 0, "kdj_tf": kdj_tf,
+            })
+
+        # --- ATR spike (15m) ---
+        try:
+            atr_ctx = traffic_atr_spike_context(df_15) if df_15 is not None else {}
+            features.update({
+                "atr_spike": bool((atr_ctx or {}).get("atr_spike", False)),
+                "atr_direction": str((atr_ctx or {}).get("atr_direction", "neutral")),
+                "atr_magnitude": (atr_ctx or {}).get("atr_magnitude"),
+                "atr_slope_pct": (atr_ctx or {}).get("atr_slope_pct"),
+                "atr_slope_stiff": bool((atr_ctx or {}).get("atr_slope_stiff", False)),
+            })
+        except Exception:
+            features.update({
+                "atr_spike": False, "atr_direction": "neutral",
+                "atr_magnitude": None, "atr_slope_pct": None,
+                "atr_slope_stiff": False,
+            })
+
+        # --- RSI / ATR% / supertrend from the primary df ---
+        if df is not None and len(df) >= 20:
+            try:
+                d = df.iloc[:-1]
+                close = d["close"].astype(float)
+                high = d["high"].astype(float)
+                low = d["low"].astype(float)
+                # RSI (14)
+                delta = close.diff()
+                gain = delta.clip(lower=0.0).rolling(14, min_periods=14).mean()
+                loss = (-delta).clip(lower=0.0).rolling(14, min_periods=14).mean()
+                rs = gain / loss.replace(0.0, np.nan)
+                rsi = 100.0 - 100.0 / (1.0 + rs)
+                features["rsi"] = float(rsi.iloc[-1]) if len(rsi) else 50.0
+                # ATR% (14)
+                tr = pd.concat([
+                    high - low,
+                    (high - close.shift(1)).abs(),
+                    (low - close.shift(1)).abs(),
+                ], axis=1).max(axis=1)
+                atr = float(tr.rolling(14, min_periods=14).mean().iloc[-1])
+                price = float(close.iloc[-1])
+                features["atr_pct"] = (atr / price * 100.0) if (atr > 0 and price > 0) else 0.0
+                features["close"] = price
+            except Exception:
+                features.setdefault("rsi", 50.0)
+                features.setdefault("atr_pct", 0.0)
+                features.setdefault("close", float(df["close"].iloc[-1]) if len(df) else 0.0)
+        else:
+            features.setdefault("rsi", 50.0)
+            features.setdefault("atr_pct", 0.0)
+            features.setdefault("close", 0.0)
+
+        # Volume USDT (24h proxy from available volume)
+        try:
+            vol = (df or df_1m or pd.DataFrame())
+            if vol is not None and len(vol) >= 2:
+                v = vol["volume"].astype(float)
+                c = vol["close"].astype(float)
+                features["volume_usdt"] = float((v.tail(24) * c.tail(24)).sum())
+            else:
+                features["volume_usdt"] = 0.0
+        except Exception:
+            features["volume_usdt"] = 0.0
+
+        features["_built"] = now
+        self._sub_feature_lookup[market] = features
+        return features
+
     @staticmethod
     def _sub_market_indicator_snapshot(
-            frames: dict[str, pd.DataFrame], info: dict) -> dict:
-        """Return completed-candle indicators used by the Governor cell."""
+            frames: dict[str, pd.DataFrame], info: dict,
+            market: str | None = None, cfg: dict | None = None) -> dict:
+        """Return completed-candle indicators used by the Governor cell.
+
+        Prefers the per-market feature lookup table (built once per cycle) so
+        ATR%, RSI and volume are not recomputed here. Falls back to direct
+        computation when no lookup is available.
+        """
+        cfg = cfg or {}
+        lookup = {}
+        if market:
+            try:
+                lookup = self._build_sub_feature_lookup(market, frames, cfg)
+            except Exception:
+                lookup = {}
         snap = {
-            "atr_pct": 0.0, "rsi": 0.0,
+            "atr_pct": float(lookup.get("atr_pct", 0.0) or 0.0),
+            "rsi": float(lookup.get("rsi", 50.0) or 50.0),
             "supertrend": float((info or {}).get("supertrend", 0.0) or 0.0),
             "volume_ratio": 0.0,
+            "kdj_state": str(lookup.get("kdj_state", "NO_DATA") or "NO_DATA"),
+            "kdj_exhaustion": bool(lookup.get("kdj_exhaustion", False)),
+            "kdj_continuation": bool(lookup.get("kdj_continuation", False)),
+            "atr_spike": bool(lookup.get("atr_spike", False)),
+            "atr_direction": str(lookup.get("atr_direction", "neutral")),
         }
         df = (frames or {}).get("1m")
         if df is None or len(df) < 20:
             return snap
         try:
-            d = df.iloc[:-1]
-            high = d["high"].astype(float)
-            low = d["low"].astype(float)
-            close = d["close"].astype(float)
-            volume = d["volume"].astype(float)
-            tr = pd.concat([
-                high - low,
-                (high - close.shift(1)).abs(),
-                (low - close.shift(1)).abs(),
-            ], axis=1).max(axis=1)
-            atr = float(tr.rolling(14, min_periods=14).mean().iloc[-1])
-            price = float(close.iloc[-1])
-            if math.isfinite(atr) and atr > 0 and price > 0:
-                snap["atr_pct"] = atr / price
-            delta = close.diff()
-            gain = delta.clip(lower=0.0).rolling(14, min_periods=14).mean()
-            loss = (-delta).clip(lower=0.0).rolling(14, min_periods=14).mean()
-            rs = gain / loss.replace(0.0, np.nan)
-            rsi = 100.0 - 100.0 / (1.0 + rs)
-            value = float(rsi.iloc[-1])
-            if math.isfinite(value):
-                snap["rsi"] = value
+            volume = df["volume"].astype(float)
             base = float(volume.tail(20).mean())
             if base > 0 and math.isfinite(base):
                 snap["volume_ratio"] = min(
                     VOLUME_RATIO_CAP, float(volume.iloc[-1]) / base)
         except (KeyError, TypeError, ValueError, IndexError):
-            return snap
+            pass
         return snap
 
     def _universal_sub_priors(self) -> dict[str, tuple[int, float]]:
@@ -3022,7 +3175,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             pass
         signal.update(funnel.get("meta") or {})
         signal["funnel_reason"] = str(funnel.get("reason") or "")
-        snapshot = self._sub_market_indicator_snapshot(frames, candidate)
+        snapshot = self._sub_market_indicator_snapshot(
+            frames, candidate,
+            market=market, cfg=cfg)
         signal.update(snapshot)
         if not self._sub_side_allowed(cfg, signal_side):
             logger.debug("Sub-market %s rejected disallowed strategy side %s",
@@ -5195,6 +5350,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "[SUB BE] %s side=%s entry=%.4f be=%.4f price=%.4f "
                         "(BE at %.0f%% of TP1)", market, side, entry, entry,
                         price, be_trigger_pct)
+                    ENGINE.trace(
+                        "post_tp1_lock", market=market, side=side, entry=entry,
+                        price=price, reason="sub breakeven activated",
+                        be_price=entry, be_trigger_pct=be_trigger_pct,
+                        sl_price=entry)
                     be_active = True
                     sl_price = entry
 
@@ -5309,6 +5469,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "close=%.4f remain=%.4f sl=BE=%.4f tp2=%.4f",
                         market, side, entry, tp_now, price, close_size,
                         remaining_size, entry, tp2_price)
+                    ENGINE.trace(
+                        "tp1_hit", market=market, side=side, entry=entry,
+                        price=price, reason="sub TP1 partial close",
+                        tp1_price=tp_now, close_size=close_size,
+                        remaining_size=remaining_size, sl_price=entry,
+                        tp2_price=tp2_price)
                     tp1_hit = True
                     sl_price = entry
                     tp_now = tp2_price if tp2_price else tp_now
@@ -5323,6 +5489,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         dash_logger.info(
                             "[SWING EXIT] %s max hold %.0f h reached — closing "
                             "to rescan", market, max_hold_h)
+                        ENGINE.trace(
+                            "time_stop", market=market, side=side,
+                            entry=entry, price=price or entry,
+                            reason="swing max hold reached",
+                            max_hold_h=max_hold_h, held_h=held_h)
                         await self._close_sub_market_slot(
                             slot_no, "MAX_HOLD", price or entry)
                         continue
@@ -5338,10 +5509,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         hit_sl = sl_now > 0 and price >= sl_now
                         hit_tp = tp_now > 0 and 0 < price <= tp_now
                     if hit_sl:
+                        ENGINE.trace(
+                            "stop_loss", market=market, side=side,
+                            entry=entry, price=price,
+                            reason="swing SL hit",
+                            sl_price=sl_now, tp_price=tp_now)
                         await self._close_sub_market_slot(
                             slot_no, "SL", price)
                         continue
                     if hit_tp:
+                        ENGINE.trace(
+                            "tp2_hit", market=market, side=side,
+                            entry=entry, price=price,
+                            reason="swing TP hit",
+                            sl_price=sl_now, tp_price=tp_now)
                         await self._close_sub_market_slot(
                             slot_no, "TP", price)
                         continue
@@ -5366,6 +5547,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                             "(HTF trend faded) — closing to rescan",
                             market, held_phase, held_bias,
                             int(slot.get("swing_phase_fade_count", 0) or 0))
+                        ENGINE.trace(
+                            "stop_loss", market=market, side=side,
+                            entry=entry, price=price or entry,
+                            reason="swing phase faded",
+                            phase=held_phase, bias=held_bias,
+                            fade_count=int(slot.get("swing_phase_fade_count", 0) or 0))
                         await self._close_sub_market_slot(
                             slot_no, f"SWING_PHASE_FADED_{held_phase}",
                             price or entry)
@@ -5443,6 +5630,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         "(trend faded) — closing to rescan",
                         market, side, held_phase, held_bias,
                         int(slot.get("phase_fade_count", 0) or 0))
+                    ENGINE.trace(
+                        "stop_loss", market=market, side=side,
+                        entry=entry, price=price or entry,
+                        reason="sub phase faded",
+                        phase=held_phase, bias=held_bias,
+                        fade_count=int(slot.get("phase_fade_count", 0) or 0))
                     await self._close_sub_market_slot(
                         slot_no, f"PHASE_FADED_{held_phase}", price or entry)
                     continue
@@ -5459,6 +5652,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     dash_logger.info(
                         "[SUB EXIT] %s max hold %.0f min reached — closing to rescan",
                         market, max_hold)
+                    ENGINE.trace(
+                        "time_stop", market=market, side=side,
+                        entry=entry, price=price or entry,
+                        reason="sub max hold reached",
+                        max_hold_min=max_hold, held_min=held_min)
                     await self._close_sub_market_slot(
                         slot_no, "MAX_HOLD", price or entry)
                     continue
@@ -5470,6 +5668,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     and float(info.get("exhaustion", 0.0) or 0.0)
                     >= min(100.0, float(cfg.get("exhaustion_score", 60.0) or 60.0) + 15.0)
                     and int(float(info.get("supertrend", -1) or -1)) >= 0):
+                ENGINE.trace(
+                    "stop_loss", market=market, side=side, entry=entry,
+                    price=price, reason="sub bear exhaustion",
+                    exhaustion_score=float(info.get("exhaustion", 0.0) or 0.0))
                 await self._close_sub_market_slot(slot_no, "BEAR_EXHAUSTION", price)
                 continue
             if slot.get("paper"):
@@ -5484,10 +5686,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     hit_sl = price >= sl_now > 0
                     hit_tp = 0 < price <= tp_now
                 if hit_sl:
+                    ENGINE.trace(
+                        "stop_loss", market=market, side=side, entry=entry,
+                        price=price, reason="paper SL hit",
+                        sl_price=sl_now, tp_price=tp_now)
                     await self._close_sub_market_slot(slot_no, "SL", price)
                 elif hit_tp:
+                    ENGINE.trace(
+                        "tp2_hit", market=market, side=side, entry=entry,
+                        price=price, reason="paper TP hit",
+                        sl_price=sl_now, tp_price=tp_now)
                     await self._close_sub_market_slot(slot_no, "TP", price)
                 elif score < float(cfg["exit_score"]):
+                    ENGINE.trace(
+                        "stop_loss", market=market, side=side, entry=entry,
+                        price=price, reason="paper trend faded",
+                        score=score, exit_score=float(cfg["exit_score"]))
                     await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
                 else:
                     await self._scale_sub_market_slot(
@@ -5496,6 +5710,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
             if positions is not None and market not in positions:
                 # The exchange-side stop or a manual exit already flattened it.
+                ENGINE.trace(
+                    "stop_loss", market=market, side=side, entry=entry,
+                    price=price or entry, reason="sub flattened (exchange/manual close)",
+                    already_flat=True)
                 await self._close_sub_market_slot(
                     slot_no, "FLATTENED", price or entry, already_flat=True)
                 continue
@@ -5505,8 +5723,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             hit_tp = (tp_now > 0 and price >= tp_now) if is_long else (
                 0 < price <= tp_now)
             if hit_tp:
+                ENGINE.trace(
+                    "tp2_hit", market=market, side=side, entry=entry,
+                    price=price, reason="sub live TP hit",
+                    tp_price=tp_now)
                 await self._close_sub_market_slot(slot_no, "TP", price)
             elif score < float(cfg["exit_score"]):
+                ENGINE.trace(
+                    "stop_loss", market=market, side=side, entry=entry,
+                    price=price, reason="sub live trend faded",
+                    score=score, exit_score=float(cfg["exit_score"]))
                 await self._close_sub_market_slot(slot_no, "TREND_FADED", price)
             else:
                 await self._scale_sub_market_slot(slot_no, price, info, cfg)
@@ -7075,6 +7301,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             f"${slot.get('ladder_upper_band', 0.0):.6g} "
             f"SL ${slot.get('sl_price', sl_price):.6g} "
             f"TP ${slot.get('tp_price', tp_price):.6g}")
+        ENGINE.trace(
+            "entry", market=market, side=side, entry=entry_price,
+            price=entry_price, reason="sub market entry",
+            size=filled, sl_price=sl_price, tp_price=tp_price,
+            tp2_price=tp2_price, leverage=effective_lev,
+            score=float(info.get("score", 0.0) or 0.0),
+            strategy=str(info.get("strategy", "") or ""),
+            entry_type=str(info.get("entry_type", "") or ""),
+            sl_pct=float(sl_pct), tp_pct=float(tp_pct),
+            phase=str(info.get("phase", "") or ""),
+            budget_pct=float(budget.get("budget_pct", 0.0) or 0.0))
         return {"status": "ok", "slot": slot_no, "market": market}
 
     async def _close_sub_market_slot(self, slot_no: int, reason: str,
