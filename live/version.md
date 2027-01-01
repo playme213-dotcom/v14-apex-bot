@@ -3141,3 +3141,15 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   independently by score; longs and shorts can coexist.
 - Budget/leverage per slot remain sourced from `live/strategy_pool/master.json`
   (`main_slots`), the operator-configurable params master.
+
+## v14.10.249 — Governor PARAMS: SL/TP + main slot budget/leverage entries
+
+- `live/tui/app.py` — added `SUB SL %`, `SUB TP1 %`, `SUB TP2 % (runner)` input rows to
+  the Governor PARAMS screen; values save to `sub_market_config.json` (`sl_pct`,
+  `tp_pct`, `tp2_pct`), which the engine reads as the master config for TP1/TP2/SL.
+- Added `MAIN-01 BUDGET %`, `MAIN-01 LEVERAGE`, `MAIN-02 BUDGET %`,
+  `MAIN-02 LEVERAGE` entries (read from `master.json` `main_slots`).
+- `live/slot_engine.py` — new `master_config_save` socket action writes
+  `main_slots` (budget_pct/max_lev) back to `live/strategy_pool/master.json`
+  with validation; TUI `_save_governor_config` sends it. Restart engine to apply
+  main-slot budget/leverage changes.
