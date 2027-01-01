@@ -1426,7 +1426,7 @@ class V14MultiSlotPortfolioEngine:
             # slot. Prevents multiple shorts at the same price from pulling
             # against each other; each side picks independently by score.
             specs = [
-                (1, 5, 1.0, 0.50, "BALANCED"),   # main-01: LONG_ONLY (1x)
+                (1, 5, 3.0, 0.50, "BALANCED"),   # main-01: LONG_ONLY (3x cap)
                 (2, 1, gov_ceil, 0.50, "BALANCED"), # main-02: SHORT_ONLY (gov_ceil)
             ]
             # Slot 1 is the long slot; skip the extra LONG_ONLY_1X_SLOT below.
