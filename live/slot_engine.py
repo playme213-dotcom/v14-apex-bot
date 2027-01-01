@@ -9431,8 +9431,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         """
         self._shared_slot_book = True
         self.long_bull_active = False
+        dual_layout = os.getenv("SLOT_LAYOUT", "dual").strip().lower() in (
+            "dual", "2slot", "2-slot", "2")
         for slot_no, slot in list(self.slots.items()):
-            if getattr(slot, "reserved_for", None) == "LONG_ONLY":
+            if getattr(slot, "reserved_for", None) == "LONG_ONLY" and not dual_layout:
                 self.slots.pop(slot_no, None)
 
     def slot_notional_limit(self) -> float:
