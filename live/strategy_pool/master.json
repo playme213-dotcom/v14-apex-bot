@@ -1,5 +1,19 @@
 {
   "schema": "vultr.strategy_master.v1",
   "catalog_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/strategy_pool/catalog.json",
-  "strategy_base_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/"
+  "strategy_base_url": "https://raw.githubusercontent.com/playme213-dotcom/v14-apex-bot/main/pool/strategies/",
+  "main_slots": {
+    "slot_1": {
+      "reserved_for": "LONG_ONLY",
+      "budget_pct": 10.0,
+      "max_lev": 3.0,
+      "desc": "Main slot 1: dedicated long, 3x cap, 10% equity budget"
+    },
+    "slot_2": {
+      "reserved_for": "SHORT_ONLY",
+      "budget_pct": 30.0,
+      "max_lev": 5.0,
+      "desc": "Main slot 2: dedicated short, governor ceiling, 30% equity budget"
+    }
+  }
 }

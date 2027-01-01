@@ -128,6 +128,38 @@ TRADE_LOOKUP_FILE = os.getenv(
     str(Path(__file__).resolve().parent.parent / "trade_lookup.json"),
 )
 
+# Master config for main-slot budget/leverage (single source of truth per AGENTS.md).
+# Falls back to hardcoded defaults if the file is missing or keys are absent.
+MASTER_CONFIG_FILE = Path(__file__).resolve().parent.parent / "live" / "strategy_pool" / "master.json"
+
+
+def _load_main_slot_config() -> dict:
+    """Return {slot_no: {budget_pct, max_lev}} from master.json, with safe defaults."""
+    defaults = {
+        1: {"budget_pct": 10.0, "max_lev": 3.0},
+        2: {"budget_pct": 30.0, "max_lev": 5.0},
+    }
+    try:
+        if MASTER_CONFIG_FILE.is_file():
+            data = json.loads(MASTER_CONFIG_FILE.read_text(encoding="utf-8"))
+            slots = data.get("main_slots", {}) if isinstance(data, dict) else {}
+            out = {}
+            for key in ("slot_1", "slot_2"):
+                entry = slots.get(key, {}) if isinstance(slots, dict) else {}
+                if isinstance(entry, dict):
+                    slot_no = 1 if key == "slot_1" else 2
+                    out[slot_no] = {
+                        "budget_pct": float(entry.get("budget_pct", defaults[slot_no]["budget_pct"])),
+                        "max_lev": float(entry.get("max_lev", defaults[slot_no]["max_lev"])),
+                    }
+            if out:
+                return out
+    except (OSError, ValueError, TypeError):
+        pass
+    return defaults
+
+MAIN_SLOT_CONFIG = _load_main_slot_config()
+
 # Load config
 # load_dotenv()
 API_KEY = os.getenv("GATE_API_KEY", os.getenv("GATE_KEY", ""))
@@ -1425,9 +1457,12 @@ class V14MultiSlotPortfolioEngine:
             # Two-slot main book: one dedicated LONG slot, one dedicated SHORT
             # slot. Prevents multiple shorts at the same price from pulling
             # against each other; each side picks independently by score.
+            # Budget and leverage come from master.json (main_slots).
+            _sc1 = MAIN_SLOT_CONFIG.get(1, {"budget_pct": 10.0, "max_lev": 3.0})
+            _sc2 = MAIN_SLOT_CONFIG.get(2, {"budget_pct": 30.0, "max_lev": 5.0})
             specs = [
-                (1, 5, 3.0, 0.50, "BALANCED"),   # main-01: LONG_ONLY (3x cap)
-                (2, 1, gov_ceil, 0.50, "BALANCED"), # main-02: SHORT_ONLY (gov_ceil)
+                (1, 5, float(_sc1["max_lev"]), _sc1["budget_pct"] / 100.0, "BALANCED"),   # main-01: LONG_ONLY
+                (2, 1, float(_sc2["max_lev"]) if float(_sc2["max_lev"]) > 0 else gov_ceil, _sc2["budget_pct"] / 100.0, "BALANCED"),  # main-02: SHORT_ONLY
             ]
             # Slot 1 is the long slot; skip the extra LONG_ONLY_1X_SLOT below.
             skip_extra_long = True
@@ -1489,6 +1524,14 @@ class V14MultiSlotPortfolioEngine:
                 total_pct = TIER_TOTAL_BUDGET_PCT.get(slot.tier, 0.0) * budget_scale
                 slot.budget_pct = (total_pct / 100.0 / tier_counts[slot.tier]
                                    if tier_counts[slot.tier] else 0.0)
+        # Dual layout: honor master.json per-slot budget_pct instead of the
+        # tier-based override above, so operators can tune each slot manually
+        # via settings/params (master config is the source of truth).
+        if layout in ("dual", "2slot", "2-slot", "2"):
+            for slot in self.short_slots():
+                sc = MAIN_SLOT_CONFIG.get(slot.slot_no)
+                if sc is not None:
+                    slot.budget_pct = float(sc["budget_pct"]) / 100.0 * budget_scale
         # Flex long slot. This is an extra slot, not part of
         # the short book. Its leverage may vary inside the configured 1x-2x
         # range; the budget is margin and never borrows from short tiers.
