@@ -10986,6 +10986,11 @@ class V14MultiSlotPortfolioEngine:
         display_tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
         dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{display_tp1_r:g}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************")
+        # Assign the strategy's TP1-R to the slot BEFORE the ladder/entry
+        # geometry uses it. slot.tp1_r defaults to 0.0 on a fresh PhysicalSlot,
+        # so without this TP1 collapses to entry price and every trade closes
+        # immediately at breakeven.
+        slot.tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
 
         # Flatten the long only after every strategy and risk check has passed.
         # A blocked short must never close a healthy long as a side effect.
@@ -11108,7 +11113,7 @@ class V14MultiSlotPortfolioEngine:
         slot.sl_dist = safe_sl_dist
         # Probe entries may take a smaller first target, but never below 1R
         # while the SL minimum floor is active (5% SL => at least 5% TP1).
-        slot.tp1_r = effective_tp1_r(slot.tp1_r, stage_num)
+        slot.tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
         if direction == "long":
             slot.tp1_price = round(current_price + (slot.tp1_r * safe_sl_dist), 2)
             slot.tp2_price = round(current_price + (slot.tp2_r * safe_sl_dist), 2)
