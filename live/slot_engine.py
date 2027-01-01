@@ -5266,18 +5266,30 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     # tracked sub-market slot (orphaned positions). Runs before any new
     # entries so residue is cleared before the sniper considers fresh picks.
     # ------------------------------------------------------------------
-    async def _clear_sub_market_residue(self, cfg: dict) -> None:
+    async def _clear_sub_market_residue(self, cfg: dict,
+                                        ranked: dict | None = None) -> None:
         """Close exchange positions with no tracked sub-market slot (residue).
 
         Rules:
-        1. Only clear on sub-market eligible markets (config sub_markets /
-           candidate pools) to avoid touching main-book positions.
-        2. Only clear if no open sub slot tracks that market+side.
+        1. Only clear on sub-market eligible markets (scanned ranked pool /
+           configured sub_markets) to avoid touching anything outside SUB.
+        2. Only clear if no open/closing sub slot tracks that market.
         3. Cancel resting stop/TP orders on the residue market first.
         4. Close with reduceOnly market order; log as RESIDUE for audit.
-        5. Never clear main-book tracked markets (slots 1-7).
+        5. Never clear main-book tracked markets (main market / DEFAULT_MARKET).
         """
         if self.dry_run:
+            return
+        # Restrict residue clearing to the known SUB universe. If we have no
+        # eligible-market evidence this cycle, do nothing (fail safe).
+        eligible_sub = {str(k).upper() for k in (ranked or {}) if k}
+        try:
+            for m in (cfg.get("sub_markets") or []):
+                if m:
+                    eligible_sub.add(str(m).upper())
+        except Exception:
+            pass
+        if not eligible_sub:
             return
         try:
             all_positions = await self.exchange.fetch_positions() or []
@@ -5286,10 +5298,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return
 
         # Build set of markets already tracked by open sub slots.
+        # A sleeve being closed (status='closing') still owns its exchange
+        # position; never treat it as untracked residue.
         tracked_sub = {
             str(slot.get("market", "")).upper()
             for slot in self.sub_market_slots.values()
-            if slot.get("status") == "open" and slot.get("market")
+            if slot.get("status") in ("open", "closing") and slot.get("market")
         }
 
         # Build set of markets tracked by main-book open slots so we never
@@ -5300,6 +5314,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # residue clearer. This also covers restarts where no slot is yet
         # occupied but exchange positions still exist.
         tracked_main = {str(self.market).upper()} if self.market else set()
+        try:
+            tracked_main.add(str(DEFAULT_MARKET).upper())
+        except Exception:
+            pass
 
         for row in all_positions:
             try:
@@ -5312,8 +5330,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 # Skip main-book markets entirely.
                 if market_up in tracked_main:
                     continue
-                # Only clear sub-market-eligible residue.
-                if market_up not in tracked_sub:
+                # Only clear positions on markets in the SUB universe that are
+                # not owned by an open/closing sleeve.
+                if market_up in eligible_sub and market_up not in tracked_sub:
                     side = str(row.get("side", "")).lower()
                     entry_px = float(row.get("entryPrice") or 0)
                     await self._close_sub_market_residue(
@@ -5381,7 +5400,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 positions = None
 
         # Clear residue first: close exchange positions with no tracked slot.
-        await self._clear_sub_market_residue(cfg)
+        await self._clear_sub_market_residue(cfg, ranked=ranked)
 
         await self._resize_sub_market_slots_for_vote(ranked, cfg)
         await self._monitor_sub_market_ladders(cfg, ranked=ranked)
@@ -5393,12 +5412,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # the exchange no longer reports a matching position.
             if slot.get("status") == "closing":
                 market_c = str(slot.get("market", ""))
-                if (slot.get("paper") or self.dry_run
-                        or not positions or market_c not in positions):
-                    verified = bool(not self.dry_run and positions
-                                    and market_c not in positions)
+                if slot.get("paper") or self.dry_run:
                     await self._forget_sub_live_trade(
-                        slot_no, verified_flat=verified)
+                        slot_no, verified_flat=True)
+                    self.sub_market_slot_clear(slot_no)
+                    continue
+                if positions is None:
+                    # Could not verify against the exchange this cycle; keep
+                    # the slot 'closing' and retry on the next tick.
+                    continue
+                if market_c not in positions:
+                    await self._forget_sub_live_trade(
+                        slot_no, verified_flat=True)
                     self.sub_market_slot_clear(slot_no)
                     continue
                 # Close order may have failed or been partial; slot is stuck
@@ -6990,6 +7015,25 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
 
     async def _open_sub_market_slot(self, market: str, info: dict,
                                     cfg: dict) -> dict:
+        # Daily profit guard: target reached (or rest active) blocks NEW sub
+        # entries for the rest of the UTC day. Open sleeves keep running.
+        try:
+            self._daily_pnl_rest_reset_if_new_day()
+            daily_target_hit = False
+            if bool(getattr(self, "daily_pnl_stop_enabled", True)):
+                target_usd = self._daily_pnl_target_usd()
+                daily_target_hit = (
+                    target_usd > 0
+                    and float(getattr(self, "daily_realized_pnl", 0.0) or 0.0)
+                    >= target_usd)
+                if daily_target_hit:
+                    self.daily_pnl_rest = True
+            if getattr(self, "daily_pnl_rest", False) or daily_target_hit:
+                return {"status": "error",
+                        "message": "Daily PnL target reached; new SUB entries "
+                                   "paused for today."}
+        except Exception:
+            pass
         slot_no = self.sub_market_slot_available(market)
         if slot_no is None:
             return {"status": "error", "message": "No sub-market slot available."}
@@ -9734,7 +9778,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # Daily profit guard: rest for remaining UTC hours, resume next day.
         self._daily_pnl_rest_reset_if_new_day()
         if getattr(self, "daily_pnl_rest", False):
-            await self._close_all_for_daily_pnl_rest(price)
+            # Daily target reached: block NEW entries only. Never force-close
+            # open trades early — tighten in-profit stops and let winners run.
+            try:
+                self._preserve_profit_stops_daily_pnl()
+            except Exception:
+                pass
         await self._enforce_fixed_stops()
         ENGINE.TIME_STOPS_ENABLED = self._time_stops_active()
         ENGINE.SHORT_EARLY_EXIT_ADV_PCT = 999.0
@@ -10536,10 +10585,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     equity = self._equity()
                     target_usd = self._daily_pnl_target_usd()
                     if equity > 0 and target_usd > 0:
-                        unmet = max(0.0, target_usd - self.daily_realized_pnl)
+                        realized = float(
+                            getattr(self, "daily_realized_pnl", 0.0) or 0.0)
+                        unmet = max(0.0, target_usd - realized)
+                        # The unmet target already includes the prior carry.
+                        # Set (do not add) so "1% per day, if not gained add
+                        # to next day" stays linear instead of compounding.
                         carry_pct = unmet / equity * 100.0
-                        self.daily_pnl_carryover_pct = round(
-                            self.daily_pnl_carryover_pct + carry_pct, 4)
+                        self.daily_pnl_carryover_pct = round(carry_pct, 4)
                         ENGINE.trace(
                             "daily_pnl_carryover",
                             unmet_usd=round(unmet, 4),
@@ -10577,43 +10630,56 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             self.daily_pnl_rest = False
 
     def _check_daily_pnl_rest(self, pnl_usd: float, source: str) -> None:
-        """Set daily_pnl_rest when a closed win is <= DAILY_PNL_STOP_PCT of equity.
+        """Set daily_pnl_rest only when the day's realized PnL reaches the
+        daily target (base % of equity + unmet carryover).
 
-        Only a positive realized PnL (a win) whose percentage of current equity
-        is at or below the guard threshold triggers rest. Losses never trigger.
+        When the target is reached, block NEW entries for the remaining UTC
+        day. Open trades are never closed early; in-profit stops are tightened
+        instead so winners can keep running to TP.
         """
         if not bool(getattr(self, "daily_pnl_stop_enabled", True)):
             return
         if self.daily_pnl_rest:
             return
-        if pnl_usd is None or float(pnl_usd) <= 0:
-            return
+        try:
+            self._daily_pnl_reset_if_new_day()
+        except Exception:
+            pass
         equity = self._equity()
         if equity <= 0:
             return
-        pnl_pct = float(pnl_usd) / equity * 100.0
-        if pnl_pct <= float(self.daily_pnl_stop_pct):
-            self.daily_pnl_rest = True
-            try:
-                self._daily_pnl_reset_if_new_day()
-            except Exception:
-                pass
-            ENGINE.trace(
-                "daily_pnl_rest",
-                source=source,
-                pnl_usd=round(float(pnl_usd), 4),
-                pnl_pct=round(pnl_pct, 4),
-                pct_limit=float(self.daily_pnl_stop_pct),
-                equity=round(equity, 2),
-                action="rest_remaining_utc_hours_resume_next_day",
-            )
-            try:
-                ENGINE.dash_logger.info(
-                    f"[DAILY PNL REST] {source} win ${float(pnl_usd):+.2f} "
-                    f"({pnl_pct:.2f}% of equity <= {self.daily_pnl_stop_pct}%): "
-                    f"rest for remaining UTC hours, resume next day.")
-            except Exception:
-                pass
+        target_usd = self._daily_pnl_target_usd()
+        if target_usd <= 0:
+            return
+        realized = float(getattr(self, "daily_realized_pnl", 0.0) or 0.0)
+        if realized < target_usd:
+            return
+        self.daily_pnl_rest = True
+        self.daily_pnl_stop_active = True
+        try:
+            self._preserve_profit_stops_daily_pnl()
+        except Exception:
+            pass
+        pnl_pct = realized / equity * 100.0
+        target_pct = target_usd / equity * 100.0
+        ENGINE.trace(
+            "daily_pnl_rest",
+            source=source,
+            pnl_usd=round(realized, 4),
+            pnl_pct=round(pnl_pct, 4),
+            pct_limit=round(target_pct, 4),
+            target_usd=round(target_usd, 4),
+            equity=round(equity, 2),
+            action="block_new_entries_keep_open_trades",
+        )
+        try:
+            ENGINE.dash_logger.info(
+                f"[DAILY PNL TARGET] {source} day realized "
+                f"${realized:+.2f} ({pnl_pct:.2f}% >= {target_pct:.2f}% target "
+                f"${target_usd:.2f}): new entries paused, open trades keep "
+                f"running (stops tightened).")
+        except Exception:
+            pass
 
     async def _close_all_for_daily_pnl_rest(self, price: float) -> None:
         """Close all open MAIN slots and SUB sleeves for daily profit rest."""
@@ -10628,7 +10694,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot = self.sub_market_slots.get(slot_no)
             if slot and str(slot.get("status", "")).lower() == "open":
                 try:
-                    self.sub_market_close_slot(slot_no, float(price or self.current_price or 0.0))
+                    await self._close_sub_market_slot(
+                        slot_no, "DAILY_PNL_REST",
+                        float(price or self.current_price or 0.0) or None)
                 except Exception as exc:
                     ENGINE.logger.debug(
                         f"daily pnl rest close SUB slot {slot_no} failed: {exc}")
@@ -10662,7 +10730,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         candidate = price * (1.0 + trail)
                         floor = entry * (1.0 - trail)
                         new_sl = max(floor, candidate)
-                        if new_sl < sl:
+                        if new_sl < sl and new_sl > price:
                             setattr(slot, "sl_price", new_sl)
                 else:
                     # Long: in profit when price > entry. Trail stop up
@@ -10671,34 +10739,41 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         candidate = price * (1.0 - trail)
                         ceiling = entry * (1.0 + trail)
                         new_sl = min(ceiling, candidate)
-                        if new_sl > sl:
+                        if new_sl > sl and new_sl < price:
                             setattr(slot, "sl_price", new_sl)
         except Exception:
             pass
 
         # ---- SUB sleeves (dicts) ----
+        # Each sleeve trades its own market, so use its own mark price (never
+        # the main market price — that would move a sub stop to the wrong side
+        # of entry and trigger an immediate exit).
         try:
             for slot in list(self.sub_market_slots.values()):
                 if slot.get("status") != "open":
                     continue
+                slot_price = float(slot.get("mark_price", 0.0) or 0.0)
+                if slot_price <= 0:
+                    continue
                 entry = float(slot.get("entry_price", 0.0) or 0.0)
                 sl = float(slot.get("sl_price", 0.0) or 0.0)
-                side = str(slot.get("side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE)
+                side = str(slot.get("side", SUB_MARKET_SIDE)
+                           or SUB_MARKET_SIDE).lower()
                 if entry <= 0 or sl <= 0:
                     continue
                 if side == "short":
-                    if price < entry:
-                        candidate = price * (1.0 + trail)
+                    if slot_price < entry:
+                        candidate = slot_price * (1.0 + trail)
                         floor = entry * (1.0 - trail)
                         new_sl = max(floor, candidate)
-                        if new_sl < sl:
+                        if new_sl < sl and new_sl > slot_price:
                             slot["sl_price"] = new_sl
                 else:
-                    if price > entry:
-                        candidate = price * (1.0 - trail)
+                    if slot_price > entry:
+                        candidate = slot_price * (1.0 - trail)
                         ceiling = entry * (1.0 + trail)
                         new_sl = min(ceiling, candidate)
-                        if new_sl > sl:
+                        if new_sl > sl and new_sl < slot_price:
                             slot["sl_price"] = new_sl
         except Exception:
             pass
@@ -10741,6 +10816,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 target_usd = self._daily_pnl_target_usd()
                 if target_usd > 0 and self.daily_realized_pnl >= target_usd:
                     self.daily_pnl_stop_active = True
+                    self.daily_pnl_rest = True
                     self._preserve_profit_stops_daily_pnl()
                     return {"ok": False,
                             "reason": f"DAILY PNL TARGET HIT "

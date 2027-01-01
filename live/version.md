@@ -3176,3 +3176,26 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - `_verify_and_forget_live_trade` now clears all main records for the slot
   (including synthetic keys) only after the exchange position is confirmed
   flat; real order-id records replace any synthetic key for the same slot.
+
+## v14.10.252 — stop premature exits (daily guard loop + residue scope)
+
+- Root cause of the churn: `_check_daily_pnl_rest` set `daily_pnl_rest` on
+  ANY tiny winning trade (pnl_pct <= 1%), and `manage_slot_exits` then called
+  `_close_all_for_daily_pnl_rest` every tick. For SUB sleeves that only marked
+  them `closing` without sending an exchange close, so the residue cleaner
+  flattened the live positions and the sniper re-opened them every ~2 minutes
+  (also previously cleared SOL main positions).
+- Daily target now triggers rest only when `daily_realized_pnl >= target`
+  (1% of equity + unmet carryover). Reaching the target blocks NEW entries
+  (MAIN and SUB) for the rest of the UTC day and only tightens in-profit stops;
+  open trades are never force-closed early.
+- Daily carryover fixed: unmet target rolls forward as a cumulative shortfall
+  instead of double-counting/compounding.
+- SUB stop tightening now uses each sleeve's own `mark_price` (was using the
+  main market price, which could move a SUB stop to the wrong side of entry).
+- Residue cleaner now only clears markets in the scanned/configured SUB
+  universe, treats `open` and `closing` slots as tracked, and always protects
+  the main market (`self.market` + `DEFAULT_MARKET`). Closing-status slots are
+  no longer cleared when the position fetch fails.
+- `_close_all_for_daily_pnl_rest` (unused by the exit loop) now closes SUB
+  sleeves through `_close_sub_market_slot` so an exchange close is always sent.
