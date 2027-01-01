@@ -120,6 +120,14 @@ def order_rejected(order: Any) -> bool:
 ENGINE_VERSION = _read_engine_version()
 STATS_FILE = os.getenv("STATS_FILE", "/root/v14-bot/bot_statistics.json")
 
+# Persistent trade lookup: exchange entry order_id -> slot trade record.
+# Survives restarts so an orphaned exchange position can be re-associated
+# with the slot that opened it.
+TRADE_LOOKUP_FILE = os.getenv(
+    "V14_TRADE_LOOKUP_FILE",
+    str(Path(__file__).resolve().parent.parent / "trade_lookup.json"),
+)
+
 # Load config
 # load_dotenv()
 API_KEY = os.getenv("GATE_API_KEY", os.getenv("GATE_KEY", ""))
@@ -1740,6 +1748,13 @@ class V14MultiSlotPortfolioEngine:
         # exchange order id is the authoritative handle; trade ids are fills,
         # not safe cancellation handles.
         self.conditional_order_ledger: Dict[str, Dict[str, Any]] = {}
+
+        # Trade lookup table: exchange entry order_id -> slot trade record.
+        # Lets the engine recognize its own live positions and re-associate an
+        # orphaned exchange position with the slot that opened it after a
+        # restart or dropped broker state. Keyed by the exchange entry order id.
+        self._trade_lookup: Dict[str, Dict[str, Any]] = {}
+        self._trade_lookup_file = TRADE_LOOKUP_FILE
         
         # Manual Shortcut & IPC Control Setup
         self.sock_path = "/tmp/v14_engine.sock"
@@ -4866,6 +4881,10 @@ class V14MultiSlotPortfolioEngine:
                 self.daily_realized_pnl = 0.0
             self._saved_active_slots = data.get("active_slots", {})
             self._saved_long_bull = data.get("long_bull", {})
+
+            self._trade_lookup = data.get("trade_lookup", {}) or {}
+            if not isinstance(self._trade_lookup, dict):
+                self._trade_lookup = {}
             self.ladder_rungs = {}
             self.ladder_order_map = {}
             saved_ladders = data.get("ladder_rungs", {})
@@ -4998,6 +5017,7 @@ class V14MultiSlotPortfolioEngine:
                         getattr(s, "vote_budget_peak", 0.0) or 0.0),
                     "direction": str(getattr(s, "direction", "short") or "short"),
                     "stop_order_id": s.stop_order_id,
+                    "order_id": s.order_id,
                     "stop_armed_price": s.stop_armed_price,
                     "stop_armed_size": s.stop_armed_size,
                     "conviction_score": s.conviction_score,
@@ -5042,6 +5062,7 @@ class V14MultiSlotPortfolioEngine:
                 "win_rate": round((self.total_win_trades / self.total_closed_trades * 100.0) if self.total_closed_trades > 0 else 0.0, 2),
                 "active_slots_count": len(occupied_slots),
                 "active_slots": slots_data,
+                "trade_lookup": self._trade_lookup,
                 "ladder_rungs": {
                     str(s.slot_no): list(self.ladder_rungs.get(s.slot_no, []))
                     for s in occupied_slots
@@ -5452,17 +5473,34 @@ class V14MultiSlotPortfolioEngine:
                 side_restored = restored_by_side.get(str(side).lower(), restored_size)
                 diff = round(contracts - side_restored, 2)
                 if diff > 0.01:
-                    slot_target = 1 if not self.slots[1].occupied else next(
-                        (i for i in sorted(self.slots) if not self.slots[i].occupied), 1)
-                    slot = self.slots[slot_target]
-                    strat = self.strategy_pool.get("FT_SNIPER", list(self.strategy_pool.values())[0])
+                    # Re-adopt an orphaned exchange position into the slot that
+                    # opened it (per the live-trade lookup) so it keeps its
+                    # strategy and protective geometry. Fall back to leasing a
+                    # fresh slot when no lookup record matches.
+                    adopted_qty = diff if side_restored > 0 else contracts
+                    recovered = self._find_orphan_slot_for_position(side, entry_price, contracts)
+                    if recovered is not None:
+                        slot_target = recovered
+                        slot = self.slots[slot_target]
+                        strat_key = str(slot.active_strat_key or "")
+                        strat = self.strategy_pool.get(strat_key)
+                        if strat is None:
+                            strat = self.strategy_pool.get(
+                                "FT_SNIPER", list(self.strategy_pool.values())[0])
+                            strat_key = strat.key
+                        dash_logger.info(f"   Orphan re-adopted ({adopted_qty:.2f} SOL) into [SLOT-{slot_target:02d}] -> Strategy [{strat.key}]!")
+                    else:
+                        slot_target = 1 if not self.slots[1].occupied else next(
+                            (i for i in sorted(self.slots) if not self.slots[i].occupied), 1)
+                        slot = self.slots[slot_target]
+                        strat = self.strategy_pool.get("FT_SNIPER", list(self.strategy_pool.values())[0])
                     slot.occupied = True
                     slot.active_strat_key = strat.key
                     slot.direction = str(side).lower() if str(side).lower() in ("long", "short") else "short"
                     slot.entry_price = entry_price
                     slot.mae = 0.0
                     slot.mfe = 0.0
-                    slot.size = diff if side_restored > 0 else contracts
+                    slot.size = adopted_qty
                     slot.entry_time = time.time()
                     slot.sl_dist = max(0.60, round(self.macro_atr_1h * 1.5, 2))
                     slot.sl_price = round(entry_price + slot.sl_dist, 2)
@@ -8103,6 +8141,71 @@ class V14MultiSlotPortfolioEngine:
         if touched:
             self.save_statistics()
 
+    # ------------------------------------------------------------------
+    # Live-trade lookup helpers: map an exchange entry order id to the slot
+    # that opened it so orphaned positions can be recognized and re-adopted.
+    # ------------------------------------------------------------------
+    def _record_live_trade(self, slot: PhysicalSlot, order_id: Any) -> None:
+        """Record an entry order id so the bot recognizes its own position."""
+        oid = str(order_id or "")
+        if not oid:
+            return
+        self._trade_lookup[oid] = {
+            "slot_no": int(getattr(slot, "slot_no", 0) or 0),
+            "market": str(getattr(self, "market", "") or ""),
+            "side": str(getattr(slot, "direction", "short") or "short"),
+            "entry_price": float(getattr(slot, "entry_price", 0.0) or 0.0),
+            "size": float(getattr(slot, "size", 0.0) or 0.0),
+            "opened_at": float(getattr(slot, "entry_time", time.time()) or time.time()),
+            "strat_key": str(getattr(slot, "active_strat_key", "") or ""),
+        }
+        trace("trade_recorded", slot=slot.slot_no, side=getattr(slot, "direction", ""),
+              order_id=oid, market=getattr(self, "market", ""),
+              entry_price=getattr(slot, "entry_price", 0.0), size=getattr(slot, "size", 0.0))
+
+    def _forget_live_trade(self, slot: PhysicalSlot) -> None:
+        """Remove a freed slot's entry order id from the live-trade lookup."""
+        oid = str(getattr(slot, "order_id", None) or "")
+        if oid and oid in self._trade_lookup:
+            self._trade_lookup.pop(oid, None)
+            trace("trade_forgotten", slot=slot.slot_no, order_id=oid,
+                  market=getattr(self, "market", ""))
+
+    def _find_orphan_slot_for_position(self, side: str, entry_price: float,
+                                       contracts: float) -> Optional[int]:
+        """Return a free slot_no from the live-trade lookup matching an
+        unclaimed exchange position, so an orphan can be re-adopted into its
+        original slot instead of being leased blindly to a fresh slot."""
+        side = str(side or "").lower()
+        if side not in ("long", "short"):
+            return None
+        entry_price = float(entry_price or 0.0)
+        if entry_price <= 0:
+            return None
+        tol = 0.005  # 0.5% entry-price tolerance
+        for oid, rec in self._trade_lookup.items():
+            if not isinstance(rec, dict):
+                continue
+            if str(rec.get("market", "")).upper() != str(
+                    getattr(self, "market", "")).upper():
+                continue
+            if str(rec.get("side", "")).lower() != side:
+                continue
+            rec_entry = float(rec.get("entry_price", 0.0) or 0.0)
+            if rec_entry <= 0:
+                continue
+            if abs(rec_entry - entry_price) / entry_price > tol:
+                continue
+            slot_no = int(rec.get("slot_no", 0) or 0)
+            slot = self.slots.get(slot_no)
+            if slot is None or slot.occupied:
+                continue
+            trace("orphan_readopted", slot=slot_no, side=side,
+                  order_id=oid, entry_price=entry_price,
+                  size=float(rec.get("size", 0.0) or 0.0))
+            return slot_no
+        return None
+
     async def close_slot(self, slot: PhysicalSlot, reason: str = "MANUAL") -> bool:
         """Liquidates dedicated position of this physical slot and immediately frees it up."""
         if self.is_long_slot(slot):
@@ -8113,6 +8216,7 @@ class V14MultiSlotPortfolioEngine:
         if not slot.occupied or not slot.active_strat_key:
             await self.cancel_slot_exchange_stop(slot)
             await self._cancel_ladder_rungs(int(slot.slot_no))
+            self._forget_live_trade(slot)
             slot.reset()
             return True
 
@@ -8122,6 +8226,7 @@ class V14MultiSlotPortfolioEngine:
         if exec_qty <= 0:
             await self.cancel_slot_exchange_stop(slot)
             await self._cancel_ladder_rungs(int(slot.slot_no))
+            self._forget_live_trade(slot)
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
             strat.last_exit_reason = reason
@@ -8134,6 +8239,7 @@ class V14MultiSlotPortfolioEngine:
             logger.error(f"[SAFETY] Refusing close for SLOT-{slot.slot_no:02d}: invalid direction {_slot_direction!r}")
             await self.cancel_slot_exchange_stop(slot)
             await self._cancel_ladder_rungs(int(slot.slot_no))
+            self._forget_live_trade(slot)
             slot.reset()
             self.save_statistics()
             return True
@@ -8266,6 +8372,7 @@ class V14MultiSlotPortfolioEngine:
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
         strat.last_exit_reason = reason
+        self._forget_live_trade(slot)
         slot.reset()
         self.save_statistics()
         return True
@@ -11167,6 +11274,9 @@ class V14MultiSlotPortfolioEngine:
         slot.vote_budget_peak = 0.0
         slot.last_vote_resize_at = 0.0
         slot.order_id = order_id
+        # Register the live trade so an orphaned exchange position can be
+        # re-associated with this slot after a restart or dropped state.
+        self._record_live_trade(slot, order_id)
         # Entry-timing context (everything online at entry): VWAP distance,
         # liquidation flow side, directional vote state and net. These let us
         # correlate entry conditions with entry->win/loss and pick the timing
