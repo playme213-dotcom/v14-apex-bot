@@ -11470,6 +11470,16 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                               if next_slot is not None else ""))
             phase_views = self._build_sub_phase_views(
                 sm_cfg, sm_scan, sm_main, str(self.market))
+            snap["main_slots"] = {}
+            for _slot_no in (1, 2):
+                _slot = self.slots.get(_slot_no)
+                if _slot is not None:
+                    snap["main_slots"][f"slot_{_slot_no}"] = {
+                        "budget_pct": round(
+                            float(getattr(_slot, "budget_pct", 0.0) or 0.0) * 100.0, 2),
+                        "max_lev": round(
+                            float(getattr(_slot, "max_lev", 0.0) or 0.0), 2),
+                    }
             snap["sub_market"] = {
                 "active_market": str(self.market),
                 "active_sub_id": active_sub_id,
@@ -11487,6 +11497,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 "leverage": int(sm_cfg.get("leverage", 5) or 5),
                 "budget_pct": float(sm_cfg.get("budget_pct", 60)),
                 "slot_margin_pct": float(sm_cfg.get("slot_margin_pct", 20)),
+                "sl_pct": float(sm_cfg.get("sl_pct", 2.0) or 2.0),
+                "tp_pct": float(sm_cfg.get("tp_pct", 2.0) or 2.0),
+                "tp2_pct": float(sm_cfg.get("tp2_pct", 10.0) or 10.0),
                 "margin_used": round(self.sub_market_margin_used(), 4),
                 "margin_budget": round(
                     max(0.0, float(getattr(self, "free_margin", 0.0) or 0.0))

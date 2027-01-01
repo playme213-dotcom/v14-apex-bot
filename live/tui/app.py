@@ -1376,7 +1376,7 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
     CSS = """
     GovernorSettingsScreen { align: center middle; background: #0b0f14 70%; }
     #gov-dialog {
-        width: 62; height: auto; max-height: 34;
+        width: 62; height: auto; max-height: 52;
         padding: 1 2; border: thick #2b6f92; background: #0e151c;
     }
     #gov-title { color: #8fd7ff; text-style: bold; }
@@ -3196,6 +3196,19 @@ class Board(App):
         same_gap = _number(gov.get("entry_same_direction_gap_pct"), 1.5)
         opposite_gap = _number(
             gov.get("entry_opposite_direction_gap_pct"), 1.5)
+        sub = data.get("sub_market") or {}
+        sub_sl = _number(sub.get("sl_pct"), 2.0)
+        sub_tp1 = _number(sub.get("tp_pct"), 2.0)
+        sub_tp2 = _number(sub.get("tp2_pct"), 10.0)
+        sub_budget = _number(sub.get("budget_pct"), 60.0)
+        sub_lev = _number(sub.get("leverage"), 5.0)
+        main_slots = data.get("main_slots") or {}
+        m1 = main_slots.get("slot_1") or {}
+        m2 = main_slots.get("slot_2") or {}
+        m1_budget = _number(m1.get("budget_pct"), 10.0)
+        m1_lev = _number(m1.get("max_lev"), 3.0)
+        m2_budget = _number(m2.get("budget_pct"), 30.0)
+        m2_lev = _number(m2.get("max_lev"), 5.0)
         lines = [
             "[bold #8fd7ff]GOVERNOR PARAMETERS[/] (read-only)",
             f"[#738794]POOL[/] cells [{filled}/10]  "
@@ -3209,6 +3222,11 @@ class Board(App):
             f"-{ladder_below:g}% / +{ladder_above:g}% · long mirrored",
             f"[#738794]ENTRY GAPS[/] same {same_gap:g}% · opposite "
             f"{opposite_gap:g}% · profitable opposite transfers slowly",
+            f"[#738794]SUB·SL/TP[/] SL {sub_sl:g}% · TP1 {sub_tp1:g}% · "
+            f"TP2 {sub_tp2:g}%  [#738794]BUDGET[/] {sub_budget:g}%  "
+            f"[#738794]LEV[/] {sub_lev:g}x",
+            f"[#738794]MAIN SLOTS[/] M01 {m1_budget:g}%/{m1_lev:g}x · "
+            f"M02 {m2_budget:g}%/{m2_lev:g}x",
             "[#738794]Use PARAMS button to edit thresholds.[/]",
         ]
         try:
