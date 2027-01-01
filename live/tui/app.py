@@ -1569,6 +1569,18 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(value=str(self.sub_market_config.get("leverage", 5)),
                             id="sub-leverage", placeholder="5")
             with Horizontal(classes="gov-row"):
+                yield Static("SUB SL %")
+                yield Input(value=str(self.sub_market_config.get("sl_pct", 2.0)),
+                            id="sub-sl-pct", placeholder="2.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("SUB TP1 %")
+                yield Input(value=str(self.sub_market_config.get("tp_pct", 2.0)),
+                            id="sub-tp-pct", placeholder="2.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("SUB TP2 % (runner)")
+                yield Input(value=str(self.sub_market_config.get("tp2_pct", 10.0)),
+                            id="sub-tp2-pct", placeholder="10.0")
+            with Horizontal(classes="gov-row"):
                 yield Static("SUB LONG MAX LEV")
                 yield Input(value=str(self.sub_market_config.get(
                     "sub_market_long_max_leverage", 2)),
@@ -1711,6 +1723,12 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#sub-slot-margin-pct", Input).value.strip() or 20)
             sub_config["leverage"] = int(float(
                 self.query_one("#sub-leverage", Input).value.strip() or 5))
+            sub_config["sl_pct"] = float(
+                self.query_one("#sub-sl-pct", Input).value.strip() or 2.0)
+            sub_config["tp_pct"] = float(
+                self.query_one("#sub-tp-pct", Input).value.strip() or 2.0)
+            sub_config["tp2_pct"] = float(
+                self.query_one("#sub-tp2-pct", Input).value.strip() or 10.0)
             sub_config["sub_market_long_max_leverage"] = int(float(
                 self.query_one("#sub-long-max-lev", Input).value.strip() or 2))
             sub_config["exhaustion_score"] = float(
