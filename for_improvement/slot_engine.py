@@ -8163,13 +8163,61 @@ class V14MultiSlotPortfolioEngine:
               order_id=oid, market=getattr(self, "market", ""),
               entry_price=getattr(slot, "entry_price", 0.0), size=getattr(slot, "size", 0.0))
 
-    def _forget_live_trade(self, slot: PhysicalSlot) -> None:
-        """Remove a freed slot's entry order id from the live-trade lookup."""
+    async def _is_position_flat_on_exchange(self, slot: PhysicalSlot) -> bool:
+        """Return True when the exchange reports no open position for this slot's
+        market+side (position confirmed flat / manually closed / stop hit)."""
+        market = str(getattr(self, "market", "") or "")
+        side = str(getattr(slot, "direction", "short") or "short").lower()
+        if not market or side not in ("long", "short"):
+            return True
+        try:
+            positions = await self.exchange.fetch_positions([market])
+        except Exception:
+            # Cannot verify against the live market — keep the record so the
+            # position stays re-adoptable rather than being dropped prematurely.
+            return False
+        still_open = any(
+            str(p.get("symbol", "")).upper() == market.upper()
+            and str(p.get("side", "")).lower() == side
+            and abs(float(p.get("contracts", p.get("size", 0)) or 0)) > 1e-12
+            for p in (positions or [])
+        )
+        return not still_open
+
+    async def _verify_and_forget_live_trade(self, slot: PhysicalSlot) -> bool:
+        """Clear the live-trade record only after confirming the exchange
+        position is flat. Compares the lookup record against the live market
+        before dropping it, so an open position is never orphaned.
+
+        Returns True when the record was cleared, False when it was kept
+        (position still live or verification unavailable)."""
         oid = str(getattr(slot, "order_id", None) or "")
-        if oid and oid in self._trade_lookup:
-            self._trade_lookup.pop(oid, None)
-            trace("trade_forgotten", slot=slot.slot_no, order_id=oid,
-                  market=getattr(self, "market", ""))
+        if not oid or oid not in self._trade_lookup:
+            return True  # nothing recorded to forget
+        market = str(getattr(self, "market", "") or "")
+        side = str(getattr(slot, "direction", "short") or "short").lower()
+        # Re-verify against the live market before clearing (retries for
+        # propagation delay after an accepted reduce-only close).
+        confirmed_flat = False
+        for _attempt in range(4):
+            try:
+                confirmed_flat = await self._is_position_flat_on_exchange(slot)
+            except Exception:
+                confirmed_flat = False
+            if confirmed_flat:
+                break
+            await asyncio.sleep(1.0)
+        if not confirmed_flat:
+            trace("trade_keep_live_position", slot=slot.slot_no, order_id=oid,
+                  market=market, side=side,
+                  reason="exchange position still open or unverifiable")
+            return False
+        rec = self._trade_lookup.pop(oid, None)
+        trace("trade_forgotten", slot=slot.slot_no, order_id=oid,
+              market=market, side=side,
+              entry_price=(rec or {}).get("entry_price"),
+              size=(rec or {}).get("size"))
+        return True
 
     def _find_orphan_slot_for_position(self, side: str, entry_price: float,
                                        contracts: float) -> Optional[int]:
@@ -8216,7 +8264,7 @@ class V14MultiSlotPortfolioEngine:
         if not slot.occupied or not slot.active_strat_key:
             await self.cancel_slot_exchange_stop(slot)
             await self._cancel_ladder_rungs(int(slot.slot_no))
-            self._forget_live_trade(slot)
+            await self._verify_and_forget_live_trade(slot)
             slot.reset()
             return True
 
@@ -8226,7 +8274,7 @@ class V14MultiSlotPortfolioEngine:
         if exec_qty <= 0:
             await self.cancel_slot_exchange_stop(slot)
             await self._cancel_ladder_rungs(int(slot.slot_no))
-            self._forget_live_trade(slot)
+            await self._verify_and_forget_live_trade(slot)
             strat.current_slot_no = None
             strat.last_exit_time = time.time()
             strat.last_exit_reason = reason
@@ -8239,7 +8287,7 @@ class V14MultiSlotPortfolioEngine:
             logger.error(f"[SAFETY] Refusing close for SLOT-{slot.slot_no:02d}: invalid direction {_slot_direction!r}")
             await self.cancel_slot_exchange_stop(slot)
             await self._cancel_ladder_rungs(int(slot.slot_no))
-            self._forget_live_trade(slot)
+            await self._verify_and_forget_live_trade(slot)
             slot.reset()
             self.save_statistics()
             return True
@@ -8372,7 +8420,7 @@ class V14MultiSlotPortfolioEngine:
         strat.current_slot_no = None
         strat.last_exit_time = time.time()
         strat.last_exit_reason = reason
-        self._forget_live_trade(slot)
+        await self._verify_and_forget_live_trade(slot)
         slot.reset()
         self.save_statistics()
         return True
