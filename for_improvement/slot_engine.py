@@ -1426,8 +1426,8 @@ class V14MultiSlotPortfolioEngine:
             # slot. Prevents multiple shorts at the same price from pulling
             # against each other; each side picks independently by score.
             specs = [
-                (1, 5, 1.0, 0.50, "BALANCED"),
-                (2, 1, gov_ceil, 0.50, "BALANCED"),
+                (1, 5, 1.0, 0.50, "BALANCED"),   # main-01: LONG_ONLY (1x)
+                (2, 1, gov_ceil, 0.50, "BALANCED"), # main-02: SHORT_ONLY (gov_ceil)
             ]
             # Slot 1 is the long slot; skip the extra LONG_ONLY_1X_SLOT below.
             skip_extra_long = True
@@ -1464,8 +1464,12 @@ class V14MultiSlotPortfolioEngine:
                 be_r=CONVICTION_PROFILES[conviction]["be_r"],
                 sl_atr_mult=CONVICTION_PROFILES[conviction]["sl_atr_mult"],
                 time_stop_min=CONVICTION_PROFILES[conviction]["time_stop_min"],
-                reserved_for=("LONG_ONLY" if layout in ("dual", "2slot", "2-slot", "2")
-                              and slot_no == 1 else None),
+                reserved_for=(
+                    "LONG_ONLY"
+                    if layout in ("dual", "2slot", "2-slot", "2") and slot_no == 1
+                    else "SHORT_ONLY"
+                    if layout in ("dual", "2slot", "2-slot", "2") and slot_no == 2
+                    else None),
             )
             for slot_no, tier, max_lev, budget_pct, conviction in specs
         }
@@ -3407,6 +3411,15 @@ class V14MultiSlotPortfolioEngine:
     def is_long_slot(slot: PhysicalSlot) -> bool:
         return slot.reserved_for == "LONG_ONLY"
 
+    @staticmethod
+    def is_short_slot(slot: PhysicalSlot) -> bool:
+        return slot.reserved_for == "SHORT_ONLY"
+
+    def short_only_slot(self) -> Optional[PhysicalSlot]:
+        """The dedicated SHORT_ONLY slot, if the active book has one."""
+        matches = [s for s in self.slots.values() if s.reserved_for == "SHORT_ONLY"]
+        return min(matches, key=lambda s: s.slot_no) if matches else None
+
     def onex_slot_is_free(self) -> bool:
         slot = self.onex_slot()
         return bool(slot is not None and not slot.occupied and not slot.reserved_for)
@@ -3424,10 +3437,22 @@ class V14MultiSlotPortfolioEngine:
                    for s in self.slots.values())
 
     def long_short_conflict(self, direction: str) -> bool:
-        """Global long/short exclusivity for the overlay and short slots."""
+        """Global long/short exclusivity for the overlay and short slots.
+
+        With dedicated LONG_ONLY / SHORT_ONLY slots, a long in slot 1 and a
+        short in slot 2 can coexist; same-direction slot-full is handled by
+        ``select_conviction_slot`` (it never returns an occupied slot). This
+        method only reports true opposite-direction overlay conflicts that
+        require releasing the existing position first.
+        """
         if direction == "long":
-            return self.has_open_short()
+            # A short in its own SHORT_ONLY slot does not block a long.
+            # Only the separate long overlay (long_bull) is long-side state.
+            return False
         if direction == "short":
+            # A short conflicts only with the separate long overlay, which
+            # must be flattened before shorting. A long in slot 1 does not
+            # block a short in slot 2.
             return bool(self.long_bull_active)
         raise ValueError(f"unknown direction: {direction}")
 
@@ -4620,7 +4645,21 @@ class V14MultiSlotPortfolioEngine:
         strat.last_conviction_score = score
         return conviction
 
+
+    def _slot_reserved_opposite(self, slot: PhysicalSlot, direction: str) -> bool:
+        """True when a slot's reservation blocks the requested direction.
+
+        A LONG_ONLY slot blocks shorts; a SHORT_ONLY slot blocks longs.
+        Unreserved slots block neither direction.
+        """
+        if direction == "long":
+            return self.is_short_slot(slot)
+        if direction == "short":
+            return self.is_long_slot(slot)
+        return bool(slot.reserved_for)
+
     def select_conviction_slot(self, strat_key: str, price: float,
+                               direction: str = "short",
                                strict: bool = False, relaxed: bool = False) -> Optional[PhysicalSlot]:
         """Broker policy: conviction selects the slot class, not the strategy tier.
 
@@ -4642,8 +4681,7 @@ class V14MultiSlotPortfolioEngine:
             self.conviction_for_signal(strat_key, price, strict, relaxed)
             free = [
                 s for s in self.slots.values()
-                if not s.occupied and not s.reserved_for
-                and not self.is_long_slot(s)
+                if not s.occupied and not self._slot_reserved_opposite(s, direction)
             ]
             return (sorted(free, key=lambda s: (-float(s.max_lev), s.slot_no))[0]
                     if free else None)
@@ -4656,8 +4694,8 @@ class V14MultiSlotPortfolioEngine:
             # Legacy layout: keep the strategy tier, with lower-tier spillover.
             for tier in [t for t in (1, 2, 3, 4, 5) if t >= strat.tier]:
                 free = [s for s in self.slots.values()
-                        if not s.occupied and not s.reserved_for
-                        and not self.is_long_slot(s) and s.tier == tier]
+                        if not s.occupied and not self._slot_reserved_opposite(s, direction)
+                        and s.tier == tier]
                 if free:
                     return free[0]
             return None
@@ -4670,7 +4708,7 @@ class V14MultiSlotPortfolioEngine:
         if probe_mode:
             one_x_slots = [
                 s for s in self.slots.values()
-                if not s.reserved_for and not self.is_long_slot(s)
+                if not self._slot_reserved_opposite(s, direction)
                 and float(s.max_lev) <= 1.0
             ]
             one_x = [s for s in one_x_slots if not s.occupied]
@@ -4686,15 +4724,13 @@ class V14MultiSlotPortfolioEngine:
             # signals unable to lease any slot at all.
             free = [
                 s for s in self.slots.values()
-                if not s.occupied and not s.reserved_for
-                and not self.is_long_slot(s)
+                if not s.occupied and not self._slot_reserved_opposite(s, direction)
             ]
             return sorted(free, key=lambda s: s.slot_no)[0] if free else None
         rank = CONVICTION_RANK[conviction]
         allowed = [
             s for s in self.slots.values()
-            if not s.occupied and not s.reserved_for
-            and not self.is_long_slot(s)
+            if not s.occupied and not self._slot_reserved_opposite(s, direction)
             and CONVICTION_RANK.get(s.conviction, 0) <= rank
         ]
         return sorted(allowed, key=lambda s: (-float(s.max_lev), s.slot_no))[0] if allowed else None
@@ -9213,6 +9249,7 @@ class V14MultiSlotPortfolioEngine:
                 # the broker selects the slot and the slot owns SL/TP/BE policy.
                 target_slot = self.select_conviction_slot(
                     chosen_strat_key, current_price,
+                    direction="short",
                     strict=self.funnel_pass_strict, relaxed=self.funnel_pass_relaxed,
                 )
 
