@@ -3129,3 +3129,15 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - Runtime `sub_market_config.json` aligned to `sl_pct=2.0`, `tp_pct=2.0`
   (TP1 == SL), matching the 2% params setting; TP2 runner remains 10%.
 - Added regression coverage for master params SL resolution.
+
+## v14.10.248 — preserve main-01 LONG_ONLY slot on dashboard (dual layout)
+
+- `live/slot_engine.py::_init_shared_slots()` no longer removes the dedicated
+  `LONG_ONLY` slot when `SLOT_LAYOUT` is `dual` (default). Previously the pure
+  hedge-mode cleanup popped every `LONG_ONLY` slot, so `main-01` vanished from
+  `self.slots` and the Textual Board showed only `main-02`.
+- `main-01` (LONG_ONLY, 3x, 10% budget) and `main-02` (SHORT_ONLY, 5x, 30% budget)
+  now both appear on the slot ledger as `MAIN-01` / `MAIN-02`. Each side picks
+  independently by score; longs and shorts can coexist.
+- Budget/leverage per slot remain sourced from `live/strategy_pool/master.json`
+  (`main_slots`), the operator-configurable params master.
