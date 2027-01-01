@@ -428,6 +428,20 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # same feature on the same candle.
         self._sub_feature_lookup: dict[str, dict] = {}
         self._sub_feature_lookup_ts: float = 0.0
+        # Live-market position lookup table: one exchange-sourced snapshot per
+        # market|side per scan (the single source of truth for what is really
+        # open on Gate.io), plus a persistent closed-trade table holding the
+        # real exit price and realized PnL so an exchange-side stop or manual
+        # close is booked accurately instead of silently as $0.
+        self._live_market_positions: dict[str, dict] = {}
+        self._live_market_closes: dict[str, dict] = {}
+        try:
+            self._live_market_lookup_path = Path(
+                os.getenv("V14_LIVE_MARKET_LOOKUP_PATH")
+                or (self._market_data_dir / "live_market_lookup.json"))
+        except Exception:
+            self._live_market_lookup_path = None
+        self._load_live_market_lookup()
         # Price reaction tracking for realtime entry confirmation/filter.
         self._price_reaction: Optional[PriceReactionTracker] = None
         if PriceReactionTracker is not None:
@@ -818,6 +832,201 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             if self._record_sub_live_trade(slot):
                 changed = True
         return changed
+
+    # ------------------------------------------------------------------
+    # Live-market position lookup table
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _live_market_key(market: str, side: str = "") -> str:
+        return f"{str(market or '').upper()}|{str(side or '').lower()}"
+
+    def _load_live_market_lookup(self) -> None:
+        path = getattr(self, "_live_market_lookup_path", None)
+        if path is None:
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        closes = data.get("closes") if isinstance(data, dict) else None
+        if isinstance(closes, dict):
+            self._live_market_closes = {
+                str(k): dict(v) for k, v in closes.items()
+                if isinstance(v, dict)}
+
+    def _save_live_market_lookup(self) -> None:
+        path = getattr(self, "_live_market_lookup_path", None)
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = str(path) + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump({"closes": self._live_market_closes}, handle)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _refresh_live_market_position_lookup(self, rows=None,
+                                             totals=None) -> None:
+        """Ingest one exchange ``fetch_positions`` snapshot into the table.
+
+        The table is keyed by ``MARKET|side`` and is the live-market answer to
+        "is this position really open on Gate.io right now?".
+        """
+        now = time.time()
+        table: dict[str, dict] = {}
+        for row in rows or []:
+            try:
+                market = str(row.get("symbol", "") or "")
+                side = str(row.get("side", "") or "").lower()
+                contracts = abs(float(
+                    row.get("contracts", row.get("size", 0)) or 0))
+                if (not market or side not in ("long", "short")
+                        or contracts <= 1e-12):
+                    continue
+                entry = row.get("entryPrice")
+                mark = row.get("markPrice")
+                upnl = row.get("unrealizedPnl")
+                table[self._live_market_key(market, side)] = {
+                    "market": market,
+                    "side": side,
+                    "contracts": contracts,
+                    "entry_price": (float(entry) if entry is not None
+                                    else None),
+                    "mark_price": (float(mark) if mark is not None else None),
+                    "unrealized_pnl": (float(upnl) if upnl is not None
+                                       else None),
+                    "fetched_at": now,
+                }
+            except Exception:
+                continue
+        if not table and isinstance(totals, dict):
+            for market, contracts in totals.items():
+                try:
+                    if float(contracts) <= 1e-12:
+                        continue
+                    table[self._live_market_key(market)] = {
+                        "market": str(market),
+                        "contracts": float(contracts),
+                        "fetched_at": now,
+                    }
+                except Exception:
+                    continue
+        self._live_market_positions = table
+
+    def _live_market_position_for(self, market: str,
+                                  side: str = "") -> dict | None:
+        rec = self._live_market_positions.get(
+            self._live_market_key(market, side))
+        if rec is not None:
+            return rec
+        return self._live_market_positions.get(self._live_market_key(market))
+
+    @staticmethod
+    def _live_close_matches(rec: dict, entry_ts: float,
+                            entry_price: float) -> bool:
+        try:
+            first_open = float(rec.get("first_open_at") or 0.0)
+            if entry_ts > 0 and first_open > 0:
+                return abs(first_open - entry_ts) <= 600.0
+            rec_entry = float(rec.get("entry_price") or 0.0)
+            if entry_price > 0 and rec_entry > 0:
+                return abs(rec_entry - entry_price) / entry_price <= 0.01
+            return entry_ts <= 0 and entry_price <= 0
+        except Exception:
+            return False
+
+    async def _lookup_live_market_close(self, market: str, side: str, *,
+                                        entry_ts: float = 0.0,
+                                        entry_price: float = 0.0,
+                                        size: float = 0.0) -> dict | None:
+        """Look up the real exchange close for a flattened market|side.
+
+        Returns ``{exit_price, realized_pnl, gross_pnl, fees, closed_at,
+        first_open_at, entry_price, size, source}`` from the cached table or
+        Gate.io closed-position history. Used so exchange-side stops and
+        manual closes book the true PnL (never $0).
+        """
+        market = str(market or "")
+        side = str(side or "").lower()
+        if not market or side not in ("long", "short"):
+            return None
+        key = self._live_market_key(market, side)
+        cached = self._live_market_closes.get(key)
+        if cached and self._live_close_matches(cached, entry_ts, entry_price):
+            return dict(cached)
+        exchange = getattr(self, "exchange", None)
+        if exchange is None or not hasattr(exchange, "fetch_positions_history"):
+            return dict(cached) if cached else None
+        history = None
+        for limit in (100, 50):
+            try:
+                history = await exchange.fetch_positions_history(
+                    [market], None, limit)
+                break
+            except Exception:
+                continue
+        if history is None:
+            return dict(cached) if cached else None
+        best = None
+        for row in history or []:
+            try:
+                info = row.get("info") or {}
+                if str(row.get("side", "") or "").lower() != side:
+                    continue
+                first_open = float(row.get("timestamp") or 0.0) / 1000.0
+                close_ts = float(info.get("time") or 0.0) or first_open
+                if entry_ts > 0 and close_ts and close_ts < entry_ts - 5.0:
+                    continue
+                entry_val = (info.get("long_price") if side == "long"
+                             else info.get("short_price"))
+                exit_val = (info.get("short_price") if side == "long"
+                            else info.get("long_price"))
+                exit_price = float(exit_val) if exit_val is not None else 0.0
+                if not (exit_price > 0):
+                    continue
+                realized = row.get("realizedPnl")
+                realized = (float(realized) if realized is not None
+                            else None)
+                gross = info.get("pnl_pnl")
+                gross = float(gross) if gross is not None else None
+                fee = info.get("pnl_fee")
+                fee = abs(float(fee)) if fee is not None else 0.0
+                if realized is None:
+                    realized = ((gross - fee) if gross is not None else 0.0)
+                if gross is None:
+                    gross = realized + fee
+                rec = {
+                    "key": key,
+                    "market": market,
+                    "side": side,
+                    "entry_price": (float(entry_val)
+                                    if entry_val is not None
+                                    else entry_price),
+                    "exit_price": exit_price,
+                    "size": float(info.get("accum_size")
+                                  or row.get("contracts") or size or 0.0),
+                    "realized_pnl": realized,
+                    "gross_pnl": gross,
+                    "fees": fee,
+                    "closed_at": close_ts,
+                    "first_open_at": first_open,
+                    "source": "exchange_positions_history",
+                    "fetched_at": time.time(),
+                }
+                if entry_ts > 0 and not self._live_close_matches(
+                        rec, entry_ts, entry_price):
+                    continue
+                if best is None or rec["closed_at"] >= best["closed_at"]:
+                    best = rec
+            except Exception:
+                continue
+        if best is None:
+            return dict(cached) if cached else None
+        self._live_market_closes[key] = dict(best)
+        self._save_live_market_lookup()
+        return best
 
     def sub_market_category_for_market(self, market: str) -> str:
         """Return the locked category for a market, or '' if uncategorized."""
@@ -5467,6 +5676,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     contracts = abs(float(row.get("contracts", row.get("size", 0)) or 0))
                     if contracts > 1e-12:
                         positions[sym] = positions.get(sym, 0.0) + contracts
+                self._refresh_live_market_position_lookup(rows, positions)
             except Exception:
                 positions = None
 
@@ -7643,6 +7853,64 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             budget_pct=float(budget.get("budget_pct", 0.0) or 0.0))
         return {"status": "ok", "slot": slot_no, "market": market}
 
+    def _book_sub_market_close(self, slot_no: int, slot: dict, *,
+                               reason: str, exit_price: float,
+                               gross_pnl: float, fees: float,
+                               net_pnl: float | None = None) -> float:
+        """Journal a closed SUB sleeve and fold its net PnL into daily stats.
+
+        Shared by the reduceOnly close path and the already-flat path so an
+        exchange-side stop or manual close is never dropped from statistics.
+        """
+        market = str(slot.get("market", "") or "")
+        size = float(slot.get("size", 0.0) or 0.0)
+        entry = float(slot.get("entry_price", 0.0) or 0.0)
+        net = ((float(gross_pnl) - float(fees)) if net_pnl is None
+               else float(net_pnl))
+        self._sub_market_governor_record(dict(slot), float(exit_price))
+        try:
+            risk_per_unit = float(slot.get("risk_per_unit", 0.0) or 0.0)
+            if risk_per_unit <= 0:
+                initial_sl = float(slot.get("initial_sl_price", 0.0) or 0.0)
+                risk_per_unit = (abs(initial_sl - entry) if initial_sl > 0
+                                 else entry * float(slot.get("sl_pct", 0.0) or 0.0)
+                                 / 100.0)
+            strategy_key = str(slot.get("strategy", "") or "SUB_AUTO")
+            tf = str(slot.get("tf", "") or "1h")
+            mode = "paper" if bool(slot.get("paper", False)) else "live"
+            self._journal_trade(
+                strategy=strategy_key, side=str(slot.get(
+                    "side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE),
+                tf=tf, sr_level="",
+                entry=entry, exit_price=float(exit_price), size=size,
+                sl_dist=risk_per_unit, gross_usd=float(gross_pnl),
+                fees_usd=float(fees),
+                mfe_r=0.0, mae_r=0.0, pnl_usd=net,
+                exit_reason=str(reason or "SUB_EXIT"),
+                entry_ts=float(slot.get("opened_at", 0.0) or 0.0),
+                exit_ts=time.time(), slot_no=int(slot_no),
+                mode=mode,
+                atr=float(slot.get("entry_atr_pct", 0.0) or 0.0) * entry,
+                rsi=float(slot.get("entry_rsi", 0.0) or 0.0),
+                supertrend=float(slot.get("entry_supertrend", 0.0) or 0.0),
+                volume=float(slot.get("entry_volume_ratio", 0.0) or 0.0),
+                entry_type=str(slot.get("entry_type", "") or ""))
+            # Fold SUB net realized PnL into the daily target, mirroring MAIN.
+            try:
+                self._daily_pnl_reset_if_new_day()
+                if self.daily_pnl_stop_enabled:
+                    self.daily_realized_pnl += net
+            except Exception:
+                pass
+            # Daily profit guard: a small win triggers daily rest.
+            try:
+                self._check_daily_pnl_rest(net, "SUB")
+            except Exception:
+                pass
+        except Exception as exc:
+            ENGINE.logger.debug(f"sub-market shared journal failed: {exc}")
+        return net
+
     async def _close_sub_market_slot(self, slot_no: int, reason: str,
                                      exit_price: float | None = None,
                                      *, already_flat: bool = False) -> bool:
@@ -7656,12 +7924,43 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         if already_flat:
             # Position already flattened on the exchange (manual close or
             # exchange-side stop). Free the slot immediately without sending
-            # a stray reduceOnly order.
+            # a stray reduceOnly order — but first read the real close from
+            # the live-market lookup table and book it, so an exchange-side
+            # stop is journaled and counted in daily PnL instead of $0.
+            side_now = str(slot.get("side", SUB_MARKET_SIDE)
+                           or SUB_MARKET_SIDE).lower()
+            live = await self._lookup_live_market_close(
+                market, side_now,
+                entry_ts=float(slot.get("opened_at", 0.0) or 0.0),
+                entry_price=entry, size=size)
+            if live and float(live.get("exit_price", 0.0) or 0.0) > 0:
+                exit_price = float(live["exit_price"])
+                gross_pnl = float(live.get("gross_pnl", 0.0) or 0.0)
+                fees = float(live.get("fees", 0.0) or 0.0)
+                net_pnl = float(live.get("realized_pnl", 0.0) or 0.0)
+            else:
+                if exit_price is None or exit_price <= 0:
+                    exit_price = entry
+                closed = self.sub_market_close_slot(slot_no, float(exit_price))
+                gross_pnl = float(
+                    (closed or {}).get("unrealized_pnl", 0.0) or 0.0)
+                fees = (entry * size * contract_size
+                        * float(ENGINE.MAKER_FEE_PCT)
+                        + float(exit_price) * size * contract_size
+                        * float(ENGINE.TAKER_FEE_PCT))
+                net_pnl = gross_pnl - fees
+            self._book_sub_market_close(
+                slot_no, slot, reason=reason, exit_price=float(exit_price),
+                gross_pnl=gross_pnl, fees=fees, net_pnl=net_pnl)
+            self.sub_market_last_exit[market] = time.time()
             await self._forget_sub_live_trade(slot_no, verified_flat=True)
             self.sub_market_slot_clear(slot_no)
             dash_logger.info(
-                "[SUB FLATTENED] %s slot %s already flat — marking empty",
-                market, slot_no)
+                "[SUB FLATTENED] %s slot %s already flat — booked PnL "
+                "$%+.2f (entry %s exit %s source %s)",
+                market, slot_no, float(net_pnl), f"{entry:.6g}",
+                f"{float(exit_price):.6g}",
+                "live_market" if live else "mark")
             return True
 
         if not slot.get("paper") and size > 0 and market:
@@ -7754,52 +8053,13 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             exit_price = entry
         closed = self.sub_market_close_slot(slot_no, float(exit_price))
         pnl = float((closed or {}).get("unrealized_pnl", 0.0) or 0.0)
-        self._sub_market_governor_record(dict(slot), float(exit_price))
-        try:
-            risk_per_unit = float(slot.get("risk_per_unit", 0.0) or 0.0)
-            if risk_per_unit <= 0:
-                initial_sl = float(slot.get("initial_sl_price", 0.0) or 0.0)
-                risk_per_unit = (abs(initial_sl - entry) if initial_sl > 0
-                                 else entry * float(slot.get("sl_pct", 0.0) or 0.0)
-                                 / 100.0)
-            contract_size = float(slot.get("contract_size", 1.0) or 1.0)
-            risk_usd = max(risk_per_unit * size * contract_size, 1e-9)
-            fees = (entry * size * contract_size * float(ENGINE.MAKER_FEE_PCT)
-                    + float(exit_price) * size * contract_size
-                    * float(ENGINE.TAKER_FEE_PCT))
-            strategy_key = str(slot.get("strategy", "") or "SUB_AUTO")
-            tf = str(slot.get("tf", "") or "1h")
-            mode = "paper" if bool(slot.get("paper", False)) else "live"
-            self._journal_trade(
-                strategy=strategy_key, side=str(slot.get(
-                    "side", SUB_MARKET_SIDE) or SUB_MARKET_SIDE),
-                tf=tf, sr_level="",
-                entry=entry, exit_price=float(exit_price), size=size,
-                sl_dist=risk_per_unit, gross_usd=pnl, fees_usd=fees,
-                mfe_r=0.0, mae_r=0.0, pnl_usd=pnl - fees,
-                exit_reason=str(reason or "SUB_EXIT"),
-                entry_ts=float(slot.get("opened_at", 0.0) or 0.0),
-                exit_ts=time.time(), slot_no=int(slot_no),
-                mode=mode,
-                atr=float(slot.get("entry_atr_pct", 0.0) or 0.0) * entry,
-                rsi=float(slot.get("entry_rsi", 0.0) or 0.0),
-                supertrend=float(slot.get("entry_supertrend", 0.0) or 0.0),
-                volume=float(slot.get("entry_volume_ratio", 0.0) or 0.0),
-                entry_type=str(slot.get("entry_type", "") or ""))
-            # Fold SUB net realized PnL into the daily target, mirroring MAIN.
-            try:
-                self._daily_pnl_reset_if_new_day()
-                if self.daily_pnl_stop_enabled:
-                    self.daily_realized_pnl += float(pnl) - float(fees)
-            except Exception:
-                pass
-            # Daily profit guard: a small win triggers daily rest.
-            try:
-                self._check_daily_pnl_rest(float(pnl) - float(fees), "SUB")
-            except Exception:
-                pass
-        except Exception as exc:
-            ENGINE.logger.debug(f"sub-market shared journal failed: {exc}")
+        contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+        fees = (entry * size * contract_size * float(ENGINE.MAKER_FEE_PCT)
+                + float(exit_price) * size * contract_size
+                * float(ENGINE.TAKER_FEE_PCT))
+        self._book_sub_market_close(
+            slot_no, slot, reason=reason, exit_price=float(exit_price),
+            gross_pnl=pnl, fees=fees, net_pnl=pnl - fees)
         self.sub_market_last_exit[market] = time.time()
         await self._forget_sub_live_trade(slot_no)
         self.sub_market_slot_clear(slot_no)

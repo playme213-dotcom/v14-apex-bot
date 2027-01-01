@@ -3218,3 +3218,19 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   day changed while the bot was down.
 - No exit-behavior change: daily target only blocks NEW entries; open trades
   are never force-closed early.
+
+## v14.10.255 — book exchange-side exits + live-market position lookup table
+
+- Added a live-market position lookup table (`_live_market_positions`, keyed
+  `MARKET|side`) refreshed from each `fetch_positions` snapshot, plus a
+  persistent closed-trade table (`_live_market_closes`, persisted to
+  `live_market_lookup.json`) holding real exit price, gross/net PnL and fees
+  from Gate.io closed-position history.
+- Fixed the SUB `already_flat` early-return in `_close_sub_market_slot`: an
+  exchange-side stop or manual close now looks up the real exchange close
+  (exit price + realized PnL) and books it via the shared
+  `_book_sub_market_close` helper — journaled, added to `daily_realized_pnl`,
+  governor-recorded and routed through `_check_daily_pnl_rest`. Previously the
+  slot was cleared and the PnL was silently reported as $0.
+- Extracted `_book_sub_market_close` so the reduceOnly close path and the
+  already-flat path book PnL identically (no drift between MAIN and SUB).
