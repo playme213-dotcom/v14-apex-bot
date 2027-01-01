@@ -1827,7 +1827,6 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             except (TypeError, ValueError) as exc:
                 self.notify(str(exc), severity="error")
                 return
-            config["main_slots"] = main_cfg
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
             return
@@ -1864,6 +1863,7 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                       "ladder_lower_band_pct": round(ladder_lower_pct, 2),
                       "ladder_upper_band_pct": round(ladder_upper_pct, 2),
                       "levels": levels,
+                      "main_slots": main_cfg,
                       "market": str(self.query_one("#market-select", Select).value),
                       "sub_market": sub_config})
 
