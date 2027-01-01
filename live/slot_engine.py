@@ -13624,9 +13624,22 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             tmp = master_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, master_path)
+            # Apply immediately to the running slots so the board/slot ledger
+            # reflects the new budget/leverage without an engine restart.
+            budget_scale = float(os.getenv("SLOT_BUDGET_SCALE", "1.0") or 1.0)
+            for key, slot_no in (("slot_1", 1), ("slot_2", 2)):
+                entry = slots.get(key)
+                slot = self.slots.get(slot_no)
+                if not isinstance(entry, dict) or slot is None:
+                    continue
+                try:
+                    slot.budget_pct = (float(entry.get("budget_pct", 0.0))
+                                       / 100.0 * budget_scale)
+                    slot.max_lev = float(entry.get("max_lev", 0.0))
+                except (TypeError, ValueError):
+                    continue
             return {"status": "ok",
-                    "message": ("Main slot budget/leverage saved · restart "
-                                "engine to apply"),
+                    "message": "Main slot budget/leverage saved and applied",
                     "main_slots": slots}
         if action == "market_options":
             options = []
