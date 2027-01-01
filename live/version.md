@@ -3206,3 +3206,15 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   enforced in candidate selection, not just logged as a warning. Low-volume
   markets (e.g. PEPE reporting $3 24h volume) no longer open positions that
   were immediately closed by the slippage guard, eliminating that retry churn.
+
+## v14.10.254 — persist daily PnL target carryover across restarts
+
+- Daily target rule: 1% of equity per UTC day; if the day's target is not
+  gained, the unmet shortfall is added to the next day's target (cumulative,
+  linear — no compounding).
+- `daily_pnl_carryover_pct` is now saved in `bot_statistics.json`, and
+  `live/slot_engine.py::_restore_daily_pnl_state()` restores same-day realized
+  PnL/carryover after a restart or rolls the unmet target forward if the UTC
+  day changed while the bot was down.
+- No exit-behavior change: daily target only blocks NEW entries; open trades
+  are never force-closed early.

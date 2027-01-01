@@ -5131,6 +5131,8 @@ class V14MultiSlotPortfolioEngine:
                 "timestamp": time.time(),
                 "daily_pnl_date": self.daily_pnl_date,
                 "daily_realized_pnl": round(self.daily_realized_pnl, 2),
+                "daily_pnl_carryover_pct": round(float(
+                    getattr(self, "daily_pnl_carryover_pct", 0.0) or 0.0), 4),
                 "total_realized_pnl": round(self.total_realized_pnl, 2),
                 "start_equity": round(self.start_equity, 2),
                 "start_equity_set": bool(self.start_equity_set),

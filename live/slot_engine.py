@@ -542,6 +542,65 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 'paper': False, 'exit_reason': '', 'roll_id': '',
             }
         self._load_sub_market_slots()
+        self._restore_daily_pnl_state()
+
+    def _restore_daily_pnl_state(self) -> None:
+        """Restore daily PnL + carryover across restarts and roll the unmet
+        target forward when the UTC day changed while the bot was down.
+
+        Rule: 1% per day; if the day's target is not gained, the shortfall is
+        added to the next day's target (cumulative, linear — never compounded).
+        """
+        try:
+            stats_path = (getattr(self, "stats_file", None)
+                          or os.getenv("STATS_FILE", ""))
+            if not stats_path or not os.path.exists(stats_path):
+                self.daily_pnl_date = ENGINE.time.strftime(
+                    "%Y-%m-%d", ENGINE.time.gmtime())
+                return
+            with open(stats_path, "r") as f:
+                data = json.load(f)
+            today = ENGINE.time.strftime("%Y-%m-%d", ENGINE.time.gmtime())
+            saved_date = str(data.get("daily_pnl_date", "") or "")
+            saved_realized = float(data.get("daily_realized_pnl", 0.0) or 0.0)
+            saved_carry = float(
+                data.get("daily_pnl_carryover_pct", 0.0) or 0.0)
+            if saved_date and saved_date != today:
+                equity = float(data.get("start_equity", 0.0) or 0.0)
+                if equity <= 0:
+                    equity = self._equity()
+                if equity > 0 and bool(getattr(
+                        self, "daily_pnl_carryover_enabled", True)):
+                    target_pct = (float(self.daily_pnl_target_pct)
+                                  + max(0.0, saved_carry))
+                    target_usd = equity * target_pct / 100.0
+                    unmet = max(0.0, target_usd - saved_realized)
+                    self.daily_pnl_carryover_pct = round(
+                        unmet / equity * 100.0, 4)
+                    ENGINE.trace(
+                        "daily_pnl_carryover",
+                        unmet_usd=round(unmet, 4),
+                        carry_pct=self.daily_pnl_carryover_pct,
+                        new_carryover_pct=self.daily_pnl_carryover_pct,
+                        restored_at_startup=True,
+                    )
+                else:
+                    self.daily_pnl_carryover_pct = max(0.0, saved_carry)
+                self.daily_pnl_date = today
+                self.daily_realized_pnl = 0.0
+            elif saved_date == today:
+                self.daily_pnl_carryover_pct = max(0.0, saved_carry)
+                self.daily_pnl_date = today
+                self.daily_realized_pnl = saved_realized
+            else:
+                self.daily_pnl_carryover_pct = max(0.0, saved_carry)
+                self.daily_pnl_date = today
+        except Exception:
+            try:
+                self.daily_pnl_date = ENGINE.time.strftime(
+                    "%Y-%m-%d", ENGINE.time.gmtime())
+            except Exception:
+                pass
 
     def _load_sub_market_slots(self) -> None:
         """Restore sleeve bookkeeping so a restart can reconcile live orders."""
