@@ -632,6 +632,134 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except OSError:
             pass
 
+    # ------------------------------------------------------------------
+    # Sub-market live-trade lookup: same exchange-order-id ledger used by
+    # main slots, extended to sleeves 11-13 (including ladder chunks) so
+    # every open trade is recognizable across restarts.
+    # ------------------------------------------------------------------
+    def _record_sub_live_trade(self, slot: dict) -> bool:
+        """Insert/update the trade-lookup record for an open sub sleeve."""
+        market = str(slot.get("market", "") or "")
+        if (not market or slot.get("paper")
+                or str(slot.get("status", "")) != "open"):
+            return False
+        slot_no = int(slot.get("slot_no", 0) or 0)
+        record = {
+            "kind": "sub",
+            "slot_no": slot_no,
+            "market": market,
+            "side": str(slot.get("side", SUB_MARKET_SIDE)
+                        or SUB_MARKET_SIDE).lower(),
+            "entry_price": float(slot.get("entry_price", 0.0) or 0.0),
+            "size": float(slot.get("size", 0.0) or 0.0),
+            "opened_at": float(slot.get("opened_at", time.time()) or time.time()),
+            "strat_key": str(slot.get("strategy", "") or ""),
+        }
+        order_ids = []
+        primary = str(slot.get("order_id") or "")
+        if primary:
+            order_ids.append(primary)
+        for rung in slot.get("ladder_rungs") or []:
+            if not isinstance(rung, dict):
+                continue
+            roid = str(rung.get("order_id") or "")
+            if roid and roid not in order_ids:
+                order_ids.append(roid)
+        if not order_ids:
+            order_ids.append(f"sub-slot-{slot_no}-{market}")
+        changed = False
+        for oid in order_ids:
+            if self._remember_trade_record(oid, record):
+                changed = True
+        return changed
+
+    async def _forget_sub_live_trade(self, slot_no: int, *, market: str = "",
+                                     side: str = "",
+                                     verified_flat: bool = False,
+                                     order_id: str = "") -> bool:
+        """Clear a sub sleeve's lookup records only after the exchange
+        position is confirmed flat (mirrors the main-slot rule)."""
+        slot = self.sub_market_slots.get(int(slot_no)) or {}
+        market = str(market or slot.get("market", "") or "")
+        side = str(side or slot.get("side", SUB_MARKET_SIDE)
+                   or SUB_MARKET_SIDE).lower()
+        primary = str(order_id or slot.get("order_id") or "")
+        keys = []
+        for oid, rec in list(self._trade_lookup.items()):
+            if not isinstance(rec, dict):
+                continue
+            if (str(rec.get("kind", "")) == "sub"
+                    and int(rec.get("slot_no", 0) or 0) == int(slot_no)):
+                keys.append(oid)
+            elif primary and str(oid) == primary:
+                keys.append(oid)
+        if not keys:
+            return True
+        confirmed_flat = bool(verified_flat)
+        if not confirmed_flat:
+            for _attempt in range(4):
+                try:
+                    confirmed_flat = await self._is_position_flat_on_exchange(
+                        market=market, side=side)
+                except Exception:
+                    confirmed_flat = False
+                if confirmed_flat:
+                    break
+                await asyncio.sleep(1.0)
+        if not confirmed_flat:
+            ENGINE.trace("trade_keep_live_position", slot=int(slot_no),
+                         order_id=primary, market=market, side=side,
+                         reason="sub exchange position still open or unverifiable")
+            return False
+        for oid in keys:
+            rec = self._trade_lookup.pop(oid, None) or {}
+            ENGINE.trace("trade_forgotten", slot=int(slot_no), order_id=oid,
+                         market=market, side=side,
+                         entry_price=rec.get("entry_price"),
+                         size=rec.get("size"))
+        return True
+
+    async def _sync_sub_market_trade_lookup_on_startup(self, positions=None) -> bool:
+        """Populate the lookup for every persisted open sub sleeve, skipping
+        (and clearing) sleeves whose exchange position is confirmed gone."""
+        if positions is None:
+            try:
+                positions = await self.exchange.fetch_positions() or []
+            except Exception:
+                positions = None
+        live_keys = set()
+        for row in positions or []:
+            try:
+                market = str(row.get("symbol", "") or "").upper()
+                side = str(row.get("side", "") or "").lower()
+                contracts = abs(float(
+                    row.get("contracts", row.get("size", 0)) or 0))
+                if market and side in ("long", "short") and contracts > 1e-12:
+                    live_keys.add((market, side))
+            except Exception:
+                continue
+        changed = False
+        for slot_no, slot in self.sub_market_slots.items():
+            if (str(slot.get("status", "")) != "open"
+                    or slot.get("paper")):
+                continue
+            market = str(slot.get("market", "") or "")
+            side = str(slot.get("side", SUB_MARKET_SIDE)
+                       or SUB_MARKET_SIDE).lower()
+            if not market:
+                continue
+            if positions is not None and (market.upper(), side) not in live_keys:
+                for oid, rec in list(self._trade_lookup.items()):
+                    if (isinstance(rec, dict)
+                            and str(rec.get("kind", "")) == "sub"
+                            and int(rec.get("slot_no", 0) or 0) == int(slot_no)):
+                        self._trade_lookup.pop(oid, None)
+                        changed = True
+                continue
+            if self._record_sub_live_trade(slot):
+                changed = True
+        return changed
+
     def sub_market_category_for_market(self, market: str) -> str:
         """Return the locked category for a market, or '' if uncategorized."""
         key = str(market or "").strip().upper()
@@ -5267,6 +5395,10 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 market_c = str(slot.get("market", ""))
                 if (slot.get("paper") or self.dry_run
                         or not positions or market_c not in positions):
+                    verified = bool(not self.dry_run and positions
+                                    and market_c not in positions)
+                    await self._forget_sub_live_trade(
+                        slot_no, verified_flat=verified)
                     self.sub_market_slot_clear(slot_no)
                     continue
                 # Close order may have failed or been partial; slot is stuck
@@ -6781,6 +6913,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             slot["order_id"] = order_id
         self._apply_sub_ladder_aggregate(slot)
         self._save_sub_market_slots()
+        if not self.dry_run and not slot.get("paper"):
+            if self._record_sub_live_trade(slot):
+                self.save_statistics()
         all_filled = all(r.get("filled") for r in (slot.get("ladder_rungs") or []))
         dash_logger.info(
             "[SUB LADDER] %s rung %d filled @%.8g size %.8g -> entry %.8g "
@@ -7355,6 +7490,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 logger.error("Sub-market emergency close failed for slot %s", slot_no)
             if closed_ok:
                 self.sub_market_last_exit[market] = time.time()
+                await self._forget_sub_live_trade(slot_no)
                 self.sub_market_slot_clear(slot_no)
                 return {"status": "error",
                         "message": "Protective stop failed; entry closed."}
@@ -7368,6 +7504,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # remains on the market.
         slot["tp_order_id"] = None
         self._save_sub_market_slots()
+        if self._record_sub_live_trade(slot):
+            self.save_statistics()
         dash_logger.info(
             f"🪜 [{self._sub_slot_name(slot_no)}] {side.upper()} {market} @ "
             f"${entry_price:.6g} size {filled:g} "
@@ -7404,6 +7542,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             # Position already flattened on the exchange (manual close or
             # exchange-side stop). Free the slot immediately without sending
             # a stray reduceOnly order.
+            await self._forget_sub_live_trade(slot_no, verified_flat=True)
             self.sub_market_slot_clear(slot_no)
             dash_logger.info(
                 "[SUB FLATTENED] %s slot %s already flat — marking empty",
@@ -7487,6 +7626,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                                 "[SUB FLATTENED] %s slot %s exchange position "
                                 "already closed (close rejected) — marking empty.",
                                 market, slot_no)
+                            await self._forget_sub_live_trade(
+                                slot_no, verified_flat=True)
                             self.sub_market_slot_clear(slot_no)
                             return True
                     except Exception:
@@ -7545,6 +7686,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         except Exception as exc:
             ENGINE.logger.debug(f"sub-market shared journal failed: {exc}")
         self.sub_market_last_exit[market] = time.time()
+        await self._forget_sub_live_trade(slot_no)
         self.sub_market_slot_clear(slot_no)
         dash_logger.info(
             f"🚪 [{self._sub_slot_name(slot_no)}] CLOSED {market} reason {reason} "

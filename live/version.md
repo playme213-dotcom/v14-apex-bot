@@ -3153,3 +3153,17 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   `main_slots` (budget_pct/max_lev) back to `live/strategy_pool/master.json`
   with validation; TUI `_save_governor_config` sends it. Restart engine to apply
   main-slot budget/leverage changes.
+
+## v14.10.250 — live trade lookup covers all trades (main + sub)
+
+- `for_improvement/slot_engine.py` — trade lookup records are now kind-tagged
+  (`main` / `sub`); added `_remember_trade_record`, startup reconciliation that
+  prunes records whose exchange position is gone and backfills main slots, and
+  market-aware orphan matching plus generalized flat-verification helpers.
+- `live/slot_engine.py` — SUB-11/12/13 entries (and every ladder-chunk order
+  id) are recorded in the same lookup and refreshed on chunk/resize changes.
+  Sub close paths only forget a record after the exchange position is confirmed
+  flat (`trade_keep_live_position` otherwise). Startup now repopulates lookup
+  records for all persisted open sub sleeves and clears stale ones.
+- Fixes the empty `trade_lookup` after restarts so orphan re-adoption works for
+  XAU/ORCL/etc. sub positions as well as SOL main slots.

@@ -5372,6 +5372,7 @@ class V14MultiSlotPortfolioEngine:
                 if str(side).lower() == "long" and not HEDGE_MODE:
                     if self._restore_long_bull(contracts, entry_price):
                         await self.arm_long_exchange_stop()
+                        await self._reconcile_trade_lookup_on_startup()
                         await self.rearm_exchange_master_stop_loss()
                         return
                     dash_logger.warning("Long position found without saved overlay state; not adopting it into a short slot.")
@@ -5621,12 +5622,14 @@ class V14MultiSlotPortfolioEngine:
                 # Persist the newly assigned exchange stop ids immediately so
                 # a restart can map each live trigger back to its slot.
                 await self.sync_conditional_order_ledger()
+                await self._reconcile_trade_lookup_on_startup()
                 self.save_statistics()
                 dash_logger.info("**************************************************************************")
                 await self.rearm_exchange_master_stop_loss()
             else:
                 self.ladder_rungs = {}
                 self.ladder_order_map = {}
+                await self._reconcile_trade_lookup_on_startup()
                 dash_logger.info("✅ Startup position check: 0 open contracts on Gate.io (100% Cash Margin Liquid).")
         except Exception as e:
             logger.error(f"Error checking existing positions on startup: {e}")
@@ -8229,7 +8232,8 @@ class V14MultiSlotPortfolioEngine:
         oid = str(order_id or "")
         if not oid:
             return
-        self._trade_lookup[oid] = {
+        self._remember_trade_record(oid, {
+            "kind": "main",
             "slot_no": int(getattr(slot, "slot_no", 0) or 0),
             "market": str(getattr(self, "market", "") or ""),
             "side": str(getattr(slot, "direction", "short") or "short"),
@@ -8237,16 +8241,116 @@ class V14MultiSlotPortfolioEngine:
             "size": float(getattr(slot, "size", 0.0) or 0.0),
             "opened_at": float(getattr(slot, "entry_time", time.time()) or time.time()),
             "strat_key": str(getattr(slot, "active_strat_key", "") or ""),
-        }
-        trace("trade_recorded", slot=slot.slot_no, side=getattr(slot, "direction", ""),
-              order_id=oid, market=getattr(self, "market", ""),
-              entry_price=getattr(slot, "entry_price", 0.0), size=getattr(slot, "size", 0.0))
+        })
 
-    async def _is_position_flat_on_exchange(self, slot: PhysicalSlot) -> bool:
+    def _remember_trade_record(self, order_id: Any, record: dict) -> bool:
+        """Insert/update a trade-lookup record keyed by exchange entry order id.
+
+        Shared by main slots and sub-market sleeves (record["kind"] tells them
+        apart). Returns True when the stored record changed."""
+        oid = str(order_id or "")
+        if not oid:
+            return False
+        rec = dict(record)
+        if self._trade_lookup.get(oid) == rec:
+            return False
+        self._trade_lookup[oid] = rec
+        trace("trade_recorded", slot=rec.get("slot_no", 0),
+              side=rec.get("side", ""), order_id=oid,
+              market=rec.get("market", ""),
+              entry_price=rec.get("entry_price", 0.0),
+              size=rec.get("size", 0.0),
+              kind=rec.get("kind", "main"))
+        return True
+
+    def _reconcile_main_trade_lookup(self) -> bool:
+        """Backfill lookup records for occupied main slots that have an entry
+        order id but no surviving lookup entry (e.g. after a restart)."""
+        changed = False
+        market = str(getattr(self, "market", "") or "")
+        for slot in self.slots.values():
+            if not slot.occupied:
+                continue
+            oid = str(getattr(slot, "order_id", "") or "")
+            if not oid:
+                continue
+            rec = self._trade_lookup.get(oid)
+            desired = {
+                "kind": "main",
+                "slot_no": int(getattr(slot, "slot_no", 0) or 0),
+                "market": market,
+                "side": str(getattr(slot, "direction", "short") or "short").lower(),
+                "entry_price": float(getattr(slot, "entry_price", 0.0) or 0.0),
+                "size": float(getattr(slot, "size", 0.0) or 0.0),
+                "opened_at": float(getattr(slot, "entry_time", time.time()) or time.time()),
+                "strat_key": str(getattr(slot, "active_strat_key", "") or ""),
+            }
+            if rec is None:
+                changed = self._remember_trade_record(oid, desired) or changed
+            elif (float((rec or {}).get("entry_price", 0.0) or 0.0)
+                  <= 0 and desired["entry_price"] > 0):
+                changed = self._remember_trade_record(oid, desired) or changed
+        return changed
+
+    async def _reconcile_trade_lookup_on_startup(self, positions=None) -> None:
+        """Prune lookup records whose exchange position is gone, then backfill
+        main/sub records for every currently-open tracked trade."""
+        if self.dry_run and positions is None:
+            return
+        if positions is None:
+            try:
+                positions = await self.exchange.fetch_positions() or []
+            except Exception:
+                # Cannot verify against the exchange: keep existing records.
+                return
+        live_keys = set()
+        for row in positions or []:
+            try:
+                market = str(row.get("symbol", "") or "").upper()
+                side = str(row.get("side", "") or "").lower()
+                contracts = abs(float(
+                    row.get("contracts", row.get("size", 0)) or 0))
+                if market and side in ("long", "short") and contracts > 1e-12:
+                    live_keys.add((market, side))
+            except Exception:
+                continue
+        changed = False
+        stale = [
+            oid for oid, rec in list(self._trade_lookup.items())
+            if isinstance(rec, dict)
+            and (str(rec.get("market", "")).upper(),
+                 str(rec.get("side", "")).lower()) not in live_keys
+        ]
+        for oid in stale:
+            rec = self._trade_lookup.pop(oid, None) or {}
+            trace("trade_forgotten", slot=rec.get("slot_no", 0),
+                  order_id=oid, market=rec.get("market", ""),
+                  side=rec.get("side", ""),
+                  entry_price=rec.get("entry_price"),
+                  size=rec.get("size"),
+                  reason="startup_prune_flat")
+            changed = True
+        if self._reconcile_main_trade_lookup():
+            changed = True
+        sub_sync = getattr(self, "_sync_sub_market_trade_lookup_on_startup", None)
+        if callable(sub_sync):
+            try:
+                if await sub_sync(positions=positions):
+                    changed = True
+            except Exception as exc:
+                logger.warning(f"Sub trade lookup startup sync failed: {exc}")
+        if changed:
+            self.save_statistics()
+
+    async def _is_position_flat_on_exchange(self, slot: PhysicalSlot = None,
+                                            *, market: str = "",
+                                            side: str = "") -> bool:
         """Return True when the exchange reports no open position for this slot's
         market+side (position confirmed flat / manually closed / stop hit)."""
-        market = str(getattr(self, "market", "") or "")
-        side = str(getattr(slot, "direction", "short") or "short").lower()
+        market = str(market or getattr(self, "market", "") or "")
+        if not side:
+            side = str(getattr(slot, "direction", "short") or "short")
+        side = str(side or "short").lower()
         if not market or side not in ("long", "short"):
             return True
         try:
@@ -8263,43 +8367,53 @@ class V14MultiSlotPortfolioEngine:
         )
         return not still_open
 
-    async def _verify_and_forget_live_trade(self, slot: PhysicalSlot) -> bool:
+    async def _verify_and_forget_live_trade(self, slot: PhysicalSlot = None,
+                                            *, order_id: Any = None,
+                                            market: str = "",
+                                            side: str = "",
+                                            slot_no: int = 0) -> bool:
         """Clear the live-trade record only after confirming the exchange
         position is flat. Compares the lookup record against the live market
         before dropping it, so an open position is never orphaned.
 
         Returns True when the record was cleared, False when it was kept
         (position still live or verification unavailable)."""
-        oid = str(getattr(slot, "order_id", None) or "")
+        oid = str(order_id if order_id is not None
+                  else getattr(slot, "order_id", None) or "")
         if not oid or oid not in self._trade_lookup:
             return True  # nothing recorded to forget
-        market = str(getattr(self, "market", "") or "")
-        side = str(getattr(slot, "direction", "short") or "short").lower()
+        market = str(market or getattr(self, "market", "") or "")
+        if not side:
+            side = str(getattr(slot, "direction", "short") or "short")
+        side = str(side or "short").lower()
+        slot_no = int(slot_no or getattr(slot, "slot_no", 0) or 0)
         # Re-verify against the live market before clearing (retries for
         # propagation delay after an accepted reduce-only close).
         confirmed_flat = False
         for _attempt in range(4):
             try:
-                confirmed_flat = await self._is_position_flat_on_exchange(slot)
+                confirmed_flat = await self._is_position_flat_on_exchange(
+                    slot, market=market, side=side)
             except Exception:
                 confirmed_flat = False
             if confirmed_flat:
                 break
             await asyncio.sleep(1.0)
         if not confirmed_flat:
-            trace("trade_keep_live_position", slot=slot.slot_no, order_id=oid,
+            trace("trade_keep_live_position", slot=slot_no, order_id=oid,
                   market=market, side=side,
                   reason="exchange position still open or unverifiable")
             return False
         rec = self._trade_lookup.pop(oid, None)
-        trace("trade_forgotten", slot=slot.slot_no, order_id=oid,
+        trace("trade_forgotten", slot=slot_no, order_id=oid,
               market=market, side=side,
               entry_price=(rec or {}).get("entry_price"),
               size=(rec or {}).get("size"))
         return True
 
     def _find_orphan_slot_for_position(self, side: str, entry_price: float,
-                                       contracts: float) -> Optional[int]:
+                                       contracts: float,
+                                       market: str = "") -> Optional[int]:
         """Return a free slot_no from the live-trade lookup matching an
         unclaimed exchange position, so an orphan can be re-adopted into its
         original slot instead of being leased blindly to a fresh slot."""
@@ -8309,12 +8423,14 @@ class V14MultiSlotPortfolioEngine:
         entry_price = float(entry_price or 0.0)
         if entry_price <= 0:
             return None
+        match_market = str(market or getattr(self, "market", "") or "").upper()
         tol = 0.005  # 0.5% entry-price tolerance
         for oid, rec in self._trade_lookup.items():
             if not isinstance(rec, dict):
                 continue
-            if str(rec.get("market", "")).upper() != str(
-                    getattr(self, "market", "")).upper():
+            if str(rec.get("market", "")).upper() != match_market:
+                continue
+            if str(rec.get("kind", "main") or "main") != "main":
                 continue
             if str(rec.get("side", "")).lower() != side:
                 continue
