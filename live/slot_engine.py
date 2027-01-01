@@ -4376,6 +4376,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                 side = SUB_MARKET_SIDE
             if not self._sub_side_allowed(cfg, side):
                 return None
+            # Enforce the 24h quote-volume gate (previously only logged as a
+            # warning, so illiquid markets like PEPE with $3 volume still
+            # opened and were immediately slippage-aborted).
+            min_vol = float(
+                cfg.get("sub_market_min_volume_usdt", 10000000) or 10000000)
+            vol_usdt = float(info.get("volume_usdt", 0.0) or 0.0)
+            if vol_usdt < min_vol:
+                with open(str(SUB_DEBUG_LOG), "a") as _df:
+                    _df.write(
+                        f"[DEBUG {time.time()}] SUB_VOLUME_REJECT {sym} "
+                        f"vol={vol_usdt:.0f} min={min_vol:.0f}\n")
+                return None
             side_info = self._sub_side_info(
                 info, side, float(cfg["min_score"]))
             phase, bias = self._effective_phase(

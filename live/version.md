@@ -3199,3 +3199,10 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   no longer cleared when the position fetch fails.
 - `_close_all_for_daily_pnl_rest` (unused by the exit loop) now closes SUB
   sleeves through `_close_sub_market_slot` so an exchange close is always sent.
+
+## v14.10.253 — enforce SUB 24h volume gate
+
+- `live/slot_engine.py` — the `sub_market_min_volume_usdt` ($10M) gate is now
+  enforced in candidate selection, not just logged as a warning. Low-volume
+  markets (e.g. PEPE reporting $3 24h volume) no longer open positions that
+  were immediately closed by the slippage guard, eliminating that retry churn.
