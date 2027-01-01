@@ -5290,8 +5290,12 @@ class V14MultiSlotPortfolioEngine:
                                 slot.entry_time = float(s_info.get("entry_time", time.time()))
                                 slot.sl_dist = float(s_info.get("sl_dist", 0.60))
                                 slot.sl_price = float(s_info.get("sl_price", round(entry_price + slot.sl_dist, 2)))
-                                slot.tp1_r = float(s_info.get("tp1_r", slot.tp1_r))
-                                slot.tp2_r = float(s_info.get("tp2_r", slot.tp2_r))
+                                slot.tp1_r = float(s_info.get("tp1_r", slot.tp1_r) or 0.0)
+                                if slot.tp1_r <= 0 and strat is not None:
+                                    slot.tp1_r = _tp1_target_r(strat.tp1_r)
+                                slot.tp2_r = float(s_info.get("tp2_r", slot.tp2_r) or 0.0)
+                                if slot.tp2_r <= 0 and strat is not None:
+                                    slot.tp2_r = strat.tp2_r
                                 slot.be_r = float(s_info.get("be_r", slot.be_r))
                                 slot.sl_atr_mult = float(s_info.get("sl_atr_mult", slot.sl_atr_mult))
                                 slot.time_stop_min = float(s_info.get("time_stop_min", slot.time_stop_min))
@@ -5447,6 +5451,8 @@ class V14MultiSlotPortfolioEngine:
                     slot.entry_time = time.time()
                     slot.sl_dist = max(0.60, round(self.macro_atr_1h * 1.5, 2))
                     slot.sl_price = round(entry_price + slot.sl_dist, 2)
+                    slot.tp1_r = _tp1_target_r(strat.tp1_r)
+                    slot.tp2_r = strat.tp2_r
                     slot.tp1_price = round(entry_price - (slot.tp1_r * slot.sl_dist), 2)
                     slot.tp2_price = round(entry_price - (slot.tp2_r * slot.sl_dist), 2)
                     slot.scale_stage = 2
