@@ -5165,13 +5165,14 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         }
 
         # Build set of markets tracked by main-book open slots so we never
-        # close a main position as sub residue.
-        tracked_main = {
-            str(getattr(slot, "market", "")).upper()
-            for slot in self.slots.values()
-            if getattr(slot, "occupied", False)
-            and getattr(slot, "market", None)
-        }
+        # close a main position as sub residue. PhysicalSlot has no per-slot
+        # ``market`` field; all main slots trade ``self.market`` (e.g.
+        # SOL/USDT:USDT), so if any main slot is occupied we protect that
+        # market from residue clearing.
+        tracked_main = set()
+        if self.market and any(
+                getattr(slot, "occupied", False) for slot in self.slots.values()):
+            tracked_main.add(str(self.market).upper())
 
         for row in all_positions:
             try:
