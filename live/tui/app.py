@@ -1470,6 +1470,24 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(
                     value=str(self.config.get("ladder_upper_band_pct", 4.0)),
                     id="ladder-upper-pct", placeholder="4.0")
+            yield Static("MAIN SLOT BUDGET & LEVERAGE (master.json · params adjustable)",
+                         id="gov-copy-main", markup=False)
+            with Horizontal(classes="gov-row"):
+                yield Static("MAIN-01 BUDGET %")
+                yield Input(value=str(self._main_slot_config(1).get("budget_pct", 10.0)),
+                            id="main-01-budget-pct", placeholder="10.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("MAIN-01 LEVERAGE")
+                yield Input(value=str(self._main_slot_config(1).get("max_lev", 3.0)),
+                            id="main-01-lev", placeholder="3.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("MAIN-02 BUDGET %")
+                yield Input(value=str(self._main_slot_config(2).get("budget_pct", 30.0)),
+                            id="main-02-budget-pct", placeholder="30.0")
+            with Horizontal(classes="gov-row"):
+                yield Static("MAIN-02 LEVERAGE")
+                yield Input(value=str(self._main_slot_config(2).get("max_lev", 5.0)),
+                            id="main-02-lev", placeholder="5.0")
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
             sub_direction_value = str(
@@ -1635,6 +1653,24 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Button("SAVE", id="gov-save", variant="primary")
                 yield Button("Cancel", id="gov-cancel")
 
+
+    def _main_slot_config(self, slot_no: int) -> dict:
+        """Read main slot budget_pct/max_lev from master.json (source of truth)."""
+        try:
+            import json
+            from pathlib import Path
+            master_path = Path(__file__).resolve().parent.parent / "strategy_pool" / "master.json"
+            data = json.loads(master_path.read_text(encoding="utf-8"))
+            slots = data.get("main_slots", {}) if isinstance(data, dict) else {}
+            entry = slots.get(f"slot_{slot_no}", {}) if isinstance(slots, dict) else {}
+            if isinstance(entry, dict):
+                return {"budget_pct": float(entry.get("budget_pct", 10.0 if slot_no == 1 else 30.0)),
+                        "max_lev": float(entry.get("max_lev", 3.0 if slot_no == 1 else 5.0))}
+        except Exception:
+            pass
+        return {"budget_pct": 10.0 if slot_no == 1 else 30.0,
+                "max_lev": 3.0 if slot_no == 1 else 5.0}
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "gov-cancel":
             self.dismiss(None)
@@ -1773,6 +1809,25 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                             "switch to AUTO or pick a valid symbol")
             sub_config["min_score"] = float(
                 self.query_one("#sub-min-score", Input).value.strip() or 45)
+
+            main_cfg: dict[str, Any] = {}
+            try:
+                main_cfg["slot_1"] = {
+                    "budget_pct": float(
+                        self.query_one("#main-01-budget-pct", Input).value.strip() or 10.0),
+                    "max_lev": float(
+                        self.query_one("#main-01-lev", Input).value.strip() or 3.0),
+                }
+                main_cfg["slot_2"] = {
+                    "budget_pct": float(
+                        self.query_one("#main-02-budget-pct", Input).value.strip() or 30.0),
+                    "max_lev": float(
+                        self.query_one("#main-02-lev", Input).value.strip() or 5.0),
+                }
+            except (TypeError, ValueError) as exc:
+                self.notify(str(exc), severity="error")
+                return
+            config["main_slots"] = main_cfg
         except (TypeError, ValueError) as exc:
             self.notify(str(exc), severity="error")
             return
@@ -4339,6 +4394,15 @@ class Board(App):
     async def _save_governor_config(self, config: dict[str, Any]) -> None:
         selected_market = str(config.pop("market", "") or "").strip()
         sub_market = config.pop("sub_market", None)
+        main_slots = config.pop("main_slots", None)
+        if isinstance(main_slots, dict):
+            ms_resp = await asyncio.to_thread(
+                request, "master_config_save", sock_path=self.sock_path,
+                timeout=6.0, main_slots=main_slots)
+            if ms_resp.get("status") != "ok":
+                self.notify(str(ms_resp.get("message",
+                                          "main slot config save failed")),
+                            severity="warning")
         if isinstance(sub_market, dict):
             sm_resp = await asyncio.to_thread(
                 request, "sub_market_config_save", sock_path=self.sock_path,

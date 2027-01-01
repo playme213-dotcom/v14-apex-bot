@@ -13568,6 +13568,53 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                     "message": (f"Governor thresholds saved · {levels} · "
                                 f"direction {direction}"),
                     "config": applied}
+        if action == "master_config_save":
+            incoming = action_data.get("main_slots")
+            if not isinstance(incoming, dict):
+                return {"status": "error",
+                        "message": "main_slots object required"}
+            master_path = PKG_DIR / "strategy_pool" / "master.json"
+            try:
+                data = (json.loads(master_path.read_text(encoding="utf-8"))
+                        if master_path.is_file() else {})
+            except (OSError, ValueError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            slots = data.get("main_slots")
+            if not isinstance(slots, dict):
+                slots = {}
+            for key in ("slot_1", "slot_2"):
+                entry = incoming.get(key)
+                if not isinstance(entry, dict):
+                    continue
+                cur = slots.get(key) if isinstance(slots.get(key), dict) else {}
+                try:
+                    budget = float(entry.get("budget_pct",
+                                             cur.get("budget_pct", 10.0)))
+                    lev = float(entry.get("max_lev",
+                                          cur.get("max_lev", 3.0)))
+                except (TypeError, ValueError):
+                    return {"status": "error",
+                            "message": f"invalid numbers for {key}"}
+                if not 0.0 <= budget <= 100.0:
+                    return {"status": "error",
+                            "message": "budget_pct must be 0..100"}
+                if not 0.0 <= lev <= 125.0:
+                    return {"status": "error",
+                            "message": "max_lev must be 0..125"}
+                cur["budget_pct"] = round(budget, 2)
+                cur["max_lev"] = round(lev, 2)
+                slots[key] = cur
+            data["main_slots"] = slots
+            master_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = master_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, master_path)
+            return {"status": "ok",
+                    "message": ("Main slot budget/leverage saved · restart "
+                                "engine to apply"),
+                    "main_slots": slots}
         if action == "market_options":
             options = []
             for symbol, row in (getattr(self.exchange, "markets", {}) or {}).items():
