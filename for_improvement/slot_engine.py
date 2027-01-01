@@ -1354,7 +1354,7 @@ class V14MultiSlotPortfolioEngine:
         # Slot book is explicit and testable. CONVICTION_LAYOUT gives the
         # broker a RISKY 1x, BALANCED 2x, NORMAL 3x, and HIGH 5x book. The
         # legacy layouts remain available for reproducible A/B replays.
-        default_layout = "governor3" if CONVICTION_ROUTING else "10"
+        default_layout = "dual" if CONVICTION_ROUTING else "10"
         layout = os.getenv("SLOT_LAYOUT", default_layout).strip().lower()
         per_slot_budget_layout = layout in (
             "governor3", "governor-3", "gov3", "3gov",
@@ -1413,6 +1413,16 @@ class V14MultiSlotPortfolioEngine:
                 (4, 4, gov_ceil, 0.20, "BALANCED"),
                 (5, 5, gov_ceil, 0.20, "RISKY"),
             ]
+        elif layout in ("dual", "2slot", "2-slot", "2"):
+            # Two-slot main book: one dedicated LONG slot, one dedicated SHORT
+            # slot. Prevents multiple shorts at the same price from pulling
+            # against each other; each side picks independently by score.
+            specs = [
+                (1, 5, 1.0, 0.50, "BALANCED"),
+                (2, 1, gov_ceil, 0.50, "BALANCED"),
+            ]
+            # Slot 1 is the long slot; skip the extra LONG_ONLY_1X_SLOT below.
+            skip_extra_long = True
         elif per_slot_budget_layout:
             # Spacing already caps the main book to about three concurrent
             # rungs. Keep only three shared slots and redistribute the full
@@ -1422,6 +1432,7 @@ class V14MultiSlotPortfolioEngine:
                 (2, 2, gov_ceil, 1.0 / 3.0, "NORMAL"),
                 (3, 5, gov_ceil, 1.0 / 3.0, "RISKY"),
             ]
+            skip_extra_long = False
         elif layout in ("4", "4slot", "4-slot", "compact"):
             specs = [
                 (1, 1, 5.0, 0.155, "HIGH"),
@@ -1445,6 +1456,8 @@ class V14MultiSlotPortfolioEngine:
                 be_r=CONVICTION_PROFILES[conviction]["be_r"],
                 sl_atr_mult=CONVICTION_PROFILES[conviction]["sl_atr_mult"],
                 time_stop_min=CONVICTION_PROFILES[conviction]["time_stop_min"],
+                reserved_for=("LONG_ONLY" if layout in ("dual", "2slot", "2-slot", "2")
+                              and slot_no == 1 else None),
             )
             for slot_no, tier, max_lev, budget_pct, conviction in specs
         }
@@ -1467,7 +1480,9 @@ class V14MultiSlotPortfolioEngine:
         # Flex long slot. This is an extra slot, not part of
         # the short book. Its leverage may vary inside the configured 1x-2x
         # range; the budget is margin and never borrows from short tiers.
-        if os.getenv("LONG_ONLY_1X_SLOT", "true").lower() == "true":
+        # Skip for dual layout: slot 1 is already the dedicated LONG slot.
+        if (os.getenv("LONG_ONLY_1X_SLOT", "true").lower() == "true"
+                and not skip_extra_long):
             long_slot_no = max(self.slots) + 1
             self.slots[long_slot_no] = PhysicalSlot(
                 slot_no=long_slot_no, tier=5, max_lev=LONG_FLEX_SLOT_MAX_LEV,
