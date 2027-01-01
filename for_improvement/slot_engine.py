@@ -10992,11 +10992,14 @@ class V14MultiSlotPortfolioEngine:
         display_tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
         dash_logger.info(f"   Conviction: {slot.conviction} | Targets: TP1 (+{display_tp1_r:g}R) | TP2 (+{slot.tp2_r}R) | BE Trigger (+{slot.be_r}R)")
         dash_logger.info("**************************************************************************")
-        # Assign the strategy's TP1-R to the slot BEFORE the ladder/entry
-        # geometry uses it. slot.tp1_r defaults to 0.0 on a fresh PhysicalSlot,
-        # so without this TP1 collapses to entry price and every trade closes
-        # immediately at breakeven.
+        # Assign the strategy's TP1-R and TP2-R to the slot BEFORE the
+        # ladder/entry geometry uses them. Both default to 0.0 on a fresh
+        # PhysicalSlot; without this TP1 and TP2 collapse to entry price and
+        # every trade closes immediately at breakeven. For ladder entries
+        # _configure_strategy_slot() is never called (the ladder path returns
+        # early), so we must set them here.
         slot.tp1_r = effective_tp1_r(pending_tp1_r, stage_num)
+        slot.tp2_r = strat.tp2_r
 
         # Flatten the long only after every strategy and risk check has passed.
         # A blocked short must never close a healthy long as a side effect.
@@ -11020,7 +11023,7 @@ class V14MultiSlotPortfolioEngine:
             else:
                 tp_price_l = round(current_price - (slot.tp1_r * safe_sl_dist), 2)
                 tp2_price_l = round(current_price - (slot.tp2_r * safe_sl_dist), 2)
-            tp1_r_eff = effective_tp1_r(slot.tp1_r, stage_num)
+            tp1_r_eff = slot.tp1_r  # already effective from line 10993
             ladder_result = await self._place_ladder_entry(
                 slot, strat_key, direction, current_price, safe_sl_dist,
                 target_notional, target_qty, allocated_margin,
