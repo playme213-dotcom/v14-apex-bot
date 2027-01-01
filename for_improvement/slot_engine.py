@@ -8232,9 +8232,10 @@ class V14MultiSlotPortfolioEngine:
         oid = str(order_id or "")
         if not oid:
             return
+        slot_no = int(getattr(slot, "slot_no", 0) or 0)
         self._remember_trade_record(oid, {
             "kind": "main",
-            "slot_no": int(getattr(slot, "slot_no", 0) or 0),
+            "slot_no": slot_no,
             "market": str(getattr(self, "market", "") or ""),
             "side": str(getattr(slot, "direction", "short") or "short"),
             "entry_price": float(getattr(slot, "entry_price", 0.0) or 0.0),
@@ -8242,6 +8243,10 @@ class V14MultiSlotPortfolioEngine:
             "opened_at": float(getattr(slot, "entry_time", time.time()) or time.time()),
             "strat_key": str(getattr(slot, "active_strat_key", "") or ""),
         })
+        prefix = f"main-slot-{slot_no}-"
+        for stale_key in [k for k in self._trade_lookup
+                          if str(k).startswith(prefix)]:
+            self._trade_lookup.pop(stale_key, None)
 
     def _remember_trade_record(self, order_id: Any, record: dict) -> bool:
         """Insert/update a trade-lookup record keyed by exchange entry order id.
@@ -8271,13 +8276,14 @@ class V14MultiSlotPortfolioEngine:
         for slot in self.slots.values():
             if not slot.occupied:
                 continue
+            slot_no = int(getattr(slot, "slot_no", 0) or 0)
             oid = str(getattr(slot, "order_id", "") or "")
-            if not oid:
-                continue
-            rec = self._trade_lookup.get(oid)
+            # A restored slot may predate order-id persistence. Keep a
+            # synthetic key so the trade is still tracked in the lookup.
+            key = oid or f"main-slot-{slot_no}-{market}"
             desired = {
                 "kind": "main",
-                "slot_no": int(getattr(slot, "slot_no", 0) or 0),
+                "slot_no": slot_no,
                 "market": market,
                 "side": str(getattr(slot, "direction", "short") or "short").lower(),
                 "entry_price": float(getattr(slot, "entry_price", 0.0) or 0.0),
@@ -8285,11 +8291,14 @@ class V14MultiSlotPortfolioEngine:
                 "opened_at": float(getattr(slot, "entry_time", time.time()) or time.time()),
                 "strat_key": str(getattr(slot, "active_strat_key", "") or ""),
             }
-            if rec is None:
-                changed = self._remember_trade_record(oid, desired) or changed
-            elif (float((rec or {}).get("entry_price", 0.0) or 0.0)
-                  <= 0 and desired["entry_price"] > 0):
-                changed = self._remember_trade_record(oid, desired) or changed
+            if self._trade_lookup.get(key) != desired:
+                changed = self._remember_trade_record(key, desired) or changed
+            if oid:
+                prefix = f"main-slot-{slot_no}-"
+                for stale_key in [k for k in self._trade_lookup
+                                  if str(k).startswith(prefix)]:
+                    self._trade_lookup.pop(stale_key, None)
+                    changed = True
         return changed
 
     async def _reconcile_trade_lookup_on_startup(self, positions=None) -> None:
@@ -8380,13 +8389,23 @@ class V14MultiSlotPortfolioEngine:
         (position still live or verification unavailable)."""
         oid = str(order_id if order_id is not None
                   else getattr(slot, "order_id", None) or "")
-        if not oid or oid not in self._trade_lookup:
-            return True  # nothing recorded to forget
         market = str(market or getattr(self, "market", "") or "")
         if not side:
             side = str(getattr(slot, "direction", "short") or "short")
         side = str(side or "short").lower()
         slot_no = int(slot_no or getattr(slot, "slot_no", 0) or 0)
+        keys = []
+        if oid and oid in self._trade_lookup:
+            keys.append(oid)
+        if slot_no:
+            for key, rec in list(self._trade_lookup.items()):
+                if (isinstance(rec, dict)
+                        and str(rec.get("kind", "main") or "main") == "main"
+                        and int(rec.get("slot_no", 0) or 0) == slot_no
+                        and key not in keys):
+                    keys.append(key)
+        if not keys:
+            return True  # nothing recorded to forget
         # Re-verify against the live market before clearing (retries for
         # propagation delay after an accepted reduce-only close).
         confirmed_flat = False
@@ -8404,11 +8423,12 @@ class V14MultiSlotPortfolioEngine:
                   market=market, side=side,
                   reason="exchange position still open or unverifiable")
             return False
-        rec = self._trade_lookup.pop(oid, None)
-        trace("trade_forgotten", slot=slot_no, order_id=oid,
-              market=market, side=side,
-              entry_price=(rec or {}).get("entry_price"),
-              size=(rec or {}).get("size"))
+        for key in keys:
+            rec = self._trade_lookup.pop(key, None)
+            trace("trade_forgotten", slot=slot_no, order_id=key,
+                  market=market, side=side,
+                  entry_price=(rec or {}).get("entry_price"),
+                  size=(rec or {}).get("size"))
         return True
 
     def _find_orphan_slot_for_position(self, side: str, entry_price: float,

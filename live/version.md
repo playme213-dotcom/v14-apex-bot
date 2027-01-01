@@ -3167,3 +3167,12 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   records for all persisted open sub sleeves and clears stale ones.
 - Fixes the empty `trade_lookup` after restarts so orphan re-adoption works for
   XAU/ORCL/etc. sub positions as well as SOL main slots.
+
+## v14.10.251 — lookup fallback for main trades missing saved order id
+
+- `for_improvement/slot_engine.py` — main lookup records now use a synthetic
+  `main-slot-<n>-<market>` key when a restored slot has no persisted
+  `order_id`, so every open main trade is present in the lookup table.
+- `_verify_and_forget_live_trade` now clears all main records for the slot
+  (including synthetic keys) only after the exchange position is confirmed
+  flat; real order-id records replace any synthetic key for the same slot.
