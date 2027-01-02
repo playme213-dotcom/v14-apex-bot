@@ -3321,3 +3321,20 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - Combined with v14.10.264 (1m candle no longer blocks when sweep+volume+m15
   pass), entries should now fire on relaxed funnel (3/4) for MAIN slots.
 - py_compile clean; __pycache__ cleared
+
+## v14.10.266 — 2027-01-02
+- RULE: Any 3 of 4 funnel flags allows relaxed entries (not just sweep+volume+m15)
+  - `block_relaxed` now checks `sum(funnel flags) < 3` instead of requiring
+    specific flag combinations
+    - Candle+sweep+m15 without volume → relaxed entries allowed
+    - Candle+volume+m15 without sweep → relaxed entries allowed
+    - Sweep+volume+m15 without candle → relaxed entries allowed
+    - All 4 → strict entries (full leverage)
+  - Only 0/4 or 1/4 blocks relaxed entries (when BLOCK_RELAXED_ENTRIES=true)
+- Combined fixes:
+  - 1m candle no longer blocks (any 3 of 4 passes)
+  - SHORT_ONLY main slot can accept short entries
+  - PRICE_REACTION independent entry bypasses funnel gate
+  - Orphan position adoption stops ghost stop_loss bleed
+  - Duplicate position checking (MAIN + SUB)
+- py_compile clean; __pycache__ cleared

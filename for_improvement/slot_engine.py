@@ -9283,9 +9283,10 @@ class V14MultiSlotPortfolioEngine:
         # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
         block_relaxed = bool(
             BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
-            # 1m candle must NOT block entries: sweep+volume+m15 passing
-            # (3/4 without candle) is sufficient for relaxed entries
-            and not (self.funnel_sweep_ok and self.funnel_volume_ok and self.funnel_m15_ok)
+            # 1m candle (or any single flag) must NOT block entries:
+            # any 3 of 4 funnel flags passing is sufficient for relaxed entries
+            and sum([self.funnel_candle_ok, self.funnel_sweep_ok,
+                     self.funnel_volume_ok, self.funnel_m15_ok]) < 3
             and rsi_mode not in ("probe_down", "probe_up")
             and not self.volume_probe_active)
         if block_relaxed and not independent_keys:
