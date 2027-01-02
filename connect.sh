@@ -594,8 +594,8 @@ REMOTE_SETUP
         
         echo "1) Checking remote bot status on $SERVER..."
         # Check active positions from persistent statistics file or tmux output
-        ACTIVE_POS=$(ssh -i "$KEY_PATH" "$SERVER" "python3 -c \"import json, os; p='/root/v14-bot/bot_statistics.json'; print(json.load(open(p)).get('active_slots_count', 0) if os.path.exists(p) else 0)\" 2>/dev/null || echo '0'")
-        REMOTE_STATUS=$(ssh -i "$KEY_PATH" "$SERVER" "tmux capture-pane -pt v14engine -S -30 2>/dev/null" || true)
+        ACTIVE_POS=$(ssh -n -i "$KEY_PATH" "$SERVER" "python3 -c \"import json, os; p='/root/v14-bot/bot_statistics.json'; print(json.load(open(p)).get('active_slots_count', 0) if os.path.exists(p) else 0)\" 2>/dev/null || echo '0'")
+        REMOTE_STATUS=$(ssh -n -i "$KEY_PATH" "$SERVER" "tmux capture-pane -pt v14engine -S -30 2>/dev/null" || true)
         
         if [ "$ACTIVE_POS" -gt 0 ] || echo "$REMOTE_STATUS" | grep -q "AGGREGATE SHORT"; then
             echo ""
