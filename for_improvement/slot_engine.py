@@ -4946,6 +4946,12 @@ class V14MultiSlotPortfolioEngine:
         return any(not s.occupied and not self.is_long_slot(s)
                    for s in self.slots.values())
 
+    def has_free_slot_for(self, direction: str) -> bool:
+        """True when a slot permitted for ``direction`` is free."""
+        return any(not s.occupied
+                   and not self._slot_reserved_opposite(s, direction)
+                   for s in self.slots.values())
+
     async def preempt_slot(self, slot: PhysicalSlot, reason: str = "CONVICTION_PREEMPT") -> None:
         await self.close_slot(slot, reason=reason)
 
@@ -9425,7 +9431,14 @@ class V14MultiSlotPortfolioEngine:
                         and (chosen_strat.proximity_pct > 90.0
                              or chosen_strat.proximity_pct < 0.0)):
                     continue
-                if not self.has_free_short_slot():
+                signal_meta = (getattr(self, "_strat_entry_meta", {}) or {}).get(
+                    chosen_strat_key) or {}
+                signal_direction = str(
+                    signal_meta.get("side") or "short").strip().lower()
+                if signal_direction not in ("long", "short"):
+                    signal_direction = "short"
+
+                if not self.has_free_slot_for(signal_direction):
                     preempt_slot = self.select_preempting_slot(
                         chosen_strat_key, current_price,
                         strict=self.funnel_pass_strict, relaxed=self.funnel_pass_relaxed,
@@ -9441,7 +9454,7 @@ class V14MultiSlotPortfolioEngine:
                             preempt_slot.slot_no, chosen_strat_key, current_price,
                             anchor_high, anchor_low,
                             self.funnel_pass_strict, self.funnel_pass_relaxed,
-                            new_score,
+                            new_score, signal_direction,
                         ))
                         break
 
@@ -9449,7 +9462,7 @@ class V14MultiSlotPortfolioEngine:
                 # the broker selects the slot and the slot owns SL/TP/BE policy.
                 target_slot = self.select_conviction_slot(
                     chosen_strat_key, current_price,
-                    direction="short",
+                    direction=signal_direction,
                     strict=self.funnel_pass_strict, relaxed=self.funnel_pass_relaxed,
                 )
 
@@ -9457,7 +9470,7 @@ class V14MultiSlotPortfolioEngine:
                     target_slot.conviction_score = chosen_strat.last_conviction_score
                     dash_logger.info(f"🎯 [CONVICTION DISPATCH] [{chosen_strat_key}] -> {chosen_strat.last_conviction} (score {chosen_strat.last_conviction_score:.1f}) -> [SLOT-{target_slot.slot_no:02d} | {target_slot.conviction} {target_slot.max_lev:.0f}x].")
                     dispatch_candidates.append(
-                        (target_slot.slot_no, chosen_strat_key))
+                        (target_slot.slot_no, chosen_strat_key, signal_direction))
             if dispatch_candidates:
                 # Try candidates in priority order until one actually fills.
                 # Breaking on the first *scheduled* entry let a strategy whose
@@ -9481,7 +9494,12 @@ class V14MultiSlotPortfolioEngine:
                                    volume_probe: bool,
                                    anchor_low: float = 0.0) -> Optional[dict]:
         """Allocate the first candidate and return its verified fill record."""
-        for slot_no, strat_key in candidates:
+        for candidate in candidates:
+            if len(candidate) >= 3:
+                slot_no, strat_key, direction = candidate[:3]
+            else:
+                slot_no, strat_key = candidate[:2]
+                direction = "short"
             slot = self.slots.get(slot_no)
             if slot is None or slot.occupied:
                 continue
@@ -9490,7 +9508,8 @@ class V14MultiSlotPortfolioEngine:
                 continue
             try:
                 await self.allocate_and_enter(
-                    slot_no, strat_key, current_price, anchor_high, anchor_low,
+                    slot_no, strat_key, current_price, anchor_high,
+                    anchor_low=anchor_low, direction=direction,
                     is_strict=strict, volume_probe=volume_probe)
             except Exception as exc:
                 logger.debug(f"dispatch {strat_key} failed: {exc}")
@@ -9574,7 +9593,8 @@ class V14MultiSlotPortfolioEngine:
 
     async def _preempt_and_enter(self, slot_no: int, strat_key: str,
                                  price: float, lookback_high: float, lookback_low: float,
-                                 strict: bool, relaxed: bool, score: float) -> None:
+                                 strict: bool, relaxed: bool, score: float,
+                                 direction: str = "short") -> None:
         """Close a weaker same-tier slot and reopen it with the stronger signal."""
         slot = self.slots.get(slot_no)
         if slot is None:
@@ -9583,8 +9603,12 @@ class V14MultiSlotPortfolioEngine:
         if slot.occupied:
             return
         slot.conviction_score = score
+        meta = (getattr(self, "_strat_entry_meta", {}) or {}).get(strat_key) or {}
+        side = str(meta.get("side") or direction or "short").strip().lower()
+        if side not in ("long", "short"):
+            side = "short"
         await self.allocate_and_enter(slot.slot_no, strat_key, price, lookback_high,
-                                      lookback_low,
+                                      anchor_low=lookback_low, direction=side,
                                       is_strict=strict,
                                       volume_probe=bool(self.volume_probe_active))
 

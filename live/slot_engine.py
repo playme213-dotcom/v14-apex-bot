@@ -10159,6 +10159,21 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
     def is_long_slot(slot) -> bool:
         return False
 
+    def _slot_reserved_opposite(self, slot, direction: str) -> bool:
+        """Respect LONG_ONLY / SHORT_ONLY reservations for slot routing.
+
+        The live book keeps ``is_long_slot`` at False because the base engine
+        also uses it for the legacy long_bull overlay (close/stop/dashboard
+        paths). Slot routing must still honour the dedicated sides, so read
+        ``reserved_for`` directly here.
+        """
+        reserved = getattr(slot, "reserved_for", None)
+        if direction == "long":
+            return reserved == "SHORT_ONLY"
+        if direction == "short":
+            return reserved == "LONG_ONLY"
+        return bool(reserved)
+
     def short_slots(self):
         return list(self.slots.values())
 

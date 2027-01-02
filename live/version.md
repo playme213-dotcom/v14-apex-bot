@@ -3354,3 +3354,19 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   (LONG_ONLY tier5 / SHORT_ONLY tier1, budgets 0.1/0.3 from master.json)
   and `get_remote_version` uses `ssh -n` so it doesn't eat piped stdin.
 - py_compile clean; __pycache__ cleared
+
+## v14.10.268 — 2027-01-02
+- FIX: main dispatch is now direction-aware for slot routing
+  - signal side comes from `_strat_entry_meta[strat]["side"]` (default short)
+  - `select_conviction_slot(..., direction=<real side>)` so LONG signals route
+    to the LONG_ONLY slot and SHORT signals route to the SHORT_ONLY slot
+  - slot reservation check uses `_slot_reserved_opposite` (LONG_ONLY/SHORT_ONLY)
+  - `has_free_slot_for(direction)` replaces the short-only free check
+  - direction threaded through `_dispatch_first_fill` and `_preempt_and_enter`
+- FIX: live `_slot_reserved_opposite` honours `reserved_for` directly
+  (live keeps `is_long_slot` False for the legacy long_bull overlay)
+- FIX: base `_dispatch_first_fill`/`_preempt_and_enter` pass `anchor_low` and
+  `direction` as keywords; the live `allocate_and_enter` override has
+  `direction` as its 5th positional param, so the old 5-positional call sent
+  `anchor_low` into `direction` (broke non-plugin builtin entries).
+- py_compile clean; focused routing tests 15/15 pass; __pycache__ cleared
