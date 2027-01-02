@@ -3266,3 +3266,9 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - Fixed `NameError: autonomous` when opening the PARAMS tab: `autonomous_mode`
   flag is now defined before the MAIN/SUB input widgets reference it, and the
   duplicate definition was removed. Board no longer crashes on entering params.
+
+## v14.10.260 — 2027-01-02
+- FIX: Textual Board PARAMS dialog no longer crashes on render (`autonomous`/`direction_value` defined before first `disabled=autonomous` reference)
+- FIX: Removed duplicated MAIN TRADE DIRECTION / EXECUTION / LADDER knob blocks (duplicate widget IDs)
+- FIX: Disabled all remaining manual knobs under autonomous mode (19 SUB knobs + BOT MARKET + governor tier min WR/min trades inputs) so the bot is fully hands-off
+- py_compile clean; __pycache__ cleared both sides
