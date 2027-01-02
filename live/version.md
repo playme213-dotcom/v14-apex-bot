@@ -3272,3 +3272,14 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - FIX: Removed duplicated MAIN TRADE DIRECTION / EXECUTION / LADDER knob blocks (duplicate widget IDs)
 - FIX: Disabled all remaining manual knobs under autonomous mode (19 SUB knobs + BOT MARKET + governor tier min WR/min trades inputs) so the bot is fully hands-off
 - py_compile clean; __pycache__ cleared both sides
+
+## v14.10.261 — 2027-01-02
+- FIX: Sub-market orphan position adoption — if a SUB slot is 'open' but
+  entry_price/size are 0.0 (ghost slot), the engine now reads the real
+  entry price/size from exchange positions via _live_market_position_for
+  and adopts the position, repairing SL/TP/TP2/BE levels so management
+  resumes instead of firing stop_loss with entry: 0.0
+- FIX: Truly orphaned slots (no exchange position, no entry data) are
+  cleared and returned to the free pool
+- Logs as [SUB ORPHAN ADOPT] / [SUB ORPHAN CLEAR], traces as sub_orphan_adopt
+- Addresses 10 of 11 traced stop_loss events that had entry: 0.0, sl: 0.0
