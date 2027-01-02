@@ -3304,3 +3304,11 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
     been written since 2026-12-26 (zero entries attempted) because the early return
     blocked ALL trigger generation when traffic passed but funnel was only 3/4
 - py_compile clean; __pycache__ cleared
+
+## v14.10.264 — 2027-01-02
+- RULE: 1m candle funnel no longer blocks entries
+  - `block_relaxed` now allows entries when sweep+volume+m15 all pass (3/4)
+  - even without the 1m candle rejection/engulfing flag
+  - The 1m candle is still scored and displayed but is not a blocking condition
+  - Strict 4-4 still requires all 4 flags including candle
+- py_compile clean; __pycache__ cleared
