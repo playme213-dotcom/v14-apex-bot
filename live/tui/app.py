@@ -1472,6 +1472,8 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                     id="ladder-upper-pct", placeholder="4.0")
             yield Static("MAIN SLOT BUDGET & LEVERAGE (master.json · params adjustable)",
                          id="gov-copy-main", markup=False)
+            autonomous = bool(
+                self.sub_market_config.get("autonomous_mode", True))
             with Horizontal(classes="gov-row"):
                 yield Static("MAIN-01 BUDGET % (AUTO · governor sized)")
                 yield Input(value=str(self._main_slot_config(1).get("budget_pct", 10.0)),
@@ -1494,8 +1496,6 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                             disabled=autonomous)
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
-        autonomous = bool(
-            self.sub_market_config.get("autonomous_mode", True))
         if autonomous:
             yield Static(
                 "AUTONOMOUS MODE (MAIN + SUB) · SL/TP, leverage, risk, ladder "

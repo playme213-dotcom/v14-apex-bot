@@ -3260,3 +3260,9 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   operator can watch `NO_CANDIDATE` / `REACHES_CANDIDATE_FOR` / `FUNNEL_FAIL` /
   `SUB_VOLUME_*` and exit-ladder traces without leaving the board.
 - Renders fail-open: if the log can't be read it shows a neutral message.
+
+## v14.10.259 — fix Textual params crash (autonomous var ordering)
+
+- Fixed `NameError: autonomous` when opening the PARAMS tab: `autonomous_mode`
+  flag is now defined before the MAIN/SUB input widgets reference it, and the
+  duplicate definition was removed. Board no longer crashes on entering params.
