@@ -3234,3 +3234,10 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   slot was cleared and the PnL was silently reported as $0.
 - Extracted `_book_sub_market_close` so the reduceOnly close path and the
   already-flat path book PnL identically (no drift between MAIN and SUB).
+
+## v14.10.256 — ATR-based SL/TP + adaptive smaller entry + auto-scaled ladder (main + sub)
+
+- SUB (`live/slot_engine.py`): SL/TP now supports `sl_mode=atr_based` (default `fixed_pct`) sizing the stop from ATR14 on `sl_atr_tf` (default 4h) so stops widen in volatile alt/meme moves and tighten in calm markets; TP1 always equals SL distance (1R). TP2 runner unchanged.
+- SUB entry sizing: base `risk_pct` lowered to 0.5%; in `risk_mode=adaptive` size scales down vs `risk_vol_ref_pct` when current ATR% exceeds reference, so a wide stop never forces an oversized position.
+- SUB ladder: band width + min step scale with ATR% (`vol_scale` clamp 0.5–2.0x), so chunk count auto-adjusts (`band_width / min_step`) — fewer, wider rungs in fast alt/meme moves; tighter in calm markets.
+- Main (`for_improvement/slot_engine.py`): entry effective leverage scales down by vol factor when ATR% exceeds 2% reference, keeping entry patient and risk constant in volatile markets. Main SL/TP already ATR-based with TP1=1R.

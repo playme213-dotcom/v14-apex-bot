@@ -11221,6 +11221,22 @@ class V14MultiSlotPortfolioEngine:
         if not self.dry_run and self.free_margin < 2.0:
             dash_logger.info(f"⏸️ [INSUFFICIENT FREE MARGIN] Free margin on exchange (${self.free_margin:.2f}) < $2.00 buffer. Holding [{strat_key}] for open trades to exit/TP.")
             return
+
+        # Volatility-scaled entry size: when the market is running wide
+        # (ATR% above a reference), reduce effective leverage so the position
+        # stays patient and risk is kept constant instead of oversizing into a
+        # volatile move. Calm markets keep full entry size.
+        try:
+            cur_atr_pct = (
+                float(atr_ref) / current_price * 100.0
+                if (atr_ref and current_price > 0) else 0.0)
+        except Exception:
+            cur_atr_pct = 0.0
+        ref_vol = 2.0
+        vol_scale = 1.0
+        if cur_atr_pct > 0 and ref_vol > 0:
+            vol_scale = max(0.5, min(1.0, ref_vol / cur_atr_pct))
+        effective_lev = max(1.0, round(effective_lev * vol_scale, 2))
         target_notional = round(usable_margin * effective_lev, 2)
 
         # Tier budget allocator. Each tier owns a fixed notional share, split

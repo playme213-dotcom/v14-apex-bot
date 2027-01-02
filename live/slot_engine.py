@@ -3628,7 +3628,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "max_markets": int(os.getenv("SUB_MARKET_MAX_MARKETS", "3") or 60),
             "strategy_checks": int(
                 os.getenv("SUB_MARKET_STRATEGY_CHECKS", "3") or 12),
-            "risk_pct": float(os.getenv("SUB_MARKET_RISK_PCT", "1.0") or 1.0),
+            "risk_pct": float(os.getenv("SUB_MARKET_RISK_PCT", "0.5") or 0.5),
+            "risk_mode": os.getenv("SUB_MARKET_RISK_MODE", "adaptive"),
+            "risk_vol_ref_pct": float(os.getenv("SUB_MARKET_RISK_VOL_REF_PCT", "2.0") or 2.0),
             "budget_pct": float(os.getenv("SUB_MARKET_BUDGET_PCT", "60") or 60),
             "slot_margin_pct": float(
                 os.getenv("SUB_MARKET_SLOT_MARGIN_PCT", "20") or 20),
@@ -3653,6 +3655,17 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "2.5") or 2.5),
             "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
+            # ATR-based SL/TP mode: "fixed_pct" (default) uses configured
+            # sl_pct/tp_pct; "atr_based" sizes SL from ATR on sl_atr_tf so
+            # stops widen in volatile markets and tighten in calm ones.
+            # TP1 always equals SL distance (1R); kept separate from max_sl_pct cap.
+            "sl_mode": os.getenv("SUB_MARKET_SL_MODE", "fixed_pct"),
+            "sl_atr_tf": os.getenv("SUB_MARKET_SL_ATR_TF", "4h"),
+            "sl_atr_mult": float(os.getenv("SUB_MARKET_SL_ATR_MULT", "1.5") or 1.5),
+            "sl_atr_floor_pct": float(
+                os.getenv("SUB_MARKET_SL_ATR_FLOOR_PCT", "1.0") or 1.0),
+            "sl_atr_cap_pct": float(
+                os.getenv("SUB_MARKET_SL_ATR_CAP_PCT", "6.0") or 6.0),
             "max_chase_atr": float(
                 os.getenv("SUB_MARKET_MAX_CHASE_ATR", "6.0") or 6.0),
             "sub_market_funnel_enabled": os.getenv(
@@ -6592,8 +6605,15 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return changed
 
     @staticmethod
-    def _sub_ladder_settings(cfg: dict | None = None) -> dict:
-        """Resolve SUB ladder settings, sharing MAIN controls by default."""
+    def _sub_ladder_settings(cfg: dict | None = None,
+                             atr_pct: float | None = None) -> dict:
+        """Resolve SUB ladder settings, sharing MAIN controls by default.
+
+        Band width and min step scale with volatility (atr_pct) when provided:
+        wider bands/steps in fast markets (auto-adjust range, fewer chunks per
+        percent), tighter in calm markets. Chunk count auto-adjusts as
+        band_width / min_step.
+        """
         cfg = cfg or {}
 
         def pick(keys: tuple[str, ...], fallback: float) -> float:
@@ -6616,6 +6636,18 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                      getattr(ENGINE, "LADDER_ENTRY_UPPER_BAND_PCT", 4.0))
         min_step = pick(("sub_ladder_min_step_pct", "ladder_min_step_pct"),
                         getattr(ENGINE, "LADDER_ENTRY_MIN_STEP_PCT", 0.05))
+        # Volatility-scaled band/step: widen spacing when ATR% exceeds the
+        # reference vol so rungs aren't stacked on top of each other in a
+        # fast move; tighten back in calm markets.
+        vol_scale = 1.0
+        if atr_pct and atr_pct > 0:
+            ref_vol = float(
+                cfg.get("risk_vol_ref_pct", 2.0) or 2.0)
+            if ref_vol > 0:
+                vol_scale = max(0.5, min(2.0, atr_pct / ref_vol))
+        lower = lower * vol_scale
+        upper = upper * vol_scale
+        min_step = min_step * vol_scale
         return {
             "preferred_count": max(1, min(100, int(preferred))),
             "lower_band_pct": max(0.0, min(50.0, lower)),
@@ -6679,11 +6711,75 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "min_rung_lots": min_rung_lots,
         }
 
+    _sub_atr_cache: dict[str, dict] = {}
+
+    async def _sub_atr_pct_for_tf(self, market: str, tf: str, price: float) -> float:
+        """Compute ATR14 as a % of price for a given timeframe.
+
+        Used for ATR-based SL/TP (auto-adjust to volatility instead of a
+        hardcoded %). Cached per market|tf for one scan cycle so repeated
+        entries don't refetch the same candles.
+        """
+        if price <= 0:
+            return 0.0
+        now = time.time()
+        key = f"{market}|{tf}"
+        cache = getattr(self, "_sub_atr_cache", {})
+        entry = cache.get(key)
+        if entry and now - float(entry.get("ts", 0.0)) < 300.0:
+            return float(entry.get("atr_pct", 0.0))
+        exchange = getattr(self, "exchange", None)
+        atr_pct = 0.0
+        if exchange is not None and hasattr(exchange, "fetch_ohlcv"):
+            try:
+                rows = await exchange.fetch_ohlcv(market, tf, None, 100)
+                if rows and len(rows) >= 15:
+                    highs = [float(r[2]) for r in rows]
+                    lows = [float(r[3]) for r in rows]
+                    closes = [float(r[4]) for r in rows]
+                    trs = []
+                    for i in range(1, len(rows)):
+                        tr = max(
+                            highs[i] - lows[i],
+                            abs(highs[i] - closes[i - 1]),
+                            abs(lows[i] - closes[i - 1]),
+                        )
+                        trs.append(tr)
+                    if trs:
+                        atr = sum(trs[-14:]) / min(14, len(trs))
+                        atr_pct = (atr / price * 100.0) if price > 0 else 0.0
+            except Exception:
+                atr_pct = 0.0
+        if not hasattr(self, "_sub_atr_cache"):
+            self._sub_atr_cache = {}
+        self._sub_atr_cache[key] = {"atr_pct": atr_pct, "ts": now}
+        return atr_pct
+
+    def _sub_adaptive_risk_pct(self, cfg: dict, atr_pct: float) -> float:
+        """Effective entry risk % of equity.
+
+        Base risk_pct is lowered by default (0.5%) and, in adaptive mode,
+        scaled down in volatile markets (current ATR% above the reference
+        vol) so a wide stop never forces an oversized position. Calm
+        markets keep full base size; volatile markets shrink it.
+        """
+        base = float(cfg.get("risk_pct", 0.5) or 0.5)
+        if str(cfg.get("risk_mode", "adaptive")).strip().lower() != "adaptive":
+            return max(0.05, base)
+        ref_vol = float(cfg.get("risk_vol_ref_pct", 2.0) or 2.0)
+        cur = float(atr_pct or 0.0)
+        if cur > 0 and ref_vol > 0:
+            scale = min(1.0, ref_vol / cur)
+        else:
+            scale = 1.0
+        return max(0.05, base * scale)
+
     def _build_sub_ladder_plan(self, market: str, side: str, anchor: float,
                                total_qty: float, allocated_margin: float,
-                               cfg: dict) -> dict:
+                               cfg: dict,
+                               atr_pct: float | None = None) -> dict:
         """Split a SUB target size into unique-price market-order rungs."""
-        settings = self._sub_ladder_settings(cfg)
+        settings = self._sub_ladder_settings(cfg, atr_pct=atr_pct)
         constraints = self._sub_market_constraints(market, anchor)
         min_qty = float(constraints["min_qty"])
         qty_step = float(constraints["qty_step"])
@@ -7391,21 +7487,29 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         base_sl_pct = float(cfg["sl_pct"])
         base_tp_pct = float(cfg["tp_pct"])
         atr_pct = float(info.get("atr_pct", 0.0) or 0.0)
-        # Extreme ATR widens the protective stop below; it is risk context,
-        # never a second permission veto after traffic has allowed the entry.
-        # Master config values own SL/TP. entry_min_sl_pct floor is only an
-        # absolute safety minimum; set it to 0 to disable entirely.
-        _configured_sl = float(cfg.get("sl_pct", 5.0) or 5.0)
-        _configured_tp = float(cfg.get("tp_pct", 4.0) or 4.0)
+        # SL/TP mode: "fixed_pct" uses the configured sl_pct/tp_pct; "atr_based"
+        # sizes the stop from ATR on the chosen timeframe so stops widen in
+        # volatile markets and tighten in calm ones (auto-adjust, not hardcoded).
+        # TP1 always equals SL distance (1R); TP2 runner is configured separately.
+        sl_mode = str(cfg.get("sl_mode", "fixed_pct")).strip().lower()
+        sl_atr_tf = str(cfg.get("sl_atr_tf", "4h") or "4h")
+        sl_atr_mult = float(cfg.get("sl_atr_mult", 1.5) or 1.5)
+        sl_atr_floor_pct = float(cfg.get("sl_atr_floor_pct", 1.0) or 1.0)
+        sl_atr_cap_pct = float(cfg.get("sl_atr_cap_pct", 6.0) or 6.0)
         _max_sl = float(cfg.get("max_sl_pct", 6.0) or 6.0)
-        _floor_sl_pct = max(
-            0.0, float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.0) or 0.0) * 100.0)
-        # Config SL is primary; floor only raises it if configured SL is below floor.
-        sl_pct = max(_configured_sl, _floor_sl_pct)
-        sl_pct = min(_max_sl, sl_pct)
-        # Params are master: honor the configured tp_pct. TP1 equals SL only
-        # when the config sets them equal (or tp_pct is unset).
-        tp_pct = max(0.1, min(50.0, float(_configured_tp or sl_pct)))
+        if sl_mode == "atr_based":
+            atr_pct = await self._sub_atr_pct_for_tf(market, sl_atr_tf, price)
+            sl_pct = atr_pct * sl_atr_mult
+            sl_pct = max(sl_atr_floor_pct, min(sl_atr_cap_pct, sl_pct))
+            sl_pct = min(_max_sl, sl_pct)
+        else:
+            _configured_sl = float(cfg.get("sl_pct", 5.0) or 5.0)
+            _floor_sl_pct = max(
+                0.0, float(getattr(ENGINE, "ENTRY_MIN_SL_PCT", 0.0) or 0.0) * 100.0)
+            sl_pct = max(_configured_sl, _floor_sl_pct)
+            sl_pct = min(_max_sl, sl_pct)
+        # TP1 == SL: TP1 distance always equals SL distance (params are master).
+        tp_pct = sl_pct
         # Side-aware protective trigger: SHORT stop above / TP below;
         # LONG stop below / TP above. Wrong-side prices make Gate reject the
         # trigger and leave the position unprotected.
@@ -7522,7 +7626,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return round(entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
 
         if self.dry_run:
-            risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+            risk_pct = self._sub_adaptive_risk_pct(cfg, atr_pct)
+            risk_usd = max(0.0, equity * risk_pct / 100.0)
             risk_notional = risk_usd / max(sl_pct / 100.0, 1e-9)
             capacity_notional = budget["notional_cap"] * planned_leverage
             notional = min(risk_notional, capacity_notional)
@@ -7603,7 +7708,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         contract_size = float(market_spec.get("contractSize") or 1.0)
         limits = ((market_spec.get("limits") or {}).get("amount") or {})
         min_amount = float(limits.get("min") or 0.0)
-        risk_usd = max(0.0, equity * float(cfg["risk_pct"]) / 100.0)
+        risk_pct = self._sub_adaptive_risk_pct(cfg, atr_pct)
+        risk_usd = max(0.0, equity * risk_pct / 100.0)
         risk_notional = risk_usd / max(sl_pct / 100.0, 1e-9)
         target_notional = min(
             risk_notional, budget["notional_cap"] * planned_leverage)
@@ -7626,7 +7732,8 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             return {"status": "error",
                     "message": "Order exceeds the approved SUB leverage size."}
         ladder = self._build_sub_ladder_plan(
-            market, side, price, size, allocated_margin, cfg)
+            market, side, price, size, allocated_margin, cfg,
+            atr_pct=atr_pct)
         if not ladder.get("ok"):
             return {"status": "error",
                     "message": str(ladder.get("message") or
