@@ -2741,7 +2741,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         # 4/4 but cannot rescue a missing core condition.
         core_map = {"candle": "funnel_candle_ok", "sweep": "funnel_sweep_ok",
                     "volume": "funnel_volume_ok", "trend": "funnel_trend_ok"}
-        raw_core = cfg.get("sub_market_funnel_core_flags", "candle,volume,trend")
+        raw_core = cfg.get("sub_market_funnel_core_flags", "volume,trend")
         if isinstance(raw_core, (list, tuple)):
             core_names = [str(x).strip().lower() for x in raw_core]
         else:
@@ -3700,7 +3700,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "sub_market_funnel_min_score": float(
                 os.getenv("SUB_MARKET_FUNNEL_MIN_SCORE", "2") or 2),
             "sub_market_funnel_core_flags": os.getenv(
-                "SUB_MARKET_FUNNEL_CORE", "candle"),
+                "SUB_MARKET_FUNNEL_CORE", "volume,trend"),
             "sub_market_funnel_volume_mult": float(
                 os.getenv("SUB_MARKET_FUNNEL_VOLUME_MULT", "1.0") or 1.0),
             "sub_market_phase_confirm_enabled": os.getenv(
@@ -3831,12 +3831,12 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         cfg["sub_market_pool_limit"] = max(
             1, min(30, int(cfg.get("sub_market_pool_limit", 10) or 10)))
         cfg["sub_market_funnel_min_score"] = max(
-            1.0, min(4.0, float(cfg.get("sub_market_funnel_min_score", 3) or 3)))
-        core = cfg.get("sub_market_funnel_core_flags", "candle,volume,trend")
+            1.0, min(4.0, float(cfg.get("sub_market_funnel_min_score", 2) or 2)))
+        core = cfg.get("sub_market_funnel_core_flags", "volume,trend")
         if isinstance(core, (list, tuple)):
             core = ",".join(str(x) for x in core)
         cfg["sub_market_funnel_core_flags"] = str(
-            core or "candle,volume,trend").strip().lower()
+            core or "volume,trend").strip().lower()
         cfg["sub_market_phase_confirm_bars"] = max(
             2, min(20, int(cfg.get("sub_market_phase_confirm_bars", 3) or 3)))
         cfg["sub_market_phase_confirm_min"] = max(

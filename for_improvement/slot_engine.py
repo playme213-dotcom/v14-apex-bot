@@ -416,7 +416,7 @@ TIME_STOP_MINUTES = float(os.getenv("TIME_STOP_MINUTES", "360"))
 EARLY_TIME_STOP_MINUTES = float(os.getenv("EARLY_TIME_STOP_MINUTES", "100000"))
 TIME_STOPS_ENABLED = os.getenv(
     "TIME_STOPS_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
-BLOCK_RELAXED_ENTRIES = os.getenv("BLOCK_RELAXED_ENTRIES", "false").lower() == "true"
+BLOCK_RELAXED_ENTRIES = os.getenv("BLOCK_RELAXED_ENTRIES", "true").lower() == "true"
 MAX_SL_ATR_MULT = float(os.getenv("MAX_SL_ATR_MULT", "3.0"))
 # Adaptive relative-volume confirmation by effective leverage. Level 1 is a
 # light liquidity floor; larger leverage requires progressively stronger
@@ -9283,10 +9283,11 @@ class V14MultiSlotPortfolioEngine:
         # 2. Collect Valid Strategy Triggers: Strict 4-4 (Full Lev Eligible) or Relaxed >= 2/4 (1x Probe Only)
         block_relaxed = bool(
             BLOCK_RELAXED_ENTRIES and not self.funnel_pass_strict
-            # 1m candle (or any single flag) must NOT block entries:
-            # any 3 of 4 funnel flags passing is sufficient for relaxed entries
-            and sum([self.funnel_candle_ok, self.funnel_sweep_ok,
-                     self.funnel_volume_ok, self.funnel_m15_ok]) < 3
+            # 1m candle must NOT block entries:
+            # any 2 of {sweep, volume, m15} passing is sufficient for relaxed entries
+            # candle is treated as a bonus flag, never a blocker
+            and sum([self.funnel_sweep_ok, self.funnel_volume_ok,
+                     self.funnel_m15_ok]) < 2
             and rsi_mode not in ("probe_down", "probe_up")
             and not self.volume_probe_active)
         if block_relaxed and not independent_keys:
