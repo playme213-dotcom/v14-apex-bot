@@ -11371,6 +11371,7 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
         return super().stage_notional_factor(slot, stage_num)
 
     def select_conviction_slot(self, strat_key: str, price: float,
+                               direction: str = "short",
                                strict: bool = False,
                                relaxed: bool = False):
         """Route only into slots that are switched ON."""
@@ -11382,7 +11383,9 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
                         and not self._slot_is_enabled(slot)):
                     slot.reserved_for = "__SWITCH_OFF__"
                     parked.append(slot)
-            return super().select_conviction_slot(strat_key, price, strict, relaxed)
+            return super().select_conviction_slot(
+                strat_key, price, direction=direction,
+                strict=strict, relaxed=relaxed)
         finally:
             for slot in parked:
                 if slot.reserved_for == "__SWITCH_OFF__":
