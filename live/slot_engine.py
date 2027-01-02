@@ -5757,6 +5757,52 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             entry = float(slot.get("entry_price", 0.0) or 0.0)
             size = float(slot.get("size", 0.0) or 0.0)
             contract_size = float(slot.get("contract_size", 1.0) or 1.0)
+            # ---- Adopt orphan positions: exchange has a position but slot lost its entry ----
+            if entry <= 0 and size <= 0:
+                live_pos = self._live_market_position_for(market, side)
+                if live_pos and float(live_pos.get("contracts", 0) or 0) > 1e-12:
+                    # Exchange reports a position but our slot lost its entry data.
+                    # Adopt it so SL/TP/trail management can resume.
+                    ex_entry = float(live_pos.get("entry_price") or 0.0)
+                    ex_size = float(live_pos.get("contracts") or 0.0)
+                    if ex_entry > 0 and ex_size > 0:
+                        slot["entry_price"] = round(ex_entry, 8)
+                        slot["size"] = round(ex_size, 8)
+                        slot["notional"] = round(ex_entry * ex_size * contract_size, 4)
+                        slot["opened_at"] = float(live_pos.get("fetched_at", time.time()) or time.time())
+                        entry = slot["entry_price"]
+                        size = slot["size"]
+                        # Repair SL/TP levels for the adopted position
+                        sl_pct = float(cfg.get("sl_pct", 2.0) or 2.0)
+                        tp_pct = float(cfg.get("tp_pct", sl_pct) or sl_pct)
+                        if is_long:
+                            slot["sl_price"] = round(entry * (1.0 - sl_pct / 100.0), 8)
+                            slot["tp_price"] = round(entry * (1.0 + tp_pct / 100.0), 8)
+                            slot["tp2_price"] = round(entry * (1.0 + 2.0 * tp_pct / 100.0), 8)
+                        else:
+                            slot["sl_price"] = round(entry * (1.0 + sl_pct / 100.0), 8)
+                            slot["tp_price"] = round(entry * (1.0 - tp_pct / 100.0), 8)
+                            slot["tp2_price"] = round(entry * (1.0 - 2.0 * tp_pct / 100.0), 8)
+                        slot["sl_pct"] = sl_pct
+                        slot["be_price"] = entry
+                        slot["be_active"] = False
+                        self._save_sub_market_slots()
+                        dash_logger.warning(
+                            "[SUB ORPHAN ADOPT] %s slot %s adopted exchange position "
+                            "entry=%.4f size=%.4f — slot had no entry data",
+                            market, slot_no, entry, size)
+                        ENGINE.trace(
+                            "sub_orphan_adopt", market=market, side=side, slot=slot_no,
+                            entry=entry, size=size, reason="adopted exchange position with no slot entry")
+                else:
+                    # Exchange has no position and slot has no entry — truly orphaned.
+                    if slot.get("status") == "open":
+                        dash_logger.warning(
+                            "[SUB ORPHAN CLEAR] %s slot %s open but no exchange position "
+                            "and no entry data — clearing slot", market, slot_no)
+                        self.sub_market_slot_clear(slot_no)
+                        continue
+
             if entry > 0:
                 # Repair persisted SL/TP levels for the slot's side so a
                 # surviving sleeve always has a valid protective trigger.
