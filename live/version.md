@@ -3252,3 +3252,11 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   (MAIN + SUB budget, leverage, SL%, TP1%, ATR stop mult disabled).
 - Main entry leverage vol-scaled (ATR% vs 2% ref) for patient sizing in
   volatile markets.
+
+## v14.10.258 — LOGS tab added to Textual Board
+
+- Added a read-only "📋 LOGS" tab next to PARAMS in the Textual Board (`live/tui/app.py`).
+- Tails the last 40 lines of `logs/sub_debug.log` (honours `LOG_DIR` env) so the
+  operator can watch `NO_CANDIDATE` / `REACHES_CANDIDATE_FOR` / `FUNNEL_FAIL` /
+  `SUB_VOLUME_*` and exit-ladder traces without leaving the board.
+- Renders fail-open: if the log can't be read it shows a neutral message.

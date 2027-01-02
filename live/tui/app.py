@@ -2112,6 +2112,9 @@ class Board(App):
                     with TabPane("⚙ PARAMS", id="tab-params"):
                         with Panel("⚙ GOVERNOR PARAMETERS", id="params-panel"):
                             yield Static("", id="params-text")
+                    with TabPane("📋 LOGS", id="tab-logs"):
+                        with Panel("📋 ENGINE LOG (sub_debug.log)", id="logs-panel"):
+                            yield Static("", id="logs-text")
                     with TabPane("◉ STRATEGY DESK", id="tab-desk"):
                         yield Panel("◉ STRATEGY DESK", id="strategies")
                     with TabPane("⚡ WATCH ZONES", id="tab-watch"):
@@ -2452,6 +2455,7 @@ class Board(App):
         self._render_price_reaction(data)
         self._render_phase(data)
         self._render_params(data)
+        self._render_logs(data)
         self._render_watch_zones(data)
         self._render_governor(data)
         self._render_gate_strip(data)
@@ -3253,6 +3257,26 @@ class Board(App):
         ]
         try:
             self.query_one("#params-text", Static).update(
+                Text.from_markup("\n".join(lines)))
+        except Exception:
+            pass
+
+    def _render_logs(self, data: dict[str, Any]) -> None:
+        """Tail the engine debug log and surface it in the LOGS tab."""
+        log_dir = os.getenv("LOG_DIR", str(PROJECT_ROOT / "logs"))
+        log_path = Path(log_dir) / "sub_debug.log"
+        lines: list[str] = []
+        try:
+            if log_path.exists():
+                with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                    all_lines = fh.read().splitlines()
+                lines = all_lines[-40:]
+        except OSError:
+            lines = ["[#ef6b6b]Unable to read engine log.[/]"]
+        if not lines:
+            lines = ["[#738794](no log lines yet)[/]"]
+        try:
+            self.query_one("#logs-text", Static).update(
                 Text.from_markup("\n".join(lines)))
         except Exception:
             pass
