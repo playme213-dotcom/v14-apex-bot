@@ -144,27 +144,28 @@ if not ok:
     raise SystemExit("; ".join(errors))
 engine = plugin_engine.PluginSlotEngine()
 slots = list(engine.slots.values())
-expected = {1: 1, 2: 1, 5: 1}
+expected = {1: 1, 5: 1}
 expected_budgets = {1: 30.0, 2: 25.0, 3: 20.0, 4: 15.0, 5: 10.0}
 counts = {}
 for slot in slots:
     counts[slot.tier] = counts.get(slot.tier, 0) + 1
-if len(slots) != 3 or counts != expected:
+if len(slots) != 2 or counts != expected:
     raise SystemExit(
         f"slot book mismatch: slots={len(slots)} tiers={counts} "
         f"expected={expected}")
-dedicated = [s.slot_no for s in slots if getattr(s, "reserved_for", None)]
-if dedicated:
-    raise SystemExit(f"slots still reserved for one side: {dedicated}")
+reserved = {s.slot_no: getattr(s, "reserved_for", None) for s in slots}
+if reserved != {1: "LONG_ONLY", 2: "SHORT_ONLY"}:
+    raise SystemExit(
+        f"dual layout slots must be LONG_ONLY/SHORT_ONLY, found {reserved}")
 budgets = {tier: float(plugin_engine.ENGINE.TIER_TOTAL_BUDGET_PCT[tier])
            for tier in expected_budgets}
 if budgets != expected_budgets:
     raise SystemExit(
         f"tier budget mismatch: budgets={budgets} expected={expected_budgets}")
-slot_budgets = {round(float(s.budget_pct), 3) for s in slots}
-if slot_budgets != {0.333}:
+slot_budgets = sorted(round(float(s.budget_pct), 3) for s in slots)
+if slot_budgets != [0.1, 0.3]:
     raise SystemExit(
-        f"per-slot budget must be 1/3 of the compact 3-slot book (0.333), found {slot_budgets}")
+        f"per-slot budgets must match master.json (0.1, 0.3), found {slot_budgets}")
 equity = float(engine.account_equity)
 slot_cap = float(engine.slot_notional_limit())
 portfolio_cap = float(engine.portfolio_notional_limit())
@@ -174,8 +175,8 @@ if abs(slot_cap - equity) > 0.01:
 if abs(portfolio_cap - equity * 5.0) > 0.01:
     raise SystemExit(
         f"portfolio notional cap must be 5x equity, found ${portfolio_cap:,.2f}")
-print(f"Slot book: {len(slots)} shared slots (tiers {counts})")
-print(f"Per-slot budget: {sorted(slot_budgets)} (1/3 of the compact 3-slot book)")
+print(f"Slot book: {len(slots)} dual slots (LONG_ONLY/SHORT_ONLY, tiers {counts})")
+print(f"Per-slot budgets: {slot_budgets} (from master.json)")
 print(f"Notional caps: slot ${slot_cap:,.2f} | portfolio ${portfolio_cap:,.2f}")
 print(f"Tier budgets: {budgets}")
 print("Strategy cap:", strategy_pool.MAX_ENABLED_STRATEGIES)
@@ -222,7 +223,7 @@ REMOTE_RUST
 
 # Function to fetch remote server version
 get_remote_version() {
-    ssh -i "$KEY_PATH" -o BatchMode=yes -o PasswordAuthentication=no \
+    ssh -n -i "$KEY_PATH" -o BatchMode=yes -o PasswordAuthentication=no \
         -o ConnectTimeout=5 "$SERVER" \
         "cat /root/v14-bot/VERSION 2>/dev/null || echo 'v14.1.0'" 2>/dev/null || echo "Unknown"
 }
