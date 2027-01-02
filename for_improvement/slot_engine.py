@@ -4943,7 +4943,7 @@ class V14MultiSlotPortfolioEngine:
 
     def has_free_short_slot(self) -> bool:
         """Any short slot is free, regardless of its fixed leverage tier."""
-        return any(not s.occupied and not s.reserved_for and not self.is_long_slot(s)
+        return any(not s.occupied and not self.is_long_slot(s)
                    for s in self.slots.values())
 
     async def preempt_slot(self, slot: PhysicalSlot, reason: str = "CONVICTION_PREEMPT") -> None:

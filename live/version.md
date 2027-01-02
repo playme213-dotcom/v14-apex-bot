@@ -3312,3 +3312,12 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   - The 1m candle is still scored and displayed but is not a blocking condition
   - Strict 4-4 still requires all 4 flags including candle
 - py_compile clean; __pycache__ cleared
+
+## v14.10.265 — 2027-01-02
+- FIX: `has_free_short_slot()` excluded ALL reserved slots, blocking SHORT_ONLY
+  main slots from accepting short entries. Removed `not s.reserved_for` from
+  the check — a SHORT_ONLY slot IS a free short slot. MAIN-02 can now accept
+  short entries.
+- Combined with v14.10.264 (1m candle no longer blocks when sweep+volume+m15
+  pass), entries should now fire on relaxed funnel (3/4) for MAIN slots.
+- py_compile clean; __pycache__ cleared
