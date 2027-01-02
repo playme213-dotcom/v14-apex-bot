@@ -3614,6 +3614,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "main_market": os.getenv("SUB_MARKET_MAIN", DEFAULT_MARKET),
             "sub_market_auto_pick": os.getenv("SUB_MARKET_AUTO_PICK", "1").strip().lower()
                                     in ("1", "true", "yes", "on"),
+            # Autonomous mode: when ON the engine self-computes SL/TP (ATR),
+            # entry size (risk % of ATR), leverage (governor + vol scale) and
+            # ladder range/chunks (ATR-scaled) — no manual params to tune.
+            "autonomous_mode": os.getenv("SUB_MARKET_AUTONOMOUS_MODE", "1").strip().lower()
+                                in ("1", "true", "yes", "on"),
             "sub_market_pool_limit": int(
                 os.getenv("SUB_MARKET_POOL_LIMIT", "10") or 10),
             "sub_market_candidate_pools": {
@@ -3655,11 +3660,11 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             "max_atr_pct": float(os.getenv("SUB_MARKET_MAX_ATR_PCT", "2.5") or 2.5),
             "atr_sl_mult": float(os.getenv("SUB_MARKET_ATR_SL_MULT", "1.5") or 1.5),
             "max_sl_pct": float(os.getenv("SUB_MARKET_MAX_SL_PCT", "6.0") or 6.0),
-            # ATR-based SL/TP mode: "fixed_pct" (default) uses configured
-            # sl_pct/tp_pct; "atr_based" sizes SL from ATR on sl_atr_tf so
-            # stops widen in volatile markets and tighten in calm ones.
-            # TP1 always equals SL distance (1R); kept separate from max_sl_pct cap.
-            "sl_mode": os.getenv("SUB_MARKET_SL_MODE", "fixed_pct"),
+            # ATR-based SL/TP mode (autonomous default): sizes SL from ATR14
+            # on sl_atr_tf so stops widen in volatile alt/meme moves and
+            # tighten in calm ones — no hardcoded % to tune. TP1 always equals
+            # SL distance (1R); kept separate from max_sl_pct cap.
+            "sl_mode": os.getenv("SUB_MARKET_SL_MODE", "atr_based"),
             "sl_atr_tf": os.getenv("SUB_MARKET_SL_ATR_TF", "4h"),
             "sl_atr_mult": float(os.getenv("SUB_MARKET_SL_ATR_MULT", "1.5") or 1.5),
             "sl_atr_floor_pct": float(

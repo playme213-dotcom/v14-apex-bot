@@ -1473,23 +1473,39 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Static("MAIN SLOT BUDGET & LEVERAGE (master.json · params adjustable)",
                          id="gov-copy-main", markup=False)
             with Horizontal(classes="gov-row"):
-                yield Static("MAIN-01 BUDGET %")
+                yield Static("MAIN-01 BUDGET % (AUTO · governor sized)")
                 yield Input(value=str(self._main_slot_config(1).get("budget_pct", 10.0)),
-                            id="main-01-budget-pct", placeholder="10.0")
+                            id="main-01-budget-pct", placeholder="10.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("MAIN-01 LEVERAGE")
+                yield Static("MAIN-01 LEVERAGE (AUTO · governor + vol scale)")
                 yield Input(value=str(self._main_slot_config(1).get("max_lev", 3.0)),
-                            id="main-01-lev", placeholder="3.0")
+                            id="main-01-lev", placeholder="3.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("MAIN-02 BUDGET %")
+                yield Static("MAIN-02 BUDGET % (AUTO · governor sized)")
                 yield Input(value=str(self._main_slot_config(2).get("budget_pct", 30.0)),
-                            id="main-02-budget-pct", placeholder="30.0")
+                            id="main-02-budget-pct", placeholder="30.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("MAIN-02 LEVERAGE")
+                yield Static("MAIN-02 LEVERAGE (AUTO · governor + vol scale)")
                 yield Input(value=str(self._main_slot_config(2).get("max_lev", 5.0)),
-                            id="main-02-lev", placeholder="5.0")
+                            id="main-02-lev", placeholder="5.0",
+                            disabled=autonomous)
             yield Static("SUB-MARKET AUTO-SNIPER (LONG/SHORT · de-correlated rotation)",
                          id="gov-copy2", markup=False)
+        autonomous = bool(
+            self.sub_market_config.get("autonomous_mode", True))
+        if autonomous:
+            yield Static(
+                "AUTONOMOUS MODE (MAIN + SUB) · SL/TP, leverage, risk, ladder "
+                "range and chunks are auto-computed from market data (ATR, "
+                "governor, volume). Manual param tuning disabled.",
+                id="gov-autonomous-banner", markup=False)
+        else:
+            yield Static(
+                "MANUAL MODE · operator-set params are applied.",
+                id="gov-manual-banner", markup=False)
             sub_direction_value = str(
                 self.sub_market_config.get(
                     "direction_mode", self.sub_market_config.get(
@@ -1575,25 +1591,30 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(value=str(self.sub_market_config.get("max_atr_pct", 2.5)),
                             id="sub-max-atr", placeholder="2.5")
             with Horizontal(classes="gov-row"):
-                yield Static("SUB BUDGET %")
+                yield Static("SUB BUDGET % (AUTO · governor sized)")
                 yield Input(value=str(self.sub_market_config.get("budget_pct", 60)),
-                            id="sub-budget-pct", placeholder="60")
+                            id="sub-budget-pct", placeholder="60",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("SUB SLOT MARGIN %")
+                yield Static("SUB SLOT MARGIN % (AUTO · governor sized)")
                 yield Input(value=str(self.sub_market_config.get("slot_margin_pct", 20)),
-                            id="sub-slot-margin-pct", placeholder="20")
+                            id="sub-slot-margin-pct", placeholder="20",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("SUB LEVERAGE")
+                yield Static("SUB LEVERAGE (AUTO · governor + vol scale)")
                 yield Input(value=str(self.sub_market_config.get("leverage", 5)),
-                            id="sub-leverage", placeholder="5")
+                            id="sub-leverage", placeholder="5",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("SUB SL %")
+                yield Static("SUB SL % (AUTO · ATR-based)")
                 yield Input(value=str(self.sub_market_config.get("sl_pct", 2.0)),
-                            id="sub-sl-pct", placeholder="2.0")
+                            id="sub-sl-pct", placeholder="2.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
-                yield Static("SUB TP1 %")
+                yield Static("SUB TP1 % (AUTO · = SL)")
                 yield Input(value=str(self.sub_market_config.get("tp_pct", 2.0)),
-                            id="sub-tp-pct", placeholder="2.0")
+                            id="sub-tp-pct", placeholder="2.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("SUB TP2 % (runner)")
                 yield Input(value=str(self.sub_market_config.get("tp2_pct", 10.0)),
@@ -1608,9 +1629,10 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Input(value=str(self.sub_market_config.get("exhaustion_score", 60)),
                             id="sub-exhaustion-score", placeholder="60")
             with Horizontal(classes="gov-row"):
-                yield Static("ATR STOP MULT")
+                yield Static("ATR STOP MULT (AUTO · sl_atr_mult)")
                 yield Input(value=str(self.sub_market_config.get("atr_sl_mult", 1.5)),
-                            id="sub-atr-sl-mult", placeholder="1.5")
+                            id="sub-atr-sl-mult", placeholder="1.5",
+                            disabled=autonomous)
             sm_choices = [("auto", "auto")]
             for m in self.market_options:
                 if m not in [c[0] for c in sm_choices]:

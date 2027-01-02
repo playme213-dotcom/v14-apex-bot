@@ -3241,3 +3241,14 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
 - SUB entry sizing: base `risk_pct` lowered to 0.5%; in `risk_mode=adaptive` size scales down vs `risk_vol_ref_pct` when current ATR% exceeds reference, so a wide stop never forces an oversized position.
 - SUB ladder: band width + min step scale with ATR% (`vol_scale` clamp 0.5–2.0x), so chunk count auto-adjusts (`band_width / min_step`) — fewer, wider rungs in fast alt/meme moves; tighter in calm markets.
 - Main (`for_improvement/slot_engine.py`): entry effective leverage scales down by vol factor when ATR% exceeds 2% reference, keeping entry patient and risk constant in volatile markets. Main SL/TP already ATR-based with TP1=1R.
+
+## v14.10.257 — fully autonomous (params removed as master config)
+
+- SUB engine defaults to `sl_mode=atr_based` (ATR14 on 4h, TP1 == SL 1R) and
+  `autonomous_mode=on`: SL/TP, leverage (governor + vol scale), entry risk
+  (0.5% base, scaled by ATR vs ref), and ladder range/chunks auto-computed
+  from market data — no hardcoded % to tune.
+- TUI params form converted to informational/read-only under autonomous mode
+  (MAIN + SUB budget, leverage, SL%, TP1%, ATR stop mult disabled).
+- Main entry leverage vol-scaled (ATR% vs 2% ref) for patient sizing in
+  volatile markets.
