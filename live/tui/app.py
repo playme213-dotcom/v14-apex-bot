@@ -1419,39 +1419,47 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             if not choices:
                 choices = [("SOL/USDT:USDT", "SOL/USDT:USDT")]
                 self.current_market = "SOL/USDT:USDT"
-            yield Static("BOT MARKET · shared by every active copier")
-            yield Select(choices, value=self.current_market or choices[0][0],
-                         allow_blank=False, id="market-select")
+            autonomous = bool(
+                self.sub_market_config.get("autonomous_mode", True))
             direction_value = str(
                 self.config.get("direction_mode", "short") or "short").lower()
             if direction_value not in ("short", "long", "both"):
                 direction_value = "short"
+            yield Static("BOT MARKET · shared by every active copier")
+            yield Select(choices, value=self.current_market or choices[0][0],
+                         allow_blank=False, id="market-select",
+                         disabled=autonomous)
             yield Static("MAIN TRADE DIRECTION · SHORT ONLY / LONG ONLY / BOTH")
             yield Select(
                 [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
                 value=direction_value, allow_blank=False,
-                id="direction-mode-select")
+                id="direction-mode-select",
+                disabled=autonomous)
             yield Static("EXECUTION · SL/TP1 FLOOR · DIRECTIONAL ENTRY GAPS")
             with Horizontal(classes="gov-row"):
                 yield Static("SL/TP1 MIN %")
                 yield Input(value=str(self.config.get("entry_min_sl_pct", 5.0)),
-                            id="entry-min-sl-pct", placeholder="5.0")
+                            id="entry-min-sl-pct", placeholder="5.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("GRID × 4H ATR")
                 yield Input(value=str(self.config.get("entry_spacing_atr", 2.0)),
-                            id="entry-spacing-atr", placeholder="2.0")
+                            id="entry-spacing-atr", placeholder="2.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("SAME DIR GAP %")
                 yield Input(
                     value=str(self.config.get(
                         "entry_same_direction_gap_pct", 1.5)),
-                    id="entry-same-gap-pct", placeholder="1.5")
+                    id="entry-same-gap-pct", placeholder="1.5",
+                    disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("OPPOSITE GAP %")
                 yield Input(
                     value=str(self.config.get(
                         "entry_opposite_direction_gap_pct", 1.5)),
-                    id="entry-opposite-gap-pct", placeholder="1.5")
+                    id="entry-opposite-gap-pct", placeholder="1.5",
+                    disabled=autonomous)
             yield Static(
                 "MAIN + SUB LADDER ENTRY · CHUNKS · RANGE FROM FIRST ENTRY "
                 "(SHORT BELOW/ABOVE; LONG MIRRORS)")
@@ -1459,21 +1467,22 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Static("CHUNKS")
                 yield Input(
                     value=str(self.config.get("ladder_entry_count", 30)),
-                    id="ladder-entry-count", placeholder="30")
+                    id="ladder-entry-count", placeholder="30",
+                    disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("BELOW %")
                 yield Input(
                     value=str(self.config.get("ladder_lower_band_pct", 1.0)),
-                    id="ladder-lower-pct", placeholder="1.0")
+                    id="ladder-lower-pct", placeholder="1.0",
+                    disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("ABOVE %")
                 yield Input(
                     value=str(self.config.get("ladder_upper_band_pct", 4.0)),
-                    id="ladder-upper-pct", placeholder="4.0")
+                    id="ladder-upper-pct", placeholder="4.0",
+                    disabled=autonomous)
             yield Static("MAIN SLOT BUDGET & LEVERAGE (master.json · params adjustable)",
                          id="gov-copy-main", markup=False)
-            autonomous = bool(
-                self.sub_market_config.get("autonomous_mode", True))
             with Horizontal(classes="gov-row"):
                 yield Static("MAIN-01 BUDGET % (AUTO · governor sized)")
                 yield Input(value=str(self._main_slot_config(1).get("budget_pct", 10.0)),
@@ -1522,74 +1531,86 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             yield Select(
                 [("Short only", "short"), ("Long only", "long"), ("Both", "both")],
                 value=sub_direction_value, allow_blank=False,
-                id="sub-direction-mode-select")
+                id="sub-direction-mode-select",
+                disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("AUTO-SNIPE")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if self.sub_market_config.get("enabled") else "0",
-                             id="sub-snipe-enable")
+                             id="sub-snipe-enable",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("EXIT PROBE")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if self.sub_market_config.get("exit_probe") else "0",
-                             id="sub-exit-probe")
+                             id="sub-exit-probe",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("ENTRY TIMING")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "entry_timing", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-entry-timing")
+                             id="sub-entry-timing",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("BOUNCE REJECT")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "bounce_reject", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-bounce-reject")
+                             id="sub-bounce-reject",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("GOVERNOR SIZING")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "governor_sizing", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-governor-sizing")
+                             id="sub-governor-sizing",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("VOLATILITY GUARD")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "volatility_guard", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-volatility-guard")
+                             id="sub-volatility-guard",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("BEAR EXHAUSTION")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "exhaustion_guard", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-exhaustion-guard")
+                             id="sub-exhaustion-guard",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("MONTH TRAIN")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "train_enabled", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-train-enable")
+                             id="sub-train-enable",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("TRAIN GATE")
                 yield Select([("OFF", "0"), ("ON", "1")],
                              value="1" if str(self.sub_market_config.get(
                                  "train_require", True)).strip().lower() not in
                              ("0", "false", "no", "off", "") else "0",
-                             id="sub-train-require")
+                             id="sub-train-require",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("TRAIN DAYS")
                 yield Input(value=str(self.sub_market_config.get("train_days", 31)),
-                            id="sub-train-days", placeholder="31")
+                            id="sub-train-days", placeholder="31",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("MAX 1m ATR %")
                 yield Input(value=str(self.sub_market_config.get("max_atr_pct", 2.5)),
-                            id="sub-max-atr", placeholder="2.5")
+                            id="sub-max-atr", placeholder="2.5",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("SUB BUDGET % (AUTO · governor sized)")
                 yield Input(value=str(self.sub_market_config.get("budget_pct", 60)),
@@ -1618,16 +1639,19 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             with Horizontal(classes="gov-row"):
                 yield Static("SUB TP2 % (runner)")
                 yield Input(value=str(self.sub_market_config.get("tp2_pct", 10.0)),
-                            id="sub-tp2-pct", placeholder="10.0")
+                            id="sub-tp2-pct", placeholder="10.0",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("SUB LONG MAX LEV")
                 yield Input(value=str(self.sub_market_config.get(
                     "sub_market_long_max_leverage", 2)),
-                            id="sub-long-max-lev", placeholder="2")
+                            id="sub-long-max-lev", placeholder="2",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("EXH SCORE")
                 yield Input(value=str(self.sub_market_config.get("exhaustion_score", 60)),
-                            id="sub-exhaustion-score", placeholder="60")
+                            id="sub-exhaustion-score", placeholder="60",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("ATR STOP MULT (AUTO · sl_atr_mult)")
                 yield Input(value=str(self.sub_market_config.get("atr_sl_mult", 1.5)),
@@ -1646,20 +1670,24 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
             with Horizontal(classes="gov-row"):
                 yield Static("MAIN MARKET")
                 yield Select(sm_choices, value=sm_current,
-                             allow_blank=False, id="sub-main-market")
+                             allow_blank=False, id="sub-main-market",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("SUB MARKETS MODE")
                 yield Select([("AUTO · scan all", "auto"),
                               ("CUSTOM · pick markets", "custom")],
-                             value=mode_value, id="sub-markets-mode")
+                             value=mode_value, id="sub-markets-mode",
+                             disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("SUB MARKETS (comma-separated)")
                 yield Input(value=", ".join(self.sub_market_config.get("sub_markets", [])),
-                            id="sub-markets-list", placeholder="BTC/USDT:USDT, ETH/USDT:USDT")
+                            id="sub-markets-list", placeholder="BTC/USDT:USDT, ETH/USDT:USDT",
+                            disabled=autonomous)
             with Horizontal(classes="gov-row"):
                 yield Static("MIN SCORE")
                 yield Input(value=str(self.sub_market_config.get("min_score", 45)),
-                            id="sub-min-score", placeholder="45")
+                            id="sub-min-score", placeholder="45",
+                            disabled=autonomous)
             yield Static("TIER      MIN WR %      MIN TRADES", id="gov-head")
             defaults = {1: 50.0, 2: 55.0, 3: 60.0, 4: 65.0, 5: 70.0}
             for level in range(1, 6):
@@ -1667,10 +1695,12 @@ class GovernorSettingsScreen(ModalScreen[dict[str, Any] | None]):
                     yield Static(f"L{level} · {level}x")
                     yield Input(
                         value=self._level_value(level, "min_wr", defaults[level]),
-                        id=f"gov-wr-{level}", placeholder="50.0")
+                        id=f"gov-wr-{level}", placeholder="50.0",
+                        disabled=autonomous)
                     yield Input(
                         value=self._level_value(level, "min_trades", 5),
-                        id=f"gov-trades-{level}", placeholder="5")
+                        id=f"gov-trades-{level}", placeholder="5",
+                        disabled=autonomous)
             with Horizontal(id="gov-buttons"):
                 yield Button("SAVE", id="gov-save", variant="primary")
                 yield Button("Cancel", id="gov-cancel")
