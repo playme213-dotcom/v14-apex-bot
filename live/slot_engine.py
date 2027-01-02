@@ -1120,6 +1120,27 @@ class PluginSlotEngine(ENGINE.V14MultiSlotPortfolioEngine):
             market_category = self.sub_market_category_for_market(market)
             if market_category and market_category != locked_category:
                 return False
+        # Duplicate position check: prevent opening the same market+side
+        # in multiple sub sleeves so two sleeves never pull against each other.
+        dup_market = str(market).upper()
+        dup_side = str(side or SUB_MARKET_SIDE).strip().lower()
+        for _s_no, _s in self.sub_market_slots.items():
+            if _s_no == slot_no or _s.get('status') != 'open':
+                continue
+            _s_market = str(_s.get('market', '') or '').upper()
+            _s_side = str(_s.get('side', SUB_MARKET_SIDE) or SUB_MARKET_SIDE).strip().lower()
+            if _s_market == dup_market and _s_side == dup_side:
+                _s_ep = float(_s.get('entry_price', 0.0) or 0.0)
+                self.entry_dup_blocks = int(getattr(self, 'entry_dup_blocks', 0)) + 1
+                trace("duplicate_position_reject", strat=_s.get('strategy', ''), side=dup_side,
+                      market=_s_market, price=float(entry_price),
+                      existing_entry=_s_ep,
+                      reason="same market+side already open in another sub sleeve")
+                dash_logger.info(
+                    f"❍ [SUB] Entry Blocked: duplicate position "
+                    f"({_s_market} {_s_side}) already open in SUB-{_s_no} @ ${_s_ep:.4f}.")
+                return False
+
         contract_size = float(contract_size or 1.0)
         slot['market'] = str(market).upper()
         slot['side'] = str(side or SUB_MARKET_SIDE).strip().lower()

@@ -3283,3 +3283,14 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   cleared and returned to the free pool
 - Logs as [SUB ORPHAN ADOPT] / [SUB ORPHAN CLEAR], traces as sub_orphan_adopt
 - Addresses 10 of 11 traced stop_loss events that had entry: 0.0, sl: 0.0
+
+## v14.10.262 — 2027-01-02
+- RULE: Duplicate position checking added to both MAIN and SUB entry paths
+  - MAIN slots (`allocate_and_enter`): blocks same market+side already open in another slot
+  - SUB sleeves (`sub_market_open_slot`): blocks same market+side already open in another sleeve
+  - Logs as `[SUB] Entry Blocked: duplicate position` / traces as `duplicate_position_reject`
+  - Counter: `entry_dup_blocks`
+- Fix: Added missing `long_trade_history`, `short_trade_history`, `MAX_TRADE_HISTORY`,
+  `master_stop_order_id`, `master_stop_price` attributes to base engine `__init__`
+  (resolves `AttributeError` on persistent state save/load)
+- py_compile clean on both files; __pycache__ cleared

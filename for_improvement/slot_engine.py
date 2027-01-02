@@ -1835,6 +1835,20 @@ class V14MultiSlotPortfolioEngine:
             self.file_date_str = "Unknown"
             self.file_basename = "v14_engine.py"
         
+        # Trade history and master stop state (missing from base engine, causes
+        # AttributeError on save/load of persistent state).
+        self.long_total_realized_pnl = 0.0
+        self.short_total_realized_pnl = 0.0
+        self.long_total_closed_trades = 0
+        self.short_total_closed_trades = 0
+        self.long_total_win_trades = 0
+        self.short_total_win_trades = 0
+        self.long_trade_history = []
+        self.short_trade_history = []
+        self.MAX_TRADE_HISTORY = 10000
+        self.master_stop_order_id = None
+        self.master_stop_price = 0.0
+
         self.load_statistics()
 
     def _mark_price(self, price: Optional[float] = None) -> float:
@@ -11038,6 +11052,29 @@ class V14MultiSlotPortfolioEngine:
                 return
 
         transfer_source: Optional[PhysicalSlot] = None
+        # 3d. Duplicate position check: prevent opening the same market+side
+        # in multiple slots so two sleeves never pull against each other at
+        # the same price. Each side still picks independently by score; this rule
+        # only blocks exact market+side duplication.
+        dup_market = str(getattr(strat, "market", strat_key) or strat_key).upper()
+        for _s in self.slots.values():
+            if (not _s.occupied or _s is slot):
+                continue
+            _s_market = str(getattr(_s, "market", "") or "").upper()
+            _s_side = str(getattr(_s, "direction", "short") or "short").lower()
+            if _s_market == dup_market and _s_side == str(direction or "short").lower():
+                _s_ep = float(getattr(_s, "entry_price", 0.0) or 0.0)
+                self.entry_dup_blocks = int(getattr(self, "entry_dup_blocks", 0)) + 1
+                trace("duplicate_position_reject", strat=strat_key, side=direction,
+                      market=_s_market, price=current_price,
+                      existing_entry=_s_ep,
+                      reason="same market+side already open in another slot")
+                dash_logger.info(
+                    f"❍ [{strat_key}] Entry Blocked: duplicate position "
+                    f"({_s_market} {_s_side}) already open in slot "
+                    f"SLOT-{int(getattr(_s, 'slot_no', 0)):02d} @ ${_s_ep:.4f}.")
+                return
+
         profitable_opposite = self._profitable_opposite_slots(
             direction, current_price)
         if profitable_opposite:
