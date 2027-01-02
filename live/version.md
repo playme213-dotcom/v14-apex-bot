@@ -3294,3 +3294,13 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   `master_stop_order_id`, `master_stop_price` attributes to base engine `__init__`
   (resolves `AttributeError` on persistent state save/load)
 - py_compile clean on both files; __pycache__ cleared
+
+## v14.10.263 — 2027-01-02
+- FIX: `_independent_entry_keys()` now returns {"PRICE_REACTION"} instead of empty set
+  - PRICE_REACTION bypasses the funnel timing gate (was blocked by early return when
+    traffic_gate_owned=True but funnel not strict 4-4 / relaxed)
+  - PRICE_REACTION bypasses 15-minute same-strategy re-entry cooldown
+  - Root cause of "no eligible long or short entry": decision_trace.jsonl had not
+    been written since 2026-12-26 (zero entries attempted) because the early return
+    blocked ALL trigger generation when traffic passed but funnel was only 3/4
+- py_compile clean; __pycache__ cleared

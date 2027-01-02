@@ -8662,7 +8662,7 @@ class V14MultiSlotPortfolioEngine:
         The archive engine has no standalone entry plugins. The live engine
         declares its fixed-trust price-reaction signal here.
         """
-        return set()
+        return {"PRICE_REACTION"}
 
     def _plugin_triggers(self, df_1m: pd.DataFrame, df_5m: pd.DataFrame,
                          df_15m: pd.DataFrame, triggers: List[str],
