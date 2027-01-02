@@ -3338,3 +3338,19 @@ Reads phase_confirmation.atr_* fields surfaced by the engine socket snapshot.
   - Orphan position adoption stops ghost stop_loss bleed
   - Duplicate position checking (MAIN + SUB)
 - py_compile clean; __pycache__ cleared
+
+## v14.10.267 — 2027-01-02
+- RULE: 1m candle must never block funnel entries (hardened)
+  - `BLOCK_RELAXED_ENTRIES` now defaults to `true`
+  - `block_relaxed` excludes the 1m candle flag: relaxed entries now need
+    only 2 of {sweep, volume, m15}; candle is a bonus flag, never a blocker
+  - Sub-market funnel core flags changed from `candle,volume,trend` to
+    `volume,trend`, and `min_score` default lowered 3 -> 2
+- FIX (critical): live `select_conviction_slot()` override was missing the
+  `direction` parameter added to the base engine for dual slots. Every
+  main-loop dispatch raised `TypeError: unexpected keyword argument
+  'direction'`; now accepts and forwards `direction` to super().
+- FIX: deploy validation in connect.sh updated for the 2-slot dual layout
+  (LONG_ONLY tier5 / SHORT_ONLY tier1, budgets 0.1/0.3 from master.json)
+  and `get_remote_version` uses `ssh -n` so it doesn't eat piped stdin.
+- py_compile clean; __pycache__ cleared
